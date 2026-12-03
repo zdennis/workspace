@@ -271,6 +271,79 @@ RSpec.describe Workspace::WorkflowDefinition do
     end
   end
 
+  describe "a step's skip_when and skip_reason" do
+    def skip_yaml(skip)
+      "inputs:\n  verify: {}\n  mode: {}\nsteps:\n  a:\n    prompt: P\n#{skip}"
+    end
+
+    it "reads a map of input to a value or list of values, with an optional reason" do
+      definition = parse(skip_yaml("    skip_when:\n      verify: \"off\"\n      mode: [a, b]\n    skip_reason: Skipped it\n"))
+      expect(definition.steps[0]["skip_when"]).to eq({"verify" => ["off"], "mode" => %w[a b]})
+      expect(definition.steps[0]["skip_reason"]).to eq("Skipped it")
+    end
+
+    it "leaves both keys out of a step that doesn't write them" do
+      step = parse(skip_yaml("")).steps[0]
+      expect(step).not_to include("skip_when", "skip_reason")
+    end
+
+    it "refuses an input the workflow doesn't declare" do
+      expect(problems(skip_yaml("    skip_when:\n      nope: x\n"))).to include(a_string_matching(/step a: skip_when names input "nope"/))
+    end
+
+    it "refuses a skip_when that is not a non-empty map" do
+      ["[verify]", "off", "{}"].each do |value|
+        expect(problems(skip_yaml("    skip_when: #{value}\n"))).to include(a_string_matching(/step a: skip_when must be a mapping/))
+      end
+    end
+
+    it "refuses a value that is not a string or a list of strings" do
+      ["1", "true", "[a, 2]", "[]", "{x: y}"].each do |value|
+        expect(problems(skip_yaml("    skip_when:\n      verify: #{value}\n"))).to include(a_string_matching(/step a: skip_when verify must be a non-empty string/))
+      end
+    end
+
+    it "stores every value as a frozen list" do
+      skip = parse(skip_yaml("    skip_when:\n      verify: \"off\"\n")).steps[0]["skip_when"]
+      expect(skip["verify"]).to be_frozen.and eq(["off"])
+    end
+
+    it "refuses an empty-string value, alone or in a list" do
+      ["\"\"", "[a, \"\"]"].each do |value|
+        expect(problems(skip_yaml("    skip_when:\n      verify: #{value}\n"))).to include(a_string_matching(/skip_when verify must be a non-empty string/))
+      end
+    end
+
+    it "refuses an unquoted YAML boolean off and accepts the quoted word" do
+      expect(problems(skip_yaml("    skip_when:\n      verify: off\n"))).to include(a_string_matching(/skip_when verify must be/))
+      expect(problems(skip_yaml("    skip_when:\n      verify: \"off\"\n"))).to eq([])
+    end
+
+    it "refuses skip_reason without skip_when" do
+      expect(problems(skip_yaml("    skip_reason: Because\n"))).to include("step a: skip_reason needs skip_when")
+    end
+
+    it "refuses a skip_when name when the workflow has no inputs" do
+      yaml = "steps:\n  a:\n    prompt: P\n    skip_when:\n      verify: x\n"
+      expect(problems(yaml)).to include(a_string_matching(/skip_when names input "verify"/))
+    end
+
+    it "stringifies a non-string key as inputs: does, so it names no declared input" do
+      expect(problems(skip_yaml("    skip_when:\n      1: x\n"))).to include(a_string_matching(/skip_when names input "1"/))
+    end
+
+    it "parses on a fan_out sibling" do
+      yaml = "inputs:\n  verify: {}\nsteps:\n  checks:\n    fan_out:\n      lint:\n        prompt: P\n        produces: [lint.md]\n        skip_when: {verify: x}\n"
+      expect(parse(yaml).steps.first["skip_when"]).to eq({"verify" => ["x"]})
+    end
+
+    it "refuses a skip_reason that is not a non-empty string" do
+      ["1", "[a]", "\"\""].each do |value|
+        expect(problems(skip_yaml("    skip_when: {verify: x}\n    skip_reason: #{value}\n"))).to include(a_string_matching(/step a: skip_reason must be a non-empty string/))
+      end
+    end
+  end
+
   describe "step attempt warnings" do
     def found(yaml, code)
       parse(yaml).warnings.select { |w| w["code"] == code }
@@ -698,7 +771,7 @@ RSpec.describe Workspace::WorkflowDefinition do
       "input Task: required must be true or false",
       "step id \"Build\" must be lowercase letters, digits, '-' and '_'",
       "step Build needs exactly one of prompt and prompt_file",
-      "step test has unknown key retries (known: title, prompt, prompt_file, include, produces, status, gate, guard, require, uses, on_fail, context, timeout, on_timeout, max_attempts, review, after, execution_mode)",
+      "step test has unknown key retries (known: title, prompt, prompt_file, include, produces, status, gate, guard, require, uses, on_fail, context, timeout, on_timeout, max_attempts, review, after, execution_mode, skip_when, skip_reason)",
       "step test: prompt uses {{inputs.nope}}, which nothing supplies (known: {{workspace}}, {{branch}}, {{artifacts}}, {{run}}, {{inputs.Task}})",
       "step test: prompt uses {{secret}}, which nothing supplies (known: {{workspace}}, {{branch}}, {{artifacts}}, {{run}}, {{inputs.Task}})",
       "step test: produces \"../escape.md\" must be a path under the run's artifacts directory",

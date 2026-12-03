@@ -37,7 +37,7 @@ module Workspace
     INPUT_PATTERN = /\A[a-z][a-z0-9_]*\z/
 
     TOP_KEYS = %w[schema_version id title description version use_when applies_to extends replace inputs include instructions max_attempts stall redeliver budget timeout timeout_action deny permissions hang_guard reviewers steps].freeze
-    STEP_KEYS = %w[title prompt prompt_file include produces status gate guard require uses on_fail context timeout on_timeout max_attempts review after execution_mode].freeze
+    STEP_KEYS = %w[title prompt prompt_file include produces status gate guard require uses on_fail context timeout on_timeout max_attempts review after execution_mode skip_when skip_reason].freeze
 
     # What a `fan_out` group step may hold. A group has no body of its own: its `fan_out:` is a mapping of sibling
     # step id to an ordinary step body, and the siblings are flattened into the steps list at the group's place,
@@ -1050,6 +1050,45 @@ module Workspace
         "max_attempts" => step_attempts_from(raw["max_attempts"], where)
       }.merge(review_spec.review(raw["review"], where, inputs).then { |review| review ? {"review" => review} : {} })
         .merge(group ? {"execution_mode" => mode} : {})
+        .merge(skip_from(raw, where, inputs))
+    end
+
+    # The `skip_when` map (declared input name to a value or list of values) and `skip_reason` text of a step; a key the
+    # step doesn't write leaves no entry.
+    def skip_from(raw, where, inputs)
+      found = {}
+      if raw.key?("skip_when")
+        skip = skip_when_from(raw["skip_when"], where, inputs)
+        found["skip_when"] = skip if skip
+      end
+      if raw.key?("skip_reason")
+        problem "#{where}: skip_reason needs skip_when" unless raw.key?("skip_when")
+        reason = raw["skip_reason"]
+        if reason.is_a?(String) && !reason.strip.empty?
+          found["skip_reason"] = reason
+        else
+          problem "#{where}: skip_reason must be a non-empty string, got #{reason.inspect[0, 60]}"
+        end
+      end
+      found
+    end
+
+    # Checks a `skip_when` map against the declared inputs; returns input name to a frozen list of non-empty strings (names stringified, as `inputs:` does).
+    def skip_when_from(value, where, inputs)
+      unless value.is_a?(Hash) && !value.empty?
+        problem "#{where}: skip_when must be a mapping of input name to a value or list of values"
+        return nil
+      end
+      value.each_with_object({}) do |(name, wanted), skip|
+        name = name.to_s
+        problem "#{where}: skip_when names input #{name.inspect}, which the workflow doesn't declare in inputs:" unless inputs.key?(name)
+        values = Array(wanted)
+        if values.empty? || !values.all? { |entry| entry.is_a?(String) && !entry.empty? }
+          problem "#{where}: skip_when #{name} must be a non-empty string or a non-empty list of non-empty strings, got #{wanted.inspect[0, 60]}"
+          next
+        end
+        skip[name] = values.map { |entry| entry.dup.freeze }.freeze
+      end
     end
 
     def step_attempts_from(value, where)

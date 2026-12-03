@@ -62,6 +62,15 @@ RSpec.describe "workflow extends" do
     expect(catalog.find("own").to_h["version"]).to eq(9)
   end
 
+  it "gives a child the skip_when and skip_reason of a parent step it inherits" do
+    write(builtin_dir, "base", parent_yaml.sub("    gate: approve\n", "    skip_when: {task: \"off\"}\n    skip_reason: Not needed\n"))
+    write(global_dir, "child", "extends: base\n")
+
+    step = catalog.find("child").steps.find { |s| s["id"] == "two" }
+    expect(step["skip_when"]).to eq({"task" => ["off"]})
+    expect(step["skip_reason"]).to eq("Not needed")
+  end
+
   it "lays the child over the parent: its keys replace, its inputs add, replace swaps a step in place, steps adds after a step" do
     write(global_dir, "child", <<~YAML)
       extends: base
