@@ -214,17 +214,102 @@ RSpec.describe "engine scenarios on a throwaway definition" do
         expect(dispatched(result)).to eq(%w[build docs ship])
       end
 
-      it "still runs a fan_out sibling whose skip_when matches" do
-        # Deliberate for now: siblings are not skipped until a later change teaches the group's join the `skipped` state.
-        yaml = "schema_version: 1\nid: flow\ntitle: Flow\ninputs:\n  mode: {}\nsteps:\n  build:\n    prompt: Do build.\n    produces: [build.md]\n" \
-          "  checks:\n    fan_out:\n      lint:\n        prompt: Lint.\n        produces: [lint.md]\n        skip_when: {mode: quick}\n" \
-          "      types:\n        prompt: Types.\n        produces: [types.md]\n"
-        result = skip_play(Workspace::WorkflowDefinition.parse(yaml, id: "flow", source: "file", path: nil), {})
+      describe "in a fan_out group" do
+        # build, a `checks` group of +siblings+ (id to the extra YAML under it), then ship; +ship+ is spliced under ship.
+        def group_definition(siblings, ship: "")
+          group = siblings.map { |id, extra| "      #{id}:\n        prompt: Do #{id}.\n        produces: [#{id}.md]\n#{extra}" }.join
+          yaml = "schema_version: 1\nid: flow\ntitle: Flow\ninputs:\n  mode: {}\nsteps:\n  build:\n    prompt: Do build.\n    produces: [build.md]\n" \
+            "  checks:\n    fan_out:\n#{group}  ship:\n    prompt: Do ship.\n    produces: [ship.md]\n#{ship}"
+          Workspace::WorkflowDefinition.parse(yaml, id: "flow", source: "file", path: nil)
+        end
 
-        expect(result["outcome"]).to eq("completed")
-        expect(states(result)).to include("lint" => "passed", "types" => "passed")
-        expect(outcomes(result, "lint")).to eq(%w[passed])
-        expect(events(result, "step_skipped")).to eq([])
+        def skip = "        skip_when: {mode: quick}\n"
+
+        def group_ids = %w[lint types docs]
+
+        it "skips the matching siblings at the group's entry, fans out only the rest, and joins to the next step" do
+          result = skip_play(group_definition({"lint" => skip, "types" => "", "docs" => skip}), {})
+
+          expect(result["outcome"]).to eq("completed")
+          expect(states(result)).to eq("build" => "passed", "lint" => "skipped", "types" => "passed", "docs" => "skipped", "ship" => "passed")
+          expect(dispatched(result)).to eq(%w[build types ship])
+          expect(outcomes(result, "lint")).to eq([])
+          expect(outcomes(result, "docs")).to eq([])
+          expect(events(result, "step_skipped").map { |each| each["step"] }).to eq(%w[lint docs])
+          # Both skips are written at the entry, before the one sibling that runs is dispatched.
+          order = result["transitions"].map { |each| [each["type"], each["step"]] }
+          expect(order.index(["step_skipped", "docs"])).to be < order.index(["step_dispatching", "types"])
+          expect(stored.skip_for("lint")).to include("reason" => "input mode is quick", "input" => "mode", "value" => "quick")
+          expect(Workspace::WorkflowTransitions.group_at_rest?(stored.to_h, group_ids, Time.now)).to be(true)
+        end
+
+        it "goes straight past a group whose every sibling skips" do
+          result = skip_play(group_definition({"lint" => skip, "types" => skip, "docs" => skip}), {})
+
+          expect(result["outcome"]).to eq("completed")
+          expect(states(result)).to include("lint" => "skipped", "types" => "skipped", "docs" => "skipped", "ship" => "passed")
+          expect(dispatched(result)).to eq(%w[build ship])
+          expect(events(result, "step_skipped").map { |each| each["step"] }).to eq(%w[lint types docs])
+        end
+
+        it "re-arms a group with a skipped sibling when a loop comes back into it, and skips that sibling again" do
+          ship = "    status: {run: \"true\"}\n    on_fail: {goto: build, max: 1}\n"
+          result = skip_play(group_definition({"lint" => skip, "types" => "", "docs" => ""}, ship: ship), {"ship" => [{"check" => "fail"}, {}]})
+
+          expect(result["outcome"]).to eq("completed")
+          rearmed = events(result, "group_rearmed")
+          expect(rearmed.size).to eq(1)
+          expect(rearmed.first).to include("group" => "checks", "steps" => group_ids)
+          expect(events(result, "step_skipped").map { |each| each["step"] }).to eq(%w[lint lint])
+          expect(outcomes(result, "lint")).to eq([])
+          expect(outcomes(result, "types")).to eq(%w[passed passed])
+          expect(outcomes(result, "docs")).to eq(%w[passed passed])
+          expect(states(result)).to include("lint" => "skipped", "types" => "passed", "docs" => "passed")
+          expect(order_of(result, "group_rearmed")).to be < order_of(result, "step_skipped", last: true)
+        end
+
+        it "skips a sibling a sibling's on_fail goto lands on and runs the failed sibling again" do
+          types = "        status: {run: \"true\"}\n        on_fail: {goto: lint, max: 1}\n"
+          result = skip_play(group_definition({"lint" => skip, "types" => types, "docs" => ""}), {"types" => [{"check" => "fail"}, {}]})
+
+          expect(result["outcome"]).to eq("completed")
+          expect(events(result, "step_skipped").map { |each| each["step"] }).to eq(%w[lint lint])
+          expect(outcomes(result, "lint")).to eq([])
+          expect(outcomes(result, "types")).to eq(%w[failed passed])
+          expect(states(result)).to include("lint" => "skipped", "types" => "passed", "docs" => "passed", "ship" => "passed")
+        end
+
+        it "skips at a paused group's entry and fans out every other sibling once the pause ends" do
+          result = skip_play(group_definition({"lint" => skip, "types" => "", "docs" => ""}), {"build" => [{"pause" => "hold on", "unpause" => true}]})
+
+          expect(result["outcome"]).to eq("completed")
+          expect(states(result)).to include("lint" => "skipped", "types" => "passed", "docs" => "passed")
+          expect(dispatched(result)).to eq(%w[build types docs ship])
+          # The replayed fan-out leaves the sibling it already skipped alone: one step_skipped, not one per dispatch.
+          expect(events(result, "step_skipped").map { |each| each["step"] }).to eq(%w[lint])
+          order = types(result)
+          expect(order.index("step_skipped")).to be < order.index("run_unpaused")
+          types_at = result["transitions"].index { |each| each["type"] == "step_dispatching" && each["step"] == "types" }
+          expect(types_at).to be > order.index("run_unpaused")
+        end
+
+        it "joins a paused group whose every sibling skips and holds the step after it until the unpause" do
+          result = skip_play(group_definition({"lint" => skip, "types" => skip, "docs" => skip}), {"build" => [{"pause" => "hold on", "unpause" => true}]})
+
+          expect(result["outcome"]).to eq("completed")
+          expect(states(result)).to include("lint" => "skipped", "types" => "skipped", "docs" => "skipped", "ship" => "passed")
+          expect(dispatched(result)).to eq(%w[build ship])
+          expect(events(result, "step_skipped").map { |each| each["step"] }).to eq(%w[lint types docs])
+          order = types(result)
+          expect(order.rindex("step_skipped")).to be < order.index("run_unpaused")
+          ship_at = result["transitions"].index { |each| each["type"] == "step_dispatching" && each["step"] == "ship" }
+          expect(ship_at).to be > order.index("run_unpaused")
+        end
+
+        def order_of(result, type, last: false)
+          types = types(result)
+          last ? types.rindex(type) : types.index(type)
+        end
       end
     end
   end

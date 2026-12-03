@@ -203,6 +203,22 @@ module Workspace
       hash
     end
 
+    # Marks +step_id+ skipped in a mutable run Hash: its state reads `skipped` and its `skip` record (kept under the
+    # step's own hash, grouped or not) is +match+ ("reason", "input", "value") with "since". Writes no event.
+    #
+    # @param hash [Hash{String=>Object}] a mutable run Hash
+    # @param step_id [String] the step skipped
+    # @param match [Hash{String=>String}] the matched entry ({WorkflowTransitions.skip_match})
+    # @param since [String] when, ISO 8601
+    # @return [Hash{String=>Object}] +hash+
+    def self.mark_skipped(hash, step_id, match, since:)
+      steps = hash["steps"].is_a?(Hash) ? hash["steps"] : (hash["steps"] = {})
+      state = steps[step_id].is_a?(Hash) ? steps[step_id] : (steps[step_id] = {})
+      state["state"] = "skipped"
+      state["skip"] = match.merge("since" => since)
+      hash
+    end
+
     # Removes every {PER_STEP_KEYS} slot a step keeps under its own hash, from every step, so an ended run reads as no
     # step mid-retry or held. A step's +reasons+ is its reason history, not a slot of what comes next, so it stays (as
     # the run's own +reasons+ does). The run-level slots are the caller's to remove.

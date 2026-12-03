@@ -387,7 +387,7 @@ module Workspace
     # ({WorkflowTransitions.group_at_rest?}), except that a sibling stopped for a person ({#stopped_for_person?}) counts
     # as at rest:
     #
-    # - `passed`: every sibling passed and none is held (a gate waiting is `waiting`).
+    # - `passed`: every sibling passed or was skipped, and none is held (a gate waiting is `waiting`).
     # - `draining`: a sibling has failed and the join has not yet decided the group: another sibling is still at work
     #   or held, or a deferred failure move or a relay run is owed.
     # - `running`: a sibling is at work.
@@ -399,7 +399,7 @@ module Workspace
       states = ids.map { |id| hash.dig("steps", id, "state") }
       now = @clock.call
       at_rest = ids.all? { |id| WorkflowTransitions.sibling_at_rest?(hash, id, now) || stopped_for_person?(hash, id) }
-      return "passed" if states.all?("passed") && at_rest
+      return "passed" if states.all? { |state| WorkflowTransitions::SIBLING_DONE.include?(state) } && at_rest
       failed = states.include?("failed")
       moving = ids.any? { |id| WorkflowRun.slot(hash, id, "pending_move").is_a?(Hash) || WorkflowTransitions.relay_owed?(hash, id) }
       return "draining" if failed && (!at_rest || moving)

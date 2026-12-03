@@ -277,10 +277,19 @@ class RecordingDispatch
       "reason" => {"code" => @holds, "since" => "2026-11-10T12:00:00Z", "details" => {"step" => run.current, "review_round" => round}}))
   end
 
-  def dispatch(run, ctx:, cause:, context: nil, budgeted: true, retry_of: nil, entering: false)
+  # +skips+, when given, is recorded with the call and each named sibling is marked `skipped` (no line for a cursor
+  # that skips), as the real dispatch does at a group's entry.
+  def dispatch(run, ctx:, cause:, context: nil, budgeted: true, retry_of: nil, entering: false, skips: {})
     run = Workspace::WorkflowRun.from_h(run)
     @entered << run.current if entering
-    @calls << [:dispatch, run.id, {cause: cause, context: context, budgeted: budgeted, retry_of: retry_of}]
+    options = {cause: cause, context: context, budgeted: budgeted, retry_of: retry_of}
+    @calls << [:dispatch, run.id, skips.empty? ? options : options.merge(skips: skips)]
+    unless skips.empty?
+      hash = run.thawed
+      skips.each { |id, match| Workspace::WorkflowRun.mark_skipped(hash, id, match, since: "2026-11-10T12:00:00Z") }
+      return Workspace::WorkflowRun.from_h(hash) if skips.key?(hash["current"])
+      run = Workspace::WorkflowRun.from_h(hash)
+    end
     ctx.deliver("step" => run.current)
     return run unless @appends
     hash = run.thawed

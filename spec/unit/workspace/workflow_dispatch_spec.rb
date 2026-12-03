@@ -211,6 +211,77 @@ RSpec.describe Workspace::WorkflowDispatch do
           expect(spawning.calls.map(&:first)).not_to include(:spawn_author, :bind)
         end
 
+        describe "with siblings to skip" do
+          let(:match) { {"reason" => "input mode is quick", "input" => "mode", "value" => "quick"} }
+
+          it "marks the matching first sibling skipped and fans out the rest, the first of them in the run's pane" do
+            spawning = RecordingWorkflowPanes.new(bound: {"wr_1" => "%3"}, spawned: [{pane: "%9"}])
+            context = ctx
+
+            run = over(spawning).dispatch(unstarted, ctx: context, cause: "next_step", skips: {"lint" => match})
+
+            expect(run.step("lint").state).to eq("skipped")
+            expect(run.step("lint").attempts).to be_empty
+            expect(run.skip_for("lint")).to eq(match.merge("since" => "2026-11-10T12:00:00Z"))
+            expect(run.step("test").state).to eq("running")
+            expect(spawning.calls.map(&:first)).not_to include(:spawn_author)
+            expect(context.deliveries.map { |line| line.slice("step", "pane") }).to eq([{"step" => "test", "pane" => "%3"}])
+            expect(change.events.first).to eq(["wr_1", "step_skipped", {"step" => "lint"}.merge(match)])
+            expect(run.current).to eq("test")
+          end
+
+          it "never starts a matching later sibling" do
+            context = ctx
+
+            run = dispatch.dispatch(unstarted, ctx: context, cause: "next_step", skips: {"test" => match})
+
+            expect(run.step("test").state).to eq("skipped")
+            expect(run.step("lint").state).to eq("running")
+            expect(context.deliveries.map { |line| line["step"] }).to eq(["lint"])
+          end
+
+          it "starts nothing when every sibling matches, leaving the cursor on the last" do
+            context = ctx
+
+            run = dispatch.dispatch(unstarted, ctx: context, cause: "next_step", skips: {"lint" => match, "test" => match})
+
+            expect(run.steps.values.map(&:state)).to eq(%w[skipped skipped])
+            expect(run.current).to eq("test")
+            expect(context.deliveries).to be_empty
+            expect(change.events.map { |event| event[2]["step"] }).to eq(%w[lint test])
+          end
+
+          it "fans out the rest of a group held at entry once the hold ends, the skipped sibling counting as not started" do
+            held = over(RecordingWorkflowPanes.new(spawned: [{pane: "%9"}]))
+            three = unstarted("paused" => {"since" => "2026-11-10T11:55:00Z", "by" => "person"})
+            three["definition"]["steps"] << {"id" => "docs", "group" => "checks", "prompt" => "Docs.", "produces" => []}
+            three["steps"]["docs"] = {"state" => "pending", "attempts" => []}
+
+            run = held.dispatch(three, ctx: ctx, cause: "next_step", skips: {"lint" => match})
+
+            expect(run.step("lint").state).to eq("skipped")
+            expect(run.pause_hold_for("test")).to include("kind" => "attempt")
+            expect(run.step("docs").state).to eq("pending")
+
+            replayed = held.dispatch(run.to_h.except("paused"), ctx: ctx, cause: "resume", skips: {"lint" => match})
+
+            expect(replayed.to_h["steps"].transform_values { |each| each["state"] }).to eq("lint" => "skipped", "test" => "running", "docs" => "running")
+            expect(change.events.count { |event| event[1] == "step_skipped" }).to eq(1)
+            expect(replayed.skip_for("lint")).to eq(run.skip_for("lint"))
+          end
+
+          it "marks a matching sibling started alone skipped instead of starting it" do
+            started = unstarted
+            started["steps"]["test"] = {"state" => "failed", "attempts" => [{"n" => 1, "outcome" => "failed"}]}
+
+            run = dispatch.dispatch(started, ctx: ctx, cause: "loop", skips: {"lint" => match})
+
+            expect(run.step("lint").state).to eq("skipped")
+            expect(run.step("lint").attempts).to be_empty
+            expect(run.step("test").state).to eq("failed")
+          end
+        end
+
         it "does not enter a group a sibling of which has an attempt already" do
           spawning = RecordingWorkflowPanes.new(spawned: [{pane: "%9"}])
           started = unstarted
@@ -313,6 +384,20 @@ RSpec.describe Workspace::WorkflowDispatch do
 
           expect(replayed.steps.values.map(&:state)).to eq(%w[running running])
           expect(replayed.step("test").attempts.map(&:n)).to eq([1, 2])
+        end
+
+        it "puts a skipped sibling back to pending with the rest, dropping its skip record, and skips it again when it still matches" do
+          skipped = ended
+          skipped["steps"]["lint"] = {"state" => "skipped", "attempts" => [], "skip" => {"reason" => "old", "since" => "2026-11-10T11:00:00Z"}}
+          match = {"reason" => "input mode is quick", "input" => "mode", "value" => "quick"}
+
+          run = dispatch.dispatch(skipped, ctx: ctx, cause: "next_step", entering: true, skips: {"lint" => match})
+
+          expect(change.events.find { |event| event[1] == "group_rearmed" }[2]).to include("steps" => %w[lint test])
+          expect(run.step("lint").state).to eq("skipped")
+          expect(run.skip_for("lint")).to eq(match.merge("since" => "2026-11-10T12:00:00Z"))
+          expect(run.step("test").state).to eq("running")
+          expect(run.step("test").attempts.map(&:n)).to eq([1, 2])
         end
 
         it "leaves a group alone while a sibling still waits, running only the named sibling" do

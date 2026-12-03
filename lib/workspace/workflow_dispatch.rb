@@ -101,20 +101,35 @@ module Workspace
     #   "attempt": the attempt of the step a review rejected, recorded as the new attempt's `retry_of`
     # @param entering [Boolean] true when the cursor comes to this step from outside its fan_out group (the step
     #   before the group passing, a gate's reject `--to` it, `resume --from` it): a group whose siblings have all
-    #   ended (each `passed` or `failed`) is put back to its fresh state first ({#reenter_group}), so the whole group
-    #   runs again
+    #   ended (each `passed`, `failed` or `skipped`) is put back to its fresh state first ({#reenter_group}), so the
+    #   whole group runs again
     # A step of a fan_out group none of whose siblings has started yet (each still `pending`) is not started alone: the
     # whole group is ({#fan_out}). This is the one place a group is entered, so the first step of a run, a resume of a
     # run that never started, the step before the group passing, and a move back into a group that ran before all
     # enter it the same way.
+    # @param skips [Hash{String=>Hash}] the group's siblings whose `skip_when` the run's inputs match, each to its match
+    #   ({WorkflowTransitions.skip_match}), as {WorkflowProgress#dispatch} works them out: at a group's entry each is
+    #   marked skipped (state `skipped`, its `skip` record, one `step_skipped` event) before the others fan out, so
+    #   none that matches starts; when every sibling matches, nothing starts and the cursor is left on the last. A
+    #   sibling already `skipped` there (the fan-out of a group held at entry, replayed) is left as it is, with no
+    #   second event. A sibling started alone (a move, a retry) that matches is marked skipped instead of started, as a
+    #   loop's landing on an ungrouped step is. Going on from a skip is the caller's (the group's join).
     #
     # @return [WorkflowRun] the run afterwards
-    def dispatch(run, ctx:, cause:, context: nil, budgeted: true, retry_of: nil, entering: false)
+    def dispatch(run, ctx:, cause:, context: nil, budgeted: true, retry_of: nil, entering: false, skips: {})
       work = WorkflowRun.from_h(run).thawed
       reenter_group(work) if entering
       siblings = unstarted_group(work)
       if siblings
-        fan_out(work, siblings, ctx: ctx, cause: cause, context: context, budgeted: budgeted, retry_of: retry_of)
+        siblings.each { |id| skip_sibling(work, id, skips[id]) if skips[id] && work.dig("steps", id, "state") != "skipped" }
+        starting = siblings.reject { |id| skips[id] }
+        if starting.empty?
+          work["current"] = siblings.last
+        else
+          fan_out(work, starting, ctx: ctx, cause: cause, context: context, budgeted: budgeted, retry_of: retry_of)
+        end
+      elsif skips[work["current"]]
+        skip_sibling(work, work["current"], skips[work["current"]])
       else
         start_attempt(work, ctx: ctx, cause: cause, context: context, budgeted: budgeted, retry_of: retry_of)
       end
@@ -317,20 +332,27 @@ module Workspace
     SIBLING_WORKING = %w[running checking reviewing].freeze
 
     # The ids of the current step's fan_out group, in step order, when the current step is a sibling and no sibling has
-    # started (each `pending`: never run, or put back by {#reenter_group}); nil for any other step, and for a group
-    # already under way.
+    # started (each `pending`: never run, or put back by {#reenter_group}; or `skipped`, which never starts, so a fan-out
+    # held at entry with a sibling skipped still fans out the rest once the hold ends); nil for any other step, and for
+    # a group already under way.
     def unstarted_group(run)
       ids = group_of(run, run["current"])
       return nil unless ids
       started = ids.any? do |id|
         state = run["steps"].is_a?(Hash) ? run["steps"][id] : nil
-        !state.is_a?(Hash) || state["state"] != "pending"
+        !state.is_a?(Hash) || !WorkflowTransitions::SIBLING_UNSTARTED.include?(state["state"])
       end
       started ? nil : ids
     end
 
     # Step states of a sibling that has ended: a group whose siblings all read one of these is entered afresh.
-    SIBLING_ENDED = %w[passed failed].freeze
+    SIBLING_ENDED = %w[passed failed skipped].freeze
+
+    # Marks sibling +id+ skipped for +match+ ({WorkflowRun.mark_skipped}) and writes its `step_skipped` event.
+    def skip_sibling(run, id, match)
+      WorkflowRun.mark_skipped(run, id, match, since: now_iso)
+      @change.event(run, "step_skipped", {"step" => id}.merge(match))
+    end
 
     # Puts the current step's fan_out group back to `pending` when the cursor comes into it from outside and every
     # sibling has ended ({SIBLING_ENDED}), so {#unstarted_group} fans the whole group out again rather than running the
@@ -349,6 +371,8 @@ module Workspace
         state = run["steps"][id]
         state["state"] = "pending"
         state.delete("failed_reason")
+        # A skipped sibling's record goes with its state: the fan-out that follows asks its `skip_when` again.
+        state.delete("skip")
         state.delete("gate") if dropped.include?(id)
         supersede_held_move(run, id)
         WorkflowRun.slots(run, id).delete("reason")

@@ -116,6 +116,17 @@ RSpec.describe Workspace::WorkflowRun do
       expect(described_class::PER_STEP_KEYS).not_to include("skip")
     end
 
+    it "mark a step skipped under its own hash, keeping its attempts, and make the hash when it is missing" do
+      hash = {"steps" => {"build" => {"state" => "pending", "attempts" => []}}}
+      match = {"reason" => "input mode is quick", "input" => "mode", "value" => "quick"}
+
+      expect(described_class.mark_skipped(hash, "build", match, since: "2026-01-01T00:00:00Z")).to equal(hash)
+      described_class.mark_skipped(hash, "docs", match, since: "2026-01-01T00:00:00Z")
+
+      expect(hash["steps"]["build"]).to eq("state" => "skipped", "attempts" => [], "skip" => match.merge("since" => "2026-01-01T00:00:00Z"))
+      expect(hash["steps"]["docs"]).to eq("state" => "skipped", "skip" => match.merge("since" => "2026-01-01T00:00:00Z"))
+    end
+
     it "give the attempts of a step in order" do
       given = run("budget_spent")
 

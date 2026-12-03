@@ -2059,6 +2059,22 @@ RSpec.describe Workspace::WorkflowStatus do
       expect(step("lint")["group_state"]).to eq("running")
     end
 
+    it "reads a skipped sibling as ended: passed beside a passed one, running beside one at work, failed beside a failed one" do
+      grouped(spec_state: "passed", lint_state: "skipped")
+      edit_run(store, "wr_1") do |run|
+        run["steps"]["spec"].delete("pending_move")
+        run["steps"]["lint"] = {"state" => "skipped", "attempts" => [], "skip" => {"reason" => "input mode is quick", "input" => "mode", "value" => "quick", "since" => "t"}}
+      end
+      expect(row["groups"]).to eq("checks" => {"state" => "passed", "steps" => %w[lint spec]})
+      expect(step("lint")).to include("state" => "skipped", "group_state" => "passed")
+
+      edit_run(store, "wr_1") { |run| run["steps"]["spec"]["state"] = "running" }
+      expect(step("lint")["group_state"]).to eq("running")
+
+      edit_run(store, "wr_1") { |run| run["steps"]["spec"]["state"] = "failed" }
+      expect(step("lint")["group_state"]).to eq("failed")
+    end
+
     it "reads a held sibling's own gate and slots, not the cursor's" do
       grouped(spec_state: "passed", lint_state: "passed")
       edit_run(store, "wr_1") do |run|

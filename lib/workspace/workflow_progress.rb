@@ -164,7 +164,8 @@ module Workspace
     # Starts the run's current step, the one entry every phase starts a step through: a step whose `skip_when` the
     # run's inputs match is skipped and the run goes on past it, as after a pass (see {WorkflowTransitions.skip_match});
     # any other is started by {WorkflowDispatch#dispatch}, which takes the same arguments. A skip carries only
-    # +budgeted+ on to the next step. A fan_out sibling is never skipped.
+    # +budgeted+ on to the next step. A fan_out sibling that matches is skipped where it would start (with every
+    # matching sibling at its group's entry), and a group left with every sibling ended goes to its join.
     #
     # @param run [WorkflowRun, Hash{String=>Object}] the stored run, at the step to start; left as it is
     # @param ctx [Workspace::WorkflowRunChange::Context] the change's context, which gets the line to type
@@ -236,7 +237,7 @@ module Workspace
     #    with the target left as it was, and the join goes on down this list.
     # 3. Failed siblings are owed their run after a move was applied ({WorkflowTransitions.relay_owed?}): each runs
     #    again (cause `next_step`), all in one change, while the run and that sibling have attempts left.
-    # 4. Every sibling passed: the step after the group starts (the group's last sibling's position plus one, never
+    # 4. Every sibling passed or was skipped: the step after the group starts (the group's last sibling's position plus one, never
     #    read from the cursor), or the run completes after the last.
     # 5. Otherwise the group failed (its `on_fail: stop`): every failed sibling stores its `failed_check` reason, the
     #    cursor goes to the first, and the run waits for a person. This is the only place a group's failure sets the
@@ -824,22 +825,27 @@ module Workspace
       attempt["group_move"] = {"group" => group, "to" => to, "count" => count}
     end
 
-    def join_in(run, ctx, group)
+    # +budgeted+ false (a person's resume past the budget whose siblings all skipped) starts the step after the group
+    # even when the budget is used up. +through_pause+ reads the group's rest with the run's pause taken off: a
+    # dispatch that only skipped siblings leaves nothing for an unpause to replay, so its join goes on now and the next
+    # real start holds for the pause instead, as after an ungrouped skip.
+    def join_in(run, ctx, group, budgeted: true, through_pause: false)
       ids = WorkflowDefinition.group_steps(run["definition"])[group] || []
       return if ids.empty?
       now = @clock.call
+      view = through_pause ? run.except("paused") : run
       holder = ids.find { |id| WorkflowRun.slot_dig(run, id, "pending_move", "group") == group }
       # A stop in the drain blocks the group move whatever is left of its wait, which would only delay the person.
-      if holder && ids.any? { |id| WorkflowTransitions.sibling_stopped?(run, id) } && WorkflowTransitions.group_at_rest?(run, ids, now, moves_due: true)
+      if holder && ids.any? { |id| WorkflowTransitions.sibling_stopped?(run, id) } && WorkflowTransitions.group_at_rest?(view, ids, now, moves_due: true)
         return block_group_move(run, group, ids, holder)
       end
-      return hold_join(run, ids, now) unless WorkflowTransitions.group_at_rest?(run, ids, now)
+      return hold_join(run, ids, now) unless WorkflowTransitions.group_at_rest?(view, ids, now)
       return apply_group_move(run, ctx, group, ids, holder) if holder
       mover = ids.find { |id| WorkflowRun.slot(run, id, "pending_move").is_a?(Hash) }
       return apply_move(run, ctx, group, mover) if mover
       owed = ids.select { |id| WorkflowTransitions.relay_owed?(run, id) }
       return relay(run, ctx, owed) if owed.any?
-      return after_group(run, ctx, ids) if ids.all? { |id| run.dig("steps", id, "state") == "passed" }
+      return after_group(run, ctx, ids, budgeted: budgeted) if ids.all? { |id| WorkflowTransitions::SIBLING_DONE.include?(run.dig("steps", id, "state")) }
       fail_group(run, ids, group)
     end
 
@@ -1016,18 +1022,18 @@ module Workspace
 
     # Branch 4: the step after the group, by the group's place in the definition; the cursor names only the sibling
     # dispatched last.
-    def after_group(run, ctx, ids)
+    def after_group(run, ctx, ids, budgeted: true)
       steps = step_ids(run)
       following = steps[steps.index(ids.last) + 1]
       return complete(run, ctx) unless following
       run["current"] = following
-      dispatch_in(run, ctx, "next_step", {entering: true})
+      dispatch_in(run, ctx, "next_step", budgeted ? {entering: true} : {entering: true, budgeted: false})
     end
 
     # Branch 5: the group failed. Each failed sibling stores its `failed_check` reason (its own failure's details,
     # with the group and every failed sibling named), and the run waits for a person on the first.
     def fail_group(run, ids, group)
-      failed = ids.reject { |id| run.dig("steps", id, "state") == "passed" }
+      failed = ids.reject { |id| WorkflowTransitions::SIBLING_DONE.include?(run.dig("steps", id, "state")) }
       @dispatch.release(run)
       run["state"] = "waiting"
       failed.each do |id|
@@ -1095,21 +1101,37 @@ module Workspace
     # ({#skip_step}) instead of dispatched. Inputs never change after the start, so the same step skips on every entry, a
     # loop's landing on it included.
     def dispatch_in(run, ctx, cause, options)
-      match = grouped?(run, run["current"]) ? nil : WorkflowTransitions.skip_match(step_def(run), run["inputs"])
+      return dispatch_sibling(run, ctx, cause, options) if grouped?(run, run["current"])
+      match = WorkflowTransitions.skip_match(step_def(run), run["inputs"])
       # A skip drops +cause+, +context+ and +retry_of+ on purpose (a loop's add_context text still rides in the run-level
       # pending_context to the next real step); only `budgeted: false`, a person's resume past the budget, carries on.
       return skip_step(run, ctx, match, budgeted: options.fetch(:budgeted, true)) if match
       adopt(run, @dispatch.dispatch(run, ctx: ctx, cause: cause, **options))
     end
 
-    # Skips the current step: no attempt, pane, prompt or gate; its state reads `skipped`, its `skip` record says why
-    # (+match+'s "reason", "input" and "value", and "since"), a `step_skipped` event is written, and the run goes on as
-    # after a pass, so steps that skip one after another chain and a last step that skips completes the run. Fan_out
-    # siblings are never skipped here (their group's join reads sibling states that know no `skipped` yet).
+    # A fan_out sibling's start. The group's siblings whose `skip_when` the inputs match go to {WorkflowDispatch#dispatch}
+    # as +skips+, which marks them skipped where it would have started them: each matching sibling at the group's entry
+    # (the others fan out; none starts that matches), else the cursor's sibling alone. A dispatch that leaves the group
+    # at rest (every sibling skipped, or the cursor's skipped beside siblings that had ended) goes to the join, as a
+    # sibling's end does; a group with a sibling at work or held waits for that sibling's end to join it. A pause does
+    # not keep that join back (nothing was held for the unpause to replay): the step after the group holds for it,
+    # and +budgeted+ false carries on to that step.
+    def dispatch_sibling(run, ctx, cause, options)
+      group = group_id(run, run["current"])
+      ids = WorkflowDefinition.group_steps(run["definition"])[group] || [run["current"]]
+      skips = ids.to_h { |id| [id, WorkflowTransitions.skip_match(step_def_for(run, id), run["inputs"])] }.compact
+      return adopt(run, @dispatch.dispatch(run, ctx: ctx, cause: cause, **options)) if skips.empty?
+      adopt(run, @dispatch.dispatch(run, ctx: ctx, cause: cause, skips: skips, **options))
+      return unless WorkflowTransitions.group_at_rest?(run.except("paused"), ids, @clock.call)
+      join_in(run, ctx, group, budgeted: options.fetch(:budgeted, true), through_pause: true)
+    end
+
+    # Skips the current step, outside any fan_out group: no attempt, pane, prompt or gate; its state reads `skipped`,
+    # its `skip` record says why (+match+'s "reason", "input" and "value", and "since"), a `step_skipped` event is
+    # written, and the run goes on as after a pass, so steps that skip one after another chain and a last step that
+    # skips completes the run. A sibling is skipped by {WorkflowDispatch#dispatch} ({#dispatch_sibling}).
     def skip_step(run, ctx, match, budgeted:)
-      state = step_state(run)
-      state["state"] = "skipped"
-      state["skip"] = match.merge("since" => now_iso)
+      WorkflowRun.mark_skipped(run, run["current"], match, since: now_iso)
       event(run, "step_skipped", {"step" => run["current"]}.merge(match))
       go_on(run, ctx, budgeted: budgeted)
     end
@@ -1126,8 +1148,10 @@ module Workspace
       run["definition"]["steps"].map { |step| step["id"] }
     end
 
-    def step_def(run)
-      run["definition"]["steps"].find { |step| step["id"] == run["current"] }
+    def step_def(run) = step_def_for(run, run["current"])
+
+    def step_def_for(run, step_id)
+      run["definition"]["steps"].find { |step| step["id"] == step_id }
     end
 
     def step_state(run)

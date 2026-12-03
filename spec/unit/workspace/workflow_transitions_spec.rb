@@ -966,6 +966,18 @@ RSpec.describe Workspace::WorkflowTransitions do
       expect(described_class.wakeable?(waiting.merge("state" => "waiting"), now + 61)).to eq(:join)
     end
 
+    it "reads a skipped sibling at rest and not under way, unless the run is paused" do
+      ids = %w[lint test docs]
+      run = grouped({"lint" => "skipped"})
+      run["steps"]["lint"] = {"state" => "skipped", "attempts" => [], "skip" => {"reason" => "input mode is quick"}}
+
+      expect(described_class.sibling_at_rest?(run, "lint", now)).to be(true)
+      expect(described_class.group_at_rest?(run, ids, now)).to be(true)
+      expect(described_class.under_way?(run, "lint")).to be(false)
+      expect(described_class.group_at_rest?(grouped({"lint" => "skipped", "test" => "running"}), ids, now)).to be(false)
+      expect(described_class.sibling_at_rest?(run.merge("paused" => {"by" => "person"}), "lint", now)).to be(false)
+    end
+
     it "classes every per-step slot as owed or not, so a new slot is owed until it is named otherwise" do
       expect(described_class::SIBLING_SLOTS_OWED + described_class::SIBLING_SLOTS_NOT_OWED).to match_array(Workspace::WorkflowRun::PER_STEP_KEYS)
       expect(described_class::SIBLING_SLOTS_OWED & described_class::SIBLING_SLOTS_NOT_OWED).to eq([])
