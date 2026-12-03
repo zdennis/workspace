@@ -2066,7 +2066,8 @@ RSpec.describe Workspace::WorkflowStatus do
         run["steps"]["lint"] = {"state" => "skipped", "attempts" => [], "skip" => {"reason" => "input mode is quick", "input" => "mode", "value" => "quick", "since" => "t"}}
       end
       expect(row["groups"]).to eq("checks" => {"state" => "passed", "steps" => %w[lint spec]})
-      expect(step("lint")).to include("state" => "skipped", "group_state" => "passed")
+      expect(step("lint")).to include("state" => "skipped", "group_state" => "passed", "skip_reason" => "input mode is quick")
+      expect(step("spec")).not_to have_key("skip_reason")
 
       edit_run(store, "wr_1") { |run| run["steps"]["spec"]["state"] = "running" }
       expect(step("lint")["group_state"]).to eq("running")

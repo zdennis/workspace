@@ -609,7 +609,14 @@ module Workspace
        "gate" => state.gate&.dig("state"), "gate_note" => state.gate&.dig("note"), "gate_file" => file,
        "note_changed" => file ? WorkflowGateNote.sha256(file["path"]) != file["sha256"] : false}
         .merge(state.review_rounds ? {"review_rounds" => state.review_rounds} : {})
+        .merge(skip_reason_row(run, step["id"]))
         .merge(step["group"] ? group_member_row(step, run, group_states, live[step["id"]]) : {})
+    end
+
+    # A skipped step adds `skip_reason`, the reason its `skip_when` recorded; other steps add nothing.
+    def skip_reason_row(run, id)
+      reason = run.skip_for(id)&.dig("reason")
+      reason ? {"skip_reason" => reason} : {}
     end
 
     # What a member of a fan_out group adds to its entry in `steps`: `group`, `group_state` ({#group_state}) and

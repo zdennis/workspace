@@ -1,6 +1,6 @@
 module Workspace
   # Marks a {WorkflowGraph} model with where one run stands: a `state` on each step, gate and review node
-  # (`passed`, `current`, `waiting`, `failed` or `pending`), `passes` and `attempts` on each step node, and
+  # (`passed`, `current`, `waiting`, `failed`, `skipped` or `pending`), `passes` and `attempts` on each step node, and
   # `loops` on each `fail` edge, the run's count under the edge's `loop_key` (`STEP->GOTO`, or `GROUP->GOTO` for a
   # group's edge from its join). A step takes its stored state, not its history,
   # so a step a loop sent back and that passed again reads `passed`. The `.start` and `.end` terminals take no
