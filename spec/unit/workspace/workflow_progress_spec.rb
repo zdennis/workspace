@@ -616,6 +616,27 @@ RSpec.describe Workspace::WorkflowProgress do
       expect(dispatch.calls).to eq([[:dispatch, "wr_1", {cause: "backoff_ended", context: "fresh", budgeted: false, retry_of: {"pane" => nil, "identity" => "id-3", "text" => "it failed"}}]])
       expect(panes.calls).to be_empty
     end
+
+    it "skips a target whose skip_when the inputs match and starts the next step, a person's budgeted: false carried through go_on" do
+      skipping = run_hash(definition_steps: steps("skip_when" => {"mode" => ["quick"]}), **{"inputs" => {"mode" => "quick"}})
+
+      run = progress.start_retry(skipping, waiting.merge("pane" => nil), ctx: ctx, cause: "backoff_ended", proven: true, budgeted: false)
+
+      expect(run.step("plan").state).to eq("skipped")
+      expect(run.skip_for("plan")).to eq("reason" => "input mode is quick", "input" => "mode", "value" => "quick", "since" => "2026-11-10T12:00:00Z")
+      expect(run.current).to eq("build")
+      expect(dispatch.entered).to eq(["build"])
+      expect(dispatch.calls).to eq([[:dispatch, "wr_1", {cause: "next_step", context: nil, budgeted: false, retry_of: nil}]])
+      expect(change.events).to include(["wr_1", "step_skipped", {"step" => "plan", "reason" => "input mode is quick", "input" => "mode", "value" => "quick"}])
+    end
+
+    it "keeps the next step budgeted when the skipped target's dispatch was" do
+      skipping = run_hash(definition_steps: steps("skip_when" => {"mode" => ["quick"]}), **{"inputs" => {"mode" => "quick"}})
+
+      progress.start_retry(skipping, waiting.merge("pane" => nil), ctx: ctx, cause: "backoff_ended", proven: true)
+
+      expect(dispatch.calls).to eq([[:dispatch, "wr_1", {cause: "next_step", context: nil, budgeted: true, retry_of: nil}]])
+    end
   end
 
   describe "#hold_retry" do

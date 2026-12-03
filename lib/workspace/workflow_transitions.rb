@@ -66,6 +66,35 @@ module Workspace
     def self.slot_dig(run, key, *path, step: run["current"]) = WorkflowRun.slot_dig(run, step, key, *path)
     private_class_method :slot_dig
 
+    # Which of a step's `skip_when` entries the run's stored inputs match: the first input, in the definition's order,
+    # whose stored value equals (exactly, as a String) one of the values the entry lists.
+    #
+    # @param step [Hash{String=>Object}] a step of a stored definition, with `skip_when` (input name to a list of
+    #   values) and optionally `skip_reason`
+    # @param inputs [Hash{String=>String}, nil] the run's stored inputs
+    # @return [Hash{String=>String}, nil] "reason", "input" and "value" of the match; nil when nothing matches or the
+    #   step has no `skip_when`
+    def self.skip_match(step, inputs)
+      wanted = step.is_a?(Hash) ? step["skip_when"] : nil
+      return nil unless wanted.is_a?(Hash) && inputs.is_a?(Hash)
+      wanted.each do |name, values|
+        value = inputs[name]
+        next unless value.is_a?(String) && Array(values).include?(value)
+        reason = step["skip_reason"]
+        reason = "input #{name} is #{value}" unless reason.is_a?(String) && !reason.empty?
+        return {"reason" => reason, "input" => name, "value" => value}
+      end
+      nil
+    end
+
+    # The reason a step is skipped for the run's stored inputs ({.skip_match}): its `skip_reason`, else
+    # "input NAME is VALUE"; nil when the step runs.
+    #
+    # @param step [Hash{String=>Object}] a step of a stored definition
+    # @param inputs [Hash{String=>String}, nil] the run's stored inputs
+    # @return [String, nil]
+    def self.skip_reason(step, inputs) = skip_match(step, inputs)&.fetch("reason")
+
     # @param run [Hash{String=>Object}] a stored run
     # @return [Integer] the attempts that count against the allowance: all but those the sweep typed again
     def self.attempts_made(run)

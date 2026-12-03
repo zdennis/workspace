@@ -611,7 +611,8 @@ module Workspace
       WorkflowRun.slots(run, run["current"])["reason"] = reason(code, details)
     end
 
-    def go_on(run, ctx)
+    # +budgeted+ false (a skip carrying on a person's resume past the budget) starts the next step even when the budget is used up.
+    def go_on(run, ctx, budgeted: true)
       # A fan_out sibling never moves the run on by itself: its group's join decides what comes next. A passed sibling
       # going on (its gate approved, say) holds nothing any more, so the reason its gate stored goes.
       if grouped?(run, run["current"])
@@ -622,7 +623,7 @@ module Workspace
       following = ids[ids.index(run["current"]) + 1]
       return complete(run, ctx) unless following
       run["current"] = following
-      dispatch(run, ctx, "next_step", {entering: true})
+      dispatch(run, ctx, "next_step", budgeted ? {entering: true} : {entering: true, budgeted: false})
     end
 
     def complete(run, ctx)
@@ -1071,8 +1072,27 @@ module Workspace
       adopt(run, WorkflowRun.from_h(run).with_attempt(step["id"], finished))
     end
 
+    # Every start of a step this phase makes comes here: a step whose `skip_when` the run's inputs match is skipped
+    # ({#skip_step}) instead of dispatched. Inputs never change after the start, so the same step skips on every entry, a
+    # loop's landing on it included.
     def dispatch(run, ctx, cause, options)
+      match = grouped?(run, run["current"]) ? nil : WorkflowTransitions.skip_match(step_def(run), run["inputs"])
+      # A skip drops +cause+, +context+ and +retry_of+ on purpose (a loop's add_context text still rides in the run-level
+      # pending_context to the next real step); only `budgeted: false`, a person's resume past the budget, carries on.
+      return skip_step(run, ctx, match, budgeted: options.fetch(:budgeted, true)) if match
       adopt(run, @dispatch.dispatch(run, ctx: ctx, cause: cause, **options))
+    end
+
+    # Skips the current step: no attempt, pane, prompt or gate; its state reads `skipped`, its `skip` record says why
+    # (+match+'s "reason", "input" and "value", and "since"), a `step_skipped` event is written, and the run goes on as
+    # after a pass, so steps that skip one after another chain and a last step that skips completes the run. Fan_out
+    # siblings are never skipped here (their group's join reads sibling states that know no `skipped` yet).
+    def skip_step(run, ctx, match, budgeted:)
+      state = step_state(run)
+      state["state"] = "skipped"
+      state["skip"] = match.merge("since" => now_iso)
+      event(run, "step_skipped", {"step" => run["current"]}.merge(match))
+      go_on(run, ctx, budgeted: budgeted)
     end
 
     def event(run, type, data = {}) = @change.event(run, type, data)

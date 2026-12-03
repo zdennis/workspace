@@ -95,6 +95,12 @@ module Workspace
     #   group does), else the run's +pane+; nil when neither does. Not one of {PER_STEP_KEYS}: it is never swept with them.
     def pane_for(step_id) = self.class.slot(to_h, step_id, "pane")
 
+    # @param step_id [String] a step id
+    # @return [Hash, nil] the step's skip record ("reason", "input", "value", "since"), kept under the step's own hash
+    #   for every step, grouped or not, so it stays on the record after the run ends; nil for a step never skipped. Not
+    #   one of {PER_STEP_KEYS}: those sit at the run's top level for a step in no group and an ended run drops them.
+    def skip_for(step_id) = step(step_id)&.skip
+
     # The one placement rule for the {PER_STEP_KEYS} slots: whether +step_id+ keeps them under its own step hash. A step
     # does when it belongs to a fan_out group, because its siblings run at the same time and a run-level slot would be
     # overwritten by theirs; every other step keeps them at the top level of the run, as a run without groups always has.
@@ -308,7 +314,7 @@ module Workspace
         freeze
       end
 
-      # @return [String, nil] pending, running, checking, passed, failed ...
+      # @return [String, nil] pending, running, checking, passed, failed, skipped ...
       def state
         to_h["state"]
       end
@@ -316,6 +322,11 @@ module Workspace
       # @return [Hash, nil] the gate's state, when the step has one
       def gate
         to_h["gate"]
+      end
+
+      # @return [Hash, nil] why the step was skipped ("reason", "input", "value", "since"), when its state is +skipped+
+      def skip
+        to_h["skip"]
       end
 
       # @return [Hash, nil] the review round now under way, when the step is being reviewed
