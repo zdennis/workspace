@@ -142,6 +142,12 @@ RSpec.describe Workspace::SpineInferred do
     expect(Workspace::SpineEvaluator.current(stages)).to be_nil
   end
 
+  it "shows a workflow step that was skipped as a skipped stage, not unknown" do
+    r = run(step: "plan", steps: [step("research", "skipped"), step("plan", "running")])
+
+    expect(statuses(input(plan: missing_plan, runs: [r]))).to include("research" => "skipped", "plan" => "in_progress")
+  end
+
   it "has a workflow run's steps outrank the plan, with the run's pane on its step" do
     r = run(step: "implement", pane: "%8", steps: [step("research", "passed"), step("plan", "passed"), step("implement", "running"), step("verify", "pending")])
 

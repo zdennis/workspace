@@ -493,4 +493,11 @@ RSpec.describe Workspace::WorkflowTrace do
       expect(described_class.token_text({total: 1_500_000})).to eq("1.5M")
     end
   end
+
+  it "reads a step_skipped event as a transition of its step to skipped" do
+    run = {"id" => "wr_s", "steps" => {"a" => {"state" => "skipped"}}}
+    events = [{"n" => 1, "ts" => "2026-10-01T10:00:00Z", "type" => "step_skipped", "step" => "a", "reason" => "no ui"}]
+    row = described_class.new.read(run, events, now: now)[:transitions].first
+    expect([row[:kind], row[:from], row[:to], row[:step]]).to eq(["transition", nil, "skipped", "a"])
+  end
 end

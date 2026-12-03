@@ -413,6 +413,7 @@ module Workspace
       return WorkflowSweepRows.row(run, "nothing", reason: "checking", message: "the step's check is running") if state.state == "checking"
       return @reviews.lost_round(run, pass) if reviewing && WorkflowEngine.lost_round?(run.to_h, @clock.call, stops: pass[:stops])
       return @reviews.call(run, state, pass) if reviewing
+      # A `skipped` step (a fan_out cursor at rest) is at rest and holds no agent: it reads as not running, and nothing recovers it.
       return WorkflowSweepRows.row(run, "nothing", reason: "not_running", message: "no agent is working on step #{run.current} (#{state.state})") unless running
       sweep_running(run, state, pass, seen)
     rescue Workspace::Error, KeyError, TypeError, SystemCallError => e

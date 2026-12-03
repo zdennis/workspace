@@ -18,7 +18,8 @@ module Workspace
     SHIP_GATES = %w[pushed pr ci merged].freeze
 
     STEP_STATUS = {"pending" => "not_started", "waiting" => "in_progress", "running" => "in_progress",
-                   "checking" => "in_progress", "passed" => "completed", "failed" => "blocked"}.freeze
+                   "checking" => "in_progress", "passed" => "completed", "failed" => "blocked",
+                   "skipped" => "skipped"}.freeze
 
     # Steps a workflow (rpiv) names like a stage; its run outranks the plan.
     RUN_STAGES = %w[research plan implement verify].freeze

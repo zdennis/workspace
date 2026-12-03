@@ -10,7 +10,8 @@ module Workspace
       "current" => "fill:#cce5ff,stroke:#0366d6,stroke-width:3px",
       "waiting" => "fill:#fff3cd,stroke:#d39e00",
       "failed" => "fill:#f8d7da,stroke:#cb2431",
-      "pending" => "fill:#f6f8fa,stroke:#959da5"
+      "pending" => "fill:#f6f8fa,stroke:#959da5",
+      "skipped" => "fill:#f6f8fa,stroke:#959da5,stroke-dasharray:4 2"
     }.freeze
 
     # @param model [Hash] {WorkflowGraph#to_h}

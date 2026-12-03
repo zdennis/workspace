@@ -5,7 +5,7 @@ module Workspace
   # between a fork and a join point. Pure: reads the model hash only.
   module WorkflowGraphDot
     # The fill colour of each node state {WorkflowGraphStates} marks.
-    STATE_FILLS = {"passed" => "#d4edda", "current" => "#cce5ff", "waiting" => "#fff3cd", "failed" => "#f8d7da", "pending" => "#f6f8fa"}.freeze
+    STATE_FILLS = {"passed" => "#d4edda", "current" => "#cce5ff", "waiting" => "#fff3cd", "failed" => "#f8d7da", "pending" => "#f6f8fa", "skipped" => "#eceff1"}.freeze
 
     # @param model [Hash] {WorkflowGraph#to_h}
     # @return [String] the digraph, ending in a newline
@@ -47,7 +47,9 @@ module Workspace
 
     def self.fill(node)
       colour = STATE_FILLS[node["state"]]
-      colour ? ", style=filled, fillcolor=#{quote(colour)}" : ""
+      return "" unless colour
+      style = (node["state"] == "skipped") ? "\"filled,dashed\"" : "filled"
+      ", style=#{style}, fillcolor=#{quote(colour)}"
     end
 
     def self.quote(value)

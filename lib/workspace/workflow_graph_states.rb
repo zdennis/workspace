@@ -43,6 +43,7 @@ module Workspace
       state = step&.state
       current = run.current == id
       return "passed" if state == "passed"
+      return "skipped" if state == "skipped"
       return "failed" if current && ACTIVE.include?(state) && ended?(run)
       return "current" if current && ACTIVE.include?(state)
       return "waiting" if QUEUED.include?(state) || (current && run.state == "waiting")
