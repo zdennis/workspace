@@ -158,5 +158,31 @@ RSpec.describe "dependency direction" do
 
       expect(violations_in(files)).to eq([])
     end
+
+    it "check 7: fails when a phase starts a step through WorkflowDispatch#dispatch instead of WorkflowProgress#dispatch" do
+      source = "module Workspace\n  class WorkflowDecisions\n    def go(run, ctx) = @dispatch.dispatch(run, ctx: ctx, cause: \"resume\")\n  end\nend\n"
+
+      found = violations_in(base.merge("lib/workspace/workflow_decisions.rb" => source))
+
+      expect(found.map(&:key)).to eq(["step_start_outside_progress|lib/workspace/workflow_decisions.rb|dispatch.dispatch"])
+      expect(found.first.line).to eq(3)
+    end
+
+    it "fails on a local variable's dispatch.dispatch too, and not on @progress.dispatch" do
+      local = "module Workspace\n  class Phase\n    def go(run, ctx, dispatch) = dispatch.dispatch(run, ctx: ctx, cause: \"resume\")\n  end\nend\n"
+      progress = "module Workspace\n  class Other\n    def go(run, ctx) = @progress.dispatch(run, ctx: ctx, cause: \"resume\")\n  end\nend\n"
+
+      found = violations_in(base.merge("lib/workspace/phase.rb" => local, "lib/workspace/other.rb" => progress))
+
+      expect(found.map(&:key)).to eq(["step_start_outside_progress|lib/workspace/phase.rb|dispatch.dispatch"])
+    end
+
+    it "lets WorkflowDispatch and WorkflowProgress call @dispatch.dispatch, and skips a mention in a comment or a string" do
+      call = "module Workspace\n  class Phase\n    def go(run, ctx) = @dispatch.dispatch(run, ctx: ctx, cause: \"first\")\n  end\nend\n"
+      mention = "module Workspace\n  class Other\n    # @dispatch.dispatch(run)\n    X = \"@dispatch.dispatch(run)\"\n  end\nend\n"
+      files = BoundaryRules::STEP_STARTERS.to_h { |path| [path, call] }.merge("lib/workspace/other.rb" => mention)
+
+      expect(violations_in(base.merge(files))).to eq([])
+    end
   end
 end

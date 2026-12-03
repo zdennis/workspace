@@ -34,8 +34,8 @@ module Workspace
 
     # @param change [Workspace::WorkflowRunChange] changes the run under its lock and writes its history
     # @param store [Workspace::WorkflowRunStore] gets the `step_recovered` line of a redelivery
-    # @param dispatch [Workspace::WorkflowDispatch] starts a step again after a lock wait or a failed delivery
-    # @param progress [Workspace::WorkflowProgress] starts a retry and fails a step that timed out
+    # @param dispatch [Workspace::WorkflowDispatch] types a paused run's continue line
+    # @param progress [Workspace::WorkflowProgress] starts a step again after a lock wait or a failed delivery ({WorkflowProgress#dispatch}, which skips one whose `skip_when` matches), starts a retry and fails a step that timed out
     # @param evaluation [Workspace::WorkflowEvaluation] decides a step whose turn ended, and runs its check
     # @param holder_alive [#call, nil] given a review round's delivery `holder`, whether that process still runs, so a
     #   lapsed round is delivered again only once its holder is gone (nil takes every holder as alive)
@@ -707,7 +707,7 @@ module Workspace
       step_state(stored)["attempts"].last["redelivered"] = true
       # Stamped on the next attempt by {WorkflowDispatch#dispatch}, which may be one `tick` starts after a lock wait.
       step_state(stored)["redelivery_pending"] = info[:retries] + 1
-      @dispatch.dispatch(stored, ctx: ctx, cause: cause, budgeted: false)
+      @progress.dispatch(stored, ctx: ctx, cause: cause, budgeted: false)
     end
 
     # After {#start_redelivery}'s change, the line typed (or refused) by now: what became of it, with `step_recovered`
@@ -1125,7 +1125,7 @@ module Workspace
 
     def start_retry(run, ctx, cause) = adopt(run, @progress.start_retry(run, ctx: ctx, cause: cause))
 
-    def dispatch(run, ctx, cause, **options) = adopt(run, @dispatch.dispatch(run, ctx: ctx, cause: cause, **options))
+    def dispatch(run, ctx, cause, **options) = adopt(run, @progress.dispatch(run, ctx: ctx, cause: cause, **options))
 
     def evaluate(run, ctx) = adopt(run, @evaluation.evaluate(run, ctx: ctx))
 

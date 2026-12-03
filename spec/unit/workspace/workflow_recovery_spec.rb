@@ -6,7 +6,7 @@ RSpec.describe Workspace::WorkflowRecovery do
   let(:busy) { [] }
   let(:change) { RecordingRunChange.new(store.runs, busy: busy) }
   let(:dispatch) { RecordingDispatch.new }
-  let(:progress) { RecordingProgress.new }
+  let(:progress) { RecordingProgress.new(dispatch: dispatch) }
   let(:evaluation) { RecordingEvaluation.new(store.runs) }
   let(:clock_at) { [now] }
 

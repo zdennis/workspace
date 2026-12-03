@@ -3,7 +3,7 @@ require "time"
 module Workspace
   # What starts a workflow run: the checks `start` would refuse ({#preflight}), the preview of a step's first
   # instructions ({#render}), what `workflow check` runs for a step ({#check_plan}), and {#start}, which stores
-  # the run and starts its first step through +dispatch+. Reads a pane's and a checkout's occupancy as store
+  # the run and starts its first step through +progress+. Reads a pane's and a checkout's occupancy as store
   # queries, the pane's through {WorkflowDispatch#check_pane}.
   class WorkflowStarter
     # The run id {#preflight} and {#render} compose a first step under, for a run that does not exist.
@@ -12,7 +12,8 @@ module Workspace
     # @param change [Workspace::WorkflowRunChange] makes the run's first change and writes its history
     # @param store [Workspace::WorkflowRunStore] creates the run and says which run is on a checkout
     # @param prompt [Workspace::WorkflowPrompt] composes a step's instructions
-    # @param dispatch [Workspace::WorkflowDispatch] starts the run's first step, and refuses a pane another run holds
+    # @param dispatch [Workspace::WorkflowDispatch] refuses a pane another run holds
+    # @param progress [#dispatch] starts the run's first step ({WorkflowProgress#dispatch}, which skips it, and goes on, when its `skip_when` matches)
     # @param lineage [Workspace::WorkspaceLineage] names a checkout's parent project
     # @param commands_config [Workspace::CommandsConfig] a workspace's `commands.test`/`commands.lint` (its own, else its project's)
     # @param guard [Workspace::WorkflowGuard] records a run's base commit and checks a checkout is clean
@@ -23,12 +24,13 @@ module Workspace
     # @param main_agent [Workspace::MainAgent, nil] reads the project's main agent kind; nil (a builder that
     #   does not wire one) skips the `subagents` refusal
     # @param clock [#call] returns the current Time
-    def initialize(change:, store:, prompt:, dispatch:, lineage:, commands_config:, guard:, gate_note:,
+    def initialize(change:, store:, prompt:, dispatch:, progress:, lineage:, commands_config:, guard:, gate_note:,
       task_store: nil, workspace_known: nil, exec_program: WorkflowExecProgram, main_agent: nil, clock: -> { Time.now })
       @change = change
       @store = store
       @prompt = prompt
       @dispatch = dispatch
+      @progress = progress
       @lineage = lineage
       @commands_config = commands_config
       @guard = guard
@@ -193,7 +195,7 @@ module Workspace
       end
       @change.call(run.id, actor: actor, cause: "start") do |read, ctx|
         ctx.event("run_started", started)
-        @dispatch.dispatch(read, ctx: ctx, cause: "first")
+        @progress.dispatch(read, ctx: ctx, cause: "first")
       end
     end
 

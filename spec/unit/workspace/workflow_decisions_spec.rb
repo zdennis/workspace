@@ -5,7 +5,7 @@ RSpec.describe Workspace::WorkflowDecisions do
   let(:store) { RecordingRunStore.new }
   let(:change) { RecordingRunChange.new(store.runs, finished: finished) }
   let(:finished) { [] }
-  let(:progress) { RecordingProgress.new }
+  let(:progress) { RecordingProgress.new(dispatch: dispatch) }
   let(:dispatch) { RecordingDispatch.new(busy: ["%9"]) }
   let(:evaluation) { RecordingEvaluation.new(store.runs) }
   let(:attempt_record) { RecordingAttemptRecord.new }
@@ -587,7 +587,7 @@ RSpec.describe Workspace::WorkflowDecisions do
       end
 
       context "when the author's pane is no longer the run's" do
-        let(:progress) { RecordingProgress.new(pane_problem: {code: "pane_gone", message: "pane %3 is gone."}) }
+        let(:progress) { RecordingProgress.new(pane_problem: {code: "pane_gone", message: "pane %3 is gone."}, dispatch: dispatch) }
 
         it "starts the round anyway, since the round types into its own window" do
           stored(held_round("budget_hold", "budget_spent", "budget" => {"tokens" => 100}))
@@ -680,7 +680,7 @@ RSpec.describe Workspace::WorkflowDecisions do
     end
 
     it "holds a retry whose pane is no longer the run's, writing no event, and says why" do
-      progress = RecordingProgress.new(pane_problem: {code: "pane_gone", message: "pane %3 is gone"})
+      progress = RecordingProgress.new(pane_problem: {code: "pane_gone", message: "pane %3 is gone"}, dispatch: dispatch)
       stored(run_hash(state: "failed", extra: {"backoff" => {"until" => "2026-11-10T13:00:00Z", "to" => "plan"}, "state" => "waiting"}))
 
       resumed = described_class.new(interrupter: interrupter, change: change, store: store, progress: progress, dispatch: dispatch, evaluation: evaluation,

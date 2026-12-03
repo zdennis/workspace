@@ -4,9 +4,10 @@ RSpec.describe Workspace::WorkflowRecovery, "stall spans on the attempt" do
   let(:now) { Time.utc(2026, 11, 10, 12, 0, 0) }
   let(:clock_at) { [now] }
   let(:store) { RecordingRunStore.new }
+  let(:dispatch) { RecordingDispatch.new }
   let(:recovery) do
-    described_class.new(change: RecordingRunChange.new(store.runs), store: store, dispatch: RecordingDispatch.new,
-      progress: RecordingProgress.new, evaluation: RecordingEvaluation.new(store.runs), clock: -> { clock_at.first })
+    described_class.new(change: RecordingRunChange.new(store.runs), store: store, dispatch: dispatch,
+      progress: RecordingProgress.new(dispatch: dispatch), evaluation: RecordingEvaluation.new(store.runs), clock: -> { clock_at.first })
   end
 
   def run_hash(attempts = [{"n" => 1, "started_at" => "2026-11-10T11:00:00Z"}])

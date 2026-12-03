@@ -14,6 +14,7 @@ RSpec.describe Workspace::WorkflowStarter do
   let(:change) { RecordingRunChange.new(store.runs) }
   let(:prompt) { RecordingWorkflowPrompt.new(text: "the instructions", packs: ["play/binding", "play/commits"]) }
   let(:dispatch) { RecordingDispatch.new }
+  let(:progress) { RecordingProgress.new(dispatch: dispatch) }
   let(:lineage) { instance_double(Workspace::WorkspaceLineage, resolve: Workspace::WorkspaceLineage::Lineage.new(name: "app", git_common_dir: File.join(@dir, ".git"))) }
   let(:commands) { {test: "rake test"} }
   let(:commands_config) { instance_double(Workspace::CommandsConfig, for_project: commands, test_files: []) }
@@ -24,7 +25,7 @@ RSpec.describe Workspace::WorkflowStarter do
   let(:clock) { -> { Time.utc(2026, 11, 10, 12, 0, 0) } }
 
   subject(:starter) do
-    described_class.new(change: change, store: store, prompt: prompt, dispatch: dispatch, lineage: lineage,
+    described_class.new(change: change, store: store, prompt: prompt, dispatch: dispatch, progress: progress, lineage: lineage,
       commands_config: commands_config, guard: guard, gate_note: gate_note, task_store: task_store,
       workspace_known: ->(name) { known.include?(name) }, clock: clock)
   end
@@ -66,7 +67,7 @@ RSpec.describe Workspace::WorkflowStarter do
     end
 
     it "lets the pane check refuse a pane another run holds" do
-      starter = described_class.new(change: change, store: store, prompt: prompt, dispatch: RecordingDispatch.new(busy: ["%3"]), lineage: lineage,
+      starter = described_class.new(change: change, store: store, prompt: prompt, dispatch: RecordingDispatch.new(busy: ["%3"]), progress: progress, lineage: lineage,
         commands_config: commands_config, guard: guard, gate_note: gate_note)
 
       expect(refusal { starter.preflight(definition: definition, workspace: "app", worktree: worktree, inputs: {"task" => "x"}, pane: "%3") }.code).to eq("pane_has_run")
@@ -120,7 +121,7 @@ RSpec.describe Workspace::WorkflowStarter do
 
       def starter_with_agent(kind)
         agent = instance_double(Workspace::MainAgent, kind: kind)
-        described_class.new(change: change, store: store, prompt: prompt, dispatch: dispatch, lineage: lineage,
+        described_class.new(change: change, store: store, prompt: prompt, dispatch: dispatch, progress: progress, lineage: lineage,
           commands_config: commands_config, guard: guard, gate_note: gate_note, main_agent: agent, clock: clock)
       end
 
@@ -257,7 +258,7 @@ RSpec.describe Workspace::WorkflowStarter do
     it "asks only the injected checker" do
       checker = double("exec program")
       allow(checker).to receive(:problem).and_return(nil)
-      lenient = described_class.new(change: change, store: store, prompt: prompt, dispatch: dispatch, lineage: lineage,
+      lenient = described_class.new(change: change, store: store, prompt: prompt, dispatch: dispatch, progress: progress, lineage: lineage,
         commands_config: commands_config, guard: guard, gate_note: gate_note, exec_program: checker, clock: clock)
 
       expect(refusal { lenient.preflight(definition: definition, workspace: "app", worktree: worktree, inputs: {}, pane: "%3") }).to be_nil

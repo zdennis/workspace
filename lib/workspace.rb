@@ -557,16 +557,15 @@ module Workspace
       review_closer ||= runner.method(:close)
     end
     log_tail ||= WorkflowLogTail.new
-    rejection = WorkflowRejection.new(change: change, dispatch: dispatch, log_tail: log_tail)
     round_rerun ||= WorkflowRoundRerun.new(change: change, store: store, dispatch: dispatch, attempt_record: attempt_record,
       review_revision: review_revision, holder: round_holder, clock: clock)
     review_summary ||= WorkflowReviewSummary.new(inbox_for: inbox_for, clock: clock)
     progress = WorkflowProgress.new(change: change, store: store, dispatch: dispatch, attempt_record: attempt_record, panes: panes,
       log_tail: log_tail, review_tally: review_tally, guard: guard, round_rerun: round_rerun, review_summary: review_summary,
-      rejection: rejection, clock: clock)
+      clock: clock)
     evaluation = WorkflowEvaluation.new(change: change, store: store, progress: progress, panes: panes, checker: checker, require_check: require_check,
       guard: guard, commands_config: commands_config, inbox_for: inbox_for, ask_for: ask_for, review_round: review_round, review_tally: review_tally, review_closer: review_closer, review_revision: review_revision, round_rerun: round_rerun, transcript: transcript, clock: clock)
-    starter = WorkflowStarter.new(change: change, store: store, prompt: prompt, dispatch: dispatch,
+    starter = WorkflowStarter.new(change: change, store: store, prompt: prompt, dispatch: dispatch, progress: progress,
       lineage: lineage, commands_config: commands_config, guard: guard, gate_note: gate_note, task_store: task_store, workspace_known: workspace_known, exec_program: exec_program, main_agent: main_agent, clock: clock)
     recovery = WorkflowRecovery.new(change: change, store: store, dispatch: dispatch, progress: progress, evaluation: evaluation, holder_alive: holder_alive, panes: panes, downtime: downtime, clock: clock)
     decisions = WorkflowDecisions.new(change: change, store: store, progress: progress, dispatch: dispatch, evaluation: evaluation,

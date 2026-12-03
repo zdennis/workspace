@@ -31,8 +31,8 @@ module Workspace
 
     # @param change [Workspace::WorkflowRunChange] changes the run under its lock and writes its history
     # @param store [Workspace::WorkflowRunStore] lists the runs going, for {#workspace_killed}
-    # @param progress [Workspace::WorkflowProgress] goes on past a gate, ends a run and starts or holds a retry
-    # @param dispatch [Workspace::WorkflowDispatch] starts a step, checks a pane and drops a park
+    # @param progress [Workspace::WorkflowProgress] starts a step ({WorkflowProgress#dispatch}, which skips one whose `skip_when` matches), goes on past a gate, ends a run and starts or holds a retry
+    # @param dispatch [Workspace::WorkflowDispatch] checks a pane and drops a park
     # @param evaluation [Workspace::WorkflowEvaluation] decides a step a resume looks at again, and runs its check
     # @param attempt_record [Workspace::WorkflowAttemptRecord] closes the open attempt of a run that is cancelled
     # @param gate_note [Workspace::WorkflowGateNote] finds and hashes the note a gate names
@@ -133,7 +133,7 @@ module Workspace
         WorkflowRun.add_context(stored, target, "The #{stored["current"]} step was rejected at its gate: #{note}")
         stored["current"] = target
         # A gate outside a group sent back into one runs the whole group again; a sibling's own gate, only itself.
-        @dispatch.dispatch(stored, ctx: ctx, cause: "gate_rejected", entering: !WorkflowRun.step_scoped?(stored, gated))
+        @progress.dispatch(stored, ctx: ctx, cause: "gate_rejected", entering: !WorkflowRun.step_scoped?(stored, gated))
       end
     end
 
@@ -1339,7 +1339,7 @@ module Workspace
       adopt(run, @dispatch.drop_park(run, how, extra)) if run.key?("parked")
     end
 
-    def dispatch(run, ctx, cause, **options) = adopt(run, @dispatch.dispatch(run, ctx: ctx, cause: cause, **options))
+    def dispatch(run, ctx, cause, **options) = adopt(run, @progress.dispatch(run, ctx: ctx, cause: cause, **options))
     def evaluate(run, ctx) = adopt(run, @evaluation.evaluate(run, ctx: ctx))
     def event(run, type, data = {}) = @change.event(run, type, data)
     def bound_pane(run) = bound_pane_of(run) || WorkflowRun.slot(run, run["current"], "pane")

@@ -6,7 +6,7 @@ RSpec.describe Workspace::WorkflowRejection do
   let(:dispatch) { RecordingDispatch.new(appends: true) }
   let(:log_tail) { RecordingLogTail.new }
 
-  subject(:rejection) { described_class.new(change: change, dispatch: dispatch, log_tail: log_tail) }
+  subject(:rejection) { described_class.new(change: change, progress: RecordingProgress.new(dispatch: dispatch), log_tail: log_tail) }
 
   def run_hash(review: {"from" => %w[skeptic builder], "need" => 2, "must" => ["skeptic"], "context" => "continue"})
     {"id" => "wr_1", "workspace" => "app", "worktree" => "/work", "artifacts_dir" => "/work/.workflow/wr_1", "state" => "running", "current" => "design",

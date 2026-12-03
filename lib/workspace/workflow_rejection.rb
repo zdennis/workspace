@@ -7,11 +7,12 @@ module Workspace
   # `review_retry` key only when a limit stops the retry.
   class WorkflowRejection
     # @param change [Workspace::WorkflowRunChange] writes the run's history
-    # @param dispatch [Workspace::WorkflowDispatch] starts the step again
+    # @param progress [#dispatch] starts the step again ({WorkflowProgress#dispatch}, the skip-aware entry; a step that
+    #   reached a review round cannot match its `skip_when`, since a run's inputs never change, so this never skips)
     # @param log_tail [Workspace::WorkflowLogTail] reads each reviewer's write-up
-    def initialize(change:, dispatch:, log_tail:)
+    def initialize(change:, progress:, log_tail:)
       @change = change
-      @dispatch = dispatch
+      @progress = progress
       @log_tail = log_tail
     end
 
@@ -33,7 +34,7 @@ module Workspace
     end
 
     # Starts the retry {#retry_for} gave: its text goes to the run's pending context, `review_retry` is written, and
-    # the step starts again as a new attempt ({WorkflowDispatch#dispatch}, held there as any attempt is).
+    # the step starts again as a new attempt ({WorkflowProgress#dispatch}, held there as any attempt is).
     #
     # @param run [WorkflowRun, Hash{String=>Object}] the stored run, at the rejected step; left as it is
     # @param again [Hash{String=>Object}] what {#retry_for} answered
@@ -45,7 +46,7 @@ module Workspace
       WorkflowRun.add_context(work, work["current"], again["text"])
       @change.event(work, "review_retry", "step" => work["current"], "attempt" => again["attempt"], "round" => again["round"],
         "rounds" => rounds["rounds"], "max_rounds" => rounds["max_rounds"])
-      @dispatch.dispatch(work, ctx: ctx, cause: "review_rejected", context: again["context"], retry_of: {"text" => again["text"], "attempt" => again["attempt"]})
+      @progress.dispatch(work, ctx: ctx, cause: "review_rejected", context: again["context"], retry_of: {"text" => again["text"], "attempt" => again["attempt"]})
     end
 
     private

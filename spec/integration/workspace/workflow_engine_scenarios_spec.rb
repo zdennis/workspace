@@ -387,5 +387,92 @@ RSpec.describe "engine scenarios on a throwaway definition" do
       expect(events.select { |each| each["type"] == "step_stalled" && each["cause"] == "undelivered" }).not_to be_empty
       expect(run_file["state"]).to eq("waiting")
     end
+
+    # Every phase that starts a step (the start, a resume, a gate's reject) goes through WorkflowProgress#dispatch, so a
+    # step whose skip_when the inputs match is skipped on each entry. Recovery's two starts (a lock wait's end, a
+    # redelivery) and a review rejection's retry start a step that was dispatched once already, so with inputs that
+    # never change they cannot meet a matching step; the boundary rule in spec/support/boundary_rules.rb keeps them on
+    # the same entry.
+    describe "a step whose skip_when the run's inputs match" do
+      # +ids+ in order; +extra+ is spliced under each named step.
+      def skip_flow(ids, extra = {})
+        steps = ids.map { |id| "  #{id}:\n    prompt: Do #{id}.\n    context: continue\n#{extra[id]}" }
+        Workspace::WorkflowDefinition.parse("inputs:\n  mode: {}\nsteps:\n#{steps.join}", id: "flow", source: "global", path: "/defs/flow.yml")
+      end
+
+      def begin_skip_run(definition, dispatch: true)
+        engine.start(actor: "person", definition: definition, workspace: "app.worktree-x", worktree: worktree, inputs: {"mode" => "quick"}, pane: "%5", dispatch: dispatch)
+      end
+
+      def typed(type) = events.select { |each| each["type"] == type }
+
+      def attempts(step) = run_file["steps"][step]["attempts"].map { |each| each["n"] }
+
+      def end_turn = engine.turn_ended("wr_1", actor: "agent", pane: "%5")
+
+      let(:skip) { "    skip_when: {mode: quick}\n" }
+
+      it "skips a matching first step when the run starts, with no attempt, and starts the next step" do
+        run = begin_skip_run(skip_flow(%w[build verify], "build" => skip))
+
+        expect(run).to include("state" => "running", "current" => "verify")
+        expect(run_file["steps"]["build"]).to include("state" => "skipped", "attempts" => [])
+        expect(typed("step_skipped").map { |each| each.slice("step", "input", "value") }).to eq([{"step" => "build", "input" => "mode", "value" => "quick"}])
+        expect(typed("step_dispatching").map { |each| [each["step"], each["cause"]] }).to eq([["verify", "next_step"]])
+        expect(events.map { |each| each["type"] }.index("run_started")).to be < events.map { |each| each["type"] }.index("step_skipped")
+      end
+
+      it "completes the run at its start when its only step skips" do
+        run = begin_skip_run(skip_flow(%w[build], "build" => skip))
+
+        expect(run["state"]).to eq("completed")
+        expect(run_file["steps"]["build"]).to include("state" => "skipped", "attempts" => [])
+        expect(typed("step_dispatching")).to eq([])
+        expect(events.map { |each| each["type"] }.last(2)).to eq(%w[step_skipped run_completed])
+      end
+
+      it "skips a matching first step when a plain resume starts a run that was stored not started" do
+        begin_skip_run(skip_flow(%w[build verify], "build" => skip), dispatch: false)
+        expect(run_file["steps"]["build"]["state"]).to eq("pending")
+
+        resumed = engine.resume("wr_1", actor: "person")
+
+        expect(resumed).to include("state" => "running", "current" => "verify")
+        expect(run_file["steps"]["build"]).to include("state" => "skipped", "attempts" => [])
+        expect(typed("step_dispatching").map { |each| [each["step"], each["cause"]] }).to eq([["verify", "next_step"]])
+      end
+
+      it "goes past a skipped step a resume --from names, and starts the step after it again, never the skipped one" do
+        begin_skip_run(skip_flow(%w[build review docs], "review" => skip, "docs" => "    gate: approve\n"))
+        end_turn
+        expect(run_file).to include("state" => "running", "current" => "docs")
+        end_turn
+        expect(run_file).to include("state" => "waiting", "current" => "docs")
+        expect(run_file["steps"]["docs"]["gate"]).to include("state" => "waiting")
+
+        resumed = engine.resume("wr_1", actor: "person", from: "review")
+
+        expect(resumed).to include("state" => "running", "current" => "docs")
+        expect(run_file["steps"]["review"]).to include("state" => "skipped", "attempts" => [])
+        expect(attempts("docs")).to eq([1, 2])
+        expect(typed("step_skipped").map { |each| each["step"] }).to eq(%w[review review])
+        expect(typed("step_dispatching").map { |each| each["step"] }).to eq(%w[build docs docs])
+      end
+
+      it "goes past a skipped step a gate's reject --to names, landing on the step after it" do
+        begin_skip_run(skip_flow(%w[build review docs], "review" => skip, "docs" => "    gate: approve\n"))
+        end_turn
+        end_turn
+
+        run = engine.reject("wr_1", actor: "person", note: "do it again", to: "review")
+
+        expect(run).to include("state" => "running", "current" => "docs")
+        expect(run_file["steps"]["review"]).to include("state" => "skipped", "attempts" => [])
+        expect(attempts("docs")).to eq([1, 2])
+        expect(typed("gate_rejected").map { |each| each.slice("step", "to") }).to eq([{"step" => "docs", "to" => "review"}])
+        expect(typed("step_skipped").map { |each| each["step"] }).to eq(%w[review review])
+        expect(typed("step_dispatching").map { |each| [each["step"], each["cause"]] }).to eq([%w[build first], %w[docs next_step], %w[docs next_step]])
+      end
+    end
   end
 end

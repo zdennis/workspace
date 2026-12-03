@@ -15,7 +15,9 @@ module Workspace
   # the reviewer and register the review window to close once the lock is given up; a rejected or stopped round keeps
   # the window for the next round.
   # Each method takes the stored run, leaves it as it is and returns the run afterwards; a step it starts
-  # goes through {WorkflowDispatch#dispatch}.
+  # goes through {WorkflowDispatch#dispatch}. {#dispatch} is the one entry every phase starts a step through (the
+  # first step, a gate's reject, a resume, a recovery, a review's rejection), so a step's `skip_when` is checked in
+  # one place.
   class WorkflowProgress
     # @param change [Workspace::WorkflowRunChange] writes the run's history
     # @param store [Workspace::WorkflowRunStore] says whether the run another pane holds is still going
@@ -35,10 +37,8 @@ module Workspace
     #   {WorkflowRoundRerun#check_revision} (evaluation's, never progress's) reads
     # @param review_summary [Workspace::WorkflowReviewSummary, nil] writes each decided round's `summary.md` and posts the run and
     #   step's inbox item; nil writes and posts none
-    # @param rejection [Workspace::WorkflowRejection, nil] the retry a rejected round starts; nil builds one over +change+,
-    #   +dispatch+ and +log_tail+
     # @param clock [#call] returns the current Time
-    def initialize(change:, store:, dispatch:, attempt_record:, panes:, log_tail:, review_tally: nil, guard: nil, holder: nil, round_rerun: nil, review_summary: nil, rejection: nil, clock: -> { Time.now })
+    def initialize(change:, store:, dispatch:, attempt_record:, panes:, log_tail:, review_tally: nil, guard: nil, holder: nil, round_rerun: nil, review_summary: nil, clock: -> { Time.now })
       @change = change
       @store = store
       @dispatch = dispatch
@@ -49,7 +49,8 @@ module Workspace
       @guard = guard
       @review_summary = review_summary
       @rounds = round_rerun || WorkflowRoundRerun.new(change: change, store: store, dispatch: dispatch, attempt_record: attempt_record, holder: holder, clock: clock)
-      @rejection = rejection || WorkflowRejection.new(change: change, dispatch: dispatch, log_tail: log_tail)
+      # The retry a rejected round starts, built over this phase so its start goes through {#dispatch}.
+      @rejection = WorkflowRejection.new(change: change, progress: self, log_tail: log_tail)
       @clock = clock
     end
 
@@ -159,6 +160,24 @@ module Workspace
     # @param ctx [Workspace::WorkflowRunChange::Context]
     # @return [WorkflowRun] the run afterwards
     def advance(run, ctx:) = over(run) { |work| go_on(work, ctx) }
+
+    # Starts the run's current step, the one entry every phase starts a step through: a step whose `skip_when` the
+    # run's inputs match is skipped and the run goes on past it, as after a pass (see {WorkflowTransitions.skip_match});
+    # any other is started by {WorkflowDispatch#dispatch}, which takes the same arguments. A skip carries only
+    # +budgeted+ on to the next step. A fan_out sibling is never skipped.
+    #
+    # @param run [WorkflowRun, Hash{String=>Object}] the stored run, at the step to start; left as it is
+    # @param ctx [Workspace::WorkflowRunChange::Context] the change's context, which gets the line to type
+    # @param cause [String] why the attempt starts; see {WorkflowDispatch#dispatch}
+    # @param context [String, nil] the step's `context` for this attempt
+    # @param budgeted [Boolean] false starts the attempt even when the token budget is used up
+    # @param retry_of [Hash{String=>Object}, nil] see {WorkflowDispatch#dispatch}
+    # @param entering [Boolean] the cursor comes to this step from outside its fan_out group; see {WorkflowDispatch#dispatch}
+    # @return [WorkflowRun] the run afterwards
+    def dispatch(run, ctx:, cause:, context: nil, budgeted: true, retry_of: nil, entering: false)
+      options = {context: context, budgeted: budgeted, retry_of: retry_of, entering: entering}
+      over(run) { |work| dispatch_in(work, ctx, cause, options) }
+    end
 
     # Ends the run: drops its park, retry wait, budget and timeout holds, and its pause, what the pause held and a pending continue line, gives up its locks and frees its panes.
     # A run any of whose steps had a review round registers all its review windows to close on +ctx+, in place of a
@@ -623,7 +642,7 @@ module Workspace
       following = ids[ids.index(run["current"]) + 1]
       return complete(run, ctx) unless following
       run["current"] = following
-      dispatch(run, ctx, "next_step", budgeted ? {entering: true} : {entering: true, budgeted: false})
+      dispatch_in(run, ctx, "next_step", budgeted ? {entering: true} : {entering: true, budgeted: false})
     end
 
     def complete(run, ctx)
@@ -680,7 +699,7 @@ module Workspace
         return wait_to_retry(run, step, on_fail, text, wait, attempt) if wait
         WorkflowRun.add_context(run, next_move[:to], text)
         run["current"] = next_move[:to]
-        return dispatch(run, ctx, "loop", {context: on_fail.is_a?(Hash) ? on_fail["context"] : nil, retry_of: {"text" => text}})
+        return dispatch_in(run, ctx, "loop", {context: on_fail.is_a?(Hash) ? on_fail["context"] : nil, retry_of: {"text" => text}})
       end
       @dispatch.release(run)
       run["state"] = "waiting"
@@ -721,7 +740,7 @@ module Workspace
       event(run, "step_retry_started", "from" => from, "to" => to)
       run["current"] = to
       WorkflowRun.slots(run, from)["reason"] = nil
-      dispatch(run, ctx, cause, {context: waiting["context"], budgeted: budgeted, retry_of: waiting.slice("pane", "identity", "text")})
+      dispatch_in(run, ctx, cause, {context: waiting["context"], budgeted: budgeted, retry_of: waiting.slice("pane", "identity", "text")})
     end
 
     def hold_in(run, waiting, problem, pane)
@@ -864,7 +883,7 @@ module Workspace
       WorkflowRun.add_context(run, to, text)
       event(run, "step_retry_started", "from" => holder, "to" => to, "group" => group, "failed" => failed)
       run["current"] = to
-      dispatch(run, ctx, "loop", {context: move["context"], retry_of: {"text" => text}})
+      dispatch_in(run, ctx, "loop", {context: move["context"], retry_of: {"text" => text}})
       target = run["steps"][to]
       last = target["attempts"].last
       if target["attempts"].size > made && last["outcome"] == "not_delivered"
@@ -948,7 +967,7 @@ module Workspace
       WorkflowRun.add_context(run, to, move["text"]) if move["text"].is_a?(String)
       event(run, "step_retry_started", "from" => mover, "to" => to)
       run["current"] = to
-      dispatch(run, ctx, "loop", {context: move["context"], retry_of: {"text" => move["text"]}.compact})
+      dispatch_in(run, ctx, "loop", {context: move["context"], retry_of: {"text" => move["text"]}.compact})
       target = run["steps"][to]
       last = target["attempts"].last
       if target["attempts"].size > made && last["outcome"] == "not_delivered"
@@ -991,7 +1010,7 @@ module Workspace
         next unless WorkflowTransitions.relay_owed?(run, id)
         run["steps"][id].delete("failed_reason")
         run["current"] = id
-        dispatch(run, ctx, "next_step", {})
+        dispatch_in(run, ctx, "next_step", {})
       end
     end
 
@@ -1002,7 +1021,7 @@ module Workspace
       following = steps[steps.index(ids.last) + 1]
       return complete(run, ctx) unless following
       run["current"] = following
-      dispatch(run, ctx, "next_step", {entering: true})
+      dispatch_in(run, ctx, "next_step", {entering: true})
     end
 
     # Branch 5: the group failed. Each failed sibling stores its `failed_check` reason (its own failure's details,
@@ -1075,7 +1094,7 @@ module Workspace
     # Every start of a step this phase makes comes here: a step whose `skip_when` the run's inputs match is skipped
     # ({#skip_step}) instead of dispatched. Inputs never change after the start, so the same step skips on every entry, a
     # loop's landing on it included.
-    def dispatch(run, ctx, cause, options)
+    def dispatch_in(run, ctx, cause, options)
       match = grouped?(run, run["current"]) ? nil : WorkflowTransitions.skip_match(step_def(run), run["inputs"])
       # A skip drops +cause+, +context+ and +retry_of+ on purpose (a loop's add_context text still rides in the run-level
       # pending_context to the next real step); only `budgeted: false`, a person's resume past the budget, carries on.
