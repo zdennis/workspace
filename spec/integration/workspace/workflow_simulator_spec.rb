@@ -212,6 +212,57 @@ RSpec.describe Workspace::WorkflowSimulator do
     expect(play("inputs: {task: a}\n", definition: data, inputs: {"task" => "b"})["outcome"]).to eq("completed")
   end
 
+  describe "a step with skip_when" do
+    let(:skipping) do
+      Workspace::WorkflowDefinition.parse(<<~YAML, id: "skips", source: "file", path: nil)
+        schema_version: 1
+        id: skips
+        title: Skips
+        inputs:
+          verify: {}
+        steps:
+          build:
+            prompt: build it
+            produces: [build.md]
+          verify:
+            prompt: verify it
+            produces: [verify.md]
+            skip_when: {verify: ["off"]}
+            skip_reason: verification is off
+          ship:
+            prompt: ship it
+            produces: [ship.md]
+      YAML
+    end
+
+    it "skips the step when the script's input matches: no attempt, a step_skipped line, and the run completes past it" do
+      result = play('inputs: {verify: "off"}', definition: skipping)
+
+      expect(result).to include("outcome" => "completed", "inputs" => include("verify" => "off"))
+      rows = result["steps"].to_h { |step| [step["id"], step] }
+      expect(rows["verify"]).to include("state" => "skipped", "attempts" => [])
+      expect(rows.values_at("build", "ship").map { |step| step["state"] }).to eq(%w[passed passed])
+      skipped = result["transitions"].select { |each| each["type"] == "step_skipped" }
+      expect(skipped.size).to eq(1)
+      expect(skipped.first).to include("step" => "verify", "reason" => "verification is off", "input" => "verify", "value" => "off")
+      expect(result["transitions"].select { |each| each["type"] == "simulated_agent" }.map { |each| each["step"] }).to eq(%w[build ship])
+    end
+
+    it "skips on an input given to the call, which wins over the script's" do
+      result = play('inputs: {verify: "on"}', definition: skipping, inputs: {"verify" => "off"})
+
+      expect(result["steps"].find { |step| step["id"] == "verify" }).to include("state" => "skipped", "attempts" => [])
+    end
+
+    it "runs the step when the input does not match" do
+      result = play('inputs: {verify: "on"}', definition: skipping)
+
+      expect(result["outcome"]).to eq("completed")
+      expect(result["steps"].map { |step| step["state"] }).to eq(%w[passed passed passed])
+      expect(result["transitions"].map { |each| each["type"] }).not_to include("step_skipped")
+    end
+  end
+
   it "keeps everything in one temporary directory that is gone afterwards, and touches no real state" do
     home = Dir.mktmpdir("wf-sim-home")
     saved = ENV.to_h
