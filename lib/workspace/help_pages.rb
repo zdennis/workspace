@@ -458,7 +458,8 @@ module Workspace
           "\"library\" (path, scope, valid, steps, problems) and \"importers\" (id, source, project, path, valid, problems).",
           "",
           "A step's guard: (unchanged or config) checks the checkout when the turn ends, on_fail's context: (fresh or continue)",
-          "sets the conversation of the step it goes back to, and a status: check gets WORKSPACE_RUN_ID,",
+          "sets the conversation of the step it goes back to, a skip_when: {INPUT: VALUE-or-list} skips the step when the run's",
+          "input equals a value (skip_reason: says why), and a status: check gets WORKSPACE_RUN_ID,",
           "WORKSPACE_RUN_ARTIFACTS and WORKSPACE_RUN_BASE_SHA. See docs/README.workflow.md."
         ],
         options: [["--id ID", "Check the text as this workflow id"],
