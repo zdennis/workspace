@@ -12,7 +12,7 @@ module Workspace
       "step_recovered" => "running", "step_retry_started" => "running", "step_interrupted" => "running",
       "step_looped" => "running", "gate_approved" => "running", "gate_rejected" => "running",
       "step_checks_passed" => "reviewing", "review_started" => "reviewing",
-      "step_passed" => "passed", "step_failed" => "failed", "gate_waiting" => "waiting",
+      "step_passed" => "passed", "step_failed" => "failed", "step_skipped" => "skipped", "gate_waiting" => "waiting",
       "run_paused" => "paused", "run_completed" => "completed", "run_cancelled" => "cancelled",
       "run_timed_out" => "timed_out"
     }.freeze
@@ -59,7 +59,7 @@ module Workspace
     WAIT_LINE_SECONDS = 60
 
     # The header of the `--table` grid.
-    TABLE_HEADER = %w[N TS KIND STEP#ATTEMPT FROM TO ACTOR CAUSE DURATION TOKENS].freeze
+    TABLE_HEADER = %w[N TS KIND STEP#ATTEMPT FROM TO ACTOR CAUSE REASON DURATION TOKENS].freeze
 
     # Span kinds that print as a `waited` line.
     WAIT_KINDS = %w[gate wait stall downtime].freeze
@@ -70,7 +70,7 @@ module Workspace
     # @return [Array<Array<String>>] cells matching {TABLE_HEADER}
     def self.table_rows(doc)
       doc[:transitions].map do |row|
-        [row[:n], row[:ts], row[:kind], step_label(row, "-"), row[:from], row[:to], row[:actor], row[:cause],
+        [row[:n], row[:ts], row[:kind], step_label(row, "-"), row[:from], row[:to], row[:actor], row[:cause], row[:reason],
           row[:duration_ms] && duration_text(row[:duration_ms] / 1000.0), token_text(row[:tokens])].map { |cell| cell.nil? ? "-" : cell.to_s }
       end
     end
@@ -119,6 +119,7 @@ module Workspace
       parts = ["#{clock_text(row[:ts])}  #{label} #{states}"]
       parts << "actor=#{row[:actor]}" if row[:actor]
       parts << "cause=#{row[:cause]}" if row[:cause]
+      parts << "reason=#{row[:reason]}" if row[:reason]
       parts << duration_text(row[:duration_ms] / 1000.0) if row[:duration_ms]
       tokens = token_text(row[:tokens])
       parts << "#{tokens} tok" if tokens
@@ -397,7 +398,7 @@ module Workspace
         rows << {
           n: n, ts: ts, kind: STATE_OF.key?(event["type"]) ? "transition" : "marker", type: event["type"],
           from: from, to: to, step: step, attempt: attempt, round: integer(event["round"]),
-          cause: string(event["cause"]), actor: string(event["actor"]), duration_ms: duration(ts, last_ts[scope]),
+          cause: string(event["cause"]), reason: (event["type"] == "step_skipped") ? string(event["reason"]) : nil, actor: string(event["actor"]), duration_ms: duration(ts, last_ts[scope]),
           tokens: nil, exit_code: integer(event["exit_code"]), code: string(event["code"]),
           evidence: event["evidence"], derived: derived
         }

@@ -163,6 +163,7 @@ module Workspace
 
     # Per step, its attempts that are stored as Hashes.
     def steps_of(run)
+      # A `skipped` step has no attempts, so it is never a miss.
       run.steps.values.map { |step| WorkflowStats.stored_attempts(step) }
     end
 

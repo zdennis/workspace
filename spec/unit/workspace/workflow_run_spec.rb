@@ -104,6 +104,29 @@ RSpec.describe Workspace::WorkflowRun do
       expect(run("legacy_minimal")).to have_attributes(base_guard: nil, definition_sha256: nil, reasons: nil)
     end
 
+    it "read a skipped step's skip record from its own hash, and nil for a step never skipped" do
+      record = {"reason" => "input mode is quick", "input" => "mode", "value" => "quick", "since" => "2026-01-01T00:00:00Z"}
+      given = described_class.from_h("current" => "test", "skip" => {"reason" => "run-level, never read"},
+        "steps" => {"build" => {"state" => "skipped", "skip" => record, "attempts" => []}, "test" => {"state" => "pending", "attempts" => []}})
+
+      expect(given.step("build")).to have_attributes(state: "skipped", skip: record)
+      expect(given.skip_for("build")).to eq(record)
+      expect(given.skip_for("test")).to be_nil
+      expect(given.skip_for("nope")).to be_nil
+      expect(described_class::PER_STEP_KEYS).not_to include("skip")
+    end
+
+    it "mark a step skipped under its own hash, keeping its attempts, and make the hash when it is missing" do
+      hash = {"steps" => {"build" => {"state" => "pending", "attempts" => []}}}
+      match = {"reason" => "input mode is quick", "input" => "mode", "value" => "quick"}
+
+      expect(described_class.mark_skipped(hash, "build", match, since: "2026-01-01T00:00:00Z")).to equal(hash)
+      described_class.mark_skipped(hash, "docs", match, since: "2026-01-01T00:00:00Z")
+
+      expect(hash["steps"]["build"]).to eq("state" => "skipped", "attempts" => [], "skip" => match.merge("since" => "2026-01-01T00:00:00Z"))
+      expect(hash["steps"]["docs"]).to eq("state" => "skipped", "skip" => match.merge("since" => "2026-01-01T00:00:00Z"))
+    end
+
     it "give the attempts of a step in order" do
       given = run("budget_spent")
 

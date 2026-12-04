@@ -20,6 +20,10 @@ require_relative "boundary_scan"
 #                            git: only git.rb; tmux: only tmux.rb; gh: only the files that
 #                            run it through their injected runner. WorkflowGuard takes its
 #                            git program as git_path:, a variable, so it is not seen.
+#   step_start_outside_progress  a file other than WorkflowDispatch and WorkflowProgress
+#                            calls `dispatch.dispatch(` (an ivar or a local): every other phase starts a step
+#                            through WorkflowProgress#dispatch, the one place a step's
+#                            skip_when is checked
 #
 # Layers and entry lists come in a later task (T57).
 module BoundaryRules
@@ -36,6 +40,8 @@ module BoundaryRules
   RUN_FILE_READERS = %w[lib/workspace/workflow_run_store.rb lib/workspace/run_liveness.rb].freeze
   RUN_DIR_PATTERN = /workflow_runs_dir|workflow_archive_dir|"\.workflows"/
   JSON_PARSE_PATTERN = /\bJSON\.(?:parse|load)\b/
+  STEP_STARTERS = %w[lib/workspace/workflow_dispatch.rb lib/workspace/workflow_progress.rb].freeze
+  STEP_START_PATTERN = /\bdispatch\.dispatch\(/
 
   PROCESS_ADAPTERS = {
     "git" => %w[lib/workspace/git.rb],
@@ -59,7 +65,7 @@ module BoundaryRules
     paths ||= Dir.glob("lib/**/*.rb", base: root).sort
     scan = BoundaryScan.new(root, paths: paths)
     all = core_references_nothing(scan) + commands_below_commands(scan) + run_file_parse(root, paths) +
-      process_outside_adapter(root, paths)
+      process_outside_adapter(root, paths) + step_start_outside_progress(root, paths)
     all.uniq(&:key).sort_by(&:key)
   end
 
@@ -115,6 +121,20 @@ module BoundaryRules
 
         Violation.new(rule: "process_outside_adapter", file: file, line: literal.line, constant: literal.tool,
           message: "runs #{literal.tool} outside #{PROCESS_ADAPTERS.fetch(literal.tool).join(", ")} (#{literal.form} form)")
+      end
+    end
+  end
+
+  def self.step_start_outside_progress(root, paths)
+    paths.flat_map do |file|
+      next [] if STEP_STARTERS.include?(file)
+
+      stripped = BoundaryScan.strip(File.read(File.join(root, file), encoding: "UTF-8"))
+      stripped.lines.each_with_index.filter_map do |line, index|
+        next unless STEP_START_PATTERN.match?(line)
+
+        Violation.new(rule: "step_start_outside_progress", file: file, line: index + 1, constant: "dispatch.dispatch",
+          message: "starts a step through WorkflowDispatch#dispatch directly; call WorkflowProgress#dispatch, which checks the step's skip_when")
       end
     end
   end

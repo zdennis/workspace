@@ -15,7 +15,7 @@ RSpec.describe Workspace::WorkflowStarter do
   let(:lineage) { instance_double(Workspace::WorkspaceLineage) }
   let(:starter) do
     described_class.new(change: RecordingRunChange.new(store.runs), store: store, prompt: RecordingWorkflowPrompt.new(text: "t", packs: []),
-      dispatch: RecordingDispatch.new, lineage: lineage, commands_config: commands_config,
+      dispatch: RecordingDispatch.new, progress: RecordingProgress.new, lineage: lineage, commands_config: commands_config,
       guard: instance_double(Workspace::WorkflowGuard, head: "abc", check: nil),
       gate_note: instance_double(Workspace::WorkflowGateNote, notes_dir_of: File.join(dir, "notes")), workspace_known: ->(name) { name == "app" })
   end

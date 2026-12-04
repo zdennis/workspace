@@ -330,6 +330,72 @@ RSpec.describe Workspace::WorkflowProgress do
       expect(dispatch.entered).to eq(["report"])
     end
 
+    describe "whose siblings' skip_when the inputs match" do
+      let(:quick) { {"skip_when" => {"mode" => ["quick"]}} }
+      let(:match) { {"reason" => "input mode is quick", "input" => "mode", "value" => "quick"} }
+
+      def entering(lint: {}, test: {})
+        definition = [{"id" => "lint", "group" => "checks", "produces" => []}.merge(lint), {"id" => "test", "group" => "checks", "produces" => []}.merge(test),
+          {"id" => "report", "produces" => []}]
+        run_hash(:definition_steps => definition, "current" => "lint", "inputs" => {"mode" => "quick"}, "steps" => {
+          "lint" => {"state" => "pending", "attempts" => []}, "test" => {"state" => "pending", "attempts" => []},
+          "report" => {"state" => "pending", "attempts" => []}
+        })
+      end
+
+      it "hands the matching siblings to the dispatch as skips and leaves the join to the sibling still to run" do
+        run = progress.dispatch(entering(lint: quick), ctx: ctx, cause: "next_step", entering: true)
+
+        expect(dispatch.calls).to eq([[:dispatch, "wr_1", {cause: "next_step", context: nil, budgeted: true, retry_of: nil, skips: {"lint" => match}}]])
+        # test is still pending (the fake starts nothing), so the group is not at rest and no join runs.
+        expect(dispatch.entered).to eq(["lint"])
+        expect(run.current).to eq("lint")
+      end
+
+      def mid_group(**overrides)
+        run = entering(test: quick)
+        run["steps"]["lint"] = {"state" => "passed", "attempts" => [{"n" => 1}]}
+        run.merge("current" => "test", **overrides)
+      end
+
+      it "joins when the cursor's sibling skips beside siblings that had ended, and starts the step after the group" do
+        run = progress.dispatch(mid_group, ctx: ctx, cause: "loop")
+
+        expect(dispatch.calls.first.last).to include(skips: {"test" => match})
+        expect(dispatch.entered).to eq(["report"])
+        expect(run.current).to eq("report")
+      end
+
+      it "joins through a pause when the cursor's sibling skips, leaving the step after the group to hold for it" do
+        run = progress.dispatch(mid_group("paused" => {"since" => "2026-11-10T11:55:00Z", "by" => "person"}), ctx: ctx, cause: "loop")
+
+        expect(dispatch.entered).to eq(["report"])
+        expect(run.current).to eq("report")
+        expect(run.to_h["paused"]).to include("by" => "person")
+      end
+
+      it "carries a person's budgeted: false through the join to the step after an all-skipped group" do
+        progress.dispatch(entering(lint: quick, test: quick), ctx: ctx, cause: "resume", entering: true, budgeted: false)
+
+        expect(dispatch.calls.map(&:last)).to eq([{cause: "resume", context: nil, budgeted: false, retry_of: nil, skips: {"lint" => match, "test" => match}},
+          {cause: "next_step", context: nil, budgeted: false, retry_of: nil}])
+      end
+
+      it "joins a group whose every sibling skipped and starts the step after it" do
+        run = progress.dispatch(entering(lint: quick, test: quick), ctx: ctx, cause: "next_step", entering: true)
+
+        expect(dispatch.calls.first.last).to include(skips: {"lint" => match, "test" => match})
+        expect(dispatch.entered).to eq(%w[lint report])
+        expect(run.current).to eq("report")
+      end
+
+      it "passes no skips when no sibling matches" do
+        progress.dispatch(entering, ctx: ctx, cause: "next_step", entering: true)
+
+        expect(dispatch.calls).to eq([[:dispatch, "wr_1", {cause: "next_step", context: nil, budgeted: true, retry_of: nil}]])
+      end
+    end
+
     # A sibling's failure move is the group join's: it is kept as the sibling's own `pending_move` (its backoff folded
     # in as `until`), never as a `backoff` a tick would start ({#wait_to_retry} is for steps in no group).
     it "keeps each failing step's deferred move and reason under its own step, so a sibling's wait leaves the first one's alone" do
@@ -615,6 +681,27 @@ RSpec.describe Workspace::WorkflowProgress do
 
       expect(dispatch.calls).to eq([[:dispatch, "wr_1", {cause: "backoff_ended", context: "fresh", budgeted: false, retry_of: {"pane" => nil, "identity" => "id-3", "text" => "it failed"}}]])
       expect(panes.calls).to be_empty
+    end
+
+    it "skips a target whose skip_when the inputs match and starts the next step, a person's budgeted: false carried through go_on" do
+      skipping = run_hash(definition_steps: steps("skip_when" => {"mode" => ["quick"]}), **{"inputs" => {"mode" => "quick"}})
+
+      run = progress.start_retry(skipping, waiting.merge("pane" => nil), ctx: ctx, cause: "backoff_ended", proven: true, budgeted: false)
+
+      expect(run.step("plan").state).to eq("skipped")
+      expect(run.skip_for("plan")).to eq("reason" => "input mode is quick", "input" => "mode", "value" => "quick", "since" => "2026-11-10T12:00:00Z")
+      expect(run.current).to eq("build")
+      expect(dispatch.entered).to eq(["build"])
+      expect(dispatch.calls).to eq([[:dispatch, "wr_1", {cause: "next_step", context: nil, budgeted: false, retry_of: nil}]])
+      expect(change.events).to include(["wr_1", "step_skipped", {"step" => "plan", "reason" => "input mode is quick", "input" => "mode", "value" => "quick"}])
+    end
+
+    it "keeps the next step budgeted when the skipped target's dispatch was" do
+      skipping = run_hash(definition_steps: steps("skip_when" => {"mode" => ["quick"]}), **{"inputs" => {"mode" => "quick"}})
+
+      progress.start_retry(skipping, waiting.merge("pane" => nil), ctx: ctx, cause: "backoff_ended", proven: true)
+
+      expect(dispatch.calls).to eq([[:dispatch, "wr_1", {cause: "next_step", context: nil, budgeted: true, retry_of: nil}]])
     end
   end
 

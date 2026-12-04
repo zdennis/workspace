@@ -11,6 +11,45 @@ RSpec.describe Workspace::WorkflowTransitions do
     {"state" => state, "attempts" => attempts}
   end
 
+  describe ".skip_match and .skip_reason" do
+    let(:step) { {"id" => "review", "skip_when" => {"mode" => %w[quick tiny], "tier" => ["lite"]}} }
+
+    it "matches the first listed input whose stored value is one of its values, with a default reason naming both" do
+      expect(described_class.skip_match(step, {"mode" => "tiny", "tier" => "lite"})).to eq("reason" => "input mode is tiny", "input" => "mode", "value" => "tiny")
+      expect(described_class.skip_match(step, {"mode" => "full", "tier" => "lite"})).to eq("reason" => "input tier is lite", "input" => "tier", "value" => "lite")
+      expect(described_class.skip_reason(step, {"mode" => "quick"})).to eq("input mode is quick")
+    end
+
+    it "gives the step's skip_reason when it has one" do
+      reasoned = step.merge("skip_reason" => "Quick runs skip review.")
+      expect(described_class.skip_match(reasoned, {"mode" => "quick"})).to eq("reason" => "Quick runs skip review.", "input" => "mode", "value" => "quick")
+    end
+
+    it "matches nothing for another value, a value only equal ignoring case or spaces, or an input not stored" do
+      expect(described_class.skip_reason(step, {"mode" => "full"})).to be_nil
+      expect(described_class.skip_reason(step, {"mode" => "Quick"})).to be_nil
+      expect(described_class.skip_reason(step, {"mode" => " quick"})).to be_nil
+      expect(described_class.skip_reason(step, {})).to be_nil
+      expect(described_class.skip_reason(step, nil)).to be_nil
+    end
+
+    it "matches nothing for a stored input value that is not a String" do
+      expect(described_class.skip_reason(step, {"mode" => 5})).to be_nil
+      expect(described_class.skip_reason(step, {"mode" => ["quick"]})).to be_nil
+    end
+
+    it "matches a scalar String value as a one-value list" do
+      scalar = {"id" => "review", "skip_when" => {"mode" => "quick"}}
+      expect(described_class.skip_match(scalar, {"mode" => "quick"})).to eq("reason" => "input mode is quick", "input" => "mode", "value" => "quick")
+      expect(described_class.skip_match(scalar, {"mode" => "quicker"})).to be_nil
+    end
+
+    it "matches nothing for a step with no skip_when" do
+      expect(described_class.skip_match({"id" => "build"}, {"mode" => "quick"})).to be_nil
+      expect(described_class.skip_match(nil, {"mode" => "quick"})).to be_nil
+    end
+  end
+
   describe ".delivery" do
     let(:started) { Time.utc(2026, 10, 4, 12, 0, 0) }
 
@@ -930,6 +969,18 @@ RSpec.describe Workspace::WorkflowTransitions do
       expect(described_class.join_due(waiting, now)).to be_nil
       expect(described_class.join_due(waiting, now + 61)).to eq("checks")
       expect(described_class.wakeable?(waiting.merge("state" => "waiting"), now + 61)).to eq(:join)
+    end
+
+    it "reads a skipped sibling at rest and not under way, unless the run is paused" do
+      ids = %w[lint test docs]
+      run = grouped({"lint" => "skipped"})
+      run["steps"]["lint"] = {"state" => "skipped", "attempts" => [], "skip" => {"reason" => "input mode is quick"}}
+
+      expect(described_class.sibling_at_rest?(run, "lint", now)).to be(true)
+      expect(described_class.group_at_rest?(run, ids, now)).to be(true)
+      expect(described_class.under_way?(run, "lint")).to be(false)
+      expect(described_class.group_at_rest?(grouped({"lint" => "skipped", "test" => "running"}), ids, now)).to be(false)
+      expect(described_class.sibling_at_rest?(run.merge("paused" => {"by" => "person"}), "lint", now)).to be(false)
     end
 
     it "classes every per-step slot as owed or not, so a new slot is owed until it is named otherwise" do

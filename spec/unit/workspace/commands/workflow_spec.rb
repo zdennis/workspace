@@ -5163,8 +5163,8 @@ RSpec.describe Workspace::Commands::Workflow do
     it "prints a grid with --table" do
       trace_command.trace(run: "wr_t", table: true)
       lines = output.string.lines.map(&:split)
-      expect(lines[0]).to eq(%w[N TS KIND STEP#ATTEMPT FROM TO ACTOR CAUSE DURATION TOKENS])
-      expect(lines[2]).to eq(%w[2 2026-11-01T09:10:00Z transition plan#1 running passed engine - - 20k])
+      expect(lines[0]).to eq(%w[N TS KIND STEP#ATTEMPT FROM TO ACTOR CAUSE REASON DURATION TOKENS])
+      expect(lines[2]).to eq(%w[2 2026-11-01T09:10:00Z transition plan#1 running passed engine - - - 20k])
     end
 
     it "prints the document with --json" do

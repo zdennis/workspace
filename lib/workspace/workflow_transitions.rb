@@ -66,6 +66,35 @@ module Workspace
     def self.slot_dig(run, key, *path, step: run["current"]) = WorkflowRun.slot_dig(run, step, key, *path)
     private_class_method :slot_dig
 
+    # Which of a step's `skip_when` entries the run's stored inputs match: the first input, in the definition's order,
+    # whose stored value equals (exactly, as a String) one of the values the entry lists.
+    #
+    # @param step [Hash{String=>Object}] a step of a stored definition, with `skip_when` (input name to a list of
+    #   values) and optionally `skip_reason`
+    # @param inputs [Hash{String=>String}, nil] the run's stored inputs
+    # @return [Hash{String=>String}, nil] "reason", "input" and "value" of the match; nil when nothing matches or the
+    #   step has no `skip_when`
+    def self.skip_match(step, inputs)
+      wanted = step.is_a?(Hash) ? step["skip_when"] : nil
+      return nil unless wanted.is_a?(Hash) && inputs.is_a?(Hash)
+      wanted.each do |name, values|
+        value = inputs[name]
+        next unless value.is_a?(String) && Array(values).include?(value)
+        reason = step["skip_reason"]
+        reason = "input #{name} is #{value}" unless reason.is_a?(String) && !reason.empty?
+        return {"reason" => reason, "input" => name, "value" => value}
+      end
+      nil
+    end
+
+    # The reason a step is skipped for the run's stored inputs ({.skip_match}): its `skip_reason`, else
+    # "input NAME is VALUE"; nil when the step runs.
+    #
+    # @param step [Hash{String=>Object}] a step of a stored definition
+    # @param inputs [Hash{String=>String}, nil] the run's stored inputs
+    # @return [String, nil]
+    def self.skip_reason(step, inputs) = skip_match(step, inputs)&.fetch("reason")
+
     # @param run [Hash{String=>Object}] a stored run
     # @return [Integer] the attempts that count against the allowance: all but those the sweep typed again
     def self.attempts_made(run)
@@ -268,7 +297,7 @@ module Workspace
       nil
     end
 
-    # Whether a fan_out sibling is under way, as `workflow status` shows one: not `pending` (or without a state), and
+    # Whether a fan_out sibling is under way, as `workflow status` shows one: not `pending` or `skipped` (or without a state), and
     # not `passed` unless it waits at its gate or holds a reason.
     #
     # @param run [Hash{String=>Object}] a stored run
@@ -276,7 +305,7 @@ module Workspace
     # @return [Boolean]
     def self.under_way?(run, step)
       state = run["steps"].is_a?(Hash) ? run["steps"][step] : nil
-      return false unless state.is_a?(Hash) && state["state"].is_a?(String) && state["state"] != "pending"
+      return false unless state.is_a?(Hash) && state["state"].is_a?(String) && !SIBLING_UNSTARTED.include?(state["state"])
       return true unless state["state"] == "passed"
       state.dig("gate", "state") == "waiting" || !slot(run, "reason", step).nil?
     end
@@ -1376,6 +1405,13 @@ module Workspace
     # Step states of a fan_out sibling whose agent is at work, or whose step a check or review round is deciding.
     SIBLING_BUSY = %w[running checking reviewing].freeze
 
+    # Step states of a sibling the join counts toward its group's success: it passed, or its `skip_when` matched.
+    SIBLING_DONE = %w[passed skipped].freeze
+
+    # Step states of a sibling that has not started in its group's current fan-out: still to start, or skipped (which
+    # never starts).
+    SIBLING_UNSTARTED = %w[pending skipped].freeze
+
     # The {WorkflowRun::PER_STEP_KEYS} slots that say nothing about whether a sibling owes an attempt: `reason` and
     # `reasons` are its stop and history ({.held_reason} reads the reason), `pending_context` is input for its next
     # attempt, `pending_move` has its own role in the join (owed only while its wait lasts, {.move_waits?}), and `sweep`
@@ -1392,7 +1428,8 @@ module Workspace
     # sibling's budget hold counts while another sibling keeps the run `running`), not on a lock wait, not held by
     # anything {.held_reason} answers for (a gate waiting, a stored reason such as a pane gone, a pause, a park), and
     # not carrying a deferred failure move whose wait has yet to end. A deferred move with no wait, or one whose wait
-    # has ended, is at rest: the join applies it.
+    # has ended, is at rest: the join applies it. A `skipped` sibling has ended as a passed one has, and never holds a
+    # gate, a slot or a move, so it is at rest unless the run is paused or parked.
     #
     # @param run [Hash{String=>Object}] a stored run
     # @param step [String] a sibling's id
@@ -1404,6 +1441,7 @@ module Workspace
       return false unless state.is_a?(Hash)
       return false if SIBLING_BUSY.include?(state["state"]) || state["state"] == "pending"
       return false if held_reason(run, step: step)
+      return true if state["state"] == "skipped"
       return false if SIBLING_SLOTS_OWED.any? { |key| !slot(run, key, step).nil? }
       return false if slot_dig(run, "reason", "code", step: step) == "waiting_lock"
       moves_due || !move_waits?(slot(run, "pending_move", step), now)

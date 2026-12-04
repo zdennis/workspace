@@ -387,7 +387,7 @@ module Workspace
     # ({WorkflowTransitions.group_at_rest?}), except that a sibling stopped for a person ({#stopped_for_person?}) counts
     # as at rest:
     #
-    # - `passed`: every sibling passed and none is held (a gate waiting is `waiting`).
+    # - `passed`: every sibling passed or was skipped, and none is held (a gate waiting is `waiting`).
     # - `draining`: a sibling has failed and the join has not yet decided the group: another sibling is still at work
     #   or held, or a deferred failure move or a relay run is owed.
     # - `running`: a sibling is at work.
@@ -399,7 +399,7 @@ module Workspace
       states = ids.map { |id| hash.dig("steps", id, "state") }
       now = @clock.call
       at_rest = ids.all? { |id| WorkflowTransitions.sibling_at_rest?(hash, id, now) || stopped_for_person?(hash, id) }
-      return "passed" if states.all?("passed") && at_rest
+      return "passed" if states.all? { |state| WorkflowTransitions::SIBLING_DONE.include?(state) } && at_rest
       failed = states.include?("failed")
       moving = ids.any? { |id| WorkflowRun.slot(hash, id, "pending_move").is_a?(Hash) || WorkflowTransitions.relay_owed?(hash, id) }
       return "draining" if failed && (!at_rest || moving)
@@ -609,7 +609,14 @@ module Workspace
        "gate" => state.gate&.dig("state"), "gate_note" => state.gate&.dig("note"), "gate_file" => file,
        "note_changed" => file ? WorkflowGateNote.sha256(file["path"]) != file["sha256"] : false}
         .merge(state.review_rounds ? {"review_rounds" => state.review_rounds} : {})
+        .merge(skip_reason_row(run, step["id"]))
         .merge(step["group"] ? group_member_row(step, run, group_states, live[step["id"]]) : {})
+    end
+
+    # A skipped step adds `skip_reason`, the reason its `skip_when` recorded; other steps add nothing.
+    def skip_reason_row(run, id)
+      reason = run.skip_for(id)&.dig("reason")
+      reason ? {"skip_reason" => reason} : {}
     end
 
     # What a member of a fan_out group adds to its entry in `steps`: `group`, `group_state` ({#group_state}) and

@@ -378,4 +378,11 @@ RSpec.describe Workspace::WorkflowStats do
       expect(counts(run_of("cancelled", [[nil, nil]]), 0)).to be(true)
     end
   end
+
+  it "counts a skipped step as neither passed nor failed: its row is all zeros" do
+    put("wr_skip", steps: {"a" => [attempt(1, "passed")], "b" => []}, order: %w[a b], extra: {"steps" => {"a" => {"state" => "passed", "attempts" => [attempt(1, "passed")]}, "b" => {"state" => "skipped", "attempts" => [], "skip" => {"reason" => "r", "since" => "2026-10-30T09:00:00Z"}}}})
+    rows = stats.read(workflow: "rpiv")["steps"].to_h { |row| [row["step"], row] }
+    expect(rows["b"].values_at("attempts", "passed", "failed", "overridden", "unfinished")).to eq([0, 0, 0, 0, 0])
+    expect(rows["a"]["passed"]).to eq(1)
+  end
 end

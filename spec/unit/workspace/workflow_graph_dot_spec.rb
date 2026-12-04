@@ -67,4 +67,9 @@ RSpec.describe Workspace::WorkflowGraphDot do
       expect(text).to include("subgraph \"cluster_") unless %w[rpiv deliver].include?(id)
     end
   end
+
+  it "fills a skipped node grey with a dashed outline" do
+    model = {"nodes" => [{"id" => "a", "kind" => "step", "title" => "A", "state" => "skipped"}], "edges" => [], "legend" => {}}
+    expect(described_class.render(model)).to include('style="filled,dashed", fillcolor="#eceff1"')
+  end
 end

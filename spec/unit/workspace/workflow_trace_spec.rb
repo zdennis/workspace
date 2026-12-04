@@ -482,7 +482,7 @@ RSpec.describe Workspace::WorkflowTrace do
 
     it "gives table rows matching the header, with - for unknowns" do
       rows = described_class.table_rows(doc)
-      expect(rows.first(1)).to eq([%w[1 2026-11-01T09:00:00Z transition - pending running - - - -]])
+      expect(rows.first(1)).to eq([%w[1 2026-11-01T09:00:00Z transition - pending running - - - - -]])
       expect(rows.all? { |row| row.size == described_class::TABLE_HEADER.size }).to be(true)
     end
   end
@@ -492,5 +492,41 @@ RSpec.describe Workspace::WorkflowTrace do
       expect([950, 20_000, 1_500_000].map { |count| described_class.format_tokens(count) }).to eq(%w[950 20k 1.5M])
       expect(described_class.token_text({total: 1_500_000})).to eq("1.5M")
     end
+  end
+
+  it "reads a step_skipped event as a transition of its step to skipped" do
+    run = {"id" => "wr_s", "steps" => {"a" => {"state" => "skipped"}}}
+    events = [{"n" => 1, "ts" => "2026-10-01T10:00:00Z", "type" => "step_skipped", "step" => "a", "reason" => "no ui"}]
+    row = described_class.new.read(run, events, now: now)[:transitions].first
+    expect([row[:kind], row[:from], row[:to], row[:step]]).to eq(["transition", nil, "skipped", "a"])
+  end
+
+  it "reads a stamped step_skipped event, as the engine writes one, with the run's own states as from and to" do
+    run = {"id" => "wr_s", "steps" => {"a" => {"state" => "skipped"}}}
+    events = [{"n" => 1, "ts" => "2026-10-01T10:00:00Z", "type" => "step_skipped", "step" => "a", "reason" => "no ui",
+               "from_state" => "running", "to_state" => "running", "actor" => "engine", "cause" => nil}]
+    row = described_class.new.read(run, events, now: now)[:transitions].first
+    expect([row[:kind], row[:from], row[:to], row[:step], row[:reason], row[:derived]]).to eq(["transition", "running", "running", "a", "no ui", false])
+  end
+
+  it "shows a step_skipped row's reason in its row, text line and table cells, and no reason on other events" do
+    run = {"id" => "wr_s", "steps" => {"a" => {"state" => "skipped"}}}
+    events = [{"n" => 1, "ts" => "2026-10-01T10:00:00Z", "type" => "step_skipped", "step" => "a", "reason" => "no ui"},
+      {"n" => 2, "ts" => "2026-10-01T10:00:05Z", "type" => "step_passed", "step" => "a", "reason" => "stray"}]
+    doc = described_class.new.read(run, events, now: now)
+    skipped, other = doc[:transitions]
+    expect([skipped[:reason], other[:reason]]).to eq(["no ui", nil])
+    expect(described_class.row_text(skipped)).to include("reason=no ui")
+    expect(described_class.row_text(other)).not_to include("reason=")
+    cells = described_class.table_rows(doc).first
+    expect(cells[described_class::TABLE_HEADER.index("REASON")]).to eq("no ui")
+  end
+
+  it "gives a step_skipped event with no reason a nil reason and no reason= text" do
+    run = {"id" => "wr_s", "steps" => {"a" => {"state" => "skipped"}}}
+    events = [{"n" => 1, "ts" => "2026-10-01T10:00:00Z", "type" => "step_skipped", "step" => "a"}]
+    row = described_class.new.read(run, events, now: now)[:transitions].first
+    expect(row[:reason]).to be_nil
+    expect(described_class.row_text(row)).not_to include("reason=")
   end
 end

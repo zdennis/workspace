@@ -14,5 +14,9 @@ RSpec.describe Workspace::WorkflowGraphText do
       node = {"title" => "Implement", "annotations" => {"origin" => "rpiv"}, "state" => "passed", "passes" => 3, "attempts" => 3}
       expect(described_class.node_title(node)).to eq("Implement (from rpiv) [passed x3]")
     end
+
+    it "adds a skipped state" do
+      expect(described_class.node_title({"title" => "Lint", "annotations" => {}, "state" => "skipped", "passes" => 0, "attempts" => 0})).to eq("Lint [skipped]")
+    end
   end
 end

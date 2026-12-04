@@ -178,4 +178,16 @@ RSpec.describe Workspace::WorkflowGraphStates do
       expect(fail_edge(model, "lint")["loops"]).to eq(0)
     end
   end
+
+  describe "a step whose skip_when matched" do
+    it "marks it skipped, not pending, and the next step current" do
+      hash = fixture("looped_twice")
+      hash["steps"]["research"] = {"state" => "skipped", "attempts" => [], "skip" => {"reason" => "r", "input" => "i", "value" => "v", "since" => "2026-10-01T10:00:00Z"}}
+      hash["current"] = "plan"
+      hash["steps"]["plan"]["state"] = "running"
+      marked = nodes(mark(hash))
+      expect(marked["research"]).to eq("state" => "skipped", "passes" => 0, "attempts" => 0)
+      expect(marked["plan"]["state"]).to eq("current")
+    end
+  end
 end

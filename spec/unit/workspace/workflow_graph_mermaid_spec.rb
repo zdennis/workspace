@@ -85,4 +85,11 @@ RSpec.describe Workspace::WorkflowGraphMermaid do
       expect(text).to include("<<fork>>", "<<join>>") unless %w[rpiv deliver].include?(id)
     end
   end
+
+  it "styles a skipped node with a dashed classDef" do
+    model = {"nodes" => [{"id" => "a", "kind" => "step", "title" => "A", "state" => "skipped"}], "edges" => [], "legend" => {}}
+    text = described_class.render(model)
+    expect(text).to include("classDef skipped fill:#f6f8fa,stroke:#959da5,stroke-dasharray:4 2")
+    expect(text).to match(/^    class n0 skipped$/)
+  end
 end

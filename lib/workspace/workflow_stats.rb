@@ -160,6 +160,7 @@ module Workspace
 
     # Per step id: counts, durations and the run's token figure (an Integer, :uncounted, or nil with nothing finished).
     def tally(run)
+      # A `skipped` step has no attempts, so it adds nothing here: stats count attempts, and a skip is neither a pass nor a failure.
       run.steps.to_h do |id, step|
         attempts = self.class.stored_attempts(step)
         t = {"passed" => 0, "failed" => 0, "overridden" => 0, "not_delivered" => 0, "unfinished" => 0, "durations" => [], "unfinished_tokens" => 0}

@@ -162,7 +162,7 @@ RSpec.describe Workspace::CLI do
         out.rewind
 
         real_cli.run(["workflow", "trace", "wr_simulated", "--table"])
-        expect(out.string.lines.first.split).to eq(%w[N TS KIND STEP#ATTEMPT FROM TO ACTOR CAUSE DURATION TOKENS])
+        expect(out.string.lines.first.split).to eq(%w[N TS KIND STEP#ATTEMPT FROM TO ACTOR CAUSE REASON DURATION TOKENS])
       end
 
       it "exits 1 with unknown_run for an unknown run" do
