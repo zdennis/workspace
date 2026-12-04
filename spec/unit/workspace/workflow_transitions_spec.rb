@@ -33,6 +33,11 @@ RSpec.describe Workspace::WorkflowTransitions do
       expect(described_class.skip_reason(step, nil)).to be_nil
     end
 
+    it "matches nothing for a stored input value that is not a String" do
+      expect(described_class.skip_reason(step, {"mode" => 5})).to be_nil
+      expect(described_class.skip_reason(step, {"mode" => ["quick"]})).to be_nil
+    end
+
     it "matches a scalar String value as a one-value list" do
       scalar = {"id" => "review", "skip_when" => {"mode" => "quick"}}
       expect(described_class.skip_match(scalar, {"mode" => "quick"})).to eq("reason" => "input mode is quick", "input" => "mode", "value" => "quick")
