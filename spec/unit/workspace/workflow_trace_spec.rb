@@ -501,6 +501,14 @@ RSpec.describe Workspace::WorkflowTrace do
     expect([row[:kind], row[:from], row[:to], row[:step]]).to eq(["transition", nil, "skipped", "a"])
   end
 
+  it "reads a stamped step_skipped event, as the engine writes one, with the run's own states as from and to" do
+    run = {"id" => "wr_s", "steps" => {"a" => {"state" => "skipped"}}}
+    events = [{"n" => 1, "ts" => "2026-10-01T10:00:00Z", "type" => "step_skipped", "step" => "a", "reason" => "no ui",
+               "from_state" => "running", "to_state" => "running", "actor" => "engine", "cause" => nil}]
+    row = described_class.new.read(run, events, now: now)[:transitions].first
+    expect([row[:kind], row[:from], row[:to], row[:step], row[:reason], row[:derived]]).to eq(["transition", "running", "running", "a", "no ui", false])
+  end
+
   it "shows a step_skipped row's reason in its row, text line and table cells, and no reason on other events" do
     run = {"id" => "wr_s", "steps" => {"a" => {"state" => "skipped"}}}
     events = [{"n" => 1, "ts" => "2026-10-01T10:00:00Z", "type" => "step_skipped", "step" => "a", "reason" => "no ui"},
