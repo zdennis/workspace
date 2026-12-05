@@ -79,6 +79,7 @@ module Workspace
           {"pane" => reply["pane"], "pane_id" => pane_id, "outcome" => "started", "mode" => nil}
         end
         row["warning"] = reply["warning"] if reply["warning"]
+        row["warning_code"] = reply["warning_code"] if reply["warning_code"]
         render_restart(reply, pane_id, json: json)
         {exit_code: 0, row: row}
       end

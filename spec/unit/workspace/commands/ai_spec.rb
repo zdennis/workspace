@@ -22,8 +22,7 @@ RSpec.describe Workspace::Commands::Ai do
   let(:message_client) { double("message_client", call: restart_reply) }
   let(:report) { instance_double(Workspace::TmuxinatorReport, show: {"windows" => [{"panes" => [{"kind" => "claude", "flags" => []}]}]}) }
   let(:output) { StringIO.new }
-  let(:unmanaged_rows) { nil }
-  let(:unmanaged) { unmanaged_rows }
+  let(:unmanaged) { nil }
   let(:ai) do
     Workspace::Commands::Ai.new(message_client: message_client, snapshot_client: snapshot_client,
       resume_command: Workspace::AgentResumeCommand.new(tmuxinator_report: report),
@@ -135,9 +134,11 @@ RSpec.describe Workspace::Commands::Ai do
     end
 
     it "surfaces the daemon's warning on the row and in the text" do
-      allow(message_client).to receive(:call).and_return(restart_reply.merge("warning" => "codex has no draft check"))
+      allow(message_client).to receive(:call).and_return(restart_reply.merge("warning" => "codex has no draft check",
+        "warning_code" => "unsupported_agent"))
       result = ai.restart(name: "ws", json: true)
       expect(result[:row]["warning"]).to eq("codex has no draft check")
+      expect(result[:row]["warning_code"]).to eq("unsupported_agent")
       ai.restart(name: "ws")
       expect(output.string).to include("Warning: codex has no draft check")
     end

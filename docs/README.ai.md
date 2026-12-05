@@ -30,7 +30,7 @@ The agents of raw tmux sessions no workspace's daemon owns (the sweep's blind sp
 
 `restart` is daemon-mediated: the CLI asks the pane's agent daemon, which checks the pane, takes its restart claim (a second restart is refused with `restart_in_progress`), and only then acts:
 
-1. **Pre-checks, before anything is signalled.** A pane waiting on a person (a permission prompt or a question) refuses (`pane_waiting`), whatever the flags. An unsubmitted draft in the input box refuses (`pane_has_draft`) unless `--force`; a mid-turn pane refuses (`pane_busy`) unless `--force`. Codex has no draft check (its screen can't be checked for a dialog): the row warns `unsupported_agent` and the restart goes on.
+1. **Pre-checks, before anything is signalled.** A pane waiting on a person (a permission prompt or a question) refuses (`pane_waiting`), whatever the flags. An unsubmitted draft in the input box refuses (`pane_has_draft`) unless `--force`; a mid-turn pane refuses (`pane_busy`) unless `--force`. Codex has no draft check (its screen can't be checked for a dialog): the row warns `unsupported_agent` (in `warning_code`, its message in `warning`) and the restart goes on.
 2. **Stop.** SIGINT to the agent's process only, after identity checks, and only when a shell wrapper sits above it (`unsupported_agent` otherwise — the signal must never fall through to a wrapper that starts a new, empty conversation).
 3. **Relaunch.** The daemon waits for the stopped agent to leave the pane, types the resume line under the delivery lock, waits for the new agent to be ready, and waits for the SessionStart hook that names the relaunched session. A pane whose hooks don't reach the daemon stands confirmed by readiness alone.
 

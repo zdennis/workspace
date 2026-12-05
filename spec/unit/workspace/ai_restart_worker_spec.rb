@@ -203,7 +203,7 @@ RSpec.describe Workspace::AiRestartWorker do
     it "goes on when the draft check can't run, as for codex, and carries the warning" do
       allow(idle_prompt_check).to receive(:refusal).and_return({reason: "unsupported_agent", message: "codex has no draft check"})
       monitor.facts = {kind: "codex", pane_pid: 100, agent_pid: 42, session_id: nil, state: "idle", hooks: false}
-      expect(call).to include("ok" => true, "warning" => "codex has no draft check")
+      expect(call).to include("ok" => true, "warning" => "codex has no draft check", "warning_code" => "unsupported_agent")
     end
 
     it "resumes the caller's --resume session over the snapshot's" do
@@ -324,7 +324,9 @@ RSpec.describe Workspace::AiRestartWorker do
       allow(broken).to receive(:call).and_raise("boom")
       broken.run({"pane" => "0.1", "pane_id" => "%5"}, {"force" => false, "resume" => nil, "timeout" => nil}, nil)
       expect(events.length).to eq(1)
-      expect(events[0][2]).to include(outcome: "internal_error", stopped: false, relaunched: false, pane: "%5")
+      # A raise can have happened at any point, so nothing is claimed about
+      # where the attempt stopped.
+      expect(events[0][2]).to include(outcome: "internal_error", stopped: nil, relaunched: nil, pane: "%5")
     end
   end
 

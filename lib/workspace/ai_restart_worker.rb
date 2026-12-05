@@ -94,10 +94,12 @@ module Workspace
         call(pane_id: started["pane_id"], force: message["force"] == true, resume: message["resume"],
           timeout: message["timeout"])
       rescue => e
-        # The attempt still happened, so it still leaves its one line.
+        # The attempt still happened, so it still leaves its one line. Where
+        # it stopped is unknown: a raise after the SIGINT would be misreported
+        # as a stop, so neither is claimed.
         record(started["pane_id"], kind: nil, mode: nil, session_before: nil, session_after: nil,
-          force: message["force"] == true, outcome: "internal_error", stopped: false, relaunched: false,
-          message: e.message, typed: false)
+          force: message["force"] == true, outcome: "internal_error", stopped: nil, relaunched: nil,
+          message: e.message, typed: nil, warning: nil)
         {"ok" => false, "error" => "internal_error", "message" => e.message}
       end
       result = {"pane" => started["pane"]}.merge(result)
@@ -123,8 +125,8 @@ module Workspace
     #   nil lets the snapshot's session id decide, and none continues
     # @param timeout [Numeric, nil] longest wait for the relaunched agent, in seconds
     # @return [Hash] "ok" and "status"/"error", with "pane" and "pane_id"; a
-    #   "warning" field when the restart went on although the draft check
-    #   couldn't run (codex has no ready pattern)
+    #   "warning" message and "warning_code" when the restart went on although
+    #   the draft check couldn't run (codex has no ready pattern)
     def call(pane_id:, force: false, resume: nil, timeout: nil)
       facts = precheck_facts(pane_id)
       refusal, warning = precheck_refusal(facts, pane_id, force: force)
@@ -154,8 +156,11 @@ module Workspace
       outcome = relaunch(pane_id, line, kind: kind, session_before: session_before, timeout: timeout, force: force,
         target: target, pane_pid: facts[:pane_pid])
       result = outcome || succeed(pane_id, kind: kind, mode: line[:mode], session_before: session_before,
-        session_after: session_id_now(pane_id), force: force)
-      result["warning"] = warning if warning
+        session_after: session_id_now(pane_id), force: force, warning: warning&.dig(:code))
+      if warning
+        result["warning"] = warning[:message]
+        result["warning_code"] = warning[:code]
+      end
       result
     end
 
@@ -174,8 +179,9 @@ module Workspace
 
     # The safety pre-checks, before any signal. Every refusal is recorded here.
     #
-    # @return [Array(Hash, String, nil)] a refusal Hash (nil when none was found) and
-    #   the warning to carry on the reply when the restart goes on (nil for most)
+    # @return [Array(Hash, Hash, nil)] a refusal Hash (nil when none was found) and
+    #   the warning to carry on the reply when the restart goes on, +{code:, message:}+
+    #   (nil for most)
     def precheck_refusal(facts, pane_id, force:)
       unless facts
         return [refuse(pane_id, kind: nil, target: pane_id, code: "pane_not_ready", force: force,
@@ -208,7 +214,7 @@ module Workspace
       when "unsupported_agent"
         # Codex: no ready pattern, so no dialog or draft can be ruled out. The
         # restart goes on; the reply warns that the check couldn't run.
-        [nil, check[:message]]
+        [nil, {code: check[:reason], message: check[:message]}]
       when "question_open"
         [refuse(pane_id, kind: facts[:kind], target: target, code: "pane_waiting", force: force,
           message: "pane #{target}'s agent shows a question typed text would answer; answer it first"), nil]
@@ -373,9 +379,10 @@ module Workspace
        "details" => {"stopped" => true, "relaunched" => false, "typed" => typed, "command" => command}.compact}
     end
 
-    def succeed(pane_id, kind:, mode:, session_before:, session_after:, force:)
+    def succeed(pane_id, kind:, mode:, session_before:, session_after:, force:, warning: nil)
       record(pane_id, kind: kind, mode: mode, session_before: session_before, session_after: session_after,
-        force: force, outcome: "restarted", stopped: true, relaunched: true, message: nil, typed: true)
+        force: force, outcome: "restarted", stopped: true, relaunched: true, message: nil, typed: true,
+        warning: warning)
       {"ok" => true, "status" => "restarted", "kind" => kind, "mode" => mode.to_s,
        "session_before" => session_before, "session_after" => session_after}
     end
@@ -393,9 +400,10 @@ module Workspace
     # pre-check refusals, its success and its `relaunch_failed` outcome. The
     # desk writes its own refusals, so no path writes twice.
     def record(pane_id, kind:, mode:, session_before:, session_after:, force:, outcome:, stopped:, relaunched:,
-      message:, typed:)
+      message:, typed:, warning: nil)
       data = {pane: pane_id, workspace: @workspace, kind: kind, mode: mode, outcome: outcome,
               stopped: stopped, relaunched: relaunched, typed: typed, force: force}
+      data[:warning] = warning unless warning.nil?
       data[:session_before] = session_before unless session_before.nil?
       data[:session_after] = session_after unless session_after.nil?
       data[:message] = message unless message.nil?
