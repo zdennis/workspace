@@ -92,13 +92,61 @@ RSpec.describe Workspace::AgentResumeCommand do
       expect(command.call(workspace: "ws", cwd: "/w", session_id: id, flags: [])).to eq("cd -- /w && claude-dev --resume #{id}")
     end
 
-    it "answers nil for a session id that isn't one" do
-      expect(line(session_id: "latest")).to be_nil
-      expect(line(session_id: nil)).to be_nil
+    it "answers nil for a session id that isn't one in explicit resume mode" do
+      expect(line(session_id: "latest", mode: :resume)).to be_nil
+      expect(line(session_id: nil, mode: :resume)).to be_nil
     end
 
     it "answers nil when the flags could not be read" do
       expect(line(flags: nil)).to be_nil
+    end
+
+    it "continues with no session id when the mode says so" do
+      expect(line(mode: :continue, flags: [])).to eq("cd -- /work/ws && claude --continue")
+      expect(line(mode: :continue, session_id: "not-an-id", flags: [])).to eq("cd -- /work/ws && claude --continue")
+    end
+
+    it "keeps the flags before --continue" do
+      expect(line(mode: :continue, flags: ["--dangerously-skip-permissions"])).to eq("cd -- /work/ws && claude --dangerously-skip-permissions --continue")
+    end
+
+    it "refuses continue mode too when the flags could not be read" do
+      expect(line(mode: :continue, flags: nil)).to be_nil
+    end
+
+    it "infers resume from a real session id and continue from anything else" do
+      expect(line).to eq("cd -- /work/ws && claude --resume #{id}")
+      expect(line(session_id: nil, flags: [])).to eq("cd -- /work/ws && claude --continue")
+    end
+
+    it "answers nil for an unknown kind" do
+      expect(line(kind: "opencode", flags: [])).to be_nil
+    end
+  end
+
+  describe "#call with kind codex" do
+    def codex_line(**overrides)
+      command.call(workspace: "ws", cwd: "/work/ws", kind: "codex", flags: [], **overrides)
+    end
+
+    it "resumes the session by id" do
+      expect(codex_line(session_id: id, mode: :resume)).to eq("cd -- /work/ws && codex resume #{id}")
+    end
+
+    it "falls back to --last without a session id" do
+      expect(codex_line(mode: :resume)).to eq("cd -- /work/ws && codex resume --last")
+      expect(codex_line(mode: :continue)).to eq("cd -- /work/ws && codex resume --last")
+    end
+
+    it "treats a session id that isn't one as no session id" do
+      expect(codex_line(session_id: "latest", mode: :resume)).to eq("cd -- /work/ws && codex resume --last")
+    end
+
+    it "uses the configured command and carries no flags" do
+      agent_commands = instance_double(Workspace::AgentCommands)
+      allow(agent_commands).to receive(:command_for).with("ws", "codex").and_return("codex-dev")
+      command = described_class.new(tmuxinator_report: report, agent_commands: agent_commands)
+      expect(command.call(workspace: "ws", cwd: "/w", kind: "codex", session_id: id, mode: :resume, flags: ["--dangerously-skip-permissions"])).to eq("cd -- /w && codex-dev resume #{id}")
     end
   end
 end
