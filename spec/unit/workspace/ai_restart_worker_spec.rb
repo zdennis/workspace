@@ -220,6 +220,55 @@ RSpec.describe Workspace::AiRestartWorker do
     end
   end
 
+  describe "event recording" do
+    let(:events) { [] }
+    let(:event_log) do
+      double("event_log").tap do |log|
+        allow(log).to receive(:record) { |type:, project:, data:| events << [type, project, data] }
+      end
+    end
+    let(:worker) { build_worker(event_log: event_log) }
+
+    it "records one success line with the kind, mode and session ids" do
+      worker.call(pane_id: "%5")
+      expect(events.length).to eq(1)
+      type, project, data = events[0]
+      expect(type).to eq("ai_restart")
+      expect(project).to eq("ws")
+      expect(data).to include(outcome: "restarted", kind: "claude", mode: :resume, stopped: true,
+        relaunched: true, typed: true, pane: "%5", workspace: "ws")
+      expect(data[:session_before]).to eq(session_id)
+      expect(data[:session_after]).to eq(new_session_id)
+    end
+
+    it "records one refusal line, before any signal" do
+      monitor.facts[:state] = "waiting"
+      worker.call(pane_id: "%5")
+      expect(events.length).to eq(1)
+      expect(events[0][2]).to include(outcome: "pane_waiting", stopped: false, relaunched: false)
+    end
+
+    it "records one relaunch_failed line with the line's mode" do
+      stopper.pane_clear = false
+      worker.call(pane_id: "%5")
+      expect(events.length).to eq(1)
+      expect(events[0][2]).to include(outcome: "relaunch_failed", stopped: true, relaunched: false, typed: false,
+        mode: :resume)
+    end
+
+    it "records the force-past-draft attempt as its own line when it goes through" do
+      allow(idle_prompt_check).to receive(:refusal).and_return({reason: "input_not_empty", message: "a draft"})
+      worker.call(pane_id: "%5", force: true)
+      expect(events.length).to eq(1)
+      expect(events[0][2]).to include(outcome: "restarted", force: true)
+    end
+
+    it "records nothing when no event log is wired" do
+      build_worker.call(pane_id: "%5")
+      expect(events).to be_empty
+    end
+  end
+
   describe "#run" do
     let(:worker) { build_worker }
     let(:client) { double("client", puts: nil, close: nil) }
