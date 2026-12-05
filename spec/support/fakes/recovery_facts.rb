@@ -49,7 +49,7 @@ class RecordingRecoveryStopper
     @calls = calls
   end
 
-  def find_agent(pane_pid:, detector:, tree:)
+  def find_agent(pane_pid:, detector:, tree:, provider: nil)
     @calls << [:find_agent, pane_pid, tree]
     @agents[pane_pid]
   end

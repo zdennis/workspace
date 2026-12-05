@@ -114,6 +114,7 @@ module Workspace
         parts = build_parts(pipeline_desk: @pipeline_desk)
         @session_monitor = parts.monitor
         @restart_desk = parts.restart_desk
+        @ai_restart_desk = parts.ai_restart_desk
         @session_monitor.start
         @plan_progress_watcher = parts.plan_progress_watcher
         @plan_progress_watcher&.start
@@ -219,6 +220,10 @@ module Workspace
           AgentProtocol::RESTART_AGENT => ->(message, client) do
             # Before #call has built the parts there is no desk, and no context reader to confirm a /clear with.
             @restart_desk ? @restart_desk.handle(message, client) : @router.reply(client, AgentdRestartDesk.refusal_before_start(message))
+          end,
+          AgentProtocol::AI_RESTART => ->(message, client) do
+            # Before #call has built the parts there is no desk, and no worker to stop and relaunch the agent with.
+            @ai_restart_desk ? @ai_restart_desk.handle(message, client) : @router.reply(client, AiRestartDesk.unavailable)
           end,
           AgentProtocol::SESSION_EVENT => ->(message, client) do
             # Before #call has built the parts there is no fan-out, and nothing to show the event to.

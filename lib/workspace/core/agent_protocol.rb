@@ -19,6 +19,7 @@ module Workspace
     COMMAND = "command"
     INJECT = "inject"
     RESTART_AGENT = "restart_agent"
+    AI_RESTART = "ai_restart"
     SESSION_EVENT = "session_event"
     HANDOFF_WATCH = "handoff_watch"
     STATUS_REQUEST = "status_request"
@@ -29,7 +30,7 @@ module Workspace
     VERSION_REQUEST = "version"
     COORDINATOR_RESTART = "coordinator_restart"
 
-    TYPES = [COMMAND, INJECT, RESTART_AGENT, SESSION_EVENT, HANDOFF_WATCH, STATUS_REQUEST, STATUS_POST,
+    TYPES = [COMMAND, INJECT, RESTART_AGENT, AI_RESTART, SESSION_EVENT, HANDOFF_WATCH, STATUS_REQUEST, STATUS_POST,
       PROMPT_SEND, PROMPT_INTERRUPT_SEND, SESSIONS, VERSION_REQUEST, COORDINATOR_RESTART].freeze
 
     WRONG_WORKSPACE = "wrong_workspace"
@@ -77,6 +78,18 @@ module Workspace
       build(RESTART_AGENT, workspace, {"pane" => pane, "prompt" => prompt, "force" => force, "wait" => wait,
         "timeout" => timeout, "run_id" => run_id},
         keep: %w[pane prompt force wait])
+    end
+
+    # @param pane [String] the pane's tmux id ("%12"), resolved by the caller
+    # @param force [Boolean] discard an unsubmitted draft or stop a mid-turn agent
+    # @param wait [Boolean] whether a caller listens for the outcome
+    # @param resume [String, nil] the session id a `--resume` flag named, which the
+    #   daemon prefers over the snapshot's; nil lets the snapshot decide
+    # @param timeout [Numeric, nil] longest wait for the relaunched agent, in seconds
+    def self.ai_restart(pane:, force:, wait:, resume: nil, workspace: nil, timeout: nil)
+      build(AI_RESTART, workspace, {"pane" => pane, "force" => force, "wait" => wait, "resume" => resume,
+        "timeout" => timeout},
+        keep: %w[pane force wait])
     end
 
     # @param fields [Hash{String=>Object}] the tool, session and sub-agent fields,

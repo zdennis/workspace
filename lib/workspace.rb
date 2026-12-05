@@ -117,6 +117,8 @@ require_relative "workspace/liveness"
 require_relative "workspace/window_liveness"
 require_relative "workspace/agent_readiness"
 require_relative "workspace/agent_restart"
+require_relative "workspace/ai_restart_worker"
+require_relative "workspace/ai_restart_desk"
 require_relative "workspace/core/workspace_lineage"
 require_relative "workspace/ref_in_text"
 require_relative "workspace/start_ref"
@@ -424,6 +426,8 @@ require_relative "workspace/commands/project_actions"
 require_relative "workspace/commands/config"
 require_relative "workspace/commands/statusline"
 require_relative "workspace/commands/restart_agent"
+require_relative "workspace/unmanaged_agents"
+require_relative "workspace/commands/ai"
 require_relative "workspace/commands/agent_status"
 require_relative "workspace/commands/agent_executables"
 require_relative "workspace/commands/ensure_agent"
@@ -465,6 +469,7 @@ require_relative "workspace/cli/relauncher"
 require_relative "workspace/cli/workflow"
 require_relative "workspace/cli/agent"
 require_relative "workspace/cli/agent_run"
+require_relative "workspace/cli/ai"
 require_relative "workspace/cli/pipeline"
 require_relative "workspace/cli/plan_spine"
 require_relative "workspace/cli/work_queue"
@@ -646,7 +651,7 @@ module Workspace
     plan_paused_for: nil, hook_event_log_factory: nil, plan_progress_watcher_factory: nil, spine_watcher_factory: nil,
     spine_owner_report_factory: nil, agent_recovery_desk_factory: nil, agent_status_desk_factory: nil, prompt_queue_desk_factory: nil,
     handoff_watcher_factory: nil, restart_runner_factory: nil, pipeline_state: nil, sentinel_poller_factory: nil, workflow_nudger: nil,
-    workflow_store: nil, work_queue_desk_factory: nil, permission_policy_config: nil,
+    workflow_store: nil, work_queue_desk_factory: nil, permission_policy_config: nil, ai_restart_worker_factory: nil,
     token_generator: -> { SecureRandom.hex(4) }, epoch_generator: -> { "wa-#{Commands::Agent.ulid}" }, clock: -> { Time.now }, retry_backoff: 0.5,
     logger: Workspace::Logger.new, error_output: $stderr)
     sentinel_poller_factory ||= ->(session_name:, pane:, token:, deadline:) do
@@ -716,6 +721,13 @@ module Workspace
       restart_desk = AgentdRestartDesk.new(workspace: workspace, session_name: session_name,
         pane_details: -> { tmux.pane_details(session_name, window: nil) }, monitor: monitor, context_reader: context_reader,
         registry: registry, runner: restart_runner, pipeline_ref: pipeline_ref, logger: logger)
+      # The worker is built by the factory the daemon's builder was given; with none,
+      # ai_restart messages are refused until one exists.
+      ai_worker = ai_restart_worker_factory&.call(workspace: workspace, session_name: session_name,
+        delivery_lock: delivery_lock, monitor: monitor, registry: registry)
+      ai_restart_desk = ai_worker && AiRestartDesk.new(workspace: workspace, session_name: session_name,
+        pane_details: -> { tmux.pane_details(session_name, window: nil) }, monitor: monitor, registry: registry,
+        runner: ai_worker, event_log: event_log, logger: logger)
       restarting = ->(pane_id) { registry.held?(pane_id) }
       status_desk = agent_status_desk_factory.call(workspace: workspace, session_name: session_name,
         session_monitor: monitor, hook_event_log: hook_event_log, delivery_lock: delivery_lock, restarting: restarting)
@@ -753,6 +765,7 @@ module Workspace
       hook_fanout = HookFanout.new(monitor: monitor, hook_log: hook_event_log, logger: logger,
         subscribers: [handoff_watcher, workflow_nudge, owner_finished, queue_desk, recovery_desk, escalation_desk, work_queue_desk])
       AgentdParts.new(hook_event_log: hook_event_log, monitor: monitor, restart_runner: restart_runner, restart_desk: restart_desk,
+        ai_restart_desk: ai_restart_desk,
         plan_progress_watcher: plan_progress_watcher, spine_owner_report: spine_owner_report, spine_watcher: spine_watcher,
         status_desk: status_desk, queue_desk: queue_desk, recovery_desk: recovery_desk, handoff_watcher: handoff_watcher,
         pipeline_desk: pipeline_desk, work_queue_desk: work_queue_desk, hook_fanout: hook_fanout).freeze
@@ -1304,6 +1317,18 @@ module Workspace
       readiness: agent_readiness, marker: recovery_stop_marker, logger: logger, error_output: error_output,
       transcript: TranscriptSummary.new, stopper: AgentStopper.new(process_tree: process_tree))
 
+    # One ai-restart worker per workspace the daemon serves: it stops the pane's
+    # agent and types its resume line (the desk is built beside it).
+    ai_restart_worker_factory = lambda do |workspace:, session_name:, delivery_lock:, monitor:, registry:|
+      AiRestartWorker.new(panes: PaneFactory.new(tmux: tmux, session_name: session_name), workspace: workspace,
+        session_name: session_name, monitor: monitor,
+        pane_details: -> { tmux.pane_details(session_name, window: nil) },
+        detector: agent_commands.detector(workspace), stopper: AgentStopper.new(process_tree: process_tree),
+        process_tree: process_tree, readiness: agent_readiness, resume_command: agent_resume_command,
+        delivery_lock: delivery_lock, registry: registry, event_log: event_log, idle_prompt_check: IdlePromptCheck.new,
+        logger: logger, error_output: error_output)
+    end
+
     work_coordinator_client = WorkCoordinatorClient.new(
       socket_path: config.work_coordinator_socket,
       status_socket_path: config.work_coordinator_status_socket,
@@ -1339,6 +1364,7 @@ module Workspace
       workflow_nudger: workflow_nudger,
       workflow_store: workflow_store,
       permission_policy_config: permission_policy_config,
+      ai_restart_worker_factory: ai_restart_worker_factory,
       logger: logger,
       error_output: error_output
     )
@@ -1393,6 +1419,14 @@ module Workspace
       status_scope: status_scope, config: config, project_config: project_config, project_detector: project_detector, git: git, launch_mode: launch_mode,
       common: common, names: names, input: input, working_dir: working_dir, launcher: launcher)
     agent_client = AgentMessageClient.new(config: config)
+    ai_command = Commands::Ai.new(message_client: agent_client, snapshot_client: agent_snapshot_client,
+      resume_command: agent_resume_command,
+      unmanaged_agents: UnmanagedAgents.new(sessions: -> { tmux.sessions },
+        pane_details: ->(session) { tmux.pane_details(session, window: nil) }, session_workspace: workspace_for_session,
+        detector: AgentDetector.new, process_tree: process_tree, resume_command: agent_resume_command),
+      output: output)
+    ai_family = CLI::Ai.new(ai_command: ai_command, project_detector: project_detector, common: common, names: names,
+      working_dir: working_dir)
     agent_run_family = CLI::AgentRun.new(config: config, agent_client: agent_client, restart_agent_command: restart_agent_command,
       send_command: send_command, prompt_queue_command: prompt_queue_command, handoff_command: handoff_command,
       project_detector: project_detector, common: common, names: names, working_dir: working_dir)
@@ -1438,7 +1472,7 @@ module Workspace
       launcher: launcher,
       relauncher: relauncher,
       agent_hook_setup: agent_hook_setup,
-      families: {workflow: workflow_family, agent: agent_family, agent_run: agent_run_family, pipeline: pipeline_family, plan_spine: plan_spine_family, template: template_family, work_queue: work_queue_family},
+      families: {workflow: workflow_family, agent: agent_family, agent_run: agent_run_family, ai: ai_family, pipeline: pipeline_family, plan_spine: plan_spine_family, template: template_family, work_queue: work_queue_family},
       working_dir: working_dir,
       config: config,
       state: state,

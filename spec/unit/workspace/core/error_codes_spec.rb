@@ -11,6 +11,11 @@ RSpec.describe Workspace::ErrorCodes do
     expect(described_class.known?("made_up")).to be false
   end
 
+  it "registers the ai restart codes" do
+    expect(described_class.known?("pane_has_draft")).to be true
+    expect(described_class.known?("relaunch_failed")).to be true
+  end
+
   it "registers every code a raise site names in lib" do
     literals = Dir[File.join(root, "lib/**/*.rb")].flat_map do |path|
       File.read(path).scan(/\bcode: "([a-z_]+)"|\bCODE = "([a-z_]+)"|ConnectionError\.new\([^\n]*, "([a-z_]+)"\)/).flatten.compact

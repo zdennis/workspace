@@ -11,6 +11,9 @@ module Workspace
   #   @return [Workspace::RestartRunner] runs one `restart_agent` on its worker thread
   # @!attribute [r] restart_desk
   #   @return [Workspace::AgentdRestartDesk] checks a `restart_agent` message, claims its pane and starts the worker
+  # @!attribute [r] ai_restart_desk
+  #   @return [Workspace::AiRestartDesk, nil] checks an `ai_restart` message, claims its pane and starts the worker;
+  #     nil when the daemon was built with no ai-restart worker factory
   # @!attribute [r] plan_progress_watcher
   #   @return [Workspace::PlanProgressWatcher, nil] records `plan_progress`; nil watches nothing
   # @!attribute [r] spine_owner_report
@@ -31,6 +34,7 @@ module Workspace
   #   @return [Workspace::WorkQueueDesk] starts the work queue's pass after a turn ends and on the monitor's scan
   # @!attribute [r] hook_fanout
   #   @return [Workspace::HookFanout] hands each hook event, scan, tick and settled turn to its subscribers in order (see {Workspace::HookFanout})
-  AgentdParts = Struct.new(:hook_event_log, :monitor, :restart_runner, :restart_desk, :plan_progress_watcher, :spine_owner_report,
+  AgentdParts = Struct.new(:hook_event_log, :monitor, :restart_runner, :restart_desk, :ai_restart_desk,
+    :plan_progress_watcher, :spine_owner_report,
     :spine_watcher, :status_desk, :queue_desk, :recovery_desk, :handoff_watcher, :pipeline_desk, :work_queue_desk, :hook_fanout, keyword_init: true)
 end

@@ -1,8 +1,10 @@
 require "shellwords"
 
 module Workspace
-  # Builds the shell line that resumes a Claude Code session in its directory:
-  # the one place `restore` and the API-error recovery get that line from.
+  # Builds the shell line that resumes a coding-agent session in its directory:
+  # the one place `restore`, the API-error recovery and `ai restart` get that
+  # line from. Kind-aware: Claude Code takes `--resume <session-id>` or
+  # `--continue`; Codex takes `resume <session-id>` or `resume --last`.
   class AgentResumeCommand
     # A Claude Code session id. Anything else is never put on a command line:
     # `claude --resume` reads a value that is not an id as a search term.
@@ -66,14 +68,46 @@ module Workspace
 
     # @param workspace [String] a workspace name
     # @param cwd [String] the directory the session ran in
-    # @param session_id [String] the Claude Code session id
+    # @param session_id [String, nil] the session id, for resume mode
     # @param flags [Array<String>, nil] the flags to carry: {#flags_for}'s or {.carried_flags}' answer
+    #   (Claude only; Codex carries none in v1)
+    # @param kind [String] the agent kind: `"claude"` (the default, the historic
+    #   caller's shape) or `"codex"`
+    # @param mode [Symbol, nil] `:resume` or `:continue`; nil infers it — a
+    #   session id that is one resumes, anything else continues
     # @return [String, nil] the line to type, or nil for a session id that isn't one or nil +flags+
-    def call(workspace:, cwd:, session_id:, flags:)
-      return nil if flags.nil? || !session_id.to_s.match?(SESSION_ID)
+    def call(workspace:, cwd:, session_id: nil, flags: nil, kind: "claude", mode: nil)
+      mode ||= session_id.to_s.match?(SESSION_ID) ? :resume : :continue
+      case kind
+      when "claude" then claude_line(workspace: workspace, cwd: cwd, session_id: session_id, flags: flags, mode: mode)
+      when "codex" then codex_line(workspace: workspace, cwd: cwd, session_id: session_id, mode: mode)
+      end
+    end
 
+    private
+
+    # Claude Code's forms: `--resume <session-id>` (a session id is checked,
+    # since `--resume` reads a value that is not an id as a search term), or
+    # `--continue` for the latest session in the directory. Carried flags go
+    # before the resume option.
+    def claude_line(workspace:, cwd:, session_id:, flags:, mode:)
+      return nil if flags.nil?
+      return nil if mode == :resume && !session_id.to_s.match?(SESSION_ID)
+
+      option = (mode == :resume) ? ["--resume", session_id] : ["--continue"]
       program = @agent_commands ? @agent_commands.command_for(workspace, "claude") : "claude"
-      "cd -- #{Shellwords.escape(cwd)} && #{[program, *flags, "--resume", session_id].join(" ")}"
+      "cd -- #{Shellwords.escape(cwd)} && #{[program, *flags, *option].join(" ")}"
+    end
+
+    # Codex's forms: `resume <session-id>` when the snapshot has one, else
+    # `resume --last`, which picks the most recent recorded session for the
+    # directory. Codex carries no flags in v1 (its option names differ and its
+    # carried-flag rule is unverified).
+    def codex_line(workspace:, cwd:, session_id:, mode:)
+      id = (mode == :resume && session_id.to_s.match?(SESSION_ID)) ? session_id : nil
+      option = id ? ["resume", id] : ["resume", "--last"]
+      program = @agent_commands ? @agent_commands.command_for(workspace, "codex") : "codex"
+      "cd -- #{Shellwords.escape(cwd)} && #{[program, *option].join(" ")}"
     end
   end
 end

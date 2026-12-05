@@ -49,7 +49,7 @@ RSpec.describe "Workspace.build_agentd_parts" do
     events.select { |type, _| type == Workspace::EventLog::HANDOFF_FOLLOWUP }.map { |_, data| data["outcome"] }
   end
 
-  it "returns a builder that makes a frozen AgentdParts with its fourteen members" do
+  it "returns a builder that makes a frozen AgentdParts with its fifteen members" do
     builder = Workspace.build_agentd_parts(**options)
     expect(builder).to respond_to(:call)
 
@@ -57,11 +57,13 @@ RSpec.describe "Workspace.build_agentd_parts" do
 
     expect(parts).to be_a(Workspace::AgentdParts)
     expect(parts).to be_frozen
-    expect(parts.members).to eq(%i[hook_event_log monitor restart_runner restart_desk plan_progress_watcher spine_owner_report
-      spine_watcher status_desk queue_desk recovery_desk handoff_watcher pipeline_desk work_queue_desk hook_fanout])
+    expect(parts.members).to eq(%i[hook_event_log monitor restart_runner restart_desk ai_restart_desk plan_progress_watcher
+      spine_owner_report spine_watcher status_desk queue_desk recovery_desk handoff_watcher pipeline_desk
+      work_queue_desk hook_fanout])
     expect(parts.monitor).to equal(monitor)
     expect(parts.restart_runner).to be_a(Workspace::RestartRunner)
     expect(parts.restart_desk).to be_a(Workspace::AgentdRestartDesk)
+    expect(parts.ai_restart_desk).to be_nil
     expect(parts.status_desk).to be_a(Workspace::AgentStatusDesk)
     expect(parts.queue_desk).to be_a(Workspace::PromptQueueDesk)
     expect(parts.handoff_watcher).to be_a(Workspace::HandoffWatcher)
@@ -70,6 +72,21 @@ RSpec.describe "Workspace.build_agentd_parts" do
     expect(parts.work_queue_desk).to be_a(Workspace::WorkQueueDesk)
     expect(parts.hook_event_log).to be_nil
     expect(parts.recovery_desk).to be_nil
+  end
+
+  it "builds the ai-restart desk from the worker factory it is given, and no desk without one" do
+    worker = Object.new
+    seen = {}
+    built = build(ai_restart_worker_factory: lambda do |workspace:, session_name:, monitor:, registry:, **_rest|
+      seen[:workspace] = workspace
+      seen[:session_name] = session_name
+      seen[:monitor] = monitor
+      seen[:registry] = registry
+      worker
+    end)
+    expect(built.ai_restart_desk).to be_a(Workspace::AiRestartDesk)
+    expect(seen).to include(workspace: "ws", session_name: "ws", monitor: monitor, registry: registry)
+    expect(build.ai_restart_desk).to be_nil
   end
 
   it "opens an inbox item for an escalated permission request only when given a permission policy config" do

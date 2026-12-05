@@ -9,6 +9,7 @@ module HelpExamplesSpec
     "", "version", "help",
     "add", "agent", "agent run", "agent status", "agent status request", "agent status post", "agent executables",
     "agentd", "agentd restart",
+    "ai", "ai list", "ai status", "ai restart",
     "agent-run", "agent-run command", "agent-run inject", "agent-run restart", "agent-run send",
     "agent-run queue", "agent-run queue list", "agent-run queue cancel", "agent-run examples",
     "alfred", "alfred install", "alfred uninstall", "alfred info",

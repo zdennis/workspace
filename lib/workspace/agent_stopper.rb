@@ -33,10 +33,12 @@ module Workspace
     # @param pane_pid [Integer] the pane's process (its shell)
     # @param detector [Workspace::AgentDetector] finds the agent with the workspace's configured names
     # @param tree [Workspace::ProcessTree::Snapshot]
-    # @return [Hash, nil] +{pid:, started:, flags:}+ for the Claude process under the pane, or nil; +flags+
+    # @param provider [Workspace::AgentProvider] the kind of agent to find (Claude Code's, the
+    #   historic caller's shape)
+    # @return [Hash, nil] +{pid:, started:, flags:}+ for the agent process under the pane, or nil; +flags+
     #   is {AgentResumeCommand.carried_flags} of that process, never of a wrapper above it
-    def find_agent(pane_pid:, detector:, tree:)
-      found = detector.call(command: "", pid: pane_pid, tree: tree, providers: [AgentProvider.find("claude")])
+    def find_agent(pane_pid:, detector:, tree:, provider: AgentProvider.find("claude"))
+      found = detector.call(command: "", pid: pane_pid, tree: tree, providers: [provider])
       process = found && tree.find(found[:pid])
       process && {pid: process[:pid], started: process[:lstart], flags: AgentResumeCommand.carried_flags(process[:args])}
     end

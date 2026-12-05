@@ -125,6 +125,8 @@ New per-file detail goes there, never here.
 - `lib/workspace/agentd_parts.rb` — The frozen struct of parts the agent daemon builds per workspace.
 - `lib/workspace/commands/agent.rb` — The agent daemon's command object: socket, parts and message handling.
 - `lib/workspace/agentd_restart_desk.rb` — The daemon's side of `restart_agent`: validates, claims the pane and starts a restart.
+- `lib/workspace/ai_restart_desk.rb` — The daemon's side of `ai_restart`: validates the pane, takes the claim and starts the worker; records its refusals.
+- `lib/workspace/ai_restart_worker.rb` — The daemon's `ai restart` worker: pre-checks, stops the agent, types the kind's resume line, waits for readiness and the SessionStart.
 - `lib/workspace/hook_fanout.rb` — Fans one workspace's hook events out to the daemon's watchers and desks.
 - `lib/workspace/workflow_nudge.rb` — Wakes a workflow run when a main agent's turn ends in its pane, and ticks the nudger, for one workspace.
 - `lib/workspace/agentd_router.rb` — Routes an agent-protocol message type to its handler.
@@ -228,6 +230,8 @@ New per-file detail goes there, never here.
 - `lib/workspace/cli/workflow.rb` — `CLI::Workflow`, the `workflow` and `step` verb family parser.
 - `lib/workspace/cli/agent.rb` — `CLI::Agent`, the `agent`, `agentd`, `daemon`, `sessions` and `review` verb family parser.
 - `lib/workspace/cli/agent_run.rb` — `CLI::AgentRun`, the `agent-run` and `handoff` verb family parser.
+- `lib/workspace/cli/ai.rb` — `CLI::Ai`, the `ai` verb family parser.
+- `lib/workspace/commands/ai.rb` — The `ai` verbs: `list`/`status` rows over the daemon's snapshot (raw-tmux agents included, not restartable) and `restart` through the daemon.
 - `lib/workspace/cli/session_event_wiring.rb` — `CLI::SessionEventWiring.build`, the one construction of `Commands::SessionEvent` and its guards, which takes the objects `build_cli` shares and builds the rest, without needing `lib/workspace.rb`.
 - `lib/workspace/cli/session_event_entry.rb` — The fast `session-event` path `bin/workspace` takes before loading `lib/workspace`: checks the argv, loads only the hook's files and builds the command through `SessionEventWiring`, passing SessionStart, SessionEnd and PermissionRequest to the full CLI.
 - `lib/workspace/cli/pipeline.rb` — `CLI::Pipeline`, the deprecated `pipeline` verb family.
@@ -432,6 +436,7 @@ New per-file detail goes there, never here.
 - `lib/workspace/transcript_summary.rb` — Reads the last assistant message from a Claude Code transcript.
 - `lib/workspace/core/workspace_lineage.rb` — Resolves a workspace's parent project from its marker or git common dir.
 - `lib/workspace/git_exclude.rb` — Lists paths in a repository's `info/exclude`.
+- `lib/workspace/unmanaged_agents.rb` — The coding agents in tmux sessions no daemon owns: read-only rows for `ai list`.
 - `lib/workspace/core/agent_provider.rb` — Registry of coding-agent CLIs workspace can monitor.
 - `lib/workspace/agent_readiness.rb` — Waits for an agent's pane to be quiet and ready before a prompt is sent.
 - `lib/workspace/hook_installer.rb` — Merges workspace's hooks into an agent's settings file.
