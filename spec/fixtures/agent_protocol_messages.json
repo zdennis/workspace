@@ -362,6 +362,40 @@
       },
       "transport_workspace": false,
       "wire": "{\"type\":\"restart_agent\",\"workspace\":\"workspace\",\"pane\":\"0.1\",\"prompt\":\"Read HANDOFF.md and follow it.\",\"force\":false,\"wait\":true}"
+    },
+    "ai_restart#cli_minimal": {
+      "builder": "ai_restart",
+      "args": {
+        "workspace": "pf",
+        "pane": "%5",
+        "force": false,
+        "wait": false
+      },
+      "transport_workspace": false,
+      "wire": "{\"type\":\"ai_restart\",\"workspace\":\"pf\",\"pane\":\"%5\",\"force\":false,\"wait\":false}"
+    },
+    "ai_restart#cli_all": {
+      "builder": "ai_restart",
+      "args": {
+        "workspace": "pf",
+        "pane": "%5",
+        "force": true,
+        "wait": true,
+        "resume": "123e4567-e89b-12d3-a456-426614174000",
+        "timeout": 30
+      },
+      "transport_workspace": false,
+      "wire": "{\"type\":\"ai_restart\",\"workspace\":\"pf\",\"pane\":\"%5\",\"force\":true,\"wait\":true,\"resume\":\"123e4567-e89b-12d3-a456-426614174000\",\"timeout\":30}"
+    },
+    "ai_restart#resume_left_out": {
+      "builder": "ai_restart",
+      "args": {
+        "pane": "%5",
+        "force": false,
+        "wait": false
+      },
+      "transport_workspace": false,
+      "wire": "{\"type\":\"ai_restart\",\"pane\":\"%5\",\"force\":false,\"wait\":false}"
     }
   }
 }

@@ -30,10 +30,10 @@ RSpec.describe Workspace::AgentProtocol do
     end
   end
 
-  it "covers all twelve types but coordinator_restart, which has no sender" do
+  it "covers all thirteen types but coordinator_restart, which has no sender" do
     recorded = fixture.fetch("cases").values.map { |kase| kase["builder"] }.uniq
     expect(recorded.sort).to eq((described_class::TYPES - [described_class::COORDINATOR_RESTART]).sort)
-    expect(described_class::TYPES.size).to eq(12)
+    expect(described_class::TYPES.size).to eq(13)
   end
 
   it "builds every type with the type string first" do
