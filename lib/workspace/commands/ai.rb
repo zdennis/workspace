@@ -73,7 +73,7 @@ module Workspace
         message = AgentProtocol.ai_restart(workspace: name, pane: pane_id, force: force, wait: wait, resume: resume,
           timeout: timeout)
         reply = @restart_client.send_message(name, message)
-        return refused(reply, json) unless reply["ok"]
+        return refused(reply) unless reply["ok"]
 
         row = if reply["status"] == "restarted"
           {"pane" => reply["pane"], "pane_id" => pane_id, "outcome" => "restarted", "kind" => reply["kind"],
@@ -82,12 +82,8 @@ module Workspace
           {"pane" => reply["pane"], "pane_id" => pane_id, "outcome" => "started", "mode" => nil}
         end
         row["warning"] = reply["warning"] if reply["warning"]
-        render_restart(reply, pane_id, json: json, row: row)
+        render_restart(reply, pane_id, json: json)
         {exit_code: 0, row: row}
-      rescue AiRestartClient::ConnectionError => e
-        raise unless json
-        @output.puts JSON.generate(Workspace::JsonEnvelope.error(JSON_SCHEMA_VERSION, e.message, code: e.code))
-        {exit_code: 1, row: nil}
       end
 
       private
@@ -198,18 +194,14 @@ module Workspace
       end
 
       # The daemon's error code travels as "code", so "error" keeps the
-      # documented shape: the message a person reads.
-      def refused(reply, json)
+      # documented shape: the message a person reads. Raised whatever the
+      # mode: the CLI's rescue funnel prints it as text or the error envelope.
+      def refused(reply)
         message = [reply["message"], reply["fix"]].compact.join("\n")
-        if json
-          extra = reply.except("ok", "error", "message", "schema_version", "details", "retry")
-          @output.puts JSON.generate(Workspace::JsonEnvelope.error(JSON_SCHEMA_VERSION, message, code: reply["error"]).merge(extra))
-          return {exit_code: 1, row: nil}
-        end
         raise Workspace::Error.new(message, code: reply["error"], details: reply["details"] || {})
       end
 
-      def render_restart(reply, pane_id, json:, row:)
+      def render_restart(reply, pane_id, json:)
         return if json
 
         where = "pane #{reply["pane"]} (#{pane_id})"

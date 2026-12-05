@@ -3983,6 +3983,82 @@ module Workspace
       }
     }.freeze
 
+    AI_NAME_OPT = name_opt("The workspace (default: the current directory's)").freeze
+
+    AI = {
+      "list" => {
+        usage: ["ai list [--name NAME] [--pane PANE] [--json]"],
+        summary: "Show every AI pane of a workspace, and the command that would restart each",
+        about: [
+          "One row per pane that runs a coding agent: its kind, state and the exact line `ai restart` would type to",
+          "resume its conversation (`--resume <session-id>` when the daemon's snapshot knows one, else the continue",
+          "form). The agents of raw tmux sessions no workspace's daemon owns come last, read-only and marked not",
+          "restartable: with no daemon there are no claims, no hook events and no confirmation, which is exactly the",
+          "fragility a managed restart exists to avoid.",
+          "",
+          "`ai status` shows the same rows under the other name."
+        ],
+        options: [AI_NAME_OPT,
+          ["--pane PANE", "Only this pane: a pane id (%19) or window.pane (0.1)"],
+          ["--json", "Print the rows as an action document (see docs/README.json.md); errors as {\"schema_version\":1,\"ok\":false,\"error\":...}"]],
+        examples: [
+          ["workspace ai list", "every pane of the current directory's workspace that runs an agent"],
+          ["workspace ai list --pane %19", "one pane's row"],
+          ["workspace ai list --json", "the rows as JSON, for a script"]
+        ]
+      },
+      "status" => {
+        usage: ["ai status [--name NAME] [--pane PANE] [--json]"],
+        summary: "What each AI pane of a workspace is doing, and how it would restart",
+        about: ["The same rows `ai list` shows, under the name that reads better in a sentence."],
+        options: [AI_NAME_OPT,
+          ["--pane PANE", "Only this pane: a pane id (%19) or window.pane (0.1)"],
+          ["--json", "Print the rows as an action document (see docs/README.json.md)"]],
+        examples: [
+          ["workspace ai status", "every pane of the current directory's workspace that runs an agent"],
+          ["workspace ai status myapp", "a named workspace's panes"],
+          ["workspace ai status --pane %19", "one pane: its kind, state and the exact resume line"],
+          ["workspace ai status --json", "the rows as JSON, for a script"]
+        ]
+      },
+      "restart" => {
+        usage: ["ai restart [--pane PANE] [--name NAME] [--force] [--resume ID] [--wait] [--timeout DURATION] [--json]"],
+        summary: "Stop a pane's coding agent and relaunch it so the conversation resumes where it left off",
+        about: [
+          "The managed, monitored restart: the agent daemon checks the pane, stops the agent (SIGINT, only when a",
+          "shell wrapper above it makes the stop safe), waits for the shell, then types the kind's resume line —",
+          "claude: `--resume <session-id>` from the daemon's snapshot, else `--continue`; codex: `resume <session-id>`,",
+          "else `resume --last` — and waits for the new agent to be ready and its SessionStart hook to arrive. No",
+          "prompt is typed; the conversation picks up where it left off.",
+          "",
+          "The fresh-conversation variant is `agent-run restart`, which types /clear and a prompt instead; each verb's",
+          "help names the other.",
+          "",
+          "Refusals, before anything is stopped: the pane waits on a person (pane_waiting, never overridden), holds an",
+          "unsubmitted draft (pane_has_draft) or is mid-turn (pane_busy) — the last two yield to --force. Codex has no",
+          "draft check (unsupported_agent on the row, a warning: the restart goes on). If the stop succeeded but the",
+          "relaunch did not take (relaunch_failed), the message shows the line to type by hand.",
+          "",
+          "Without --pane the first restartable pane in the snapshot's own order is taken. Without --wait a failure",
+          "shows only in the daemon's log. A claude pane's carried flags (e.g. --dangerously-skip-permissions) are read",
+          "from its process; codex carries none in this version."
+        ],
+        options: [AI_NAME_OPT,
+          ["--pane PANE", "Pane to restart: a pane id (%12) or window.pane (0.1) (default: the first restartable pane)"],
+          ["--force", "Discard an unsubmitted draft or stop a mid-turn agent"],
+          ["--resume ID", "Resume this session id instead of the snapshot's"],
+          ["--wait", "Wait for the restart to finish and report how it went"],
+          ["--timeout DURATION", "Longest wait for the relaunched agent (e.g. \"45s\", or seconds); default 60s, at most 600s"],
+          ["--json", "Print the result as an action document; errors as {\"schema_version\":1,\"ok\":false,\"error\":...}"]],
+        examples: [
+          ["workspace ai restart", "restart the first restartable pane of the current directory's workspace, resuming its conversation"],
+          ["workspace ai restart --pane %19 --wait", "restart one pane and wait for the outcome"],
+          ["workspace ai restart --force", "stop the agent even though it is mid-turn or holds a draft"],
+          ["workspace ai restart --resume 123e4567-… --json", "resume a named session, for a script"]
+        ]
+      }
+    }.freeze
+
     HANDOFF_NAME = name_opt("The workspace, as an option (same as the positional NAME; default: the current directory's)")
     HANDOFF_PANE = ["--pane PANE", "tmux pane id ('%19'; \"$TMUX_PANE\" inside the pane), window.pane (1.0), or a pane index in window 0; " \
       "must be a pane of NAME's own tmux session (default: the calling pane when it is a Claude Code or Codex pane of the workspace, " \
@@ -4392,7 +4468,7 @@ module Workspace
       "binding" => BINDING, "step" => STEP, "review" => REVIEW, "pr" => PR, "ticket" => TICKET, "goal" => GOAL, "template" => TEMPLATE, "work-queue" => WORK_QUEUE,
       "notes" => NOTES, "instructions" => INSTRUCTIONS, "ui" => UI, "event-log" => EVENT_LOG, "projects" => PROJECTS,
       "projects group" => GROUPS, "config" => CONFIG, "layout" => LAYOUT, "ask" => ASK, "inbox" => INBOX,
-      "agent-run" => AGENT_RUN, "handoff" => HANDOFF, "lock" => LOCK, "dev" => DEV, "pipeline" => PIPELINE,
+      "agent-run" => AGENT_RUN, "handoff" => HANDOFF, "ai" => AI, "lock" => LOCK, "dev" => DEV, "pipeline" => PIPELINE,
       "skills" => SKILLS
     }.freeze
 

@@ -119,12 +119,13 @@ RSpec.describe Workspace::Commands::Ai do
       end
     end
 
-    it "prints the refusal as an error envelope with --json" do
+    it "raises the refusal in --json mode too, for the rescue funnel to envelope" do
       allow(restart_client).to receive(:send_message).and_return({"ok" => false, "error" => "pane_has_draft",
         "message" => "pane 0.1's input box holds a draft", "pane" => "0.1"})
-      result = ai.restart(name: "ws", json: true)
-      expect(result[:exit_code]).to eq(1)
-      expect(JSON.parse(output.string)).to include("ok" => false, "code" => "pane_has_draft")
+      expect { ai.restart(name: "ws", json: true) }.to raise_error(Workspace::Error, /draft/) { |e|
+        expect(e.code).to eq("pane_has_draft")
+      }
+      expect(output.string).to be_empty
     end
 
     it "reports a started restart and its outcome row" do

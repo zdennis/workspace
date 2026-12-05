@@ -470,6 +470,7 @@ require_relative "workspace/cli/relauncher"
 require_relative "workspace/cli/workflow"
 require_relative "workspace/cli/agent"
 require_relative "workspace/cli/agent_run"
+require_relative "workspace/cli/ai"
 require_relative "workspace/cli/pipeline"
 require_relative "workspace/cli/plan_spine"
 require_relative "workspace/cli/work_queue"
@@ -1419,6 +1420,14 @@ module Workspace
       status_scope: status_scope, config: config, project_config: project_config, project_detector: project_detector, git: git, launch_mode: launch_mode,
       common: common, names: names, input: input, working_dir: working_dir, launcher: launcher)
     agent_client = AgentMessageClient.new(config: config)
+    ai_command = Commands::Ai.new(config: config, snapshot_client: agent_snapshot_client,
+      restart_client: AiRestartClient.new(config: config), resume_command: agent_resume_command,
+      unmanaged_agents: UnmanagedAgents.new(sessions: -> { tmux.sessions },
+        pane_details: ->(session) { tmux.pane_details(session, window: nil) }, session_workspace: workspace_for_session,
+        detector: AgentDetector.new, process_tree: process_tree, resume_command: agent_resume_command),
+      output: output)
+    ai_family = CLI::Ai.new(ai_command: ai_command, project_detector: project_detector, common: common, names: names,
+      working_dir: working_dir)
     agent_run_family = CLI::AgentRun.new(config: config, agent_client: agent_client, restart_agent_command: restart_agent_command,
       send_command: send_command, prompt_queue_command: prompt_queue_command, handoff_command: handoff_command,
       project_detector: project_detector, common: common, names: names, working_dir: working_dir)
@@ -1464,7 +1473,7 @@ module Workspace
       launcher: launcher,
       relauncher: relauncher,
       agent_hook_setup: agent_hook_setup,
-      families: {workflow: workflow_family, agent: agent_family, agent_run: agent_run_family, pipeline: pipeline_family, plan_spine: plan_spine_family, template: template_family, work_queue: work_queue_family},
+      families: {workflow: workflow_family, agent: agent_family, agent_run: agent_run_family, ai: ai_family, pipeline: pipeline_family, plan_spine: plan_spine_family, template: template_family, work_queue: work_queue_family},
       working_dir: working_dir,
       config: config,
       state: state,
