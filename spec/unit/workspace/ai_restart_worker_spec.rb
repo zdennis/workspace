@@ -1,0 +1,248 @@
+require "spec_helper"
+
+# A time source that advances on every read, so the bounded waits end.
+class WorkerTickClock
+  def initialize(step = 2.0)
+    @t = 0.0
+    @step = step
+  end
+
+  def now
+    @t += @step
+  end
+end
+
+# The monitor reads the worker makes, with facts a test can change between
+# steps (a SessionStart that names the relaunched session, say).
+class FakeAiRestartMonitor
+  attr_accessor :facts
+
+  def initialize(facts)
+    @facts = facts
+  end
+
+  def delivery_facts(pane_id)
+    @facts
+  end
+
+  def typing_facts(pane_id)
+    {kind: @facts[:kind], state: @facts[:state], open_tools: []}
+  end
+
+  def rescan_pane(pane_id)
+    nil
+  end
+end
+
+# The stopper's answers a test sets directly; `on_stop` runs when the SIGINT
+# goes out (the stop is what ends the old session).
+class FakeStopper
+  attr_accessor :found, :restartable, :stop_result, :pane_clear, :on_stop
+  attr_reader :stop_calls, :clear_reads
+
+  def initialize
+    @found = {pid: 42, started: "x", flags: []}
+    @restartable = true
+    @stop_result = :signalled
+    @pane_clear = true
+    @on_stop = nil
+    @stop_calls = 0
+    @clear_reads = 0
+  end
+
+  def find_agent(**_kwargs)
+    @found
+  end
+
+  def restartable?(**_kwargs)
+    @restartable
+  end
+
+  def stop(**_kwargs)
+    @stop_calls += 1
+    @on_stop&.call
+    @stop_result
+  end
+
+  def pane_clear?(**_kwargs)
+    @clear_reads += 1
+    @pane_clear
+  end
+end
+
+RSpec.describe Workspace::AiRestartWorker do
+  let(:session_id) { "123e4567-e89b-12d3-a456-426614174000" }
+  let(:new_session_id) { "223e4567-e89b-12d3-a456-426614174001" }
+  let(:pane_row) { {id: "%5", window: 0, index: 1, pid: 100, command: "zsh", cwd: "/work"} }
+  let(:pane_details) { -> { [pane_row] } }
+  let(:facts) { {kind: "claude", pane_pid: 100, agent_pid: 42, session_id: session_id, state: "idle", hooks: true} }
+  let(:monitor) { FakeAiRestartMonitor.new(facts) }
+  let(:detector) { instance_double(Workspace::AgentDetector) }
+  let(:stopper) { FakeStopper.new }
+  let(:process_tree) { instance_double(Workspace::ProcessTree, snapshot: Object.new) }
+  let(:readiness_result) { instance_double(Workspace::AgentReadiness::Result, ready?: true) }
+  let(:readiness) do
+    instance_double(Workspace::AgentReadiness, deadline_in: 60.0, wait: readiness_result)
+  end
+  let(:report) { instance_double(Workspace::TmuxinatorReport) }
+  let(:resume_command) { Workspace::AgentResumeCommand.new(tmuxinator_report: report) }
+  let(:delivery_lock) { Mutex.new }
+  let(:registry) { Workspace::RestartRegistry.new }
+  let(:idle_check_refusal) { nil }
+  let(:idle_prompt_check) { instance_double(Workspace::IdlePromptCheck, refusal: idle_check_refusal) }
+  let(:pane) do
+    double("pane", send_key: true, deliver: double("delivery", landed?: true), capture_styled: nil)
+  end
+  let(:panes) { instance_double(Workspace::PaneFactory, for: pane) }
+  let(:clock) { WorkerTickClock.new }
+
+  # The stop is what ends the old session, so the SessionStart wait that
+  # follows reads the new one.
+  before do
+    stopper.on_stop = -> { monitor.facts = monitor.facts.merge(session_id: new_session_id) }
+  end
+
+  def build_worker(event_log: nil)
+    described_class.new(panes: panes, workspace: "ws", session_name: "ws-session", monitor: monitor,
+      pane_details: pane_details, detector: detector, stopper: stopper, process_tree: process_tree,
+      readiness: readiness, resume_command: resume_command, delivery_lock: delivery_lock, registry: registry,
+      event_log: event_log, idle_prompt_check: idle_prompt_check, clock: clock, sleeper: ->(_s) {},
+      error_output: StringIO.new)
+  end
+
+  describe "#call" do
+    subject(:call) { worker.call(pane_id: "%5") }
+
+    let(:worker) { build_worker }
+
+    it "stops the agent and types the kind's resume line, preferring the snapshot's session id" do
+      expect(call).to include("ok" => true, "status" => "restarted", "kind" => "claude", "mode" => "resume")
+      expect(stopper.stop_calls).to eq(1)
+      expect(pane.deliver).to have_received(:landed?)
+    end
+
+    it "waits for the agent to leave before typing" do
+      call
+      expect(stopper.clear_reads).to be >= 2
+    end
+
+    it "continues when the snapshot has no session id" do
+      monitor.facts[:session_id] = nil
+      expect(call).to include("ok" => true, "mode" => "continue")
+    end
+
+    it "resumes a codex session by id and checks no draft for it" do
+      monitor.facts = {kind: "codex", pane_pid: 100, agent_pid: 42, session_id: session_id, state: "idle", hooks: false}
+      expect(call).to include("ok" => true, "kind" => "codex", "mode" => "resume")
+    end
+
+    it "refuses a pane waiting on a person, whatever the flags say" do
+      monitor.facts[:state] = "waiting"
+      expect(call).to include("ok" => false, "error" => "pane_waiting")
+      expect(stopper.stop_calls).to eq(0)
+    end
+
+    it "refuses a pane the monitor hasn't seen yet" do
+      allow(monitor).to receive(:delivery_facts) { nil }
+      expect(call).to include("ok" => false, "error" => "pane_not_ready")
+    end
+
+    it "refuses a shell pane" do
+      monitor.facts[:kind] = "shell"
+      expect(call).to include("ok" => false, "error" => "not_an_agent")
+      expect(stopper.stop_calls).to eq(0)
+    end
+
+    it "refuses a draft without force" do
+      allow(idle_prompt_check).to receive(:refusal).and_return({reason: "input_not_empty", message: "a draft"})
+      expect(call).to include("ok" => false, "error" => "pane_has_draft")
+      expect(stopper.stop_calls).to eq(0)
+    end
+
+    it "stops anyway under force past a draft" do
+      allow(idle_prompt_check).to receive(:refusal).and_return({reason: "input_not_empty", message: "a draft"})
+      expect(worker.call(pane_id: "%5", force: true)).to include("ok" => true)
+    end
+
+    it "refuses a mid-turn pane without force, and stops it under force" do
+      allow(idle_prompt_check).to receive(:refusal).and_return({reason: "turn_started", message: "a spinner"})
+      expect(call).to include("ok" => false, "error" => "pane_busy")
+      expect(worker.call(pane_id: "%5", force: true)).to include("ok" => true)
+    end
+
+    it "goes on when the draft check can't run, as for codex" do
+      allow(idle_prompt_check).to receive(:refusal).and_return({reason: "unsupported_agent", message: "can't check"})
+      monitor.facts = {kind: "codex", pane_pid: 100, agent_pid: 42, session_id: nil, state: "idle", hooks: false}
+      expect(call).to include("ok" => true)
+    end
+
+    it "refuses an agent no shell wrapper sits above" do
+      stopper.restartable = false
+      expect(call).to include("ok" => false, "error" => "unsupported_agent")
+      expect(stopper.stop_calls).to eq(0)
+    end
+
+    it "refuses when no agent process runs in the pane" do
+      allow(stopper).to receive(:find_agent).and_return(nil)
+      expect(call).to include("ok" => false, "error" => "not_an_agent")
+      expect(stopper.stop_calls).to eq(0)
+    end
+
+    it "refuses when the stop finds the process gone or changed" do
+      allow(stopper).to receive(:stop).and_return(:not_running)
+      expect(call).to include("ok" => false, "error" => "agent_stopped")
+    end
+
+    it "reports relaunch_failed when the stopped agent never leaves the pane" do
+      allow(stopper).to receive(:pane_clear?).and_return(false)
+      expect(call).to include("ok" => false, "error" => "relaunch_failed", "stopped" => true, "relaunched" => false)
+      expect(call["message"]).to include("claude --resume")
+    end
+
+    it "reports relaunch_failed when the line can't be typed" do
+      allow(pane).to receive(:send_key).and_return(false)
+      expect(call).to include("ok" => false, "error" => "relaunch_failed", "stopped" => true, "relaunched" => false)
+    end
+
+    it "reports relaunch_failed when no ready agent appears" do
+      allow(readiness_result).to receive(:ready?).and_return(false)
+      expect(call).to include("ok" => false, "error" => "relaunch_failed", "stopped" => true, "relaunched" => false)
+    end
+
+    it "reports relaunch_failed when no SessionStart confirms the new session" do
+      allow(stopper).to receive(:stop).and_return(:signalled)
+      expect(call).to include("ok" => false, "error" => "relaunch_failed")
+    end
+
+    it "skips the SessionStart wait for a pane whose hooks don't reach the daemon" do
+      monitor.facts[:hooks] = false
+      expect(call).to include("ok" => true, "status" => "restarted")
+    end
+  end
+
+  describe "#run" do
+    let(:worker) { build_worker }
+    let(:client) { double("client", puts: nil, close: nil) }
+
+    before do
+      registry.claim_pending("%5")
+    end
+
+    it "replies on the caller's connection and releases the claim" do
+      expect(client).to receive(:puts).with(a_string_including('"status":"restarted"'))
+      worker_thread = registry.start_worker("%5") do
+        worker.run({"pane" => "0.1", "pane_id" => "%5"}, {"force" => false, "resume" => nil, "timeout" => nil}, client)
+      end
+      worker_thread.join
+      expect(registry.held?("%5")).to be false
+      expect(client).to have_received(:close)
+    end
+
+    it "replies an internal error when the run raises" do
+      running = build_worker
+      allow(running).to receive(:call).and_raise("boom")
+      expect(client).to receive(:puts).with(a_string_including("internal_error"))
+      running.run({"pane" => "0.1", "pane_id" => "%5"}, {"force" => false, "resume" => nil, "timeout" => nil}, client)
+    end
+  end
+end
