@@ -116,8 +116,10 @@ module Workspace
       end
 
       claimed = @registry.claim_pending(pane_id)
-      return [nil, refuse(pane_id, target, "restart_in_progress",
-        "a restart is already running on pane #{target}")] unless claimed
+      unless claimed
+        return [nil, refuse(pane_id, target, "restart_in_progress",
+          "a restart is already running on pane #{target}")]
+      end
 
       [AgentProtocol.ok(status: "started", pane: target, pane_id: pane_id), nil]
     end
@@ -130,7 +132,7 @@ module Workspace
     def refuse(pane_id, target, code, message)
       @event_log&.record(type: "ai_restart", project: @workspace,
         data: {pane: pane_id, workspace: @workspace, kind: nil, mode: nil, outcome: code,
-          stopped: false, relaunched: false, typed: false, force: nil, message: message})
+               stopped: false, relaunched: false, typed: false, force: nil, message: message})
       error(code, message).merge("pane" => target, "pane_id" => pane_id)
     end
 

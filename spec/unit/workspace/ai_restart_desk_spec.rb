@@ -31,7 +31,6 @@ RSpec.describe Workspace::AiRestartDesk do
   end
 
   it "claims the pane and starts the worker" do
-    allow(registry).to receive(:start_worker).and_call_original
     reply, handed = reply_for({"pane" => "%5", "force" => false, "wait" => false})
     expect(reply).to include("ok" => true, "status" => "started", "pane" => "0.1", "pane_id" => "%5")
     expect(handed).to be_nil
