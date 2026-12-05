@@ -22,13 +22,26 @@ RSpec.describe Workspace::Commands::Ai do
   let(:restart_client) { double("restart_client", send_message: restart_reply) }
   let(:report) { instance_double(Workspace::TmuxinatorReport, show: {"windows" => [{"panes" => [{"kind" => "claude", "flags" => []}]}]}) }
   let(:output) { StringIO.new }
+  let(:unmanaged) { nil }
   let(:ai) do
     Workspace::Commands::Ai.new(config: Workspace::Config.new, snapshot_client: snapshot_client,
       restart_client: restart_client, resume_command: Workspace::AgentResumeCommand.new(tmuxinator_report: report),
-      output: output)
+      unmanaged_agents: unmanaged, output: output)
   end
 
   describe "#list" do
+    it "appends the raw-tmux-session agents read-only, marked not restartable" do
+      unmanaged = double("unmanaged", call: [{"session" => "growth-engine-wt-puffins-1911", "pane" => "1.0",
+                                              "pane_id" => "%12", "kind" => "claude", "label" => "Claude Code", "state" => nil, "session_id" => nil,
+                                              "restartable" => false, "mode" => nil, "restart_command" => "cd -- /code && claude --continue", "unmanaged" => true}])
+      ai = Workspace::Commands::Ai.new(config: Workspace::Config.new, snapshot_client: snapshot_client,
+        restart_client: restart_client, resume_command: Workspace::AgentResumeCommand.new(tmuxinator_report: report),
+        unmanaged_agents: unmanaged, output: output)
+      rows = ai.list(name: "ws", json: true)[:results]
+      expect(rows.map { |row| row["unmanaged"] }).to eq([false, false, true])
+      expect(rows[2]).to include("restartable" => false, "state" => nil)
+      expect(rows.map { |row| row["pane_id"] }).not_to include("%12") unless rows[2]["pane_id"] == "%12"
+    end
     it "reports every AI pane with its would-be restart command" do
       result = ai.list(name: "ws", json: true)
       expect(result[:exit_code]).to eq(0)

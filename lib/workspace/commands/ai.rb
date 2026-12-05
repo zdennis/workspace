@@ -22,17 +22,21 @@ module Workspace
       # @param snapshot_client [Workspace::AgentSnapshotClient] reads the daemon's pane snapshot
       # @param restart_client [Workspace::AiRestartClient] sends the `ai_restart` message
       # @param resume_command [Workspace::AgentResumeCommand] builds the would-be restart command a row shows
+      # @param unmanaged_agents [Workspace::UnmanagedAgents, nil] finds the agents in raw tmux
+      #   sessions, which no daemon owns; nil lists none
       # @param output [IO] stream for the result
-      def initialize(config:, snapshot_client:, restart_client:, resume_command:, output: $stdout)
+      def initialize(config:, snapshot_client:, restart_client:, resume_command:, unmanaged_agents: nil, output: $stdout)
         @config = config
         @snapshot_client = snapshot_client
         @restart_client = restart_client
         @resume_command = resume_command
+        @unmanaged_agents = unmanaged_agents
         @output = output
       end
 
-      # Every AI pane of the workspace, managed by the daemon. With +pane+, only
-      # that pane's row.
+      # Every AI pane of the workspace, managed by the daemon, then the agents
+      # of raw tmux sessions (read-only, not restartable). With +pane+, only
+      # that managed pane's row.
       #
       # @param name [String] workspace name
       # @param pane [String, nil] a pane id ("%12") or window.pane ("0.1")
@@ -41,6 +45,7 @@ module Workspace
       # @raise [Workspace::Error] when the daemon can't be reached, or +pane+ names none of its panes
       def list(name:, pane: nil, json: false)
         rows = pane_rows(name, pane)
+        rows += @unmanaged_agents.call if @unmanaged_agents && pane.nil?
         render_rows("list", name, rows, json: json)
       end
 
@@ -116,7 +121,8 @@ module Workspace
           "session_id" => row["session_id"],
           "restartable" => restartable,
           "mode" => mode,
-          "restart_command" => line
+          "restart_command" => line,
+          "unmanaged" => false
         }
       end
 
@@ -229,7 +235,8 @@ module Workspace
       end
 
       def restart_summary(row)
-        line = "pane #{row["pane"]} (#{row["pane_id"]}): #{row["kind"]}, #{row["state"]}"
+        line = "pane #{row["pane"]} (#{row["pane_id"]}): #{row["kind"]}, #{row["state"] || "unknown"}"
+        line = "session #{row["session"]}, #{line}" if row["unmanaged"]
         return "#{line} — not restartable" unless row["restartable"]
         return "#{line} — restart command unknown (the flags couldn't be read)" unless row["restart_command"]
 
