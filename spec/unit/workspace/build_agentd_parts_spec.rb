@@ -76,14 +76,16 @@ RSpec.describe "Workspace.build_agentd_parts" do
 
   it "builds the ai-restart desk from the worker factory it is given, and no desk without one" do
     worker = Object.new
+    seen = {}
     built = build(ai_restart_worker_factory: lambda do |workspace:, session_name:, monitor:, registry:, **_rest|
-      expect(workspace).to eq("ws")
-      expect(session_name).to eq("ws")
-      expect(monitor).to equal(monitor)
-      expect(registry).to equal(registry)
+      seen[:workspace] = workspace
+      seen[:session_name] = session_name
+      seen[:monitor] = monitor
+      seen[:registry] = registry
       worker
     end)
     expect(built.ai_restart_desk).to be_a(Workspace::AiRestartDesk)
+    expect(seen).to include(workspace: "ws", session_name: "ws", monitor: monitor, registry: registry)
     expect(build.ai_restart_desk).to be_nil
   end
 

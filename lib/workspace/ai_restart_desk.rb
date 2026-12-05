@@ -92,7 +92,10 @@ module Workspace
     # @return [Array(Hash, Hash)] the "started" reply, or nil and the error reply
     def start(message)
       timeout = timeout_for(message["timeout"])
-      return [nil, error("bad_timeout", "\"timeout\" must be a number of seconds from 1 to #{MAX_TIMEOUT}")] unless timeout
+      unless timeout
+        return [nil, record_refusal("bad_timeout",
+          "\"timeout\" must be a number of seconds from 1 to #{MAX_TIMEOUT}")]
+      end
 
       detail, refusal = resolve_pane(message["pane"])
       return [nil, refusal] if refusal
@@ -128,6 +131,16 @@ module Workspace
       AgentProtocol.error(code, message)
     end
 
+    # A desk refusal that named no resolvable pane (a bad timeout, or a pane
+    # spec that matches nothing): the error reply, plus the one `ai_restart`
+    # event line for the attempt, carrying no pane.
+    def record_refusal(code, message)
+      @event_log&.record(type: "ai_restart", project: @workspace,
+        data: {pane: nil, workspace: @workspace, kind: nil, mode: nil, outcome: code,
+               stopped: false, relaunched: false, typed: false, force: nil, message: message})
+      error(code, message)
+    end
+
     # A desk refusal: the reply, plus the one `ai_restart` event line for the attempt.
     def refuse(pane_id, target, code, message)
       @event_log&.record(type: "ai_restart", project: @workspace,
@@ -150,7 +163,10 @@ module Workspace
     # @return [Array(Hash, Hash)] the pane's details, or nil and an error reply
     def resolve_pane(spec)
       spec = spec.to_s.strip
-      return [nil, error("missing_pane", "ai_restart needs a \"pane\": a pane id (%12), window.pane (0.1), or a pane index")] if spec.empty?
+      if spec.empty?
+        return [nil, record_refusal("missing_pane",
+          "ai_restart needs a \"pane\": a pane id (%12), window.pane (0.1), or a pane index")]
+      end
 
       details = @pane_details.call
       detail =
@@ -159,15 +175,19 @@ module Workspace
         elsif (match = PANE_TARGET.match(spec))
           session = match[:session]
           if session && ![@session_name, @workspace].any? { |own| WorkspaceName.same?(own, session) }
-            return [nil, error("wrong_session", "pane #{spec} is not in this workspace's tmux session (#{@session_name})")]
+            return [nil, record_refusal("wrong_session",
+              "pane #{spec} is not in this workspace's tmux session (#{@session_name})")]
           end
           details.find { |d| d[:window] == match[:window].to_i && d[:index] == match[:index].to_i }
         elsif spec.match?(/\A\d+\z/)
           details.find { |d| d[:window] == 0 && d[:index] == spec.to_i }
         else
-          return [nil, error("bad_pane", "#{spec.inspect} is not a pane id (%12), window.pane (0.1), session:window.pane, or a pane index")]
+          return [nil, record_refusal("bad_pane",
+            "#{spec.inspect} is not a pane id (%12), window.pane (0.1), session:window.pane, or a pane index")]
         end
-      return [nil, error("no_such_pane", "no pane #{spec} in tmux session #{@session_name}")] unless detail
+      unless detail
+        return [nil, record_refusal("no_such_pane", "no pane #{spec} in tmux session #{@session_name}")]
+      end
       [detail, nil]
     end
 

@@ -19,13 +19,14 @@ RSpec.describe Workspace::Commands::Ai do
     {"ok" => true, "status" => "restarted", "pane" => "0.1", "kind" => "claude", "mode" => "resume",
      "session_before" => session_id, "session_after" => session_id}
   }
-  let(:restart_client) { double("restart_client", send_message: restart_reply) }
+  let(:message_client) { double("message_client", call: restart_reply) }
   let(:report) { instance_double(Workspace::TmuxinatorReport, show: {"windows" => [{"panes" => [{"kind" => "claude", "flags" => []}]}]}) }
   let(:output) { StringIO.new }
-  let(:unmanaged) { nil }
+  let(:unmanaged_rows) { nil }
+  let(:unmanaged) { unmanaged_rows }
   let(:ai) do
-    Workspace::Commands::Ai.new(config: Workspace::Config.new, snapshot_client: snapshot_client,
-      restart_client: restart_client, resume_command: Workspace::AgentResumeCommand.new(tmuxinator_report: report),
+    Workspace::Commands::Ai.new(message_client: message_client, snapshot_client: snapshot_client,
+      resume_command: Workspace::AgentResumeCommand.new(tmuxinator_report: report),
       unmanaged_agents: unmanaged, output: output)
   end
 
@@ -34,13 +35,12 @@ RSpec.describe Workspace::Commands::Ai do
       unmanaged = double("unmanaged", call: [{"session" => "growth-engine-wt-puffins-1911", "pane" => "1.0",
                                               "pane_id" => "%12", "kind" => "claude", "label" => "Claude Code", "state" => nil, "session_id" => nil,
                                               "restartable" => false, "mode" => nil, "restart_command" => "cd -- /code && claude --continue", "unmanaged" => true}])
-      ai = Workspace::Commands::Ai.new(config: Workspace::Config.new, snapshot_client: snapshot_client,
-        restart_client: restart_client, resume_command: Workspace::AgentResumeCommand.new(tmuxinator_report: report),
+      pane_ai = Workspace::Commands::Ai.new(message_client: message_client, snapshot_client: snapshot_client,
+        resume_command: Workspace::AgentResumeCommand.new(tmuxinator_report: report),
         unmanaged_agents: unmanaged, output: output)
-      rows = ai.list(name: "ws", json: true)[:results]
+      rows = pane_ai.list(name: "ws", json: true)[:results]
       expect(rows.map { |row| row["unmanaged"] }).to eq([false, false, true])
-      expect(rows[2]).to include("restartable" => false, "state" => nil)
-      expect(rows.map { |row| row["pane_id"] }).not_to include("%12") unless rows[2]["pane_id"] == "%12"
+      expect(rows[2]).to include("restartable" => false, "state" => nil, "pane_id" => "%12")
     end
     it "reports every AI pane with its would-be restart command" do
       result = ai.list(name: "ws", json: true)
@@ -96,12 +96,15 @@ RSpec.describe Workspace::Commands::Ai do
 
   describe "#restart" do
     it "targets the first restartable pane in the snapshot's own order by default" do
-      expect(restart_client).to receive(:send_message).with("ws", a_hash_including("pane" => "%5"))
+      # An unrestartable pane ahead of the restartable one is passed over,
+      # not just skipped because it happens to come second.
+      snapshot["panes"] = [claude_row.merge("pane_id" => "%4", "index" => 0, "kind" => "opencode"), claude_row]
+      expect(message_client).to receive(:call).with("ws", a_hash_including("pane" => "%5"))
       expect(ai.restart(name: "ws")[:exit_code]).to eq(0)
     end
 
     it "passes --pane, --force, --resume, --wait and --timeout through" do
-      expect(restart_client).to receive(:send_message).with("ws", a_hash_including("pane" => "%7", "force" => true,
+      expect(message_client).to receive(:call).with("ws", a_hash_including("pane" => "%7", "force" => true,
         "resume" => session_id, "wait" => true, "timeout" => 30))
       ai.restart(name: "ws", pane: "%7", force: true, resume: session_id, wait: true, timeout: 30)
     end
@@ -111,16 +114,36 @@ RSpec.describe Workspace::Commands::Ai do
       expect { ai.restart(name: "ws") }.to raise_error(Workspace::Error) { |e| expect(e.code).to eq("no_agent_pane") }
     end
 
-    it "raises the daemon's refusal with its code" do
-      allow(restart_client).to receive(:send_message).and_return({"ok" => false, "error" => "pane_has_draft",
+    it "raises the daemon's refusal with its code and the --force retry hint" do
+      allow(message_client).to receive(:call).and_return({"ok" => false, "error" => "pane_has_draft",
         "message" => "pane 0.1's input box holds a draft", "pane" => "0.1"})
       expect { ai.restart(name: "ws") }.to raise_error(Workspace::Error, /draft/) do |e|
         expect(e.code).to eq("pane_has_draft")
+        expect(e.retry).to eq({"flags" => ["--force"], "destructive" => true})
       end
     end
 
+    it "carries the relaunch failure's details, with the line to type by hand" do
+      allow(message_client).to receive(:call).and_return({"ok" => false, "error" => "relaunch_failed",
+        "message" => "the agent was stopped but no ready agent appeared", "pane" => "0.1",
+        "stopped" => true, "relaunched" => false,
+        "details" => {"stopped" => true, "relaunched" => false, "typed" => true, "command" => "cd -- /work && claude --continue"}})
+      expect { ai.restart(name: "ws", json: true) }.to raise_error(Workspace::Error, /stopped but no ready agent/) do |e|
+        expect(e.code).to eq("relaunch_failed")
+        expect(e.details).to include("command" => "cd -- /work && claude --continue", "stopped" => true)
+      end
+    end
+
+    it "surfaces the daemon's warning on the row and in the text" do
+      allow(message_client).to receive(:call).and_return(restart_reply.merge("warning" => "codex has no draft check"))
+      result = ai.restart(name: "ws", json: true)
+      expect(result[:row]["warning"]).to eq("codex has no draft check")
+      ai.restart(name: "ws")
+      expect(output.string).to include("Warning: codex has no draft check")
+    end
+
     it "raises the refusal in --json mode too, for the rescue funnel to envelope" do
-      allow(restart_client).to receive(:send_message).and_return({"ok" => false, "error" => "pane_has_draft",
+      allow(message_client).to receive(:call).and_return({"ok" => false, "error" => "pane_has_draft",
         "message" => "pane 0.1's input box holds a draft", "pane" => "0.1"})
       expect { ai.restart(name: "ws", json: true) }.to raise_error(Workspace::Error, /draft/) { |e|
         expect(e.code).to eq("pane_has_draft")
@@ -129,7 +152,7 @@ RSpec.describe Workspace::Commands::Ai do
     end
 
     it "reports a started restart and its outcome row" do
-      allow(restart_client).to receive(:send_message).and_return({"ok" => true, "status" => "started", "pane" => "0.1"})
+      allow(message_client).to receive(:call).and_return({"ok" => true, "status" => "started", "pane" => "0.1"})
       result = ai.restart(name: "ws", json: true)
       expect(result[:exit_code]).to eq(0)
       expect(result[:row]).to include("outcome" => "started", "pane_id" => "%5")
@@ -141,7 +164,7 @@ RSpec.describe Workspace::Commands::Ai do
     end
 
     it "prints what the daemon will do without --json" do
-      allow(restart_client).to receive(:send_message).and_return({"ok" => true, "status" => "started", "pane" => "0.1"})
+      allow(message_client).to receive(:call).and_return({"ok" => true, "status" => "started", "pane" => "0.1"})
       ai.restart(name: "ws")
       expect(output.string).to include("Restart started on pane 0.1 (%5)")
     end

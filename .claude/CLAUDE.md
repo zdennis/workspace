@@ -127,7 +127,6 @@ New per-file detail goes there, never here.
 - `lib/workspace/agentd_restart_desk.rb` — The daemon's side of `restart_agent`: validates, claims the pane and starts a restart.
 - `lib/workspace/ai_restart_desk.rb` — The daemon's side of `ai_restart`: validates the pane, takes the claim and starts the worker; records its refusals.
 - `lib/workspace/ai_restart_worker.rb` — The daemon's `ai restart` worker: pre-checks, stops the agent, types the kind's resume line, waits for readiness and the SessionStart.
-- `lib/workspace/ai_restart_client.rb` — The CLI's half of `ai restart`: sends the message and names connection failures.
 - `lib/workspace/hook_fanout.rb` — Fans one workspace's hook events out to the daemon's watchers and desks.
 - `lib/workspace/workflow_nudge.rb` — Wakes a workflow run when a main agent's turn ends in its pane, and ticks the nudger, for one workspace.
 - `lib/workspace/agentd_router.rb` — Routes an agent-protocol message type to its handler.

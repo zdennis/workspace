@@ -94,6 +94,10 @@ module Workspace
         call(pane_id: started["pane_id"], force: message["force"] == true, resume: message["resume"],
           timeout: message["timeout"])
       rescue => e
+        # The attempt still happened, so it still leaves its one line.
+        record(started["pane_id"], kind: nil, mode: nil, session_before: nil, session_after: nil,
+          force: message["force"] == true, outcome: "internal_error", stopped: false, relaunched: false,
+          message: e.message, typed: false)
         {"ok" => false, "error" => "internal_error", "message" => e.message}
       end
       result = {"pane" => started["pane"]}.merge(result)
@@ -118,10 +122,12 @@ module Workspace
     # @param resume [String, nil] a session id the caller named with `--resume`;
     #   nil lets the snapshot's session id decide, and none continues
     # @param timeout [Numeric, nil] longest wait for the relaunched agent, in seconds
-    # @return [Hash] "ok" and "status"/"error", with "pane" and "pane_id"
+    # @return [Hash] "ok" and "status"/"error", with "pane" and "pane_id"; a
+    #   "warning" field when the restart went on although the draft check
+    #   couldn't run (codex has no ready pattern)
     def call(pane_id:, force: false, resume: nil, timeout: nil)
       facts = precheck_facts(pane_id)
-      refusal = precheck_refusal(facts, pane_id, force: force)
+      refusal, warning = precheck_refusal(facts, pane_id, force: force)
       return refusal if refusal
 
       kind = facts[:kind]
@@ -147,10 +153,10 @@ module Workspace
       session_before = facts[:session_id]
       outcome = relaunch(pane_id, line, kind: kind, session_before: session_before, timeout: timeout, force: force,
         target: target, pane_pid: facts[:pane_pid])
-      return outcome if outcome
-
-      succeed(pane_id, kind: kind, mode: line[:mode], session_before: session_before,
+      result = outcome || succeed(pane_id, kind: kind, mode: line[:mode], session_before: session_before,
         session_after: session_id_now(pane_id), force: force)
+      result["warning"] = warning if warning
+      result
     end
 
     private
@@ -163,50 +169,53 @@ module Workspace
       return facts if facts && facts[:kind]
 
       @monitor&.rescan_pane(pane_id)
-      facts || @monitor&.delivery_facts(pane_id)
+      @monitor&.delivery_facts(pane_id) || facts
     end
 
     # The safety pre-checks, before any signal. Every refusal is recorded here.
+    #
+    # @return [Array(Hash, String, nil)] a refusal Hash (nil when none was found) and
+    #   the warning to carry on the reply when the restart goes on (nil for most)
     def precheck_refusal(facts, pane_id, force:)
       unless facts
-        return refuse(pane_id, kind: nil, target: pane_id, code: "pane_not_ready", force: force,
+        return [refuse(pane_id, kind: nil, target: pane_id, code: "pane_not_ready", force: force,
           message: "the session monitor hasn't seen pane #{pane_id} yet; try again in a few seconds",
-          details: {reason: "unknown"})
+          details: {reason: "unknown"}), nil]
       end
 
       target = pane_target(pane_id)
       if facts[:kind] == "shell"
-        return refuse(pane_id, kind: "shell", target: target, code: "not_an_agent", force: false,
-          message: "pane #{target} is running a shell, not a coding agent")
+        return [refuse(pane_id, kind: "shell", target: target, code: "not_an_agent", force: false,
+          message: "pane #{target} is running a shell, not a coding agent"), nil]
       end
       if facts[:state] == "waiting"
-        return refuse(pane_id, kind: facts[:kind], target: target, code: "pane_waiting", force: force,
-          message: "pane #{target}'s agent waits on a person (a permission prompt or a question); answer it first")
+        return [refuse(pane_id, kind: facts[:kind], target: target, code: "pane_waiting", force: force,
+          message: "pane #{target}'s agent waits on a person (a permission prompt or a question); answer it first"), nil]
       end
 
       check = @idle_prompt_check.refusal(@monitor.typing_facts(pane_id), styled_screen(pane_id))
-      return nil unless check
+      return [nil, nil] unless check
 
       case check[:reason]
       when "input_not_empty"
-        return nil if force
-        refuse(pane_id, kind: facts[:kind], target: target, code: "pane_has_draft", force: force,
-          message: "pane #{target}'s input box holds a draft the restart would destroy; pass --force to discard it")
+        return [nil, nil] if force
+        [refuse(pane_id, kind: facts[:kind], target: target, code: "pane_has_draft", force: force,
+          message: "pane #{target}'s input box holds a draft the restart would destroy; pass --force to discard it"), nil]
       when "turn_started", "no_input_prompt"
-        return nil if force
-        refuse(pane_id, kind: facts[:kind], target: target, code: "pane_busy", force: force,
-          message: "pane #{target} is mid-turn; wait for the turn to end or pass --force to stop the agent anyway")
+        return [nil, nil] if force
+        [refuse(pane_id, kind: facts[:kind], target: target, code: "pane_busy", force: force,
+          message: "pane #{target} is mid-turn; wait for the turn to end or pass --force to stop the agent anyway"), nil]
       when "unsupported_agent"
         # Codex: no ready pattern, so no dialog or draft can be ruled out. The
         # restart goes on; the reply warns that the check couldn't run.
-        nil
+        [nil, check[:message]]
       when "question_open"
-        refuse(pane_id, kind: facts[:kind], target: target, code: "pane_waiting", force: force,
-          message: "pane #{target}'s agent shows a question typed text would answer; answer it first")
+        [refuse(pane_id, kind: facts[:kind], target: target, code: "pane_waiting", force: force,
+          message: "pane #{target}'s agent shows a question typed text would answer; answer it first"), nil]
       else
-        refuse(pane_id, kind: facts[:kind], target: target, code: "pane_not_ready", force: force,
+        [refuse(pane_id, kind: facts[:kind], target: target, code: "pane_not_ready", force: force,
           message: "pane #{target} can't be checked for typed text safely now (#{check[:reason]})",
-          details: {reason: check[:reason]})
+          details: {reason: check[:reason]}), nil]
       end
     end
 
@@ -232,8 +241,8 @@ module Workspace
     # with a warning — the safe side, since a missing flag costs permission
     # prompts where an invented one bypasses them.
     #
-    # @return [Array(Hash, String, nil)] +{command:, mode:}+ and a warning (or nil)
-    # @return [Array(Hash, nil)] a refusal
+    # @return [Array(Hash, nil)] +{command:, mode:}+ and no refusal
+    # @return [Array(nil, Hash)] nil and a refusal (nothing was built)
     def relaunch_line(facts, pane_id, kind, agent, resume:)
       id = resume || facts[:session_id]
       mode = id&.match?(AgentResumeCommand::SESSION_ID) ? :resume : :continue
@@ -249,6 +258,7 @@ module Workspace
       if line.nil?
         return [nil, refuse(pane_id, kind: kind, target: pane_target(pane_id), code: "relaunch_failed", force: false,
           stopped: false,
+          details: {"stopped" => false, "relaunched" => false},
           message: "no resume line could be built for pane #{pane_target(pane_id)} (no usable session id or flags); nothing was stopped")]
       end
 
@@ -262,7 +272,7 @@ module Workspace
     def relaunch(pane_id, line, kind:, session_before:, timeout:, force:, target:, pane_pid:)
       unless await_exit(pane_id)
         return relaunch_failed(pane_id, kind: kind, mode: line[:mode], session_before: session_before, force: force,
-          typed: false,
+          typed: false, command: line[:command],
           message: "the agent in pane #{target} was stopped but never left the pane; type this to relaunch it: #{line[:command]}")
       end
 
@@ -273,7 +283,7 @@ module Workspace
       end
       unless typed
         return relaunch_failed(pane_id, kind: kind, mode: line[:mode], session_before: session_before, force: force,
-          typed: false,
+          typed: false, command: line[:command],
           message: "the agent in pane #{target} was stopped but the relaunch line could not be typed; type this by hand: #{line[:command]}")
       end
 
@@ -281,7 +291,7 @@ module Workspace
         detector: @detector)
       unless ready.ready?
         return relaunch_failed(pane_id, kind: kind, mode: line[:mode], session_before: session_before, force: force,
-          typed: true,
+          typed: true, command: line[:command],
           message: "the relaunch line was typed into pane #{target} but no ready agent appeared within #{timeout || READY_WAIT}s; " \
             "check the pane, or type this by hand: #{line[:command]}")
       end
@@ -289,7 +299,7 @@ module Workspace
       session = confirm_session(pane_id, session_before)
       if session.nil?
         return relaunch_failed(pane_id, kind: kind, mode: line[:mode], session_before: session_before, force: force,
-          typed: true,
+          typed: true, command: line[:command],
           message: "the relaunch line was typed into pane #{target} but no SessionStart confirmed a new session within " \
             "#{SESSION_WAIT}s; check the pane, or type this by hand: #{line[:command]}")
       end
@@ -356,10 +366,11 @@ module Workspace
       pane.capture_styled unless pane.is_a?(Symbol)
     end
 
-    def relaunch_failed(pane_id, kind:, mode:, session_before:, force:, typed:, message:)
+    def relaunch_failed(pane_id, kind:, mode:, session_before:, force:, typed:, message:, command: nil)
       record(pane_id, kind: kind, mode: mode, session_before: session_before, session_after: nil, force: force,
         outcome: "relaunch_failed", stopped: true, relaunched: false, message: message, typed: typed)
-      {"ok" => false, "error" => "relaunch_failed", "message" => message, "stopped" => true, "relaunched" => false}
+      {"ok" => false, "error" => "relaunch_failed", "message" => message, "stopped" => true, "relaunched" => false,
+       "details" => {"stopped" => true, "relaunched" => false, "typed" => typed, "command" => command}.compact}
     end
 
     def succeed(pane_id, kind:, mode:, session_before:, session_after:, force:)

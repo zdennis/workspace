@@ -25,7 +25,7 @@ RSpec.describe Workspace::UnmanagedAgents do
     rows = agents.call
     expect(rows.length).to eq(1)
     expect(rows[0]).to include("session" => "growth-engine-wt-puffins-1911", "pane_id" => "%12", "kind" => "claude",
-      "state" => nil, "session_id" => nil, "restartable" => false, "unmanaged" => true)
+      "state" => nil, "mode" => nil, "session_id" => nil, "restartable" => false, "unmanaged" => true)
   end
 
   it "shows the continue command the pane would need, read-only" do

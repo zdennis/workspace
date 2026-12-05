@@ -90,8 +90,14 @@ RSpec.describe Workspace::AiRestartWorker do
   let(:registry) { Workspace::RestartRegistry.new }
   let(:idle_check_refusal) { nil }
   let(:idle_prompt_check) { instance_double(Workspace::IdlePromptCheck, refusal: idle_check_refusal) }
+  let(:deliveries) { [] }
   let(:pane) do
-    double("pane", send_key: true, deliver: double("delivery", landed?: true), capture_styled: nil)
+    p = double("pane", send_key: true, capture_styled: nil)
+    allow(p).to receive(:deliver) { |line|
+      deliveries << line
+      double("delivery", landed?: true)
+    }
+    p
   end
   let(:panes) { instance_double(Workspace::PaneFactory, for: pane) }
   let(:clock) { WorkerTickClock.new }
@@ -118,7 +124,7 @@ RSpec.describe Workspace::AiRestartWorker do
     it "stops the agent and types the kind's resume line, preferring the snapshot's session id" do
       expect(call).to include("ok" => true, "status" => "restarted", "kind" => "claude", "mode" => "resume")
       expect(stopper.stop_calls).to eq(1)
-      expect(pane.deliver).to have_received(:landed?)
+      expect(deliveries.last).to include("--resume #{session_id}")
     end
 
     it "waits for the agent to leave before typing" do
@@ -138,6 +144,18 @@ RSpec.describe Workspace::AiRestartWorker do
 
     it "refuses a pane waiting on a person, whatever the flags say" do
       monitor.facts[:state] = "waiting"
+      expect(call).to include("ok" => false, "error" => "pane_waiting")
+      expect(stopper.stop_calls).to eq(0)
+    end
+
+    it "refuses a waiting pane under --force too: no flag overrides that one" do
+      monitor.facts[:state] = "waiting"
+      expect(worker.call(pane_id: "%5", force: true)).to include("ok" => false, "error" => "pane_waiting")
+      expect(stopper.stop_calls).to eq(0)
+    end
+
+    it "refuses a pane whose agent shows a question" do
+      allow(idle_prompt_check).to receive(:refusal).and_return({reason: "question_open", message: "a question"})
       expect(call).to include("ok" => false, "error" => "pane_waiting")
       expect(stopper.stop_calls).to eq(0)
     end
@@ -170,10 +188,41 @@ RSpec.describe Workspace::AiRestartWorker do
       expect(worker.call(pane_id: "%5", force: true)).to include("ok" => true)
     end
 
-    it "goes on when the draft check can't run, as for codex" do
-      allow(idle_prompt_check).to receive(:refusal).and_return({reason: "unsupported_agent", message: "can't check"})
+    it "refuses a pane whose screen shows no input prompt, as mid-turn" do
+      allow(idle_prompt_check).to receive(:refusal).and_return({reason: "no_input_prompt", message: "no prompt"})
+      expect(call).to include("ok" => false, "error" => "pane_busy")
+      expect(stopper.stop_calls).to eq(0)
+    end
+
+    it "refuses a pane whose screen can't be read safely at all" do
+      allow(idle_prompt_check).to receive(:refusal).and_return({reason: "alt_screen", message: "alt screen"})
+      expect(call).to include("ok" => false, "error" => "pane_not_ready")
+      expect(stopper.stop_calls).to eq(0)
+    end
+
+    it "goes on when the draft check can't run, as for codex, and carries the warning" do
+      allow(idle_prompt_check).to receive(:refusal).and_return({reason: "unsupported_agent", message: "codex has no draft check"})
       monitor.facts = {kind: "codex", pane_pid: 100, agent_pid: 42, session_id: nil, state: "idle", hooks: false}
-      expect(call).to include("ok" => true)
+      expect(call).to include("ok" => true, "warning" => "codex has no draft check")
+    end
+
+    it "resumes the caller's --resume session over the snapshot's" do
+      caller_id = "923e4567-e89b-12d3-a456-426614174009"
+      expect(worker.call(pane_id: "%5", resume: caller_id)).to include("ok" => true, "mode" => "resume")
+      expect(deliveries.last).to include("--resume #{caller_id}")
+      expect(deliveries.last).not_to include(session_id)
+    end
+
+    it "continues when the caller's --resume is not a session id" do
+      expect(worker.call(pane_id: "%5", resume: "search term")).to include("ok" => true, "mode" => "continue")
+      expect(deliveries.last).to include("--continue")
+    end
+
+    it "reports relaunch_failed before anything is stopped when no line can be built" do
+      allow(stopper).to receive(:find_agent).and_return({pid: 42, started: "x", flags: nil})
+      expect(call).to include("ok" => false, "error" => "relaunch_failed")
+      expect(call["details"]).to include("stopped" => false, "relaunched" => false)
+      expect(stopper.stop_calls).to eq(0)
     end
 
     it "refuses an agent no shell wrapper sits above" do
@@ -197,6 +246,8 @@ RSpec.describe Workspace::AiRestartWorker do
       allow(stopper).to receive(:pane_clear?).and_return(false)
       expect(call).to include("ok" => false, "error" => "relaunch_failed", "stopped" => true, "relaunched" => false)
       expect(call["message"]).to include("claude --resume")
+      expect(call["details"]).to include("stopped" => true, "relaunched" => false, "typed" => false,
+        "command" => a_string_including("--resume"))
     end
 
     it "reports relaunch_failed when the line can't be typed" do
@@ -210,7 +261,7 @@ RSpec.describe Workspace::AiRestartWorker do
     end
 
     it "reports relaunch_failed when no SessionStart confirms the new session" do
-      allow(stopper).to receive(:stop).and_return(:signalled)
+      stopper.on_stop = nil # the pane's session id never changes, so none can confirm
       expect(call).to include("ok" => false, "error" => "relaunch_failed")
     end
 
@@ -266,6 +317,14 @@ RSpec.describe Workspace::AiRestartWorker do
     it "records nothing when no event log is wired" do
       build_worker.call(pane_id: "%5")
       expect(events).to be_empty
+    end
+
+    it "records one line when the run itself raises" do
+      broken = build_worker(event_log: event_log)
+      allow(broken).to receive(:call).and_raise("boom")
+      broken.run({"pane" => "0.1", "pane_id" => "%5"}, {"force" => false, "resume" => nil, "timeout" => nil}, nil)
+      expect(events.length).to eq(1)
+      expect(events[0][2]).to include(outcome: "internal_error", stopped: false, relaunched: false, pane: "%5")
     end
   end
 

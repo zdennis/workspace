@@ -426,7 +426,6 @@ require_relative "workspace/commands/project_actions"
 require_relative "workspace/commands/config"
 require_relative "workspace/commands/statusline"
 require_relative "workspace/commands/restart_agent"
-require_relative "workspace/ai_restart_client"
 require_relative "workspace/unmanaged_agents"
 require_relative "workspace/commands/ai"
 require_relative "workspace/commands/agent_status"
@@ -1420,8 +1419,8 @@ module Workspace
       status_scope: status_scope, config: config, project_config: project_config, project_detector: project_detector, git: git, launch_mode: launch_mode,
       common: common, names: names, input: input, working_dir: working_dir, launcher: launcher)
     agent_client = AgentMessageClient.new(config: config)
-    ai_command = Commands::Ai.new(config: config, snapshot_client: agent_snapshot_client,
-      restart_client: AiRestartClient.new(config: config), resume_command: agent_resume_command,
+    ai_command = Commands::Ai.new(message_client: agent_client, snapshot_client: agent_snapshot_client,
+      resume_command: agent_resume_command,
       unmanaged_agents: UnmanagedAgents.new(sessions: -> { tmux.sessions },
         pane_details: ->(session) { tmux.pane_details(session, window: nil) }, session_workspace: workspace_for_session,
         detector: AgentDetector.new, process_tree: process_tree, resume_command: agent_resume_command),

@@ -36,12 +36,13 @@ module Workspace
     def call
       rows = []
       seen = []
+      tree = @process_tree.snapshot
       @sessions.call.each do |session|
         next if seen.include?(session)
         seen << session
         next if @session_workspace.call(session)
         @pane_details.call(session).each do |detail|
-          found = @detector.call(command: detail[:command], pid: detail[:pid], tree: @process_tree.snapshot)
+          found = @detector.call(command: detail[:command], pid: detail[:pid], tree: tree)
           next unless found
           rows << row(session, detail, found)
         end
@@ -62,6 +63,7 @@ module Workspace
         "kind" => kind,
         "label" => AgentProvider.find(kind)&.label || kind,
         "state" => nil,
+        "mode" => nil,
         "session_id" => nil,
         "unmanaged" => true,
         "restartable" => false,

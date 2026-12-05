@@ -18,17 +18,14 @@ module Workspace
       # Bumped whenever the `--json` payload's shape changes incompatibly.
       JSON_SCHEMA_VERSION = 1
 
-      # @param config [Workspace::Config] socket path lookups
-      # @param snapshot_client [Workspace::AgentSnapshotClient] reads the daemon's pane snapshot
-      # @param restart_client [Workspace::AiRestartClient] sends the `ai_restart` message
+      # @param message_client [Workspace::AgentMessageClient] sends the `ai_restart` message
       # @param resume_command [Workspace::AgentResumeCommand] builds the would-be restart command a row shows
       # @param unmanaged_agents [Workspace::UnmanagedAgents, nil] finds the agents in raw tmux
       #   sessions, which no daemon owns; nil lists none
       # @param output [IO] stream for the result
-      def initialize(config:, snapshot_client:, restart_client:, resume_command:, unmanaged_agents: nil, output: $stdout)
-        @config = config
+      def initialize(message_client:, snapshot_client:, resume_command:, unmanaged_agents: nil, output: $stdout)
+        @message_client = message_client
         @snapshot_client = snapshot_client
-        @restart_client = restart_client
         @resume_command = resume_command
         @unmanaged_agents = unmanaged_agents
         @output = output
@@ -72,7 +69,7 @@ module Workspace
         pane_id = pane_id_of(pane, snapshot)
         message = AgentProtocol.ai_restart(workspace: name, pane: pane_id, force: force, wait: wait, resume: resume,
           timeout: timeout)
-        reply = @restart_client.send_message(name, message)
+        reply = @message_client.call(name, message)
         return refused(reply) unless reply["ok"]
 
         row = if reply["status"] == "restarted"
@@ -196,9 +193,13 @@ module Workspace
       # The daemon's error code travels as "code", so "error" keeps the
       # documented shape: the message a person reads. Raised whatever the
       # mode: the CLI's rescue funnel prints it as text or the error envelope.
+      # A refusal `--force` overrides comes with the retry hint that says so.
+      FORCE_RETRY_CODES = ["pane_has_draft", "pane_busy"].freeze
+
       def refused(reply)
         message = [reply["message"], reply["fix"]].compact.join("\n")
-        raise Workspace::Error.new(message, code: reply["error"], details: reply["details"] || {})
+        retry_with = {"flags" => ["--force"], "destructive" => true} if FORCE_RETRY_CODES.include?(reply["error"])
+        raise Workspace::Error.new(message, code: reply["error"], details: reply["details"] || {}, retry_with: retry_with)
       end
 
       def render_restart(reply, pane_id, json:)

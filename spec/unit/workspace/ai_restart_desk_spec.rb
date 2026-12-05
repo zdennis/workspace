@@ -83,18 +83,32 @@ RSpec.describe Workspace::AiRestartDesk do
     expect(reply).to include("ok" => false, "error" => "unsupported_agent")
   end
 
-  it "refuses an out-of-range timeout" do
+  it "refuses an out-of-range timeout, and records the attempt" do
     reply, = reply_for({"pane" => "%5", "timeout" => 0})
     expect(reply).to include("ok" => false, "error" => "bad_timeout")
-    expect(events).to be_empty
+    expect(events.length).to eq(1)
+    expect(events[0][2]).to include(outcome: "bad_timeout", pane: nil, stopped: false)
   end
 
-  it "resolves a window.pane target and a bare index, and refuses an unknown pane" do
+  it "resolves a window.pane target, and refuses an unknown pane" do
     expect(reply_for({"pane" => "0.1"})[0]).to include("ok" => true)
     expect(reply_for({"pane" => "9.9"})[0]).to include("ok" => false, "error" => "no_such_pane")
     expect(reply_for({"pane" => "other:0.1"})[0]).to include("ok" => false, "error" => "wrong_session")
     expect(reply_for({"pane" => "junk"})[0]).to include("ok" => false, "error" => "bad_pane")
     expect(reply_for({"pane" => ""})[0]).to include("ok" => false, "error" => "missing_pane")
+  end
+
+  it "resolves a bare index as window 0's pane of that index" do
+    expect(reply_for({"pane" => "1"})[0]).to include("ok" => true, "pane_id" => "%5")
+  end
+
+  it "records one line for each refusal that named no resolvable pane" do
+    reply_for({"pane" => "9.9"})
+    reply_for({"pane" => "other:0.1"})
+    reply_for({"pane" => "junk"})
+    reply_for({"pane" => ""})
+    expect(events.map { |_, _, data| data[:outcome] }).to eq(["no_such_pane", "wrong_session", "bad_pane", "missing_pane"])
+    expect(events.map { |_, _, data| data[:pane] }).to all(be_nil)
   end
 
   it "refuses every restart when the daemon has no worker yet" do
