@@ -105,6 +105,23 @@ RSpec.describe Workspace::CLI do
 
       after { FileUtils.remove_entry(root) }
 
+      it "prints one line of marks starting with the workflow id for --format line" do
+        real_cli.run(["workflow", "graph", "rpiv", "--run", "wr_simulated", "--format", "line"])
+
+        expect(out.string.lines.size).to eq(1)
+        expect(out.string).to eq("rpiv ✓ ✓ ✓ ✓ ▶\n")
+      end
+
+      it "refuses --format line with --watch, with usage" do
+        expect { real_cli.run(["workflow", "graph", "rpiv", "--run", "wr_simulated", "--format", "line", "--watch"]) }.to raise_error(FakeSystemExit) { |e| expect(e.status).to eq(1) }
+        expect(out.string + err.string).to include("--watch draws ascii")
+      end
+
+      it "refuses --json with --format line" do
+        expect { real_cli.run(["workflow", "graph", "rpiv", "--run", "wr_simulated", "--json", "--format", "line"]) }.to raise_error(FakeSystemExit) { |e| expect(e.status).to eq(1) }
+        expect(out.string + err.string).to include("--json prints the graph as json")
+      end
+
       it "draws the looped run as mermaid exactly like the golden" do
         real_cli.run(["workflow", "graph", "rpiv", "--run", "wr_simulated", "--format", "mermaid"])
 

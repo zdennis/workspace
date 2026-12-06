@@ -23,10 +23,10 @@ module Workspace
       REPORT_STATUSES = (%w[pass fail] + WorkflowReportedStatus::STATES).freeze
 
       # The drawings `graph` makes, by `--format`; json prints the model itself.
-      GRAPH_FORMATS = %w[mermaid dot ascii json].freeze
+      GRAPH_FORMATS = %w[mermaid dot ascii json line].freeze
 
       # The renderers `graph` uses unless it is given others.
-      DEFAULT_GRAPH_RENDERERS = {"mermaid" => WorkflowGraphMermaid, "dot" => WorkflowGraphDot, "ascii" => WorkflowGraphAscii}.freeze
+      DEFAULT_GRAPH_RENDERERS = {"mermaid" => WorkflowGraphMermaid, "dot" => WorkflowGraphDot, "ascii" => WorkflowGraphAscii, "line" => WorkflowGraphLine}.freeze
 
       # @param catalog [Workspace::WorkflowCatalog]
       # @param graph_renderers [Hash{String=>#render}] draws a graph model as text, by format (`graph`)
@@ -182,7 +182,8 @@ module Workspace
           WorkflowGraph.build(definition.to_h, origins: definition.origins).to_h
         end
         return document("graph" => model) if format == "json"
-        @output.puts @graph_renderers.fetch(format).render(model)
+        marks = @graph_renderers.fetch(format).render(model)
+        @output.puts((format == "line") ? "#{TerminalText.escape(id)} #{marks}" : marks)
       end
 
       LIST_HEADER = ["ID", "SOURCE", "DESCRIPTION", "PATH"].freeze

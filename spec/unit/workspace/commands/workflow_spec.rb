@@ -384,6 +384,20 @@ RSpec.describe Workspace::Commands::Workflow do
       expect(output.string).to eq(Workspace::WorkflowGraphMermaid.render(model) + Workspace::WorkflowGraphDot.render(model))
     end
 
+    it "prints the workflow id and the marks for --format line" do
+      command.graph(id: "flow", format: "line")
+
+      expect(output.string).to eq("flow #{Workspace::WorkflowGraphLine.render(model)}\n")
+    end
+
+    it "escapes the id it prefixes to the line" do
+      allow(catalog).to receive(:find).with("a\e[31mb", project: anything).and_return(definition)
+
+      command.graph(id: "a\e[31mb", format: "line")
+
+      expect(output.string).not_to include("\e")
+    end
+
     it "prints the model under graph for --format json and --json alike" do
       command.graph(id: "flow", format: "json")
       first = output.string.dup
@@ -414,7 +428,16 @@ RSpec.describe Workspace::Commands::Workflow do
     end
 
     it "refuses an unknown format, naming the formats" do
-      expect { command.graph(id: "flow", format: "svg") }.to raise_error(Workspace::UsageError, /mermaid, dot, ascii, json/)
+      expect { command.graph(id: "flow", format: "svg") }.to raise_error(Workspace::UsageError, /mermaid, dot, ascii, json, line/)
+    end
+
+    it "refuses --json with --format line" do
+      expect { command.graph(id: "flow", format: "line", json: true) }.to raise_error(Workspace::UsageError, /--json prints the graph as json/)
+      expect(output.string).to be_empty
+    end
+
+    it "refuses --watch with --format line" do
+      expect { command.graph(id: "flow", format: "line", run: "wr_simulated", watch: true) }.to raise_error(Workspace::UsageError, /--watch draws ascii/)
     end
 
     it "refuses --json with another format" do
@@ -470,10 +493,10 @@ RSpec.describe Workspace::Commands::Workflow do
           expect(nodes.none? { |node| node.key?("now") }).to be(true)
         end
 
-        it "does not ask status for ascii, mermaid or dot" do
+        it "does not ask status for ascii, mermaid, dot or line" do
           allow(status).to receive(:run)
 
-          %w[ascii mermaid dot].each { |format| command.graph(id: "rpiv", run: "wr_simulated", format: format) }
+          %w[ascii mermaid dot line].each { |format| command.graph(id: "rpiv", run: "wr_simulated", format: format) }
 
           expect(status).not_to have_received(:run)
         end
