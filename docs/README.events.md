@@ -5,7 +5,7 @@ Read or follow the event log and every agent daemon's hook events as one stream,
 ## Usage
 
 ```sh
-workspace events [--follow] [--json] [--types A,B] [--since CURSOR] [--name WS]
+workspace events [--follow] [--json] [--types A,B] [--since CURSOR] [--name WS] [--limit N]
 ```
 
 ## Options
@@ -13,12 +13,15 @@ workspace events [--follow] [--json] [--types A,B] [--since CURSOR] [--name WS]
 | Option | Description |
 |--------|-------------|
 | `--follow` | Keep reading new lines until stopped. With `--json`, one JSON object per line (JSONL) |
-| `--json` | With `--follow`, JSONL. Without it, one document: `{"schema_version": 1, "ok": true, "events": [...], "cursor": "..."}` |
+| `--json` | With `--follow`, JSONL. Without it, one document: `{"schema_version": 1, "ok": true, "events": [...], "cursor": "...", "more": false}` |
 | `--types A,B` | Only lines of these types; repeat it or comma-separate several. `gap` and `follow_started` lines are always printed |
 | `--since CURSOR` | Resume after the line that carried `CURSOR` |
 | `--name WS` | Only that workspace's lines, by exact name: a worktree workspace of WS (`WS-feature`) is a different name and is not included. Event log lines match on `data.workspace`, else `project`. `gap` and `follow_started` lines are always printed. An unknown workspace is refused (`unknown_workspace`). The cursor still covers every line read, so it works across different `--name` values |
+| `--limit N` | A plain read prints at most N lines (a positive integer); `gap` lines are always printed and not counted. With `--json`, `more` says whether the read stopped at the limit with lines left; see [Paging](#paging). Not with `--follow` (a usage error) |
 
-Without `--since`, `--follow` starts at the end of every file and prints only what is written from then on. A plain read prints what is kept: the current event log, and each daemon's file and its rotated copy. That can be several megabytes per workspace in one document, so a script that wants recent lines should pass `--since` or `--types`.
+Without `--since`, `--follow` starts at the end of every file and prints only what is written from then on. A plain read prints what is kept: the current event log, and each daemon's file and its rotated copy. Every line's cursor names every daemon file, so with a few hundred workspaces each line carries tens of kilobytes of cursor and an unfiltered document can run to gigabytes. A script that reads without a filter should page with `--limit`; one that wants recent lines should pass `--since` or `--types`.
+
+The document is written as it is read, a piece at a time, so its size is bounded only by the disk or pipe it goes to. If reading or writing fails partway, stdout holds whatever was written so far (nothing, or a document cut at a buffer boundary, possibly mid-line), followed by the error document when stdout still takes it, and the command exits 1 (`could not read the event files` or `could not write the events`). A reader should check the exit status before parsing. A reader that goes away (a closed pipe) ends it quietly.
 
 Without `--json`, each line is `at  workspace  type  key=value ...`, like [`event-log show`](README.event-log.md). Scripts should use `--json`.
 
@@ -171,7 +174,20 @@ Resuming with `--since`:
 
 A cursor `events` can't read is a usage error with the code `invalid_cursor` (exit 1; with `--json`, the error document on stdout).
 
-`--types` doesn't change what a cursor covers. The document's `cursor` without `--follow` covers every line read, including those `--types` left out. With `--follow`, each line's cursor covers everything before it.
+`--types` doesn't change what a cursor covers. The document's `cursor` without `--follow` covers every line read, including those `--types` left out, unless `more` is true (below). With `--follow`, each line's cursor covers everything before it.
+
+### Paging
+
+`--limit N` reads a page at a time:
+
+```sh
+workspace events --json --limit 1000                     # the first page
+workspace events --json --limit 1000 --since "$CURSOR"   # each next page, while more is true
+```
+
+- **`more: true`**: the read stopped at the limit with at least one more line to print. `cursor` is the last printed line's own cursor, so the lines read past it are read again on the next page. No line is printed twice across pages and none is skipped.
+- **`more: false`**: the read reached the end of what is kept. `cursor` covers every line read, as without `--limit`; pass it to `--since` later, or to `--follow`, to go on from there.
+- `gap` lines all come at the start of a page and are not counted. A gap's source moves on only when one of its lines is printed, so if a page ends before a line from that gap's source is printed, the next page prints that `gap` line again.
 
 **While following**, files are checked every 0.25 seconds and new daemon files every 2 seconds. A file that rotates or is compacted under a follower is read to its end and the follower goes on in the new file. Only lines after the last one read are printed, so the compacted copy a lifecycle rotation starts with is not printed again. Its `compacted` lines are new, so they are printed.
 
