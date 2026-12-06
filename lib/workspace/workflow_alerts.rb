@@ -139,20 +139,34 @@ module Workspace
     # Sends `unreadable_run` for a run file that can't be read, so it has no workspace: the global layer is read.
     #
     # @param path [String] the run file
-    # @return [Boolean] whether an alert was delivered
+    # @return [Boolean] whether a `workflow_alert` line was written or an alert delivered, so a sweep tells of the file once
     def unreadable(path)
+      recorded = record_unreadable(path)
       alerts = @alert_config.for_workspace("")
-      return false unless alerts[:notify] && Array(alerts[:workflow]).include?("unreadable_run")
+      return recorded unless alerts[:notify] && Array(alerts[:workflow]).include?("unreadable_run")
       id = clean(File.basename(path, ".json"))
       deliver(alerts[:notify], {"WORKSPACE_ALERT" => "workflow", "WORKSPACE_ALERT_EVENT" => "unreadable_run", "WORKSPACE_ALERT_RUN_ID" => id,
         "WORKSPACE_ALERT_TEXT" => "workflow run file #{clean(path)} can't be read; its locks stay held: `workspace lock clear NAME`"})
       true
     rescue => e
       report "workspace workflow: could not send alerts for #{clean(path)}: #{clean(e.message)}"
-      false
+      recorded || false
     end
 
     private
+
+    # Writes the `workflow_alert` line for an unreadable run file; false when there is no event log or the write fails.
+    def record_unreadable(path)
+      return false unless @event_log
+      run = File.basename(path, ".json")
+      @event_log.record(type: EVENT_TYPE, project: "",
+        data: {"kind" => "unreadable_run", "run" => run, "workspace" => nil, "step" => nil, "reason" => nil, "attempt" => nil,
+               "max" => nil, "since" => nil, "detected_at" => @clock.call.utc.iso8601, "dedupe_key" => "#{run}/unreadable_run"})
+      true
+    rescue => e
+      report "workspace workflow: could not record the alert line for #{clean(path)}: #{clean(e.message)}"
+      false
+    end
 
     # Writes one `workflow_alert` line per episode, one per new cause for a stall.
     def record_lines(episodes, run, before, after)

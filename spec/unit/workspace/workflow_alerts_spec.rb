@@ -237,5 +237,45 @@ RSpec.describe Workspace::WorkflowAlerts do
       expect(sent.size).to eq(1)
       expect(errors.string).to include("could not record the alert line", "disk full")
     end
+
+    describe "#unreadable" do
+      let(:path) { "/state/.workflows/wr_bad.json" }
+      let(:line) do
+        {type: "workflow_alert", project: "", data: {"kind" => "unreadable_run", "run" => "wr_bad", "workspace" => nil, "step" => nil, "reason" => nil,
+                                                     "attempt" => nil, "max" => nil, "since" => nil, "detected_at" => "2026-12-05T10:00:00Z", "dedupe_key" => "wr_bad/unreadable_run"}}
+      end
+
+      it "writes the line without notify and returns true with nothing delivered" do
+        settings.replace(notify: nil, workflow: [])
+
+        expect(alerts.unreadable(path)).to be(true)
+        expect(lines).to eq([line])
+        expect(sent).to be_empty
+      end
+
+      it "writes the line and delivers when notify names unreadable_run" do
+        settings[:workflow] = %w[unreadable_run]
+
+        expect(alerts.unreadable(path)).to be(true)
+        expect(lines).to eq([line])
+        expect(sent.size).to eq(1)
+      end
+
+      it "still delivers and reports when the line can't be written" do
+        allow(event_log).to receive(:record).and_raise("disk full")
+        settings[:workflow] = %w[unreadable_run]
+
+        expect(alerts.unreadable(path)).to be(true)
+        expect(sent.size).to eq(1)
+        expect(errors.string).to include("could not record the alert line", "disk full")
+      end
+
+      it "returns false with no event log and no notify" do
+        bare = described_class.new(alert_config: alert_config, spawner: ->(_argv, env, _log) { sent << env }, error_output: errors)
+        settings.replace(notify: nil, workflow: [])
+
+        expect(bare.unreadable(path)).to be(false)
+      end
+    end
   end
 end
