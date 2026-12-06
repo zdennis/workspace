@@ -15,6 +15,9 @@ module Workspace
   # A stall whose attempt has an automatic restart under way (see {WorkflowTransitions.infra_retry}) is left out of
   # {#marks}, so `stalled` does not fire for it; once the restarts give up the stall shows and the alert fires once.
   #
+  # Each episode also writes one `workflow_alert` line to the lifecycle event log when one is given (one per new stall
+  # cause), whether or not a notify command is set, so a reader sees the alert without the command.
+  #
   # The command gets the alert only as `WORKSPACE_ALERT_*` environment
   # variables. Their values come from the run file, so they are escaped for a
   # terminal and cut short. The run's suggested next action is never passed on.
@@ -28,6 +31,9 @@ module Workspace
   # line on the error stream, never an error; the supervisor's own reports go
   # to +log_path+.
   class WorkflowAlerts
+    # The type of the line {#fire} writes to the lifecycle event log for each alert episode.
+    EVENT_TYPE = "workflow_alert"
+
     # The names `alerts.workflow` accepts.
     EVENTS = %w[gate failed stalled finished unreadable_run].freeze
 
@@ -58,13 +64,15 @@ module Workspace
     # @param spawner [#call] starts a detached process: `(argv, env, log_path)`; injected for tests
     # @param clock [#call] returns the current Time, which a restart's claim age is judged at
     # @param error_output [IO] where a problem starting the alert is reported
-    def initialize(alert_config:, log_path: nil, timeout: TIMEOUT, spawner: nil, error_output: $stderr, clock: -> { Time.now })
+    # @param event_log [Workspace::EventLog, nil] gets one `workflow_alert` line per episode
+    def initialize(alert_config:, log_path: nil, timeout: TIMEOUT, spawner: nil, error_output: $stderr, clock: -> { Time.now }, event_log: nil)
       @alert_config = alert_config
       @log_path = log_path
       @timeout = timeout
       @spawner = spawner || method(:spawn_detached)
       @error_output = error_output
       @clock = clock
+      @event_log = event_log
     end
 
     # What a run stands in now, for {#fire} to compare with a later reading.
@@ -100,6 +108,11 @@ module Workspace
       after = marks(run)
       episodes = new_episodes(before, after)
       return if episodes.empty?
+      begin
+        record_lines(episodes, run, before, after)
+      rescue => e
+        report "workspace workflow: could not record the alert line for #{clean(run.id)}: #{clean(e.message)}"
+      end
       alerts = @alert_config.for_workspace(run.workspace.to_s)
       command = alerts[:notify]
       return unless command
@@ -137,6 +150,45 @@ module Workspace
     end
 
     private
+
+    # Writes one `workflow_alert` line per episode, one per new cause for a stall.
+    def record_lines(episodes, run, before, after)
+      return unless @event_log
+      detected = @clock.call.utc.iso8601
+      episodes.each do |event, sibling|
+        step = sibling || run.current
+        causes = (event == "stalled") ? (after[:stalled] - Array(before[:stalled])).map(&:last) : [nil]
+        causes.each do |cause|
+          reason = (event == "finished") ? nil : run.reason_for(step)&.dig("code")
+          key = [run.id, step, cause ? "stalled:#{cause}" : (reason || event)].join("/")
+          @event_log.record(type: EVENT_TYPE, project: run.workspace.to_s,
+            data: {"kind" => event, "run" => run.id, "workspace" => run.workspace, "step" => step, "reason" => reason,
+                   "attempt" => run.step(step)&.last_attempt&.to_h&.dig("n"), "max" => alert_max(run, step),
+                   "since" => alert_since(event, run, step, cause), "detected_at" => detected, "dedupe_key" => key})
+        end
+      end
+    end
+
+    def alert_max(run, step)
+      hash = run.to_h
+      WorkflowTransitions.step_allowance(hash, step) || (WorkflowTransitions.attempt_allowance(hash) if hash.dig("definition", "max_attempts").is_a?(Integer))
+    end
+
+    def alert_since(event, run, step, cause)
+      since = case event
+      when "failed" then run.reason_for(step)&.dig("since")
+      when "gate" then run.step(step)&.gate&.dig("since")
+      when "stalled" then WorkflowEngine.sweep_marks(run.to_h).dig("stalled", cause)
+      when "finished" then run.ended_at
+      end
+      iso8601?(since) ? since : nil
+    end
+
+    def iso8601?(value)
+      value.is_a?(String) && Time.iso8601(value) && true
+    rescue ArgumentError
+      false
+    end
 
     # What one fan_out sibling stands in, so two siblings that gate or fail at once each alert once.
     def sibling_mark(run, id)

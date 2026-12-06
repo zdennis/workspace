@@ -123,4 +123,84 @@ RSpec.describe Workspace::WorkflowAlerts do
       expect(sent).to be_empty
     end
   end
+  describe "the workflow_alert event line" do
+    let(:lines) { [] }
+    let(:event_log) { double("event_log").tap { |log| allow(log).to receive(:record) { |**line| lines << line } } }
+    let(:now) { Time.utc(2026, 12, 5, 10, 0, 0) }
+    subject(:alerts) { described_class.new(alert_config: alert_config, spawner: ->(_argv, env, _log) { sent << env }, error_output: errors, event_log: event_log, clock: -> { now }) }
+    let(:errors) { StringIO.new }
+
+    def plain(**extra)
+      {"id" => "wr_1", "workspace" => "app", "current" => "plan", "state" => "running", "steps" => {"plan" => {"attempts" => [{"n" => 1}, {"n" => 2}]}}}.merge(extra)
+    end
+
+    it "writes one line per new episode with every field" do
+      gate = plain("state" => "waiting", "steps" => {"plan" => {"attempts" => [{"n" => 1}, {"n" => 2}], "gate" => {"state" => "waiting", "since" => "2026-12-05T09:00:00Z"}}},
+        "definition" => {"max_attempts" => 3}, "extra_attempts" => 1)
+      alerts.fire(alerts.marks(plain), gate)
+
+      expect(lines).to eq([{type: "workflow_alert", project: "app", data: {"kind" => "gate", "run" => "wr_1", "workspace" => "app", "step" => "plan", "reason" => nil,
+                                                                           "attempt" => 2, "max" => 4, "since" => "2026-12-05T09:00:00Z", "detected_at" => "2026-12-05T10:00:00Z", "dedupe_key" => "wr_1/plan/gate"}}])
+    end
+
+    it "keys a failure by its reason and takes since from it" do
+      failed = plain("state" => "waiting", "steps" => {"plan" => {"attempts" => [{"n" => 1}], "reason" => {"code" => "failed_check", "since" => "2026-12-05T09:30:00Z"}}})
+      alerts.fire(alerts.marks(plain), failed)
+
+      expect(lines.map { |line| line[:data].values_at("kind", "reason", "since", "dedupe_key") }).to eq([%w[failed failed_check 2026-12-05T09:30:00Z wr_1/plan/failed_check]])
+    end
+
+    it "writes a finished line with no reason and the run's ended_at" do
+      alerts.fire(alerts.marks(plain), plain("state" => "completed", "ended_at" => "2026-12-05T09:59:00Z"))
+
+      expect(lines.map { |line| line[:data].values_at("kind", "reason", "since", "dedupe_key") }).to eq([["finished", nil, "2026-12-05T09:59:00Z", "wr_1/plan/finished"]])
+    end
+
+    it "writes one line per new stall cause, keyed by cause, with a non-ISO since left nil" do
+      stalled = plain("sweep" => {"step" => "plan", "attempt" => 2, "stalled" => {"pane_gone" => "2026-12-05T09:10:00Z", "agent_gone" => "t"}})
+      alerts.fire(alerts.marks(plain), stalled)
+
+      expect(lines.map { |line| line[:data].values_at("kind", "since", "dedupe_key") }).to contain_exactly(
+        %w[stalled 2026-12-05T09:10:00Z wr_1/plan/stalled:pane_gone], ["stalled", nil, "wr_1/plan/stalled:agent_gone"]
+      )
+    end
+
+    it "writes no line when the marks are unchanged" do
+      waiting = plain("state" => "waiting", "steps" => {"plan" => {"attempts" => [{"n" => 1}], "gate" => {"state" => "waiting"}}})
+      alerts.fire(alerts.marks(waiting), waiting)
+
+      expect(lines).to be_empty
+    end
+
+    it "writes the line when no notify command is set" do
+      settings[:notify] = nil
+      alerts.fire(alerts.marks(plain), plain("state" => "completed"))
+
+      expect(lines.size).to eq(1)
+      expect(sent).to be_empty
+    end
+
+    it "writes a line for each fan_out sibling that gates, under its own step" do
+      definition = {"steps" => %w[lint spec].map { |id| {"id" => id, "group" => "checks"} }}
+      steps = %w[lint spec].to_h { |id| [id, {"attempts" => [{"n" => 1}], "gate" => {"state" => "waiting"}}] }
+      before = alerts.marks(plain("definition" => definition, "steps" => steps.transform_values { |s| s.except("gate") }, "current" => "lint"))
+      alerts.fire(before, plain("definition" => definition, "steps" => steps, "current" => "lint", "state" => "waiting"))
+
+      expect(lines.map { |line| line[:data].values_at("kind", "step") }).to contain_exactly(%w[gate lint], %w[gate spec])
+    end
+
+    it "leaves max nil when nothing caps attempts" do
+      alerts.fire(alerts.marks(plain), plain("state" => "completed"))
+
+      expect(lines.first[:data]["max"]).to be_nil
+    end
+
+    it "still sends the alert and reports when the line can't be written" do
+      allow(event_log).to receive(:record).and_raise("disk full")
+      alerts.fire(alerts.marks(plain), plain("state" => "completed"))
+
+      expect(sent.size).to eq(1)
+      expect(errors.string).to include("could not record the alert line", "disk full")
+    end
+  end
 end
