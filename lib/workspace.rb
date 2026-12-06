@@ -170,6 +170,7 @@ require_relative "workspace/lock_enforcer"
 require_relative "workspace/notifier"
 require_relative "workspace/alert_config"
 require_relative "workspace/workflow_alerts"
+require_relative "workspace/workflow_run_inbox"
 require_relative "workspace/agent_recovery_config"
 require_relative "workspace/claude_trust_config"
 require_relative "workspace/agentd_config"
@@ -528,6 +529,8 @@ module Workspace
   #   (default: none)
   # @param round_rerun [Workspace::WorkflowRoundRerun, nil] the round lifecycle progress and evaluation share (default: one over the
   #   engine's change, store, dispatch, attempt record, +review_revision+ and +round_holder+)
+  # @param run_inbox [Workspace::WorkflowRunInbox, nil] resolves a run's review requests and alerts when a change ends it
+  #   (default: none, so an ended run leaves its inbox items as they are)
   # @param review_summary [Workspace::WorkflowReviewSummary, nil] writes each decided round's `summary.md` and posts its inbox item
   #   (default: one over +inbox_for+)
   # @param round_holder [#call, nil] answers the process that delivers a round a change starts ("pid", "started"), stored on
@@ -548,7 +551,7 @@ module Workspace
   #   `subagents` refusal (default: nil, which skips that check)
   # @return [Workspace::WorkflowEngine]
   def self.build_workflow_engine(store:, resources:, composer:, panes:, checker:, commands_config:, lineage:, git:, guard:, excludes:, gate_note:,
-    env_stopper: nil, workspace_known: nil, event_log: nil, task_store: nil, attempt_record: nil, require_check: nil, log_tail: nil, alerts: nil, inbox_for: nil, ask_for: nil, review_round: nil, review_tally: nil, review_closer: nil, review_revision: nil,
+    env_stopper: nil, workspace_known: nil, event_log: nil, task_store: nil, attempt_record: nil, require_check: nil, log_tail: nil, alerts: nil, run_inbox: nil, inbox_for: nil, ask_for: nil, review_round: nil, review_tally: nil, review_closer: nil, review_revision: nil,
     review_runner: nil, round_rerun: nil, review_summary: nil, round_holder: nil, holder_alive: nil, interrupter: ->(*) { raise Workspace::Error, "cannot interrupt: no key presser was given" }, clock: -> { Time.now },
     prompt_writer: File.method(:write), downtime: nil, exec_program: WorkflowExecProgram, transcript: TranscriptSummary.new, main_agent: nil)
     attempt_record ||= WorkflowAttemptRecord.new(guard: guard, clock: clock)
@@ -558,7 +561,7 @@ module Workspace
     # The change types a step's line through Dispatch, which is built after it.
     dispatch = nil
     change = WorkflowRunChange.new(store: store, attempt_record: attempt_record, deliver: ->(run_id, delivery) { dispatch.deliver(run_id, delivery) },
-      alerts: alerts, event_log: event_log)
+      alerts: alerts, event_log: event_log, run_inbox: run_inbox)
     dispatch = WorkflowDispatch.new(change: change, store: store, resources: resources, panes: panes, prompt: prompt, attempt_record: attempt_record,
       guard: guard, env_stopper: env_stopper, event_log: event_log, downtime: downtime, clock: clock)
     if review_runner
@@ -1073,6 +1076,7 @@ module Workspace
       nil
     end
     workflow_alerts = WorkflowAlerts.new(alert_config: alert_config, log_path: File.join(config.state_dir, "workflow-alerts.log"), error_output: error_output, event_log: event_log)
+    workflow_run_inbox = WorkflowRunInbox.new(inbox_for: workflow_inbox_for, event_log: event_log, inbox_dir: config.inbox_dir, error_output: error_output)
     workflow_engine = build_workflow_engine(
       store: workflow_store,
       resources: RunResources.new(lock_namespace: lock_namespace, lock_holder: lock_holder, lock_config: lock_config, terminator: process_group_terminator),
@@ -1108,6 +1112,7 @@ module Workspace
       interrupter: workflow_interrupter,
       downtime: workflow_downtime,
       alerts: workflow_alerts,
+      run_inbox: workflow_run_inbox,
       main_agent: main_agent
     )
     workflow_recovery_entry = ->(workspace, pane) do
@@ -1129,7 +1134,8 @@ module Workspace
       interrupter: workflow_interrupter, reviews: workflow_review_sweep, default_stall: sweep_default_stall,
       turn_failed_after: -> { workflow_config.turn_failed_after }, infra_retry_max: -> { workflow_config.infra_retry_max },
       permission_wait_limit: -> { workflow_config.permission_wait_limit }, recovery_entry: workflow_recovery_entry, downtime: workflow_downtime, live_usage: workflow_live_usage,
-      log_path: config.sweep_log_path, last_path: config.workflow_sweep_last_path, alerts: workflow_alerts)
+      log_path: config.sweep_log_path, last_path: config.workflow_sweep_last_path, alerts: workflow_alerts,
+      run_inbox: workflow_run_inbox, error_output: error_output)
     sweep_schedule = SweepSchedule.new(agents_dir: File.join(home_dir, "Library", "LaunchAgents"),
       launchctl: launchctl || ->(args) do
         out, err, ok = TimedProcess.run(["launchctl", *args], chdir: Dir.pwd, timeout: 15)

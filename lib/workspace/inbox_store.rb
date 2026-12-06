@@ -33,6 +33,22 @@ module Workspace
     # @!attribute changed [Boolean] false when it was already in the state
     Transition = Struct.new(:record, :changed)
 
+    # The scope files that exist under an inbox directory, labeled from their paths:
+    # workspaces sorted, then projects sorted, then the global list when present.
+    #
+    # @param dir [String] the inbox directory
+    # @return [Array<Hash>] `{label:, path:}` rows (`workspace:api`, `project:name`, `global`)
+    def self.scope_files(dir)
+      workspaces = Dir.glob(File.join(dir, "workspace", "*.json")).sort.map do |path|
+        {label: "workspace:#{File.basename(path, ".json")}", path: path}
+      end
+      projects = Dir.glob(File.join(dir, "project", "*.json")).sort.map do |path|
+        {label: "project:#{File.basename(path, ".json")}", path: path}
+      end
+      global = File.join(dir, "global.json")
+      workspaces + projects + (File.exist?(global) ? [{label: "global", path: global}] : [])
+    end
+
     # Called with each item an earlier-set expiry dismissed during a write, after
     # the write is done and the lock released (the caller logs `expired`).
     # @return [#call, nil]
@@ -100,7 +116,7 @@ module Workspace
         UPSERT_FIELDS.each { |field| existing[field] = record[field] }
         existing["updated_at"] = now_iso
         unless live
-          existing.merge!("state" => "open", "resolved_at" => nil, "resolved_by" => nil, "snooze_until" => nil)
+          existing.merge!("state" => "open", "resolved_at" => nil, "resolved_by" => nil, "done_reason" => nil, "snooze_until" => nil)
         end
         Upsert.new(existing, live ? "updated" : "reopened")
       end
@@ -152,10 +168,11 @@ module Workspace
     # @param to [String] one of {STATES}
     # @param by [Hash, nil] who resolved it (`{"kind" => "user", "pane" => "%3"}`)
     # @param snooze_until [String, nil] ISO 8601 time to wake at; required for `snoozed`
+    # @param done_reason [String, nil] why it was marked `done`; kept only for `done`, nil in every other state
     # @return [Transition, nil] nil when there is no such id
     # @raise [Workspace::Error] `invalid_inbox_item` when snoozing a done or dismissed item
-    def transition(id, to:, by: nil, snooze_until: nil)
-      transition_where(to, by, snooze_until) { |r| r["id"] == id }
+    def transition(id, to:, by: nil, snooze_until: nil, done_reason: nil)
+      transition_where(to, by, snooze_until, done_reason) { |r| r["id"] == id }
     end
 
     # {#transition} for the item holding a `dedupe_key`, found and changed under one lock.
@@ -163,8 +180,26 @@ module Workspace
     #
     # @param key [String]
     # @return [Transition, nil] nil when no item holds the key
-    def transition_by_key(key, to:, by: nil, snooze_until: nil)
-      transition_where(to, by, snooze_until) { |r| r["dedupe_key"] == key }
+    def transition_by_key(key, to:, by: nil, snooze_until: nil, done_reason: nil)
+      transition_where(to, by, snooze_until, done_reason) { |r| r["dedupe_key"] == key }
+    end
+
+    # Moves every live (`open` or `snoozed`) item the block accepts to `done`, under one
+    # lock. Each item is settled first, so an expired one stays dismissed and is not
+    # offered to the block. Nothing accepted means no write.
+    #
+    # @param by [Hash, nil] who resolved them
+    # @param done_reason [String, nil] why they were marked `done`
+    # @yieldparam record [Hash] a live item, as stored
+    # @yieldreturn [Boolean] true to resolve it
+    # @return [Array<Hash>] the records that changed, oldest first
+    def resolve_all(by:, done_reason:)
+      modify(write: :if_changed) do |data|
+        now = @clock.call
+        records_in(data).select { |r| %w[open snoozed].include?(r["state"]) && yield(r) }.each do |record|
+          apply_transition(record, "done", by, now, nil, done_reason)
+        end
+      end
     end
 
     # Sets `scope.key` and `scope.name` on every item of this file, for a
@@ -188,7 +223,7 @@ module Workspace
 
     private
 
-    def transition_where(to, by, snooze_until)
+    def transition_where(to, by, snooze_until, done_reason)
       raise ArgumentError, "unknown inbox state #{to.inspect}" unless STATES.include?(to)
       raise ArgumentError, "snoozing needs snooze_until" if to == "snoozed" && snooze_until.nil?
       modify do |data|
@@ -203,7 +238,7 @@ module Workspace
         next Transition.new(settled, false) if settled["state"] == to && (to != "snoozed" || settled["snooze_until"] == snooze_until)
         ensure_room(data) if to == "open" && %w[done dismissed].include?(settled["state"])
         record.replace(settled)
-        apply_transition(record, to, by, now, snooze_until)
+        apply_transition(record, to, by, now, snooze_until, done_reason)
         Transition.new(record, true)
       end
     end
@@ -238,14 +273,16 @@ module Workspace
         "created_at" => now,
         "updated_at" => now,
         "resolved_at" => nil,
-        "resolved_by" => nil
+        "resolved_by" => nil,
+        "done_reason" => nil
       )
     end
 
-    def apply_transition(record, to, by, now, snooze_until)
+    def apply_transition(record, to, by, now, snooze_until, done_reason = nil)
       stamp = now.utc.iso8601
       record["state"] = to
       record["updated_at"] = stamp
+      record["done_reason"] = (to == "done") ? done_reason : nil
       if %w[done dismissed].include?(to)
         record["resolved_at"] = stamp
         record["resolved_by"] = by
@@ -303,9 +340,9 @@ module Workspace
 
     # Settles every stored item and trims the resolved ones around the block,
     # then reports each expiry once the lock is released.
-    def modify
+    def modify(write: :always)
       expired = []
-      result = @writer.exclusive do |data|
+      result = @writer.exclusive(write: write) do |data|
         expired = settle_stored(data)
         block_result = yield data
         trim_resolved(data)

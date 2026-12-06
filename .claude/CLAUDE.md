@@ -19,6 +19,7 @@ New per-file detail goes there, never here.
 - `lib/workspace/commands/workflow_start.rb` — `workflow start`: reads the ref and ticket, preflights and starts a run in a new or given workspace.
 - `lib/workspace/workflow_inputs.rb` — Pure check of the inputs given to a workflow against its definition.
 - `lib/workspace/workflow_alerts.rb` — Sends `alerts.workflow` notifications for newly set run states.
+- `lib/workspace/workflow_run_inbox.rb` — Resolves the inbox review requests and alerts of a run that has ended, and backfills those of runs that ended earlier.
 - `lib/workspace/run_liveness.rb` — Whether a workflow run is still alive, from its run file.
 - `lib/workspace/run_resources.rb` — Holds a workflow step's `uses:` locks for the run.
 - `lib/workspace/workflow_review_spec.rb` — Parses the `reviewers:` and step `review:` parts of a workflow definition.

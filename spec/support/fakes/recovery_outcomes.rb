@@ -29,7 +29,7 @@ class RecordingRecoveryInbox
     record
   end
 
-  def transition_by_key(key, to:, by: nil, snooze_until: nil)
+  def transition_by_key(key, to:, by: nil, snooze_until: nil, done_reason: nil)
     @calls << [:transition_by_key, key, to]
     raise @error if @error
     :transitioned

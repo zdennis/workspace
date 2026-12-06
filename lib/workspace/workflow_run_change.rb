@@ -122,12 +122,15 @@ module Workspace
     # @param deliver [#call] types a registered line, given the run id and the delivery; its result is the change's
     # @param alerts [Workspace::WorkflowAlerts, nil] reads the marks before and after, and fires what moved
     # @param event_log [Workspace::EventLog, nil] gets `workflow_changed`
-    def initialize(store:, attempt_record:, deliver:, alerts: nil, event_log: nil)
+    # @param run_inbox [Workspace::WorkflowRunInbox, nil] resolves the run's review requests and alerts once a change
+    #   ends it, after the after-lock blocks and outside the run's lock
+    def initialize(store:, attempt_record:, deliver:, alerts: nil, event_log: nil, run_inbox: nil)
       @store = store
       @attempt_record = attempt_record
       @deliver = deliver
       @alerts = alerts
       @event_log = event_log
+      @run_inbox = run_inbox
     end
 
     # Runs one change to a run under its lock and announces it, then types the line of each step the change started.
@@ -166,6 +169,7 @@ module Workspace
       changed(run.to_h) unless before == WorkflowTransitions.fingerprint(run.to_h)
       @alerts&.fire(alert_before, run)
       ctx.after_locks.each { |each| after_lock(each, run) }
+      @run_inbox&.resolve(run) if !RunLiveness::TERMINAL_STATES.include?(from_state) && RunLiveness::TERMINAL_STATES.include?(run.state)
       return run if ctx.deliveries.empty?
       ctx.deliveries.map { |delivery| @deliver.call(run_id, delivery) }.last
     end

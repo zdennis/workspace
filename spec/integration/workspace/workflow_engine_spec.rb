@@ -6470,6 +6470,31 @@ steps:
         end
       end
 
+      describe "the last step's approved round, with a run inbox" do
+        let(:inbox) { Workspace::InboxStore.new(path: File.join(@dir, "inbox.json"), clock: -> { now.first }) }
+        let(:inbox_events) { CLITestHelpers::FakeEventLog.new }
+
+        def last_step_yaml
+          reviewed_yaml.sub(/^  build:\n    prompt: Build it.\n/, "")
+        end
+
+        it "ends the run completed with its review request done, run_ended, and one inbox_changed line" do
+          run_inbox = Workspace::WorkflowRunInbox.new(inbox_for: ->(_name) { inbox }, event_log: inbox_events, error_output: StringIO.new)
+          engine = build_engine(review_round: round_runner, inbox_for: ->(_name) { inbox }, run_inbox: run_inbox,
+            review_tally: Workspace::WorkflowReviewTally.new(proof: Workspace::ReviewVerdictProof.new(hook_dir: hook_dir)))
+          start_reviewed(engine, last_step_yaml)
+          review_written("approve")
+          now[0] += 60
+
+          run = engine.turn_ended("wr_1", actor: "agent", pane: "%9")
+
+          expect(run["state"]).to eq("completed")
+          item = inbox.list.find { |each| each["dedupe_key"] == "review:wr_1:plan" }
+          expect(item).to include("state" => "done", "done_reason" => "run_ended")
+          expect(inbox_events.events.count { |each| each["type"] == "inbox_changed" }).to eq(1)
+        end
+      end
+
       describe "a direct round (one reviewer that names a model)" do
         # The delivery as WorkflowReviewRound records it: a direct round is marked `direct` from the definition.
         let(:round_runner) do

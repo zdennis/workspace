@@ -224,6 +224,75 @@ RSpec.describe Workspace::WorkflowRunChange do
     end
   end
 
+  describe "#call with a run inbox" do
+    let(:inbox) { Workspace::InboxStore.new(path: File.join(@dir, "inbox.json"), clock: -> { now }) }
+    let(:inbox_events) { CLITestHelpers::FakeEventLog.new }
+    let(:error_output) { StringIO.new }
+    let(:inbox_for) { ->(_name) { inbox } }
+    let(:run_inbox) { Workspace::WorkflowRunInbox.new(inbox_for: inbox_for, event_log: inbox_events, error_output: error_output) }
+    let(:change) do
+      described_class.new(store: store, attempt_record: attempt_record, deliver: deliver, event_log: event_log, run_inbox: run_inbox)
+    end
+
+    def raise_item(key: "review:wr_1:a")
+      inbox.upsert({"type" => "review_request", "title" => "Review", "dedupe_key" => key, "links" => {"run_id" => run_id}}, reopen: true)
+    end
+
+    def inbox_changes
+      inbox_events.events.select { |each| each["type"] == "inbox_changed" }
+    end
+
+    it "resolves the run's items once, on the change that completes it" do
+      raise_item
+
+      change.call(run_id, actor: "engine", cause: "test") { |run, _ctx| edited(run) { |work| work["state"] = "completed" } }
+
+      expect(inbox.list.first).to include("state" => "done", "done_reason" => "run_ended")
+      expect(inbox_changes.size).to eq(1)
+    end
+
+    it "resolves the run's items on a cancel" do
+      raise_item
+
+      change.call(run_id, actor: "person", cause: "cancel") { |run, _ctx| edited(run) { |work| work["state"] = "cancelled" } }
+
+      expect(inbox.list.first).to include("state" => "done", "done_reason" => "run_ended")
+    end
+
+    it "leaves the items alone on a change that does not end the run" do
+      raise_item
+
+      change.call(run_id, actor: "engine", cause: "test") { |run, _ctx| edited(run) { |work| work["state"] = "waiting" } }
+
+      expect(inbox.list.first["state"]).to eq("open")
+      expect(inbox_changes).to be_empty
+    end
+
+    it "resolves after an after-lock block that reopens the review request" do
+      raise_item
+      inbox.resolve_all(by: {"kind" => "person"}, done_reason: "approved") { |_| true }
+
+      change.call(run_id, actor: "engine", cause: "test") do |run, ctx|
+        ctx.after_lock { |_stored| raise_item }
+        edited(run) { |work| work["state"] = "completed" }
+      end
+
+      expect(inbox.list.first).to include("state" => "done", "done_reason" => "run_ended")
+      expect(inbox_changes.size).to eq(1)
+    end
+
+    it "keeps the change when the inbox can't be read" do
+      raise_item
+      broken = Workspace::WorkflowRunInbox.new(inbox_for: ->(_name) { raise IOError, "no inbox" }, event_log: inbox_events, error_output: error_output)
+      change = described_class.new(store: store, attempt_record: attempt_record, deliver: deliver, run_inbox: broken)
+
+      result = change.call(run_id, actor: "engine", cause: "test") { |run, _ctx| edited(run) { |work| work["state"] = "completed" } }
+
+      expect(result.state).to eq("completed")
+      expect(error_output.string).to include("could not resolve the inbox items of run #{run_id}")
+    end
+  end
+
   describe "#call when the history can't be written" do
     it "still saves the run and the loss shows in event_errors" do
       log_path = File.join(@dir, "event-errors.log")
