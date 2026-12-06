@@ -116,7 +116,7 @@ RSpec.describe Workspace::WorkflowRunInbox do
     end
 
     it "resolves ended runs' items in workspace, project and global files" do
-      rows = inbox.backfill(ended: ended)
+      rows = inbox.backfill(ended: ended)[:resolved]
 
       expect(rows.map { |r| r[:scope_label] }).to eq(%w[workspace:api project:proj-1 global])
       expect(rows.map { |r| r[:record]["state"] }.uniq).to eq(["done"])
@@ -128,7 +128,7 @@ RSpec.describe Workspace::WorkflowRunInbox do
     it "lists matches on a dry run without writing or logging" do
       before_text = Dir.glob(File.join(dir, "**", "*.json")).sort.to_h { |p| [p, File.read(p)] }
 
-      rows = inbox.backfill(ended: ended, dry_run: true)
+      rows = inbox.backfill(ended: ended, dry_run: true)[:resolved]
 
       expect(rows.size).to eq(3)
       expect(Dir.glob(File.join(dir, "**", "*.json")).sort.to_h { |p| [p, File.read(p)] }).to eq(before_text)
@@ -144,9 +144,10 @@ RSpec.describe Workspace::WorkflowRunInbox do
       end
       guarded = described_class.new(inbox_for: inbox_for, event_log: event_log, inbox_dir: dir, store_factory: factory, error_output: err)
 
-      rows = guarded.backfill(ended: ended)
+      result = guarded.backfill(ended: ended)
 
-      expect(rows.map { |r| r[:scope_label] }).to eq(%w[project:proj-1 global])
+      expect(result[:resolved].map { |r| r[:scope_label] }).to eq(%w[project:proj-1 global])
+      expect(result[:skipped]).to eq(%w[workspace:api])
       expect(calls).to eq(3)
       expect(err.string.lines.size).to eq(1)
     end
@@ -154,7 +155,7 @@ RSpec.describe Workspace::WorkflowRunInbox do
     it "resolves nothing without an inbox directory" do
       dirless = described_class.new(inbox_for: inbox_for, event_log: event_log, error_output: err)
 
-      expect(dirless.backfill(ended: ended)).to eq([])
+      expect(dirless.backfill(ended: ended)).to eq(resolved: [], skipped: [])
       expect(stores_by_label["workspace:api"].list.map { |r| r["state"] }).to eq(%w[open])
     end
   end

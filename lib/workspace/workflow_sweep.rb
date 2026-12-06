@@ -298,8 +298,9 @@ module Workspace
     end
 
     # Once, on a full pass, resolves the inbox items of every ended run ({WorkflowRunInbox#backfill}); later ended runs are
-    # resolved by the engine as they end. A dry run reports the matches and marks nothing.
-    # @return [Hash] `:rows` and `:done` (true when it ran without raising and is to be marked)
+    # resolved by the engine as they end. A dry run, or a pass that could not read every scope, marks nothing, so a
+    # later full pass tries again.
+    # @return [Hash] `:rows` and `:done` (true when it read every scope without raising and is to be marked)
     def backfill_inbox(run, workspace, dry_run, budget_only)
       none = {rows: [], done: false}
       return none if run || workspace || budget_only || @run_inbox.nil? || @last_path.nil?
@@ -307,8 +308,8 @@ module Workspace
       seen = {}
       ended = ->(id) { seen.fetch(id) { seen[id] = run_ended?(id) } }
       found = @run_inbox.backfill(ended: ended, dry_run: dry_run)
-      rows = found.map { |each| inbox_row(each[:record], each[:scope_label], dry_run) }
-      {rows: rows, done: !dry_run}
+      rows = found[:resolved].map { |each| inbox_row(each[:record], each[:scope_label], dry_run) }
+      {rows: rows, done: !dry_run && found[:skipped].empty?}
     rescue => e
       @error_output.puts "workspace: could not resolve the inbox items of ended runs (#{e.class})"
       none
@@ -320,10 +321,12 @@ module Workspace
       false
     end
 
+    # A run whose file is gone has ended; one whose file exists but can't be read (`unknown_run` with a `path`) may still be
+    # going, so it has not.
     def run_ended?(id)
       RunLiveness::TERMINAL_STATES.include?(@store.run(id).state)
     rescue Workspace::Error => e
-      e.code == "unknown_run"
+      e.code == "unknown_run" && !(e.details.is_a?(Hash) && e.details["path"])
     end
 
     def inbox_row(record, label, dry_run)

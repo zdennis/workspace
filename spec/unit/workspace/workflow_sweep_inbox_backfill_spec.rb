@@ -14,7 +14,7 @@ RSpec.describe Workspace::WorkflowSweep, "inbox backfill" do
   let(:record) do
     {"id" => "i1", "type" => "review_request", "scope" => {"name" => "app"}, "links" => {"run_id" => "r_done"}}
   end
-  let(:found) { [{record: record, scope_label: "workspace:app"}] }
+  let(:found) { {resolved: [{record: record, scope_label: "workspace:app"}], skipped: []} }
 
   def build(**opts)
     described_class.new(store: store, engine: nil, panes: nil, interrupter: ->(*) {}, reviews: reviews, clock: -> { now },
@@ -81,6 +81,20 @@ RSpec.describe Workspace::WorkflowSweep, "inbox backfill" do
     expect(stored).not_to have_key("inbox_backfill_at")
   end
 
+  it "reports what it resolved but does not mark when a scope could not be read, so a later pass tries again" do
+    allow(run_inbox).to receive(:backfill).and_return(found.merge(skipped: ["project:p1"]))
+
+    expect(build.call.size).to eq(1)
+    expect(stored).not_to have_key("inbox_backfill_at")
+    build.call
+    expect(run_inbox).to have_received(:backfill).twice
+  end
+
+  it "does not backfill without a sweep-last path to mark" do
+    expect(build(last_path: nil).call).to eq([])
+    expect(run_inbox).not_to have_received(:backfill)
+  end
+
   it "warns and does not mark when the backfill raises" do
     allow(run_inbox).to receive(:backfill).and_raise(IOError)
 
@@ -92,7 +106,7 @@ RSpec.describe Workspace::WorkflowSweep, "inbox backfill" do
   describe "the ended callable" do
     def ended_for(id)
       captured = nil
-      allow(run_inbox).to receive(:backfill) { |ended:, dry_run:| (captured = ended) && [] }
+      allow(run_inbox).to receive(:backfill) { |ended:, dry_run:| (captured = ended) && {resolved: [], skipped: []} }
       build.call
       captured.call(id)
     end
@@ -115,6 +129,13 @@ RSpec.describe Workspace::WorkflowSweep, "inbox backfill" do
       expect(ended_for("r1")).to be(true)
     end
 
+    it "does not treat a run file that exists but can't be read as ended" do
+      error = Workspace::Error.new("damaged", code: "unknown_run", details: {"run_id" => "r1", "path" => "/x/r1.json"})
+      allow(store).to receive(:run).with("r1").and_raise(error)
+
+      expect(ended_for("r1")).to be(false)
+    end
+
     it "does not treat another error as ended" do
       allow(store).to receive(:run).with("r1").and_raise(Workspace::Error.new("bad", code: "unreadable_run"))
 
@@ -124,7 +145,7 @@ RSpec.describe Workspace::WorkflowSweep, "inbox backfill" do
     it "reads each run once for the pass" do
       allow(store).to receive(:run).with("r1").and_return(going_run)
       captured = nil
-      allow(run_inbox).to receive(:backfill) { |ended:, dry_run:| (captured = ended) && [] }
+      allow(run_inbox).to receive(:backfill) { |ended:, dry_run:| (captured = ended) && {resolved: [], skipped: []} }
       build.call
       2.times { captured.call("r1") }
 

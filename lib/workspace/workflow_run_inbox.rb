@@ -46,16 +46,19 @@ module Workspace
     #
     # @param ended [#call] given a run id, whether that run has ended (the caller memoizes)
     # @param dry_run [Boolean] list the matches without writing or logging
-    # @return [Array<Hash>] `{record:, scope_label:}` per item resolved (or, on a dry run, that would be);
-    #   empty when no inbox directory was given
+    # @return [Hash] `:resolved`, a `{record:, scope_label:}` per item resolved (or, on a dry run, that would be), and
+    #   `:skipped`, the labels of the scopes that could not be read (one stderr line each); both empty when no inbox
+    #   directory was given
     def backfill(ended:, dry_run: false)
-      return [] if @inbox_dir.nil?
-      InboxStore.scope_files(@inbox_dir).flat_map do |file|
-        backfill_scope(file, ended, dry_run)
+      result = {resolved: [], skipped: []}
+      return result if @inbox_dir.nil?
+      InboxStore.scope_files(@inbox_dir).each do |file|
+        result[:resolved].concat(backfill_scope(file, ended, dry_run))
       rescue => e
         @error_output.puts "workspace: skipped inbox #{file[:label]} (#{e.class})"
-        []
+        result[:skipped] << file[:label]
       end
+      result
     end
 
     private
