@@ -114,18 +114,27 @@ module Workspace
     end
 
     # @return [String] the cursor for everything read so far
+    #
+    # Built from each source's cached JSON, so the bytes are those
+    # {.encode_cursor} gives for the same positions, without encoding every
+    # source again for every line.
     def cursor_string
-      state = {"h" => {}}
-      @sources.each do |key, source|
-        part = source.position
-        next unless part
+      lifecycle = nil
+      hooks = []
+      @sources.each_value do |source|
+        json = source.position_json
+        next unless json
         if source.kind == :lifecycle
-          state["l"] = part
+          lifecycle = json
         else
-          state["h"][source.workspace] = part
+          hooks << source.keyed_position_json
         end
       end
-      self.class.encode_cursor(state)
+      json = +'{"h":{'
+      json << hooks.join(",") << "}"
+      json << ',"l":' << lifecycle if lifecycle
+      json << "}"
+      CURSOR_PREFIX + [json].pack("m0").tr("+/", "-_").delete("=")
     end
 
     private
@@ -166,18 +175,64 @@ module Workspace
     end
 
     # Takes the oldest next line of any source each time, so lines keep the
-    # order they have in their own file however the sources interleave.
+    # order they have in their own file however the sources interleave. Equal
+    # times go to the source that comes first in the stream. A heap of each
+    # source's next line keeps a step from looking at every source.
     def merge(pending)
+      heap = MergeHeap.new
+      queues = pending.values
+      keys = pending.keys
+      queues.each_with_index { |lines, order| heap.push([lines.first[:time].to_s, order]) unless lines.empty? }
       out = []
-      loop do
-        key, lines = pending.reject { |_, lines| lines.empty? }.min_by { |_, lines| lines.first[:time].to_s }
-        break unless key
+      while (head = heap.pop)
+        order = head[1]
+        lines = queues[order]
         entry = lines.shift
-        @sources[key].commit(entry[:position])
+        heap.push([lines.first[:time].to_s, order]) unless lines.empty?
+        @sources[keys[order]].commit(entry[:position])
         out << entry[:line].merge("cursor" => cursor_string)
       end
       out
     end
+
+    # A binary min-heap of `[time, order]` pairs, compared as arrays.
+    class MergeHeap
+      def initialize
+        @items = []
+      end
+
+      def push(item)
+        @items << item
+        index = @items.size - 1
+        while index > 0
+          parent = (index - 1) / 2
+          break if (@items[parent] <=> item) <= 0
+          @items[index] = @items[parent]
+          index = parent
+        end
+        @items[index] = item
+      end
+
+      def pop
+        return nil if @items.empty?
+        top = @items.first
+        last = @items.pop
+        return top if @items.empty?
+        index = 0
+        size = @items.size
+        loop do
+          child = 2 * index + 1
+          break if child >= size
+          child += 1 if child + 1 < size && (@items[child + 1] <=> @items[child]) < 0
+          break if (last <=> @items[child]) <= 0
+          @items[index] = @items[child]
+          index = child
+        end
+        @items[index] = last
+        top
+      end
+    end
+    private_constant :MergeHeap
 
     # One file and its rotated copies, read forward.
     class Source
@@ -264,6 +319,27 @@ module Workspace
       # @return [Hash, nil] this source's part of the cursor
       def position
         @committed
+      end
+
+      # @return [String, nil] {#position} as JSON, encoded again only when it changes
+      def position_json
+        return nil unless @committed
+        unless @json_for.equal?(@committed)
+          @json_for = @committed
+          @json = JSON.generate(@committed)
+        end
+        @json
+      end
+
+      # @return [String, nil] `"workspace":` and {#position_json}, a hook source's member of the cursor's `h`
+      def keyed_position_json
+        json = position_json
+        return nil unless json
+        unless @keyed_for.equal?(json)
+          @keyed_for = json
+          @keyed = "#{JSON.generate(workspace)}:#{json}"
+        end
+        @keyed
       end
 
       # Complete lines from where the source stands, each with the position just past it.

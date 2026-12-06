@@ -340,4 +340,87 @@ RSpec.describe Workspace::EventStream do
     expect(summary(s.read)).to eq([["hook", "alpha", "tool_started", 1], ["hook", "alpha", "tool_started", 2]])
     expect(described_class.decode_cursor(s.cursor_string)).to match("h" => {"alpha" => include("s" => 2)})
   end
+  describe "merge order and per-line cursors" do
+    it "gives each line the cursor encode_cursor builds from the sources' positions, byte for byte" do
+      life(1)
+      hook("alpha", 2, 1)
+      hook("beta", 3, 1)
+      life(4)
+      hook("alpha", 5, 2)
+
+      s = stream
+      s.open(at: :start)
+      lines = s.read
+
+      lines.each do |line|
+        state = described_class.decode_cursor(line["cursor"])
+        expect(state.keys).to eq(state.key?("l") ? ["h", "l"] : ["h"])
+        expect(described_class.encode_cursor(state)).to eq(line["cursor"])
+      end
+      last = described_class.decode_cursor(lines.last["cursor"])
+      expect(last["h"].keys).to eq(["alpha", "beta"])
+      expect(last["h"]["alpha"]).to include("s" => 2)
+      expect(s.cursor_string).to eq(lines.last["cursor"])
+    end
+
+    it "breaks a tie on time by source order: lifecycle first, then daemons by name" do
+      hook("gamma", 1, 1)
+      hook("alpha", 1, 1)
+      life(1)
+      hook("beta", 1, 1)
+
+      s = stream
+      s.open(at: :start)
+
+      expect(summary(s.read)).to eq([["lifecycle", "proj", "plan_changed"], ["hook", "alpha", "tool_started", 1],
+        ["hook", "beta", "tool_started", 1], ["hook", "gamma", "tool_started", 1]])
+    end
+
+    it "keeps a source's own file order when its times go backwards" do
+      hook("alpha", 5, 1)
+      hook("alpha", 2, 2)
+      hook("beta", 3, 1)
+
+      s = stream
+      s.open(at: :start)
+
+      expect(summary(s.read)).to eq([["hook", "beta", "tool_started", 1], ["hook", "alpha", "tool_started", 1],
+        ["hook", "alpha", "tool_started", 2]])
+    end
+
+    it "resumes from any line's cursor with exactly the lines after it" do
+      life(1)
+      hook("alpha", 2, 1)
+      hook("beta", 2, 1)
+      life(3)
+      hook("alpha", 4, 2)
+      hook("beta", 5, 2)
+
+      s = stream
+      s.open(at: :start)
+      lines = s.read
+
+      lines.each_with_index do |line, index|
+        rest = stream
+        rest.open(cursor: line["cursor"])
+        expect(summary(rest.read)).to eq(summary(lines.drop(index + 1)))
+      end
+    end
+
+    it "orders lines across fifty daemons by time, ties by daemon name" do
+      50.times do |n|
+        name = format("ws%02d", n)
+        hook(name, (n * 7) % 5, 1)
+        hook(name, 5 + (n * 3) % 4, 2)
+      end
+
+      s = stream
+      s.open(at: :start)
+      lines = s.read
+
+      expect(lines.size).to eq(100)
+      expect(lines.map { |line| [line["at"], line["workspace"]] }).to eq(lines.map { |line| [line["at"], line["workspace"]] }.sort)
+      expect(described_class.decode_cursor(lines.last["cursor"])["h"].size).to eq(50)
+    end
+  end
 end
