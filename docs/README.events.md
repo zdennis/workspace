@@ -185,6 +185,8 @@ workspace events --json --limit 1000                     # the first page
 workspace events --json --limit 1000 --since "$CURSOR"   # each next page, while more is true
 ```
 
+Paging needs `--json`: without it `--limit` only truncates the text output, whose lines carry no cursor and no `more`.
+
 - **`more: true`**: the read stopped at the limit with at least one more line to print. `cursor` is the last printed line's own cursor, so the lines read past it are read again on the next page. No line is printed twice across pages and none is skipped.
 - **`more: false`**: the read reached the end of what is kept. `cursor` covers every line read, as without `--limit`; pass it to `--since` later, or to `--follow`, to go on from there.
 - `gap` lines all come at the start of a page and are not counted. A gap's source moves on only when one of its lines is printed, so if a page ends before a line from that gap's source is printed, the next page prints that `gap` line again.
