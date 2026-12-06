@@ -744,6 +744,15 @@ RSpec.describe Workspace::Commands::WorkflowStart do
     end
   end
 
+  it "makes the workspace in the root it was given, not the working directory's repository" do
+    allow(git).to receive(:root).and_return("/src/other")
+    allow(start).to receive(:payload).and_raise(Workspace::Error.new("stop", code: "stop"))
+
+    expect { command.call(id: "flow", prompt: "x", root: root) }.to raise_error(Workspace::Error, "stop")
+
+    expect(start).to have_received(:payload).with(anything, hash_including(root: root))
+  end
+
   describe "a reused or adopted branch that tracks another repository" do
     before { allow(git).to receive(:find_worktree_by_branch).with("feature", repo: root).and_return("/elsewhere/feature") }
 
@@ -1168,7 +1177,7 @@ RSpec.describe Workspace::Commands::WorkflowStart do
     it "starts the workspace with no prompt, waits on its session, and runs in the ready pane" do
       row = command.call(id: "flow", ref: "PROJ-1", base: "main", headless: true, prompt_timeout: 30)
 
-      expect(start).to have_received(:payload).with("PROJ-1", yes: true, base: "main", headless: true, spine: false, no_packs: true, title: "Fix login")
+      expect(start).to have_received(:payload).with("PROJ-1", yes: true, base: "main", headless: true, spine: false, no_packs: true, root: dir, title: "Fix login")
       expect(readiness).to have_received(:deadline_in).with(30)
       expect(readiness).to have_received(:wait).with("app-wt", deadline: 99.0, detector: :detector)
       expect(workflow).to have_received(:run).with(hash_including(id: "flow", workspace: "app.worktree-proj-1", worktree: path, pane: "%7", note: nil))

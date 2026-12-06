@@ -146,7 +146,7 @@ module Workspace
         elsif dry_run
           dry_run_row(id, plan)
         else
-          start_workspace(plan, note: note, base: base, headless: headless, agent_kind: agent_kind, prompt_timeout: prompt_timeout, slug: slug)
+          start_workspace(plan, root: root, note: note, base: base, headless: headless, agent_kind: agent_kind, prompt_timeout: prompt_timeout, slug: slug)
         end
         routed ? row.merge("routed" => routed) : row
       end
@@ -557,8 +557,8 @@ module Workspace
       # Makes the workspace, writes the ticket file, waits for the agent and starts the run. Once
       # `start` has made the workspace any failure keeps it and names the command that runs the
       # workflow in it by hand.
-      def start_workspace(plan, note:, base:, headless:, agent_kind:, prompt_timeout:, slug:)
-        options = {yes: true, base: base, headless: headless, spine: false, no_packs: true}
+      def start_workspace(plan, root:, note:, base:, headless:, agent_kind:, prompt_timeout:, slug:)
+        options = {yes: true, base: base, headless: headless, spine: false, no_packs: true, root: root}
         options[:agent_kind] = agent_kind if agent_kind
         options[:slug] = true if slug && plan.ticket
         title = plan.ticket&.fetch("title") || plan.prompt&.lines&.first&.strip
