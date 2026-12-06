@@ -1689,6 +1689,24 @@ RSpec.describe Workspace::Tmux do
       expect(tmux.socket_arguments("proj")).to be_nil
     end
 
+    it "reads a numeric socket_name as its text" do
+      File.write(source, "name: proj\nsocket_name: 42\nwindows: []\n")
+
+      expect(tmux.socket_arguments("proj")).to eq(["-L", "42"])
+    end
+
+    it "reports an ERB socket_path as written, unexpanded" do
+      File.write(source, "name: proj\nsocket_path: <%= ENV['SOCK'] %>\nwindows: []\n")
+
+      expect(tmux.socket_arguments("proj")).to eq(["-S", "<%= ENV['SOCK'] %>"])
+    end
+
+    it "treats a socket_path value that does not parse as YAML as unset" do
+      File.write(source, "name: proj\nsocket_path: \"/tmp/my.sock\nwindows: []\n")
+
+      expect(tmux.socket_arguments("proj")).to be_nil
+    end
+
     it "ignores an indented socket_name line" do
       File.write(source, "name: proj\nwindows:\n  - main:\n      socket_name: mysocket\n")
 
