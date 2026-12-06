@@ -126,6 +126,16 @@ RSpec.describe Workspace::WorkflowGraphNow do
     end
   end
 
+  describe ".waiting?" do
+    {["waiting_lock", nil] => true, ["checking", nil] => true, ["queued", nil] => true, ["retry_backoff", nil] => true,
+     ["working", nil] => false, ["waiting_you", {"details" => {"kind" => "gate"}}] => false,
+     ["waiting_you", {"details" => {"kind" => "delivery"}}] => true}.each do |(code, reason), expected|
+      it "is #{expected} for #{code} #{reason&.dig("details", "kind")}" do
+        expect(described_class.waiting?(code, reason)).to eq(expected)
+      end
+    end
+  end
+
   it "returns a frozen hash" do
     result = now(row: row(reason: {"code" => "waiting_lock"}))
     expect(result).to be_frozen

@@ -66,6 +66,7 @@ module Workspace
       }.freeze
     end
 
+    # @param current [Hash] a status row's `current`
     # @return [String] the code a step with no reason shows
     def self.implied_code(current)
       stuck = current.dig("stuck", "code")
@@ -77,14 +78,27 @@ module Workspace
       else "working"
       end
     end
-    private_class_method :implied_code
 
+    # @param code [String] a reason code, or the one {.implied_code} gives
+    # @param reason [Hash, nil] the row's reason
+    # @return [String] `lock`, `ci`, `agent` or `person`
     def self.waiting_on(code, reason)
       return "agent" if code == "waiting_you" && reason&.dig("details", "kind") == "delivery"
       WAITING_ON.fetch(code, "person")
     end
-    private_class_method :waiting_on
 
+    # @param code [String] a reason code, or the one {.implied_code} gives
+    # @param reason [Hash, nil] the row's reason
+    # @return [Boolean] whether the step waits on a lock, a check or an agent that is not simply working
+    def self.waiting?(code, reason)
+      case waiting_on(code, reason)
+      when "lock", "ci" then true
+      when "agent" then code != "working"
+      else false
+      end
+    end
+
+    # @return [String] the sentence that tells what the step waits for
     def self.text(code, reason)
       details = reason&.dig("details")
       details = {} unless details.is_a?(Hash)
@@ -101,7 +115,6 @@ module Workspace
         TEXTS[code] || "The step is in state #{clip(code)}."
       end
     end
-    private_class_method :text
 
     def self.clip(value)
       return nil if value.nil?

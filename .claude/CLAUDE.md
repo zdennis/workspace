@@ -253,6 +253,7 @@ New per-file detail goes there, never here.
 ### Work queue (`docs/architecture/work-queue.md`)
 
 - `lib/workspace/work_queue_history.rb` — Age-pruned `work-queue-history.jsonl` of finished queue items: append, filtered reads, id-prefix lookup and clear.
+- `lib/workspace/work_queue_item.rb` — Pure reads of one queue item Hash: its one-line summary and the next actions it offers.
 - `lib/workspace/work_queue_store.rb` — Flock-guarded `work-queue.json` of pending queue items: revision, toggle, pause, claims and one `transaction` for the advance pass.
 - `lib/workspace/work_queue_starters.rb` — The `workflow` and `go` starters of a queue item, run in the queue workspace's checkout.
 - `lib/workspace/work_queue_advance.rb` — One advance pass of a work queue: reconciles the current item from its run, then claims, starts and records the next.
@@ -535,6 +536,7 @@ New per-file detail goes there, never here.
 - `lib/workspace/cockpit_view.rb` — The cockpit's pure frame renderer: header strip, grouped rows, selected-row detail, overlays, status and footer, cut to a width and height.
 - `lib/workspace/cockpit_terminal.rb` — The cockpit's io/console adapter: raw mode, the alternate screen, key decoding, terminal size and whole-frame drawing.
 - `lib/workspace/commands/cockpit.rb` — `Commands::Cockpit`, `workspace cockpit`: one frame with `once:`, else the key loop over the digest document and an in-process follow thread stopped through its sleeper.
+- `lib/workspace/work_items.rb` — Builds one workspace's work items (goal, runs, queue items) with a state, reason and actions as argv, from existing outputs only.
 
 ## Key Details
 

@@ -1,0 +1,151 @@
+module Workspace
+  # The work items of one workspace, from reads that already exist: its going runs (rows as
+  # {WorkflowStatus#runs} gives them), its goal reading ({GoalReader#read}'s Hash), its work queue items and
+  # the tmux block. It reads nothing and runs nothing, so `workspace work` and the daemon's watch cannot
+  # disagree about an item's shape or state.
+  #
+  # An item is `id`, `kind`, `project`, `workspace`, `title`, `state`, `reason` (`code`, `text`, `since`,
+  # `source`), `run` (`id`, `workflow`, `node`, `attempt`, `dots`; nil for an item with no run), `tmux`
+  # (`socket`, `session`, `pane`), `holds`, `blocked_by` and `actions` (`label`, `argv`, `needs`).
+  #
+  # A workspace's goal and its newest going run are one item, `kind: "goal"`, id `goal:<workspace>`. Any
+  # further going run is `kind: "run"`, id `run:<run id>`; a queue item is `kind: "queue"`, id
+  # `queue:<workspace>:<item id>`. `kind: "task"` is reserved for the backlog.
+  class WorkItems
+    # What an item's `state` can be.
+    STATES = %w[needs_you running waiting queued done dormant].freeze
+
+    # What a goal with no run says for each of {GoalState}'s states.
+    GOAL_TEXTS = {
+      "done" => "The goal is done.",
+      "waiting" => "The goal waits.",
+      "waiting_lock" => "The goal waits for a lock.",
+      "working" => "An agent is working on the goal.",
+      "stuck" => "The goal is stuck.",
+      "stopped" => "The workspace is stopped.",
+      "idle" => "Nothing is moving the goal.",
+      "none" => "The workspace has no goal in progress."
+    }.freeze
+
+    QUEUE_STATES = {"queued" => "queued", "starting" => "running", "active" => "running", "held" => "needs_you"}.freeze
+
+    QUEUE_TEXTS = {
+      "queued" => "The item waits its turn in the work queue.",
+      "starting" => "The item is starting.",
+      "active" => "The item's run is under way.",
+      "held" => "The item is held for a person."
+    }.freeze
+
+    # @param needs_me [#rows] the rule for which runs wait for a person ({WorkflowNeedsMe})
+    def initialize(needs_me: WorkflowNeedsMe.new)
+      @needs_me = needs_me
+    end
+
+    # @param workspace [String]
+    # @param project [String, nil] the workspace's project
+    # @param tmux [Hash] {TmuxSocketBlock#for}'s `socket` and `session`
+    # @param runs [Array<Hash>] status rows of the workspace's runs, as {WorkflowStatus#runs} gives them
+    # @param goal [Hash, nil] {GoalReader#read}'s Hash (`state`, `waiting_on`, `step`, `next_event`,
+    #   `reason_code`), with an optional `title` and an optional `action` ({NextAction} entry); nil for no goal
+    # @param queue_items [Array<Hash>] {WorkQueueStore} items
+    # @param dots [Hash{String=>String}] one-line run marks by run id
+    # @return [Array<Hash>] the goal's item, the further runs' items, then the queue items
+    def items(workspace:, project:, tmux:, runs: [], goal: nil, queue_items: [], dots: {})
+      needing = @needs_me.rows(runs).group_by { |row| row["run"] }
+      ordered = runs.sort_by { |run| run["created_at"].to_s }.reverse
+      lead = goal && ordered.shift
+      found = []
+      found << (lead ? goal_run_item(lead, goal, needing, dots, workspace, project, tmux) : goal_item(goal, workspace, project, tmux)) if goal
+      ordered.each { |run| found << run_item(run, "run", "run:#{run["id"]}", needing, dots, workspace, project, tmux) }
+      covered = runs.map { |run| run["id"] }
+      queue_items.each do |item|
+        run_id = item.dig("result", "run_id")
+        next if %w[starting active].include?(item["state"]) && run_id && covered.include?(run_id)
+        found << queue_item(item, workspace, project, tmux)
+      end
+      found
+    end
+
+    # @param actions [Array<Hash>] {NextAction} entries
+    # @return [Array<Hash>] `{label, argv, needs}` each; `argv` is `workspace` and the words of the command
+    #   then its arguments, and when `needs` is not empty the caller appends each value as {WorkflowStatus} says
+    def self.actions(actions)
+      Array(actions).select { |entry| entry.is_a?(Hash) && entry["action"] }.map do |entry|
+        {"label" => entry["why"] || entry["action"], "argv" => ["workspace", *entry["action"].split(" "), *Array(entry["args"]).map(&:to_s)],
+         "needs" => Array(entry["needs"])}
+      end
+    end
+
+    private
+
+    def goal_run_item(run, goal, needing, dots, workspace, project, tmux)
+      run_item(run, "goal", "goal:#{workspace}", needing, dots, workspace, project, tmux, title: goal["title"])
+    end
+
+    def run_item(run, kind, id, needing, dots, workspace, project, tmux, title: nil)
+      current = run["current"] || {}
+      rows = Array(needing[run["id"]])
+      row = rows.find { |each| each["step"] == current["step"] } || rows.first
+      reason = current["reason"].is_a?(Hash) ? current["reason"] : nil
+      reason = nil if row && row["step"] != current["step"]
+      terminal = RunLiveness::TERMINAL_STATES.include?(run["state"])
+      state, code, text, since, actions = terminal ? finished(run) : going(current, row, reason)
+      item(id, kind, workspace, project, title || run["title"] || run["workflow"], state,
+        {"code" => code, "text" => text, "since" => since, "source" => "run"}, tmux.merge("pane" => run["pane"]),
+        run: {"id" => run["id"], "workflow" => run["workflow"], "node" => current["step"], "attempt" => current["attempt"], "dots" => dots[run["id"]]},
+        blocked_by: terminal ? [] : blocked_by(code, reason), actions: WorkItems.actions(actions))
+    end
+
+    def finished(run)
+      ["done", run["state"], "The run #{run["state"]}.", run["ended_at"], []]
+    end
+
+    def going(current, row, reason)
+      code = row ? row["code"] : (reason&.dig("code") || WorkflowGraphNow.implied_code(current))
+      delivery = code == "waiting_you" && WorkflowGraphNow.waiting_on(code, reason) == "agent"
+      state = if row && !delivery then "needs_you"
+      elsif WorkflowGraphNow.waiting?(code, reason) || delivery then "waiting"
+      else "running"
+      end
+      since = row ? row["since"] : reason&.dig("since")
+      actions = Array((row || {})["actions"] || reason&.dig("actions") || current.dig("stuck", "actions"))
+      [state, code, WorkflowGraphNow.text(code, reason), since, actions]
+    end
+
+    def goal_item(goal, workspace, project, tmux)
+      state = case goal["state"]
+      when "stuck" then "needs_you"
+      when "waiting" then (goal["waiting_on"] == "person") ? "needs_you" : "waiting"
+      when "waiting_lock" then "waiting"
+      when "working" then "running"
+      when "done" then "done"
+      else "dormant"
+      end
+      code = goal["reason_code"] || goal["state"].to_s
+      item("goal:#{workspace}", "goal", workspace, project, goal["title"] || workspace, state,
+        {"code" => code, "text" => GOAL_TEXTS.fetch(goal["state"].to_s, WorkflowGraphNow.text(code, nil)), "since" => nil, "source" => "goal"},
+        tmux.merge("pane" => nil), actions: WorkItems.actions([goal["action"]]))
+    end
+
+    def queue_item(queue_item, workspace, project, tmux)
+      state = QUEUE_STATES.fetch(queue_item["state"].to_s, "queued")
+      text = queue_item["reason"] || QUEUE_TEXTS.fetch(queue_item["state"].to_s, "The item is in the work queue.")
+      run_id = queue_item.dig("result", "run_id")
+      item("queue:#{workspace}:#{queue_item["id"]}", "queue", workspace, project, WorkQueueItem.summary(queue_item), state,
+        {"code" => queue_item["state"].to_s, "text" => text, "since" => queue_item["started_at"] || queue_item["added_at"], "source" => "queue"},
+        tmux.merge("pane" => nil), run: run_id ? {"id" => run_id, "workflow" => nil, "node" => nil, "attempt" => nil, "dots" => nil} : nil,
+        actions: WorkItems.actions(WorkQueueItem.item_actions(queue_item, workspace)))
+    end
+
+    def blocked_by(code, reason)
+      return [] unless code == "waiting_lock"
+      details = reason&.dig("details") || {}
+      [{"resource" => details["resource"], "holder" => details["holder"]}]
+    end
+
+    def item(id, kind, workspace, project, title, state, reason, tmux, run: nil, blocked_by: [], actions: [])
+      {"id" => id, "kind" => kind, "project" => project, "workspace" => workspace, "title" => title, "state" => state,
+       "reason" => reason, "run" => run, "tmux" => tmux, "holds" => [], "blocked_by" => blocked_by, "actions" => actions}
+    end
+  end
+end
