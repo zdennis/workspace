@@ -32,7 +32,7 @@ RSpec.describe Workspace::DigestFold do
       expect(state["situations"]).to be_empty
     end
 
-    it "allows the 24 listed types plus gap, the three lock wait ends and the stop, kill and prune lifecycle types" do
+    it "allows the 24 listed types plus gap, the three lock wait ends and worktree_finished" do
       expect(described_class::ALLOWED_TYPES.size).to eq(28)
       expect(described_class::ALLOWED_TYPES).to include("worktree_finished")
       expect(described_class::ALLOWED_TYPES).to include("lock_released", "gap", "lock_wait_gave_up", "lock_wait_cleared", "lock_wait_abandoned")
@@ -294,8 +294,8 @@ RSpec.describe Workspace::DigestFold do
       open_everything
       line = life("worktree_finished").tap { |l| l.delete("workspace") }
       fold.fold(state, line, now: now)
-      expect(keys).to include("perm:%9:1")
-      expect(keys).not_to include("perm:%1:1")
+      expect(keys - ["done:ws"]).to contain_exactly("perm:%9:1", "ask:ws:a1", "queue-held:ws:i1", keys.find { |k| k.start_with?("inbox-group:") })
+      expect(keys).to include("done:ws")
     end
   end
 
