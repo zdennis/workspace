@@ -166,6 +166,20 @@ RSpec.describe Workspace::WorkflowAlerts do
       )
     end
 
+    it "writes one line, for the new cause only, when a stall grows from one cause to two" do
+      one = plain("sweep" => {"step" => "plan", "attempt" => 2, "stalled" => {"pane_gone" => "2026-12-05T09:10:00Z"}})
+      two = plain("sweep" => {"step" => "plan", "attempt" => 2, "stalled" => {"pane_gone" => "2026-12-05T09:10:00Z", "agent_gone" => "2026-12-05T09:20:00Z"}})
+      alerts.fire(alerts.marks(one), two)
+
+      expect(lines.map { |line| line[:data].values_at("kind", "dedupe_key") }).to eq([%w[stalled wr_1/plan/stalled:agent_gone]])
+    end
+
+    it "writes a failed line with a nil reason when the run's state is failed with no reason code" do
+      alerts.fire(alerts.marks(plain), plain("state" => "failed"))
+
+      expect(lines.map { |line| line[:data].values_at("kind", "reason", "dedupe_key") }).to eq([["failed", nil, "wr_1/plan/failed"]])
+    end
+
     it "writes no line when the marks are unchanged" do
       waiting = plain("state" => "waiting", "steps" => {"plan" => {"attempts" => [{"n" => 1}], "gate" => {"state" => "waiting"}}})
       alerts.fire(alerts.marks(waiting), waiting)
