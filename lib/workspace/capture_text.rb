@@ -2,6 +2,7 @@
 
 require "digest"
 require "json"
+require_relative "errors"
 
 module Workspace
   # Pure text rules for `capture --json` and `capture --follow --json`: splitting a
@@ -61,40 +62,46 @@ module Workspace
     # @param lines [Array<String>] the lines the client was sent (after {cap})
     # @return [String] an opaque cursor
     def cursor(pane_id, lines)
-      "#{CURSOR_PREFIX}#{[JSON.generate({p: pane_id, h: hash(lines)})].pack("m0").tr("+/", "-_").delete("=")}"
+      "#{CURSOR_PREFIX}#{[JSON.generate({p: pane_id, h: digest(lines)})].pack("m0").tr("+/", "-_").delete("=")}"
     end
 
     # @param lines [Array<String>]
     # @return [String] 16 hex characters of the SHA-256 of the lines
-    def hash(lines)
+    def digest(lines)
       Digest::SHA256.hexdigest(JSON.generate(lines))[0, 16]
     end
 
     # @param cursor [String]
     # @return [Hash] +{pane:, hash:}+
-    # @raise [BadCursor] on a bad prefix, bad base64 or bad JSON
+    # @raise [BadCursor] on a bad prefix, bad base64, bad JSON, a pane that is not a tmux
+    #   pane id (+%N+) or a hash that is not 16 hex characters
     def decode(cursor)
       text = cursor.to_s
       raise BadCursor, "Invalid cursor: expected a cursor from a capture document" unless text.start_with?(CURSOR_PREFIX)
       data = JSON.parse(unarmor(text.delete_prefix(CURSOR_PREFIX)))
       raise ArgumentError unless data.is_a?(Hash) && data["p"].is_a?(String) && data["h"].is_a?(String)
+      raise ArgumentError unless data["p"].match?(/\A%\d+\z/) && data["h"].match?(/\A\h{16}\z/)
       {pane: data["p"], hash: data["h"]}
-    rescue ArgumentError, JSON::ParserError
+    rescue ArgumentError, EncodingError, JSON::ParserError
       raise BadCursor, "Invalid cursor: expected a cursor from a capture document"
     end
 
-    # Compares two screens.
+    # Compares two screens. Lines leave the top of a capture window only when it was
+    # full, so an append that drops lines from the top is reported only when +full+ is true.
     #
     # @param old_lines [Array<String>]
     # @param new_lines [Array<String>]
+    # @param full [Boolean] whether the old screen was a full window (it held the line
+    #   cap, or {cap} truncated it)
     # @return [nil, Hash] nil when equal, +{append: lines}+ when the new screen only added
-    #   lines below the old one (possibly scrolling the top), else +{reset: new_lines}+
-    def diff(old_lines, new_lines)
+    #   lines below the old one (scrolling the top only when +full+), else +{reset: new_lines}+
+    def diff(old_lines, new_lines, full:)
       return nil if new_lines == old_lines
       if new_lines.size >= old_lines.size
         floor = [old_lines.size, 3].min
         d = 0
         while old_lines.size - d >= floor
+          break if d > 0 && !full
           k = old_lines.size - d
           if new_lines.size > k && (k == 0 || (new_lines[0] == old_lines[d] && new_lines[0, k] == old_lines[d..]))
             return {append: new_lines[k..]}
