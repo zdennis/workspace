@@ -299,6 +299,7 @@ New per-file detail goes there, never here.
 - `lib/workspace/commands/plan_task.rb` — `workspace plan task add|set-state|set-title|move`: changes one task line of a workspace's plan so people, agents and the app need not edit the Markdown by hand.
 - `lib/workspace/commands/spine_init.rb` — `spine init`: copies a spine template (a library entry of kind `spine`) into the `spine/` folder of a workspace's notes directory, filling `{{WORKSPACE}}`, `{{BRANCH}}` and `{{TITLE}}`.
 - `lib/workspace/goal_state.rb` — The goal's one `state`, who it waits on and the event that moves it on, from reads that already exist: the plan's own state ({Workspace::PlanState}, in the snapshot member's `plan.state`), the run's reason and flags ({Workspace::WorkflowStatus}), the pane's state.
+- `lib/workspace/goal_levels.rb` — Picks a goal's stage, pane, turn and step from a snapshot member, its run and its plan.
 - `lib/workspace/lock_audit_log.rb` — Append-only audit log for one lock namespace, written to `locks.jsonl` next to that namespace's `locks.json`.
 - `lib/workspace/lock_enforcer.rb` — Denies an Edit/Write/MultiEdit/NotebookEdit tool call when this namespace's `edit` lock is held by another agent, and releases every lock this agent holds when its session ends or is cleared.
 - `lib/workspace/lock_reaper.rb` — Reaps crashed lock holders and waiters from the session-monitor daemon, so `workspace lock status` and `workspace sessions` stop showing a dead agent's hold even when no lock op comes along to reap it.
