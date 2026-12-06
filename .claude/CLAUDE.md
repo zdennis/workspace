@@ -520,6 +520,7 @@ New per-file detail goes there, never here.
 - `lib/workspace/commands/tile.rb` — Tiles all active windows for a project (base + worktrees) across the screen.
 - `lib/workspace/window_positions.rb` — Where each workspace's window last sat, one `window.json` per workspace in its state directory, so a later launch can put the window back.
 - `lib/workspace/digest_store.rb` — The digest's flock-guarded `situations.json`: situations, revision and events cursor, with a locked, a non-blocking and a lock-free read.
+- `lib/workspace/digest_fold.rb` — The digest's pure reducer from event lines and re-read facts to opened, updated and resolved situations; it does no I/O.
 
 ## Key Details
 
