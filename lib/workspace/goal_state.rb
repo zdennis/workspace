@@ -49,6 +49,17 @@ module Workspace
       @waiting_on, @next_step = expect
     end
 
+    # @return [String, nil] the id of the run's step the goal is read on (the cursor, or the waiting fan_out
+    #   sibling chosen in its place); nil with no run
+    def step_id
+      @current&.dig("step")
+    end
+
+    # @return [String, nil] the `code` of the reason that step carries; nil when it has none
+    def reason_code
+      @reason&.dig("code")
+    end
+
     # @return [Hash, nil] the branch's delivery facts, read once; nil when not judged or unreadable
     def delivery
       return @delivery if defined?(@delivery)

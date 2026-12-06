@@ -21,6 +21,16 @@ RSpec.describe Workspace::GoalState do
     expect(goal(member: member_row(plan: "done"), run: run).state).not_to eq("done")
   end
 
+  it "names the cursor's step and its reason code, or neither with no run" do
+    gate = {"code" => "waiting_you", "details" => {"kind" => "gate"}}
+    cursor = run(reason: gate)
+    cursor["current"]["step"] = "plan"
+
+    expect(goal(run: cursor)).to have_attributes(step_id: "plan", reason_code: "waiting_you")
+    expect(goal(run: run)).to have_attributes(step_id: nil, reason_code: nil)
+    expect(goal).to have_attributes(step_id: nil, reason_code: nil)
+  end
+
   describe "delivery" do
     let(:merged) { {"base" => "origin/main", "pushed" => true, "merged" => true, "ahead_of_base" => 0} }
     let(:unmerged) { {"base" => "origin/main", "pushed" => false, "merged" => false, "ahead_of_base" => 4} }
