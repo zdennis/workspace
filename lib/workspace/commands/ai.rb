@@ -70,7 +70,7 @@ module Workspace
         message = AgentProtocol.ai_restart(workspace: name, pane: pane_id, force: force, wait: wait, resume: resume,
           timeout: timeout)
         reply = @message_client.call(name, message)
-        return refused(reply) unless reply["ok"]
+        return refused(reply, name) unless reply["ok"]
 
         row = if reply["status"] == "restarted"
           {"pane" => reply["pane"], "pane_id" => pane_id, "outcome" => "restarted", "kind" => reply["kind"],
@@ -197,8 +197,18 @@ module Workspace
       # A refusal `--force` overrides comes with the retry hint that says so.
       FORCE_RETRY_CODES = ["pane_has_draft", "pane_busy"].freeze
 
-      def refused(reply)
+      def refused(reply, name)
+        code = reply["error"].to_s
+        # The daemon answering predates `ai restart`; its `unknown_type` reply
+        # carries no message, so one is made here rather than shown empty.
+        if code == "unknown_type"
+          raise Workspace::Error.new(
+            "The agent daemon for '#{name}' predates ai restart; restart it with: workspace agentd restart #{name}",
+            code: code
+          )
+        end
         message = [reply["message"], reply["fix"]].compact.join("\n")
+        message = code if message.empty?
         retry_with = {"flags" => ["--force"], "destructive" => true} if FORCE_RETRY_CODES.include?(reply["error"])
         raise Workspace::Error.new(message, code: reply["error"], details: reply["details"] || {}, retry_with: retry_with)
       end

@@ -122,6 +122,19 @@ RSpec.describe Workspace::Commands::Ai do
       end
     end
 
+    it "names the stale daemon behind an unknown_type reply instead of showing an empty error" do
+      allow(message_client).to receive(:call).and_return({"ok" => false, "error" => "unknown_type"})
+      expect { ai.restart(name: "ws") }.to raise_error(Workspace::Error, /predates ai restart.*agentd restart ws/m) do |e|
+        expect(e.code).to eq("unknown_type")
+        expect(e.message).not_to be_empty
+      end
+    end
+
+    it "falls back to the daemon's error code when a refusal carries no message or fix" do
+      allow(message_client).to receive(:call).and_return({"ok" => false, "error" => "relaunch_failed"})
+      expect { ai.restart(name: "ws") }.to raise_error(Workspace::Error, /relaunch_failed/)
+    end
+
     it "carries the relaunch failure's details, with the line to type by hand" do
       allow(message_client).to receive(:call).and_return({"ok" => false, "error" => "relaunch_failed",
         "message" => "the agent was stopped but no ready agent appeared", "pane" => "0.1",
