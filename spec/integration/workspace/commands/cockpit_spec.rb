@@ -94,4 +94,132 @@ RSpec.describe Workspace::Commands::Cockpit do
     runner&.kill
     runner&.join(1)
   end
+
+  context "with --once over seeded situations" do
+    let(:output) { StringIO.new }
+    let(:once_command) do
+      described_class.new(digest_factory: digest_factory, view: Workspace::CockpitView.new,
+        terminal_factory: -> { raise "--once opens no terminal" }, output: output)
+    end
+
+    def hook(type, seq, **fields)
+      File.open(File.join(hook_dir, "api.jsonl"), "a") do |file|
+        file.puts JSON.generate({"type" => type, "at" => format("2026-12-05T11:00:%02d.000Z", seq), "workspace" => "api",
+                                 "pane_id" => "%1", "boot_id" => "B", "seq" => seq}.merge(fields.transform_keys(&:to_s)))
+      end
+    end
+
+    it "prints one frame of the folded situations at the given size" do
+      hook("permission_requested", 1, tool: "Bash")
+
+      once_command.call(once: true, width: 100, height: 20)
+
+      lines = output.string.lines.map(&:chomp)
+      expect(lines.size).to eq(20)
+      expect(lines.map(&:length).max).to be <= 100
+      expect(output.string).to include("api").and include("%1")
+      expect(output.string).not_to include("\e[")
+      expect(store.read["situations"].values.map { |s| s["key"] }).to eq(["perm:%1:1"])
+    end
+
+    it "lists only the asked classes" do
+      hook("permission_requested", 1, tool: "Bash")
+
+      once_command.call(once: true, width: 100, height: 20, only: ["stuck"])
+
+      expect(output.string).to include("Nothing is waiting on you")
+      expect(output.string).not_to include("%1")
+    end
+  end
+
+  context "answering an ask from another workspace" do
+    let(:root_a) { File.join(dir, "a") }
+    let(:root_b) { File.join(dir, "b") }
+    let(:roots) { {"a" => root_a, "b" => root_b} }
+    let(:detector) { Workspace::ProjectDetector.new(state: nil, project_config: nil) }
+    let(:delivered) { [] }
+    let(:pane_sender) do
+      typed = delivered
+      Class.new do
+        def locate(_name, pane) = {id: pane}
+
+        def server_pid(_pane) = "4242"
+
+        define_method(:deliver) do |name:, pane:, body:|
+          typed << {name: name, pane: pane, body: body}
+          {"pane" => pane, "submitted" => true}
+        end
+      end.new
+    end
+    let(:ask_output) { StringIO.new }
+    let(:ask_error_output) { StringIO.new }
+    let(:ask) do
+      Workspace::Commands::Ask.new(config: config, project_detector: detector, pane_sender: pane_sender,
+        env: {"TMUX_PANE" => "%7", "TMUX" => "/tmp/sock,4242,0"}, output: ask_output, error_output: ask_error_output)
+    end
+    # Opens the selected ask, types the answer and quits.
+    let(:answer_terminal) do
+      Class.new do
+        attr_reader :frames, :prompts
+
+        define_method(:initialize) do
+          @frames = []
+          @prompts = []
+          @keys = ["i", "q"]
+        end
+
+        def open
+          yield self
+        end
+
+        def size
+          [20, 100]
+        end
+
+        def draw(frame)
+          @frames << frame
+        end
+
+        def read_key(timeout:)
+          @keys.shift || "q"
+        end
+
+        def read_line(prompt, row: nil)
+          @prompts << prompt
+          "use the staging bucket"
+        end
+      end.new
+    end
+    let(:answer_command) do
+      described_class.new(digest_factory: digest_factory, view: Workspace::CockpitView.new, terminal_factory: -> { answer_terminal },
+        output: StringIO.new, ask: ask, ask_output: ask_output, ask_error_output: ask_error_output,
+        workspace_root: ->(name) { roots[name] }, project_detector: detector)
+    end
+
+    before do
+      roots.each do |name, root|
+        FileUtils.mkdir_p(root)
+        File.write(File.join(root, Workspace::ProjectDetector::MARKER_FILE), name)
+      end
+    end
+
+    it "stores the answer in the asking workspace's questions, not the one the cockpit runs in" do
+      ask.call(question: "Which bucket?", default: "prod", working_dir: root_a)
+      a_id = Workspace::AskStore.new(path: config.ask_state_path("a"), error_output: StringIO.new).list.first["id"]
+      ask.answer(a_id, "prod is fine", working_dir: root_a)
+      a_before = File.read(config.ask_state_path("a"))
+      ask.call(question: "Which bucket for staging?", default: "prod", working_dir: root_b)
+      b_store = Workspace::AskStore.new(path: config.ask_state_path("b"), error_output: StringIO.new)
+      b_id = b_store.list.first["id"]
+
+      Dir.chdir(root_a) { answer_command.call(tty: true, color: false) }
+
+      answered = b_store.list.find { |record| record["id"] == b_id }
+      expect(answered).to include("status" => "answered", "answer" => "use the staging bucket")
+      expect(delivered).to eq([{name: "b", pane: "%7", body: "use the staging bucket"}])
+      expect(File.read(config.ask_state_path("a"))).to eq(a_before)
+      expect(answer_terminal.prompts.first).to include("b asks: Which bucket for staging?")
+      expect(answer_terminal.frames.last).to include("Typed the answer into pane %7")
+    end
+  end
 end

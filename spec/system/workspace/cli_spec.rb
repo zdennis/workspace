@@ -144,6 +144,7 @@ RSpec.describe Workspace::CLI do
       snapshot_command: overrides[:snapshot_command],
       events_command: overrides[:events_command],
       digest_command: overrides[:digest_command],
+      cockpit_command: overrides[:cockpit_command],
       project_actions_command: overrides[:project_actions_command],
       remove_command: overrides[:remove_command],
       inbox_command: overrides[:inbox_command],
@@ -5123,6 +5124,49 @@ RSpec.describe Workspace::CLI do
 
       expect(output.string).to include("Usage: workspace digest")
       expect(digest_command).not_to have_received(:call)
+    end
+  end
+
+  describe "#run with cockpit" do
+    let(:cockpit_command) { instance_double(Workspace::Commands::Cockpit, call: nil) }
+    let(:built) { build_test_cli(cockpit_command: cockpit_command) }
+    let(:cli) { built[0] }
+    let(:output) { built[1] }
+
+    it "passes --once, the size, every --class value and the color switch" do
+      cli.run(["cockpit", "--once", "--width", "120", "--height", "30", "--class", "stuck, need", "--class", "fyi", "--no-color"])
+      cli.run(["cockpit", "--once", "--color"])
+
+      expect(cockpit_command).to have_received(:call).with(once: true, width: 120, height: 30, only: %w[stuck need fyi], color: false, tty: false)
+      expect(cockpit_command).to have_received(:call).with(once: true, width: nil, height: nil, only: nil, color: true, tty: false)
+    end
+
+    it "passes tty only when both stdin and stdout are terminals" do
+      terminal_io = Class.new(StringIO) { def tty? = true }
+      both = build_test_cli(cockpit_command: cockpit_command, input: terminal_io.new, output: terminal_io.new)[0]
+      stdin_only = build_test_cli(cockpit_command: cockpit_command, input: terminal_io.new)[0]
+
+      both.run(["cockpit"])
+      stdin_only.run(["cockpit"])
+
+      expect(cockpit_command).to have_received(:call).with(once: false, width: nil, height: nil, only: nil, color: nil, tty: true).once
+      expect(cockpit_command).to have_received(:call).with(once: false, width: nil, height: nil, only: nil, color: nil, tty: false).once
+    end
+
+    it "refuses an unknown class, a size below 1 and a stray argument" do
+      [%w[--class loud], %w[--width 0], %w[now]].each do |flags|
+        expect { cli.run(["cockpit", "--once", *flags]) }.to raise_error(FakeSystemExit) { |e| expect(e.status).to eq(1) }
+      end
+
+      expect(built[2].string).to include("Unknown class: loud.").and include("--width must be a positive number").and include("Unexpected argument: now")
+      expect(cockpit_command).not_to have_received(:call)
+    end
+
+    it "prints its help without running" do
+      cli.run(["cockpit", "--help"])
+
+      expect(output.string).to include("Usage: workspace cockpit")
+      expect(cockpit_command).not_to have_received(:call)
     end
   end
 
