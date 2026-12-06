@@ -32,8 +32,8 @@ module Workspace
   # - `lock-wait:<repo>:<lock>` (fyi, stuck after {LOCK_WAIT_LIMIT}).
   # - `inbox-group:<scope>:<type>:<dedupe key or title>`: alert is need, review_request is default, todo and
   #   note are fyi. A review_request whose run has ended, or is unknown, is left out.
-  # - `stopped`, `killed`, `pruned` and `worktree_finished` resolve that workspace's `perm:`, `waiting:`, `ask:`,
-  #   `queue-held:` and workspace-scoped `inbox-group:` situations.
+  # - `worktree_finished` resolves that workspace's `perm:` and `waiting:` situations; asks, inbox groups and
+  #   queue holds stay in their stores, so the next full re-read settles them.
   # - `progress:<run>`, `progress:plan:<ws>` and `progress:queue:<ws>` (progress) and `done:<run or ws>` (done): one per subject, replaced in place; both
   #   are handled after {AGE_OUT}.
   #
@@ -63,7 +63,7 @@ module Workspace
       ask_created ask_answered ask_withdrawn inbox_changed
       work_queue_item_started work_queue_item_finished work_queue_item_held work_queue_paused
       lock_wait_started lock_acquired lock_released lock_takeover dev_stopped
-      worktree_finished plan_progress stopped killed pruned
+      worktree_finished plan_progress
       gap lock_wait_gave_up lock_wait_cleared lock_wait_abandoned
     ].freeze
 
@@ -197,7 +197,6 @@ module Workspace
       when "lock_wait_started" then lock_wait_started(pass, f)
       when "lock_acquired", "lock_released", "lock_takeover", "dev_stopped",
         "lock_wait_gave_up", "lock_wait_cleared", "lock_wait_abandoned" then lock_wait_ended(pass, f)
-      when "stopped", "killed", "pruned" then workspace_ended(pass, f)
       when "worktree_finished" then workspace_ended(pass, f) && upsert(pass, "done:#{f["workspace"]}", "done", f["workspace"], reason: "finished: #{f["outcome"] || "done"}")
       when "plan_progress" then upsert(pass, "progress:plan:#{f["workspace"]}", "progress", f["workspace"], reason: clean(f["current"]) || "plan progress")
       end
@@ -386,13 +385,14 @@ module Workspace
       resolve(pass, "queue-held:#{f["workspace"]}:#{f["id"]}")
     end
 
-    # A workspace that stopped, was killed or pruned has nobody to wait on: its permissions, waits, asks,
-    # queue holds and workspace-scoped inbox groups all end. Always returns true.
+    # A workspace that was finished, killed or pruned has nobody to wait on: its permissions and waits end.
+    # Asks, inbox groups and queue holds are left alone: their stores outlive the workspace and the next full
+    # re-read still reads them, so resolving them here would reopen them under a new id. Always returns true.
     def workspace_ended(pass, f)
       workspace = f["workspace"] || f["project"]
       return true unless workspace
       pass.state["situations"].values.each do |s|
-        next unless s["workspace"] == workspace && s["key"].start_with?("perm:", "waiting:", "ask:", "queue-held:", "inbox-group:")
+        next unless s["workspace"] == workspace && s["key"].start_with?("perm:", "waiting:")
         resolve_situation(pass, s)
       end
       true

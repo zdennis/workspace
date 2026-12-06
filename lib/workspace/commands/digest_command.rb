@@ -155,7 +155,7 @@ module Workspace
         rescue ArgumentError
           nil
         end
-        last.nil? || now - last > RECONCILE_INTERVAL
+        last.nil? || last > now || now - last > RECONCILE_INTERVAL
       end
 
       # A stored cursor that can't be read is dropped (the block says so) and the stream starts over.

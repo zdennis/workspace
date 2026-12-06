@@ -239,6 +239,15 @@ RSpec.describe Workspace::Commands::DigestCommand do
         expect(store.state["last_reconciled_at"]).to eq("2026-12-05T12:00:00.000Z")
       end
 
+      it "reconciles when the stamp is later than now" do
+        store.state["last_reconciled_at"] = "2026-12-05T12:30:00.000Z"
+
+        command.call(json: true)
+
+        expect(full_calls).to eq([:daemon])
+        expect(store.state["last_reconciled_at"]).to eq("2026-12-05T12:00:00.000Z")
+      end
+
       it "treats an unreadable stamp as missing" do
         store.state["last_reconciled_at"] = "soon"
 

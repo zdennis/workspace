@@ -33,8 +33,8 @@ RSpec.describe Workspace::DigestFold do
     end
 
     it "allows the 24 listed types plus gap, the three lock wait ends and the stop, kill and prune lifecycle types" do
-      expect(described_class::ALLOWED_TYPES.size).to eq(31)
-      expect(described_class::ALLOWED_TYPES).to include("stopped", "killed", "pruned", "worktree_finished")
+      expect(described_class::ALLOWED_TYPES.size).to eq(28)
+      expect(described_class::ALLOWED_TYPES).to include("worktree_finished")
       expect(described_class::ALLOWED_TYPES).to include("lock_released", "gap", "lock_wait_gave_up", "lock_wait_cleared", "lock_wait_abandoned")
     end
 
@@ -275,16 +275,14 @@ RSpec.describe Workspace::DigestFold do
       fold.fold(state, hook("permission_requested", workspace: "other", pane_id: "%9", tool: "Bash"), now: now)
     end
 
-    %w[stopped killed pruned worktree_finished].each do |type|
-      it "resolves that workspace's permissions, waits, asks, queue holds and inbox groups on #{type}" do
-        open_everything
-        expect(keys.size).to eq(6)
+    it "resolves that workspace's permissions and waits on worktree_finished, and leaves asks, queue holds and inbox groups open" do
+      open_everything
+      expect(keys.size).to eq(6)
 
-        changes = fold.fold(state, life(type), now: now)
+      changes = fold.fold(state, life("worktree_finished", outcome: "merged"), now: now)
 
-        expect(changes.map { |change| change[:kind] }.uniq).to eq([:resolved]) if type != "worktree_finished"
-        expect(keys - ["done:ws"]).to eq(["perm:%9:1"])
-      end
+      expect(changes.map { |change| change[:kind] }).to include(:resolved)
+      expect(keys - ["done:ws"]).to contain_exactly("perm:%9:1", "ask:ws:a1", "queue-held:ws:i1", keys.find { |k| k.start_with?("inbox-group:") })
     end
 
     it "still opens done for worktree_finished" do
@@ -294,9 +292,10 @@ RSpec.describe Workspace::DigestFold do
 
     it "reads the workspace from the lifecycle project when the data has none" do
       open_everything
-      line = life("killed").tap { |l| l.delete("workspace") }
+      line = life("worktree_finished").tap { |l| l.delete("workspace") }
       fold.fold(state, line, now: now)
-      expect(keys).to eq(["perm:%9:1"])
+      expect(keys).to include("perm:%9:1")
+      expect(keys).not_to include("perm:%1:1")
     end
   end
 
