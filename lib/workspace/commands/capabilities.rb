@@ -77,7 +77,7 @@ module Workspace
         "ticket" => 2,
         "skills" => 1,
         "template" => 1,
-        "goal" => 2,
+        "goal" => 3,
         "work_queue" => 3,
         "spine" => 3,
         "spine_eval" => 3,

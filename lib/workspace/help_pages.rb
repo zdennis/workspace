@@ -2119,13 +2119,14 @@ module Workspace
         ]
       },
       "list" => {
-        usage: ["goal list [--all] [--json]"],
+        usage: ["goal list [--all] [--active] [--json]"],
         summary: "List goals, one line each",
         about: ["Each line has the workspace, state, stage, step and agent state. It reads every workspace at once, so a state of", "stuck (an idle or timed-out run, a gone pane, a stalled plan) shows which goals need you."],
-        options: [["--all", "Include workspaces with no plan, run or spine (state none)"], JSON_OPT],
+        options: [["--all", "Include workspaces with no plan, run or spine (state none)"], ["--active", "Leave out stopped goals that have no run"], JSON_OPT],
         examples: [
           ["workspace goal list", "one line per goal"],
           ["workspace goal list --all", "also the workspaces with no plan, run or spine (state none)"],
+          ["workspace goal list --active", "without the stopped goals that have no run"],
           ["workspace goal list --json", "one JSON document, for a script"]
         ]
       }

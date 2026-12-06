@@ -213,7 +213,7 @@ RSpec.describe Workspace::CLI do
     it "lists, with --all and --json" do
       cli.run(["goal", "list", "--all", "--json"])
 
-      expect(goal_command).to have_received(:list).with(all: true, json: true)
+      expect(goal_command).to have_received(:list).with(all: true, active: false, json: true)
     end
 
     it "refuses --all on show and an unknown subcommand" do

@@ -2,7 +2,7 @@
 --- exit 0
 --- stdout
 Usage: workspace goal show [REF] [--json]
-       workspace goal list [--all] [--json]
+       workspace goal list [--all] [--active] [--json]
 
 show: where a goal is at each level (the goal, its journey stage, its workflow step, the agent's
 turn, the tool call), what it waits for and on whom, and the next expected event. A goal is a
@@ -12,6 +12,7 @@ with none, the workspace of the current directory. Reads only: nothing is writte
 list: one line per goal: workspace, state, stage, step, agent state.
 
         --all                        list: include workspaces with no plan, run or spine (state none)
+        --active                     list: leave out stopped goals that have no run
         --json                       Print one JSON document (see docs/README.goal.md)
     -h, --help                       Show this help
 
@@ -19,12 +20,13 @@ Examples:
   workspace goal show    # the goal of the workspace you are in
   workspace goal show LAB-1 --json    # the goal for a ticket key, as JSON
   workspace goal list    # one line per goal
+  workspace goal list --active    # without stopped goals that have no run
 --- stderr
 --- end
 ### workspace goal --help --json
 --- exit 0
 --- stdout
-{"usage":["workspace goal show [REF] [--json]","workspace goal list [--all] [--json]"],"description":"show: where a goal is at each level (the goal, its journey stage, its workflow step, the agent's\nturn, the tool call), what it waits for and on whom, and the next expected event. A goal is a\nworkspace. REF is a workspace name, a workflow run id, a task id, a ticket key or URL, or a branch;\nwith none, the workspace of the current directory. Reads only: nothing is written and 'gh' is not run.\n\nlist: one line per goal: workspace, state, stage, step, agent state.\n\n        --all                        list: include workspaces with no plan, run or spine (state none)\n        --json                       Print one JSON document (see docs/README.goal.md)\n    -h, --help                       Show this help","options":[],"examples":[{"command":"workspace goal show","scenario":"the goal of the workspace you are in"},{"command":"workspace goal show LAB-1 --json","scenario":"the goal for a ticket key, as JSON"},{"command":"workspace goal list","scenario":"one line per goal"}]}
+{"usage":["workspace goal show [REF] [--json]","workspace goal list [--all] [--active] [--json]"],"description":"show: where a goal is at each level (the goal, its journey stage, its workflow step, the agent's\nturn, the tool call), what it waits for and on whom, and the next expected event. A goal is a\nworkspace. REF is a workspace name, a workflow run id, a task id, a ticket key or URL, or a branch;\nwith none, the workspace of the current directory. Reads only: nothing is written and 'gh' is not run.\n\nlist: one line per goal: workspace, state, stage, step, agent state.\n\n        --all                        list: include workspaces with no plan, run or spine (state none)\n        --active                     list: leave out stopped goals that have no run\n        --json                       Print one JSON document (see docs/README.goal.md)\n    -h, --help                       Show this help","options":[],"examples":[{"command":"workspace goal show","scenario":"the goal of the workspace you are in"},{"command":"workspace goal show LAB-1 --json","scenario":"the goal for a ticket key, as JSON"},{"command":"workspace goal list","scenario":"one line per goal"},{"command":"workspace goal list --active","scenario":"without stopped goals that have no run"}]}
 --- stderr
 --- end
 ### workspace goal show --help
@@ -59,7 +61,7 @@ Examples:
 ### workspace goal list --help
 --- exit 0
 --- stdout
-Usage: workspace goal list [--all] [--json]
+Usage: workspace goal list [--all] [--active] [--json]
 
 List goals, one line each.
 
@@ -68,19 +70,21 @@ stuck (an idle or timed-out run, a gone pane, a stalled plan) shows which goals 
 
 Options:
     --all                        Include workspaces with no plan, run or spine (state none)
+    --active                     Leave out stopped goals that have no run
     --json                       Print one JSON document
     -h, --help                   Show this help
 
 Examples:
   workspace goal list    # one line per goal
   workspace goal list --all    # also the workspaces with no plan, run or spine (state none)
+  workspace goal list --active    # without the stopped goals that have no run
   workspace goal list --json    # one JSON document, for a script
 --- stderr
 --- end
 ### workspace goal list --help --json
 --- exit 0
 --- stdout
-{"usage":["workspace goal list [--all] [--json]"],"description":"List goals, one line each.\n\nEach line has the workspace, state, stage, step and agent state. It reads every workspace at once, so a state of\nstuck (an idle or timed-out run, a gone pane, a stalled plan) shows which goals need you.","options":[{"flags":"--all","description":"Include workspaces with no plan, run or spine (state none)"},{"flags":"--json","description":"Print one JSON document"},{"flags":"-h, --help","description":"Show this help"}],"examples":[{"command":"workspace goal list","scenario":"one line per goal"},{"command":"workspace goal list --all","scenario":"also the workspaces with no plan, run or spine (state none)"},{"command":"workspace goal list --json","scenario":"one JSON document, for a script"}]}
+{"usage":["workspace goal list [--all] [--active] [--json]"],"description":"List goals, one line each.\n\nEach line has the workspace, state, stage, step and agent state. It reads every workspace at once, so a state of\nstuck (an idle or timed-out run, a gone pane, a stalled plan) shows which goals need you.","options":[{"flags":"--all","description":"Include workspaces with no plan, run or spine (state none)"},{"flags":"--active","description":"Leave out stopped goals that have no run"},{"flags":"--json","description":"Print one JSON document"},{"flags":"-h, --help","description":"Show this help"}],"examples":[{"command":"workspace goal list","scenario":"one line per goal"},{"command":"workspace goal list --all","scenario":"also the workspaces with no plan, run or spine (state none)"},{"command":"workspace goal list --active","scenario":"without the stopped goals that have no run"},{"command":"workspace goal list --json","scenario":"one JSON document, for a script"}]}
 --- stderr
 --- end
 ### workspace goal --bogus
@@ -102,7 +106,7 @@ invalid option: --bogus
 Missing subcommand: show or list.
 
 Usage: workspace goal show [REF] [--json]
-       workspace goal list [--all] [--json]
+       workspace goal list [--all] [--active] [--json]
 
 show: where a goal is at each level (the goal, its journey stage, its workflow step, the agent's
 turn, the tool call), what it waits for and on whom, and the next expected event. A goal is a
@@ -112,6 +116,7 @@ with none, the workspace of the current directory. Reads only: nothing is writte
 list: one line per goal: workspace, state, stage, step, agent state.
 
         --all                        list: include workspaces with no plan, run or spine (state none)
+        --active                     list: leave out stopped goals that have no run
         --json                       Print one JSON document (see docs/README.goal.md)
     -h, --help                       Show this help
 
@@ -119,4 +124,5 @@ Examples:
   workspace goal show    # the goal of the workspace you are in
   workspace goal show LAB-1 --json    # the goal for a ticket key, as JSON
   workspace goal list    # one line per goal
+  workspace goal list --active    # without stopped goals that have no run
 --- end

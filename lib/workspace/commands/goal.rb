@@ -58,14 +58,16 @@ module Workspace
       end
 
       # @param all [Boolean] include workspaces whose goal `state` is `none`
+      # @param active [Boolean] drop goals whose `state` is `stopped` and that have no run
       # @param json [Boolean]
       # @return [void]
-      def list(all: false, json: false)
+      def list(all: false, active: false, json: false)
         warnings = []
         document = read([], warnings)
         by_workspace = runs_by_workspace(warnings)
         goals = members(document).map { |project, member| build(project, member, by_workspace.fetch(member["workspace"], []), warnings, detail: false) }
         goals = goals.reject { |goal| goal["state"] == "none" } unless all
+        goals = goals.reject { |goal| goal["state"] == "stopped" && goal["runs"].empty? } if active
         out = {"schema_version" => JSON_SCHEMA_VERSION, "ok" => true, "goals" => goals, "warnings" => warnings}
         json ? @output.puts(JSON.generate(out)) : print_list(out)
       end

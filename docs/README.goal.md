@@ -8,7 +8,7 @@ A goal is a workspace: the workspace name is its identity. The command combines 
 
 ```
 workspace goal show [REF] [--json]
-workspace goal list [--all] [--json]
+workspace goal list [--all] [--active] [--json]
 workspace journey ...                 # another name for `workspace spine ...`
 ```
 
@@ -152,7 +152,7 @@ The snapshot's own warnings (`spine_unavailable`, `daemons_unavailable`, `task_s
 }
 ```
 
-`list --json` is `{"schema_version": 1, "ok": true, "goals": [...], "warnings": []}` with the same rows minus `tool`, `done_means`, `not_yet` and `delivery`, plus `delivered` and `not_yet_codes`. The `state` reflects delivery. Without `--all`, goals whose `state` is `none` are left out.
+`list --json` is `{"schema_version": 1, "ok": true, "goals": [...], "warnings": []}` with the same rows minus `tool`, `done_means`, `not_yet` and `delivery`, plus `delivered` and `not_yet_codes`. The `state` reflects delivery. Without `--all`, goals whose `state` is `none` are left out. With `--active`, goals whose `state` is `stopped` and whose `runs` is empty are also left out (this applies with `--all` too); `--active` with `goal show` is a usage error.
 
 ## Errors
 

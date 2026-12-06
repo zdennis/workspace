@@ -89,7 +89,14 @@ RSpec.describe Workspace::CLI::PlanSpine do
       run("goal", "list", "--all")
 
       expect(spine_command).to have_received(:show).with(name: "app", json: false, stage: nil, body: false, evaluate: false)
-      expect(goal_command).to have_received(:list).with(all: true, json: false)
+      expect(goal_command).to have_received(:list).with(all: true, active: false, json: false)
+    end
+
+    it "passes active: true to goal list and refuses --active on show" do
+      run("goal", "list", "--active")
+
+      expect(goal_command).to have_received(:list).with(all: false, active: true, json: false)
+      expect { run("goal", "show", "x", "--active") }.to raise_error(Workspace::UsageError, /--active applies to 'goal list' only/)
     end
 
     it "prints a verb's help through the invocation's output" do

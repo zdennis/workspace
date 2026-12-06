@@ -188,10 +188,10 @@ RSpec.describe Workspace::Commands::Capabilities do
       expect(document["features"]).to include("template" => 1)
     end
 
-    it "reports goal 2 once goal show and goal list exist" do
+    it "reports goal 3 once goal show and goal list exist" do
       command.call(json: true)
 
-      expect(document["features"]).to include("goal" => 2)
+      expect(document["features"]).to include("goal" => 3)
     end
 
     it "reports spine 3 once spine show has roll-ups, --stage, --body and the check counts" do
