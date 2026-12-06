@@ -46,19 +46,22 @@ RSpec.describe Workspace::Commands::Events do
   end
 
   describe "the one-shot document" do
-    def recording_output(sizes)
-      out = StringIO.new
-      out.define_singleton_method(:write) do |text|
-        sizes << text.bytesize
-        super(text)
+    let(:recording_io) do
+      Class.new(StringIO) do
+        def sizes
+          @sizes ||= []
+        end
+
+        def write(text)
+          sizes << text.bytesize
+          super
+        end
       end
-      out
     end
 
     it "is written in pieces no bigger than the buffer plus a line, across several reads, and parses whole" do
       40.times { |n| hook("tool_started", n % 10) }
-      sizes = []
-      out = recording_output(sizes)
+      out = recording_io.new
       paged = described_class.new(output: out, clock: clock, sleeper: sleeper, write_buffer: 512,
         stream_factory: -> { Workspace::EventStream.new(lifecycle_path: lifecycle, hook_dir: hook_dir, clock: clock, max_read: 700) })
 
@@ -70,8 +73,8 @@ RSpec.describe Workspace::Commands::Events do
       expect(document["events"].size).to eq(40)
       expect(document["cursor"]).to eq(document["events"].last["cursor"])
       line_size = document["events"].map { |e| JSON.generate(e).bytesize }.max + 1
-      expect(sizes.size).to be > 2
-      expect(sizes.max).to be < 512 + line_size
+      expect(out.sizes.size).to be > 2
+      expect(out.sizes.max).to be < 512 + line_size
     end
 
     it "gives an empty events list when nothing is kept" do
@@ -102,6 +105,77 @@ RSpec.describe Workspace::Commands::Events do
 
       expect { command.call(json: true) }.not_to raise_error
       expect { command.call }.not_to raise_error
+    end
+  end
+
+  describe "limit" do
+    def hook_in(workspace, type, second, seq)
+      File.open(File.join(hook_dir, "#{workspace}.jsonl"), "a") do |f|
+        f.puts JSON.generate("type" => type, "at" => format("2026-10-17T12:00:%02d.000Z", second), "workspace" => workspace,
+          "pane_id" => "%1", "boot_id" => "B", "seq" => seq)
+      end
+    end
+
+    before do
+      12.times do |n|
+        hook_in(%w[alpha beta gamma][n % 3], n.even? ? "tool_started" : "tool_finished", n, n)
+      end
+    end
+
+    def page(**options)
+      output.reopen(+"")
+      command.call(json: true, **options)
+      JSON.parse(output.string)
+    end
+
+    def pages(limit, **options)
+      documents = [page(limit: limit, **options)]
+      documents << page(limit: limit, since: documents.last["cursor"], **options) while documents.last["more"]
+      documents
+    end
+
+    it "reads in pages that join to exactly the unlimited read, more true on all but the last" do
+      all = page["events"]
+      documents = pages(5)
+
+      expect(documents.map { |d| d["events"].size }).to eq([5, 5, 2])
+      expect(documents.map { |d| d["more"] }).to eq([true, true, false])
+      expect(documents.flat_map { |d| d["events"] }).to eq(all)
+      expect(documents.first["cursor"]).to eq(documents.first["events"].last["cursor"])
+    end
+
+    it "says more: false when the last page is exactly full" do
+      expect(pages(6).map { |d| [d["events"].size, d["more"]] }).to eq([[6, true], [6, false]])
+    end
+
+    it "pages with --types and with --name" do
+      started = page(types: ["tool_started"])["events"]
+      expect(pages(2, types: ["tool_started"]).flat_map { |d| d["events"] }).to eq(started)
+
+      beta = page(name: "beta")["events"]
+      expect(pages(3, name: "beta").flat_map { |d| d["events"] }).to eq(beta)
+    end
+
+    it "prints every gap line without counting it" do
+      cursor = page(limit: 2)["cursor"]
+      %w[alpha beta].each do |workspace|
+        path = File.join(hook_dir, "#{workspace}.jsonl")
+        2.times do |n|
+          File.rename(path, "#{path}.1")
+          hook_in(workspace, "tool_started", 30 + n, 30 + n)
+        end
+      end
+
+      document = page(limit: 1, since: cursor)
+      expect(document["events"].map { |e| e["type"] }).to eq(%w[gap gap tool_started])
+      expect(document["more"]).to be(true)
+    end
+
+    it "caps readable lines too" do
+      output.reopen(+"")
+      command.call(limit: 4)
+
+      expect(output.string.lines.size).to eq(4)
     end
   end
 

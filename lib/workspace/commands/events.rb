@@ -45,14 +45,16 @@ module Workspace
       # @param types [Array<String>] only these types (empty for all)
       # @param since [String, nil] a cursor a line printed; resume after it
       # @param name [String, nil] only lines of this workspace (exact name; stream lines are always printed)
+      # @param limit [Integer, nil] a plain read prints at most this many lines (gap lines not counted)
+      #   and ends its document with the cursor of the last one and `more: true` when lines are left
       # @param max_polls [Integer, nil] stop following after this many reads (for tests)
       # @return [void]
       # @raise [Workspace::EventStream::InvalidCursor] when +since+ can't be read
-      def call(follow: false, json: false, types: [], since: nil, name: nil, max_polls: nil)
+      def call(follow: false, json: false, types: [], since: nil, name: nil, limit: nil, max_polls: nil)
         stream = @stream_factory.call
         gaps = stream.open(cursor: since, at: follow ? :end : :start)
         filter = Filter.new(types: types, name: name)
-        follow ? follow_stream(stream, gaps, json, filter, max_polls) : print_once(stream, gaps, json, filter)
+        follow ? follow_stream(stream, gaps, json, filter, max_polls) : print_once(stream, gaps, json, filter, limit)
       end
 
       # Which lines a read prints: the types asked for and the one workspace asked for.
@@ -90,11 +92,23 @@ module Workspace
       # Writes each read's lines as it comes, so the whole read is never held
       # at once nor written in one call. The JSON document is built in pieces;
       # a failure after the first piece leaves it cut short on the output.
-      def print_once(stream, gaps, json, filter)
+      #
+      # With a limit, gap lines are all printed and not counted: stopping among
+      # them would leave the rest unprinted for good. A page that stops at the
+      # limit ends with its last line's cursor, so the lines read past it come
+      # again on the next page; `more` is true only when such a line was read.
+      def print_once(stream, gaps, json, filter, limit = nil)
         out = BufferedOutput.new(@output, @write_buffer)
         out << %({"schema_version":#{JSON_SCHEMA_VERSION},"ok":true,"events":[) if json
         first = true
-        each_line(stream, gaps, filter) do |line|
+        printed = 0
+        page_cursor = nil
+        last_cursor = nil
+        each_line(stream, gaps, filter) do |line, counted|
+          if counted && limit && printed >= limit
+            page_cursor = last_cursor
+            break
+          end
           if json
             out << "," unless first
             out << JSON.generate(line)
@@ -102,8 +116,11 @@ module Workspace
             out << format(line) << "\n"
           end
           first = false
+          next unless counted
+          printed += 1
+          last_cursor = line["cursor"]
         end
-        out << %(],"cursor":#{JSON.generate(stream.cursor_string)},"more":false}\n) if json
+        out << %(],"cursor":#{JSON.generate(page_cursor || stream.cursor_string)},"more":#{!page_cursor.nil?}}\n) if json
         out.flush
       rescue Errno::EPIPE
         nil
@@ -111,10 +128,11 @@ module Workspace
         raise Workspace::Error, "could not read the event files (#{e.message})"
       end
 
-      def each_line(stream, gaps, filter, &block)
-        gaps.each(&block)
+      # Yields each line and whether it counts toward a limit (gap lines don't).
+      def each_line(stream, gaps, filter)
+        gaps.each { |line| yield line, false }
         loop do
-          stream.read(discover: false, select: filter.selector).each(&block)
+          stream.read(discover: false, select: filter.selector).each { |line| yield line, true }
           break unless stream.more?
         end
       end
