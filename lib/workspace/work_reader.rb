@@ -41,9 +41,9 @@ module Workspace
     # @param queue_store_for [#call] given the workspace, gives its {WorkQueueStore} (`#snapshot`)
     # @param run_store [#going] {WorkflowRunStore}: the going runs, whose definitions give the run marks
     # @param socket_block [#for] {TmuxSocketBlock}
-    # @param project_of [#call] given the workspace, gives its project's name (or nil)
+    # @param project_of [#call, nil] given the workspace, gives its project's name (or nil); nil names no project
     # @param items [#items] {WorkItems}
-    def initialize(status:, goal_reader_for:, queue_store_for:, run_store:, socket_block:, project_of:, items: WorkItems.new)
+    def initialize(status:, goal_reader_for:, queue_store_for:, run_store:, socket_block:, project_of: nil, items: WorkItems.new)
       @status = status
       @goal_reader_for = goal_reader_for
       @queue_store_for = queue_store_for
@@ -95,7 +95,7 @@ module Workspace
       goal = guarded("goal") { @goal_reader_for.call(workspace).read(runs: rows.value) }
       queue = guarded("queue") { Array(@queue_store_for.call(workspace).snapshot["items"]) }
       tmux = guarded("tmux") { @socket_block.for(workspace) }
-      project = guarded("project") { @project_of.call(workspace) }
+      project = guarded("project") { @project_of&.call(workspace) }
       failed += [goal, queue, tmux, project].filter_map(&:failed)
       built = @items.items(workspace: workspace, project: project.value, tmux: tmux.value || {}, runs: rows.value || [], goal: goal.value,
         queue_items: queue.value || [], dots: dots(stored.value || []))

@@ -93,6 +93,10 @@ Each action is `{label, argv, needs}`. `argv` is `["workspace", ...words, ...arg
 
 A source that could not be read is skipped and the rest kept. `warnings` names each one: `{"workspace", "source"}` for one workspace's `goal`, `queue`, `tmux` or `project`, `{"source"}` alone for a read every workspace shares (`runs`, `marks`), and `{"source": "digest"}` for an unreadable digest file. `complete` is false when there is any warning. A caller that acts on the list should check it.
 
+### Following changes
+
+The agent daemon writes a `work_changed` line to the event log when an item is new, changes `state` or `reason.code`, or is gone (`state: "gone"`). A line with `state: "dormant"` names an item that `work --json` counts but does not list. Read them with `workspace events --types work_changed`, and refetch `work --json` for the item. See [`events`](README.events.md).
+
 ### Not in the document
 
 - Delivery (pushed, merged) is not judged, since that needs git. Use `workspace goal show` for it.

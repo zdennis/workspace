@@ -221,6 +221,30 @@ RSpec.describe "Workspace.build_agentd_parts" do
     expect(events.map(&:first)).not_to include(Workspace::GoalWatch::EVENT_TYPE)
   end
 
+  it "makes the work watch its factory builds the last subscriber, built with the workspace and its monitor" do
+    order = []
+    seen = nil
+    work_watch = RecordingHookDesk.new(order: order, label: :work_watch)
+    goal_watch = RecordingHookDesk.new(order: order, label: :goal_watch)
+    parts = build(goal_watch_factory: ->(**) { goal_watch }, work_watch_factory: ->(**given) { (seen = given) && work_watch },
+      work_queue_desk_factory: ->(**) { RecordingWorkQueueDesk.new(order: order) })
+
+    parts.hook_fanout.scan
+
+    expect(seen).to eq(workspace: "ws", monitor: monitor)
+    expect(order).to eq([[:work_queue_desk, :scan], [:goal_watch, :scan], [:work_watch, :scan]])
+  end
+
+  it "has no work watch subscriber without a factory" do
+    order = []
+    parts = build(work_queue_desk_factory: ->(**) { RecordingWorkQueueDesk.new(order: order) })
+
+    2.times { parts.hook_fanout.scan }
+
+    expect(order).to eq([[:work_queue_desk, :scan]] * 2)
+    expect(events.map(&:first)).not_to include(Workspace::WorkWatch::EVENT_TYPE)
+  end
+
   it "reports a stage owner's finished turn to the owner report on a main agent's Stop" do
     report = RecordingOwnerReport.new
     allow(monitor).to receive(:record)
