@@ -40,6 +40,9 @@ module Workspace
     # The {WorkflowTransitions.infra_retry} states in which a stall's `stalled` alert is held back.
     HELD_STATES = %i[waiting due claimed stale_claim].freeze
 
+    # The step reason codes that count as a `failed` alert.
+    FAILED_CODES = %w[failed_check budget_spent run_timed_out turn_ended_incomplete].freeze
+
     # The longest an environment value is, in characters.
     MAX_VALUE = 200
 
@@ -87,7 +90,7 @@ module Workspace
       stalled = swept["stalled"]
       marked = {
         gate: (step if run.step(step)&.gate_waiting?),
-        failed: (step if run.state == "failed" || %w[failed_check budget_spent run_timed_out].include?(run.reason_for(run.current)&.dig("code"))),
+        failed: (step if run.state == "failed" || FAILED_CODES.include?(run.reason_for(run.current)&.dig("code"))),
         stalled: stalled.is_a?(Hash) ? (stalled.keys.map(&:to_s) - held_causes(run)).map { |cause| ["#{swept["step"]}:#{swept["attempt"]}", cause] } : [],
         finished: run.state == "completed"
       }
@@ -193,7 +196,7 @@ module Workspace
     # What one fan_out sibling stands in, so two siblings that gate or fail at once each alert once.
     def sibling_mark(run, id)
       {gate: run.step(id)&.gate_waiting? || nil,
-       failed: %w[failed_check budget_spent run_timed_out].include?(run.reason_for(id)&.dig("code")) || nil}
+       failed: FAILED_CODES.include?(run.reason_for(id)&.dig("code")) || nil}
     end
 
     # The events a change started, as `[event, step]` pairs; a step is nil for an event of the run (and for every
@@ -261,7 +264,8 @@ module Workspace
     end
 
     def reason_phrase(reason)
-      {"budget_spent" => "has used its token budget", "run_timed_out" => "has used its time limit"}[reason]
+      {"budget_spent" => "has used its token budget", "run_timed_out" => "has used its time limit",
+       "turn_ended_incomplete" => "ended its turn with the step unfinished"}[reason]
     end
 
     def phrase(event)

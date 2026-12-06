@@ -189,6 +189,41 @@ RSpec.describe Workspace::WorkflowAlerts do
       expect(lines.map { |line| line[:data].values_at("kind", "step") }).to contain_exactly(%w[gate lint], %w[gate spec])
     end
 
+    # WorkflowStatus hides turn_ended_incomplete for a short grace period, so this line may fire for a turn that recovers within seconds.
+    describe "a turn_ended_incomplete reason" do
+      let(:reason) { {"code" => "turn_ended_incomplete", "since" => "2026-12-05T09:45:00Z"} }
+
+      def incomplete(**extra)
+        plain("state" => "waiting", "steps" => {"plan" => {"attempts" => [{"n" => 1}], "reason" => reason}}).merge(extra)
+      end
+
+      it "marks the step failed and writes one failed line" do
+        run = incomplete
+        expect(alerts.marks(run)[:failed]).to eq("plan")
+        alerts.fire(alerts.marks(plain), run)
+
+        expect(lines.map { |line| line[:data].values_at("kind", "reason", "since", "dedupe_key") }).to eq([%w[failed turn_ended_incomplete 2026-12-05T09:45:00Z wr_1/plan/turn_ended_incomplete]])
+        expect(sent.first["WORKSPACE_ALERT_TEXT"]).to include("ended its turn with the step unfinished at plan")
+      end
+
+      it "writes a failed line for a fan_out sibling under its own step" do
+        definition = {"steps" => %w[lint spec].map { |id| {"id" => id, "group" => "checks"} }}
+        steps = %w[lint spec].to_h { |id| [id, {"attempts" => [{"n" => 1}]}] }
+        steps["spec"]["reason"] = reason
+        base = plain("definition" => definition, "current" => "lint", "state" => "waiting")
+        alerts.fire(alerts.marks(base.merge("steps" => {"lint" => steps["lint"], "spec" => {"attempts" => [{"n" => 1}]}})), base.merge("steps" => steps))
+
+        expect(lines.map { |line| line[:data].values_at("kind", "step", "dedupe_key") }).to eq([%w[failed spec wr_1/spec/turn_ended_incomplete]])
+      end
+
+      it "writes no second line for a repeat fire with the same reason" do
+        run = incomplete
+        alerts.fire(alerts.marks(run), run)
+
+        expect(lines).to be_empty
+      end
+    end
+
     it "leaves max nil when nothing caps attempts" do
       alerts.fire(alerts.marks(plain), plain("state" => "completed"))
 
