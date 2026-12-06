@@ -525,6 +525,7 @@ New per-file detail goes there, never here.
 - `lib/workspace/digest_fold.rb` — The digest's pure reducer from event lines and re-read facts to opened, updated and resolved situations; it does no I/O.
 - `lib/workspace/digest_reads.rb` — The digest's read-only re-reads of runs, inbox, asks, queues and panes, in the facts shape `DigestFold` takes.
 - `lib/workspace/digest_document.rb` — The digest's counts, `--since` and `--class` filters, JSON document and strip line over a `DigestStore` state.
+- `lib/workspace/cockpit_model.rb` — The cockpit's pure reducer over digest documents and follow lines: open situations by class, counts, selection and the action keys each situation offers.
 
 ## Key Details
 
