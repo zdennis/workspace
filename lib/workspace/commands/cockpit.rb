@@ -91,9 +91,16 @@ module Workspace
       #   +inbox_output+ and +inbox_error_output+
       # @param inbox_output [StringIO, nil] what +inbox+ prints
       # @param inbox_error_output [StringIO, nil] what +inbox+ warns
+      # @param ask [Workspace::Commands::Ask, nil] the cockpit's own instance for answering, built with
+      #   +ask_output+ and +ask_error_output+
+      # @param ask_output [StringIO, nil] what +ask+ prints
+      # @param ask_error_output [StringIO, nil] what +ask+ warns
+      # @param workspace_root [#call, nil] `call(name)` gives a workspace's checkout path, or nil when it is gone
+      # @param project_detector [Workspace::ProjectDetector, nil] names the workspace a checkout path belongs to
       # @param env [Hash{String=>String}] the environment the cockpit reads (`TMUX_PANE`), never `ENV`
       def initialize(digest_factory:, view:, terminal_factory:, output: $stdout, clock: Time, focus: nil, focus_output: nil, tmux: nil,
-        workflow: nil, workflow_output: nil, workflow_error_output: nil, inbox: nil, inbox_output: nil, inbox_error_output: nil, env: {})
+        workflow: nil, workflow_output: nil, workflow_error_output: nil, inbox: nil, inbox_output: nil, inbox_error_output: nil,
+        ask: nil, ask_output: nil, ask_error_output: nil, workspace_root: nil, project_detector: nil, env: {})
         @digest_factory = digest_factory
         @view = view
         @terminal_factory = terminal_factory
@@ -108,6 +115,11 @@ module Workspace
         @inbox = inbox
         @inbox_output = inbox_output
         @inbox_error_output = inbox_error_output
+        @ask = ask
+        @ask_output = ask_output
+        @ask_error_output = ask_error_output
+        @workspace_root = workspace_root
+        @project_detector = project_detector
         @env = env
       end
 
@@ -144,6 +156,7 @@ module Workspace
         @overlay = nil
         @redraw = false
         @detail = true
+        @size = [height, width]
         model = CockpitModel.new(read_document(only))
         feed = Queue.new
         stop = Queue.new
@@ -219,6 +232,7 @@ module Workspace
         when "f" then focus(situation)
         when "p" then peek(situation)
         when "r", "a", "d" then confirm(key, situation)
+        when "i" then answer(situation, terminal)
         end
       rescue => e
         @status = e.message.to_s.lines.first.to_s.strip
@@ -310,8 +324,51 @@ module Workspace
         when "p" then !@tmux.nil?
         when "r", "a" then !(@workflow.nil? || @workflow_output.nil? || @workflow_error_output.nil?)
         when "d" then !(@inbox.nil? || @inbox_output.nil? || @inbox_error_output.nil?)
+        when "i" then ![@ask, @ask_output, @ask_error_output, @workspace_root, @project_detector].any?(&:nil?)
         else false
         end
+      end
+
+      # Answers an ask in the asking workspace's own store. The question is the situation's `reason`, which the
+      # digest took from the ask (cleaned and cut at 200 characters). The question is the prompt text of the line read on the
+      # status row, and the answer goes to {Commands::Ask#answer} with the asking workspace's
+      # checkout as `working_dir:`, never the cockpit's own directory.
+      def answer(situation, terminal)
+        workspace = situation["workspace"]
+        id = situation.dig("refs", "ask")
+        root = @workspace_root.call(workspace)
+        unless root && @project_detector.detect(root) == workspace
+          return @status = "can't reach #{workspace}'s questions"
+        end
+        text = ask_line(situation, terminal)
+        return @status = "Cancelled: answer to #{id}" if text.nil? || text.strip.empty?
+        clear(@ask_output, @ask_error_output)
+        @status = deliver_answer(id, text, root)
+      rescue Workspace::Error => e
+        @status = cause_and_hint(e.message) || "Could not answer #{id}"
+      ensure
+        @redraw = true
+      end
+
+      # Answers with delivery. An ask with no pane fails before its answer is stored, so it is answered again
+      # without delivery.
+      def deliver_answer(id, text, root)
+        @ask.answer(id, text, working_dir: root, deliver: true)
+        last_line(@ask_output.string) || "Answered #{id}"
+      rescue Workspace::Error => e
+        raise unless e.code == "no_pane"
+        clear(@ask_output, @ask_error_output)
+        @ask.answer(id, text, working_dir: root, deliver: false)
+        "Answered #{id} (not typed: no pane)"
+      end
+
+      def ask_line(situation, terminal)
+        question = "#{situation["workspace"]} asks: #{situation["reason"]}"
+        rows, cols = terminal.size
+        rows = @size[0] || rows
+        cols = @size[1] || cols
+        prompt = "#{TerminalText.escape(question)[0, [cols - 12, 10].max]} > "
+        terminal.read_line(prompt, row: [rows - 1, 1].max)
       end
 
       def focus(situation)

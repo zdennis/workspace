@@ -62,13 +62,15 @@ RSpec.describe Workspace::Commands::Cockpit do
   # holds (or 2s pass), then gives its key. When the script runs out it gives Ctrl-C, so no loop runs on.
   let(:terminal_class) do
     Class.new do
-      attr_reader :frames, :closed
+      attr_reader :frames, :closed, :lines, :prompts
 
       def initialize(keys, size)
         @keys = keys
         @size = size
         @frames = []
         @closed = false
+        @lines = []
+        @prompts = []
       end
 
       def open
@@ -81,6 +83,11 @@ RSpec.describe Workspace::Commands::Cockpit do
 
       def draw(frame)
         @frames << frame
+      end
+
+      def read_line(prompt, row: nil)
+        @prompts << [prompt, row]
+        @lines.shift
       end
 
       def read_key(timeout:)
@@ -551,6 +558,152 @@ RSpec.describe Workspace::Commands::Cockpit do
       expect(runner.join(3)).not_to be_nil
 
       expect(last_frame).to include("not available here")
+    end
+  end
+
+  describe "answering an ask" do
+    let(:ask_output) { StringIO.new }
+    let(:ask_error_output) { StringIO.new }
+    let(:calls) { [] }
+    let(:answer_error) { nil }
+    let(:error_only_when_delivering) { false }
+    let(:ask_double) do
+      recorded = calls
+      out = ask_output
+      error = answer_error
+      only_delivering = error_only_when_delivering
+      Class.new do
+        define_method(:answer) do |id, answer, working_dir: Dir.pwd, json: false, deliver: false|
+          recorded << [:answer, id, answer, working_dir, deliver]
+          raise error if error && (deliver || !only_delivering)
+          out.puts "Answered #{id}"
+          {exit_code: 0}
+        end
+      end.new
+    end
+    let(:detected) { {"/tmp/beta-root" => "beta"} }
+    let(:detector) do
+      map = detected
+      detect_calls = calls
+      Class.new do
+        define_method(:detect) do |dir|
+          detect_calls << [:detect, dir]
+          map[dir]
+        end
+      end.new
+    end
+    let(:roots) { {"beta" => "/tmp/beta-root"} }
+    let(:asked) { situation("ask:beta:q1", klass: "default", workspace: "beta", reason: "Ship it now?", refs: {"ask" => "q1", "pane" => "%4"}) }
+    let(:document) { {"schema_version" => 1, "ok" => true, "cursor" => "d1.5", "situations" => [asked], "counts" => {}} }
+    let(:command) do
+      described_class.new(digest_factory: digest_factory, view: view, terminal_factory: terminal_factory,
+        output: output, clock: clock, ask: ask_double, ask_output: ask_output, ask_error_output: ask_error_output,
+        workspace_root: ->(name) { roots[name] }, project_detector: detector)
+    end
+
+    def wait_for(text, key)
+      {until: -> { last_frame.include?(text) }, key: key}
+    end
+
+    it "i shows the question, reads a line and answers in the asking workspace's checkout, not the cockpit's" do
+      terminal.lines << "yes, ship"
+      keys.replace(["i", wait_for("Answered q1", "q")])
+
+      Dir.mktmpdir { |elsewhere| Dir.chdir(elsewhere) { run_cockpit } }
+
+      expect(calls).to eq([[:detect, "/tmp/beta-root"], [:answer, "q1", "yes, ship", "/tmp/beta-root", true]])
+      expect(terminal.prompts.first.first).to include("beta asks: Ship it now?")
+      expect(terminal.prompts.first.last).to eq(19)
+      expect(output.string).to be_empty
+    end
+
+    it "makes no call for an empty line or Esc, and says it was cancelled" do
+      terminal.lines.concat(["  ", nil])
+      keys.replace(["i", wait_for("Cancelled: answer to q1", "i"), wait_for("Cancelled", "q")])
+
+      run_cockpit
+
+      expect(calls.none? { |c| c.first == :answer }).to be(true)
+      expect(terminal.prompts.size).to eq(2)
+    end
+
+    context "when the workspace is gone" do
+      let(:roots) { {} }
+
+      it "says it can't reach its questions and makes no call" do
+        keys.replace(["i", wait_for("can't reach beta's questions", "q")])
+
+        run_cockpit
+
+        expect(calls).to be_empty
+        expect(terminal.prompts).to be_empty
+      end
+    end
+
+    context "when the checkout belongs to another workspace" do
+      let(:detected) { {"/tmp/beta-root" => "gamma"} }
+
+      it "says it can't reach its questions and makes no answer call" do
+        keys.replace(["i", wait_for("can't reach beta's questions", "q")])
+
+        run_cockpit
+
+        expect(calls).to eq([[:detect, "/tmp/beta-root"]])
+        expect(terminal.prompts).to be_empty
+      end
+    end
+
+    context "when the ask has no pane" do
+      let(:answer_error) { Workspace::Error.new("Question 'q1' wasn't asked from a tmux pane.\nAnswer it without --deliver.", code: "no_pane") }
+      let(:error_only_when_delivering) { true }
+
+      it "answers again without delivery and says it was not typed" do
+        terminal.lines << "fine"
+        keys.replace(["i", wait_for("Answered q1 (not typed: no pane)", "q")])
+
+        run_cockpit
+
+        expect(calls.select { |c| c.first == :answer }).to eq([
+          [:answer, "q1", "fine", "/tmp/beta-root", true],
+          [:answer, "q1", "fine", "/tmp/beta-root", false]
+        ])
+      end
+    end
+
+    context "when delivery fails for another reason" do
+      let(:answer_error) { Workspace::Error.new("pane %4 is gone", code: "stale_pane") }
+
+      it "shows the error and does not answer again" do
+        terminal.lines << "fine"
+        keys.replace(["i", wait_for("pane %4 is gone", "q")])
+
+        run_cockpit
+
+        expect(calls.count { |c| c.first == :answer }).to eq(1)
+      end
+    end
+
+    context "when the ask was already answered" do
+      let(:answer_error) { Workspace::Error.new("Question 'q1' is already answered.\nSee `workspace ask list`.", code: "x") }
+
+      it "shows the error on the status line" do
+        terminal.lines << "late"
+        keys.replace(["i", wait_for("already answered", "q")])
+
+        run_cockpit
+
+        expect(last_frame).to include("Question 'q1' is already answered. — See `workspace ask list`.")
+      end
+    end
+
+    it "says not available here when the ask collaborators were not injected" do
+      bare = described_class.new(digest_factory: digest_factory, view: view, terminal_factory: terminal_factory,
+        output: output, clock: clock)
+      keys.replace(["i", wait_for("not available here", "q")])
+      runner = Thread.new { bare.call(tty: true) }
+      expect(runner.join(3)).not_to be_nil
+
+      expect(terminal.prompts).to be_empty
     end
   end
 
