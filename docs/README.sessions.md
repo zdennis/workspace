@@ -111,6 +111,22 @@ Limits:
 
 Every pane row carries `window` (the tmux window index, `0` for the main window) and `review` (the mark of a [review window](README.workflow.md), `null` for any other pane). The monitor scans window 0 and any other window marked as a review window; panes of other windows, such as a `dev` window, are not listed. Rows are sorted by `window`, then `index`. The `PANE` column of the table reads `window.index`, `0.1` for window 0.
 
+### Tmux socket
+
+`sessions --json` carries a top-level `tmux` block that says where the workspace's tmux session lives, so a client can attach to it or send it commands (capability `sessions` revision 7). The table does not show it, and [`snapshot`](README.snapshot.md) documents leave it out.
+
+```json
+"tmux": {"socket": {"kind": "name", "value": "default"}, "session": "myapp-wt-fix-login"}
+```
+
+| Field | Meaning |
+|-------|---------|
+| `socket.kind` | `path` for a socket file (tmux's `-S`), `name` for a named socket (tmux's `-L`) |
+| `socket.value` | The path or name. A config that picks no socket runs on tmux's default server, reported as the name `default` |
+| `session` | The session name tmux stores: the config's `name:` with each `.` and `:` turned into `_`, as tmux does |
+
+The socket comes from the workspace's tmuxinator config, read the way tmuxinator builds its tmux command and tmux reads it: the top-level `socket_path:` key, else `-S` in `tmux_options:`, else the `socket_name:` key, else `-L` in `tmux_options:`. Values are reported as the config writes them; a `~` or an ERB tag is not expanded, and a relative path stays relative. To reach the session, run `tmux -L <value>` or `tmux -S <value>` with `TMUX` unset, for example `env -u TMUX tmux -L default attach -t <session>`. tmux names its default server's socket `default`, so `-L default` reaches it. A daemon document from a CLI before revision 7 has no `tmux` key; read that as "not available".
+
 ### Hook mode
 
 Each coding-agent pane also says how the daemon knows what its agent is doing, so a reader can tell a pane that can report `waiting` from one that can't without going by its `kind` (capability `agent_hooks` 1). A shell pane carries neither field.
@@ -189,7 +205,7 @@ The fix is always one of: run `workspace doctor --fix` (or add a `statusLine` en
 
 `--worktrees` shows the root project's sessions plus every child worktree workspace's (config names `<project>.worktree-*`, same family `workspace tile` groups). With no `project`, the root is the parent of the current worktree (via `.workspace-project`/git ancestry), so running it from inside a worktree still shows the whole family. Passing a worktree's own name works the same way — it's resolved to its parent first.
 
-A member workspace with no agent daemon running is left out silently; only when *none* of the family answers does the command fail the same way plain `sessions` does for a single project, naming the root. The table shows one section per workspace that answered — a `workspace: <name>` heading and its usual pane table, root first, then children sorted, separated by a blank line. `--json` nests each member's usual payload (same shape as plain `sessions --json`, `schema_version` included) under a `"workspaces"` array, itself wrapped in `{"schema_version": 1, "ok": true, "workspaces": [...]}`. `--watch`/`--interval` redraw every section each tick.
+A member workspace with no agent daemon running is left out silently; only when *none* of the family answers does the command fail the same way plain `sessions` does for a single project, naming the root. The table shows one section per workspace that answered — a `workspace: <name>` heading and its usual pane table, root first, then children sorted, separated by a blank line. `--json` nests each member's usual payload (same shape as plain `sessions --json`, `schema_version` included) under a `"workspaces"` array, itself wrapped in `{"schema_version": 1, "ok": true, "workspaces": [...]}`. Each member carries its own `tmux` block, read from that member's config. `--watch`/`--interval` redraw every section each tick.
 
 ## Alerts
 
