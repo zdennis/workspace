@@ -44,8 +44,9 @@ module Workspace
     #   `{type: :peek, title:, text:}` (a box of captured text over the rows and the detail)
     # @param status [String, nil] the status line text
     # @param now [Time, nil] the time ages are counted to; defaults to the clock's now
+    # @param detail [Boolean] draw the selected situation's detail block; when false its lines go to the rows
     # @return [String] exactly `height` lines joined by newlines, each at most `width` columns
-    def render(model, width:, height:, color: false, overlay: nil, status: nil, now: nil)
+    def render(model, width:, height:, color: false, overlay: nil, status: nil, now: nil, detail: true)
       now ||= @clock.now
       return frame([fit("Terminal too narrow: the cockpit needs #{MIN_WIDTH} columns.", width)], height) if width < MIN_WIDTH
 
@@ -57,9 +58,9 @@ module Workspace
       middle = if overlay && overlay[:type] == :peek
         peek_box(overlay, width, middle_height)
       else
-        detail = detail_block(model, width, style)
-        rows = body_lines(model, middle_height - detail.size, width, now, style)
-        rows + detail
+        block = detail ? detail_block(model, width, style) : []
+        rows = body_lines(model, middle_height - block.size, width, now, style)
+        rows + block
       end
       frame(top + middle + bottom, height)
     end

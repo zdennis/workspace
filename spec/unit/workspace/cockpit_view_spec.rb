@@ -173,6 +173,14 @@ RSpec.describe Workspace::CockpitView do
     expect(lines.drop(1)).to all(eq(""))
   end
 
+  it "leaves the detail block out with detail: false and keeps the height" do
+    lines = render(model_for([stuck, gate]), height: 12, detail: false).split("\n", -1)
+
+    expect(lines.size).to eq(12)
+    expect(lines.join("\n")).not_to include("Reason:")
+    expect(lines).to include(row("  ", "beta", "gate plan waits", "30m"))
+  end
+
   it "reads the age from the injected clock when no now: is given" do
     clock = double(now: now + 7200)
     frame = described_class.new(clock: clock).render(model_for([gate]), width: 100, height: 20)

@@ -528,6 +528,7 @@ New per-file detail goes there, never here.
 - `lib/workspace/cockpit_model.rb` — The cockpit's pure reducer over digest documents and follow lines: open situations by class, counts, selection and the action keys each situation offers.
 - `lib/workspace/cockpit_view.rb` — The cockpit's pure frame renderer: header strip, grouped rows, selected-row detail, overlays, status and footer, cut to a width and height.
 - `lib/workspace/cockpit_terminal.rb` — The cockpit's io/console adapter: raw mode, the alternate screen, key decoding, terminal size and whole-frame drawing.
+- `lib/workspace/commands/cockpit.rb` — `Commands::Cockpit`, `workspace cockpit`: one frame with `once:`, else the key loop over the digest document and an in-process follow thread stopped through its sleeper.
 
 ## Key Details
 
