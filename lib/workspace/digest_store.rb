@@ -53,6 +53,18 @@ module Workspace
       empty_state
     end
 
+    # @return [Boolean] whether the file exists, holds something, and {#read} had to fall back to an empty
+    #   state for it (not JSON, not a situations document, or unreadable); false for a missing or blank file
+    def damaged?
+      return false unless File.exist?(@path)
+      text = File.read(@path, encoding: Encoding::UTF_8)
+      return false if text.strip.empty?
+      parsed = JSON.parse(text)
+      !(parsed.is_a?(Hash) && parsed["situations"].is_a?(Hash))
+    rescue JSON::ParserError, SystemCallError
+      true
+    end
+
     private
 
     def run(state, now)

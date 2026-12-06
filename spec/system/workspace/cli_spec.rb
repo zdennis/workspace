@@ -144,6 +144,7 @@ RSpec.describe Workspace::CLI do
       snapshot_command: overrides[:snapshot_command],
       events_command: overrides[:events_command],
       digest_command: overrides[:digest_command],
+      work_command: overrides[:work_command],
       cockpit_command: overrides[:cockpit_command],
       project_actions_command: overrides[:project_actions_command],
       remove_command: overrides[:remove_command],
@@ -5039,6 +5040,33 @@ RSpec.describe Workspace::CLI do
       expect(JSON.parse(output.string)).to include("ok" => false, "code" => "usage", "error" => "--path and --json cannot be used together.")
       expect(error_output.string).to eq("")
       expect(parent_command.calls).to be_empty
+    end
+  end
+
+  describe "#run with work" do
+    let(:work_command) { instance_double(Workspace::Commands::Work, call: nil) }
+    let(:built) { build_test_cli(work_command: work_command, working_dir: "/some/dir") }
+    let(:cli) { built[0] }
+    let(:output) { built[1] }
+
+    it "passes the flags, a parsed --since and the working directory" do
+      cli.run(["work", "--json", "--project", "my-app", "--since", "2026-12-06T09:00:00Z"])
+      cli.run(["work"])
+
+      expect(work_command).to have_received(:call).with(json: true, since: Time.iso8601("2026-12-06T09:00:00Z"), project: "my-app", working_dir: "/some/dir")
+      expect(work_command).to have_received(:call).with(json: false, since: nil, project: nil, working_dir: "/some/dir")
+    end
+
+    it "gives a usage error in JSON for a bad --since" do
+      expect { cli.run(["work", "--json", "--since", "bogus"]) }.to raise_error(FakeSystemExit) { |e| expect(e.status).to eq(1) }
+
+      expect(JSON.parse(output.string)).to include("ok" => false, "code" => "usage")
+      expect(work_command).not_to have_received(:call)
+    end
+
+    it "refuses a leftover argument" do
+      expect { cli.run(["work", "extra"]) }.to raise_error(FakeSystemExit)
+      expect(work_command).not_to have_received(:call)
     end
   end
 

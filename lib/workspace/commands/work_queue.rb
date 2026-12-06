@@ -467,22 +467,7 @@ module Workspace
         nil
       end
 
-      def item_actions(item, workspace)
-        run_id = item.dig("result", "run_id")
-        name = ["--name", workspace]
-        case item["state"]
-        when "queued" then [NextAction.build("work-queue rm", item["id"], *name)]
-        when "starting" then [NextAction.build("work-queue status", *name)]
-        else
-          first = if run_id && item["reason"] == "gate"
-            NextAction.build("workflow approve", run_id)
-          elsif run_id
-            NextAction.build("workflow status", run_id)
-          end
-          skip = (item["state"] == "held") ? [NextAction.build("work-queue skip", item["id"], *name)] : []
-          [first, *skip, NextAction.build("work-queue cancel", item["id"], *name)].compact
-        end
-      end
+      def item_actions(item, workspace) = WorkQueueItem.item_actions(item, workspace)
 
       def workspaces_for(name, project)
         return [workspace_of(name)] if project.nil?
@@ -547,7 +532,7 @@ module Workspace
       end
 
       def what(item)
-        text = WorkQueueStore.summary(item)
+        text = WorkQueueItem.summary(item)
         TerminalText.escape((text.length > WHAT_LENGTH) ? "#{text[0, WHAT_LENGTH - 3]}..." : text)
       end
 

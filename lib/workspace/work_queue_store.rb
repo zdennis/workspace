@@ -277,7 +277,7 @@ module Workspace
         CLAIM_KEYS.each { |key| item.delete(key) }
         item["state"] = "active"
         item["result"] = (item["result"] || {}).merge("run_id" => run_id)
-        @events << [EventLog::WORK_QUEUE_ITEM_STARTED, {"id" => item["id"], "kind" => item["kind"], "what" => WorkQueueStore.summary(item)[0, EVENT_WHAT_LENGTH], "run_id" => run_id}]
+        @events << [EventLog::WORK_QUEUE_ITEM_STARTED, {"id" => item["id"], "kind" => item["kind"], "what" => WorkQueueItem.summary(item)[0, EVENT_WHAT_LENGTH], "run_id" => run_id}]
       end
 
       def insertion_index(position)
@@ -353,21 +353,6 @@ module Workspace
         end
         result
       end
-    end
-
-    # What an item runs, in one line: a workflow item's workflow, ref and prompt, a go item's argument, text and workflow,
-    # with runs of whitespace and control characters made one space.
-    #
-    # @param item [Hash]
-    # @return [String]
-    def self.summary(item)
-      spec = item["spec"] || {}
-      text = case item["kind"]
-      when "workflow" then [spec["workflow"], spec["ref"], spec["prompt"]].compact.join(" ")
-      when "go" then [spec["argument"], spec["text"], spec["workflow"]].compact.join(" ")
-      else spec.to_s
-      end
-      text.gsub(/[[:space:][:cntrl:]]+/, " ")
     end
 
     # @return [Hash] `"revision"`, `"enabled"` (nil when never set), `"paused"` and `"items"`; an empty queue when there is no file

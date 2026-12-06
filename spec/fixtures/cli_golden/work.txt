@@ -1,0 +1,47 @@
+### workspace work --help
+--- exit 0
+--- stdout
+Usage: workspace work [--since WINDOW] [--project NAME] [--json]
+
+Every piece of work in progress as one list of items: a workspace's goal (with its newest going
+workflow run), further runs and queued items. Each has a state (needs_you, running, waiting,
+queued, done), the reason for it, its tmux pane and the actions that move it on. It reads the saved
+state, never takes the digest lock and runs no git. See docs/README.work.md.
+
+Options:
+        --since WINDOW               Only items whose reason.since is at or after the cutoff: now minus WINDOW (90s, 5m, 2h, 3d, 1w) or an ISO-8601 time; items with no timestamp are kept
+        --project NAME               Only the workspaces of this project (default: every workspace with work)
+        --json                       JSON: one {schema_version, ok, items, dormant, digest, warnings, complete} document
+    -h, --help                       Show this help
+
+Examples:
+  workspace work    # one line per item, then the dormant and digest counts
+  workspace work --json --project myapp    # for a program: one project's items
+  workspace work --json --since 2h    # what changed in the last two hours
+--- stderr
+--- end
+### workspace work --help --json
+--- exit 0
+--- stdout
+{"usage":["workspace work [--since WINDOW] [--project NAME] [--json]"],"description":"Every piece of work in progress as one list of items: a workspace's goal (with its newest going\nworkflow run), further runs and queued items. Each has a state (needs_you, running, waiting,\nqueued, done), the reason for it, its tmux pane and the actions that move it on. It reads the saved\nstate, never takes the digest lock and runs no git. See docs/README.work.md.","options":[{"flags":"--since WINDOW","description":"Only items whose reason.since is at or after the cutoff: now minus WINDOW (90s, 5m, 2h, 3d, 1w) or an ISO-8601 time; items with no timestamp are kept"},{"flags":"--project NAME","description":"Only the workspaces of this project (default: every workspace with work)"},{"flags":"--json","description":"JSON: one {schema_version, ok, items, dormant, digest, warnings, complete} document"},{"flags":"-h, --help","description":"Show this help"}],"examples":[{"command":"workspace work","scenario":"one line per item, then the dormant and digest counts"},{"command":"workspace work --json --project myapp","scenario":"for a program: one project's items"},{"command":"workspace work --json --since 2h","scenario":"what changed in the last two hours"}]}
+--- stderr
+--- end
+### workspace work --bogus
+--- exit 1
+--- stdout
+--- stderr
+invalid option: --bogus
+--- end
+### workspace work --bogus --json
+--- exit 1
+--- stdout
+{"schema_version":1,"ok":false,"error":"invalid option: --bogus","code":"usage"}
+--- stderr
+--- end
+### workspace work
+--- exit 0
+--- stdout
+No work in progress.
+0 dormant. Digest d1.0: all clear.
+--- stderr
+--- end

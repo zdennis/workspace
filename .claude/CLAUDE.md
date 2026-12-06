@@ -194,6 +194,7 @@ New per-file detail goes there, never here.
 - `lib/workspace/permission_policy_config.rb` — Builds the permission policy for a workspace from every config layer and its bound run, or nothing on any error.
 - `lib/workspace/goal_reader.rb` — Reads one workspace's goal for the agent daemon from its own monitor, plan, spine, asks and runs, never running git per call.
 - `lib/workspace/goal_watch.rb` — The daemon's fan-out subscriber that records `goal_changed` in the event log when a workspace's goal state, waiting_on, step or next event changes, debounced.
+- `lib/workspace/work_watch.rb` — The daemon's fan-out subscriber that records `work_changed` in the event log when a work item of a workspace is new, changes state or reason code, or is gone, debounced.
 
 ### Templates (`docs/architecture/template.md`)
 
@@ -253,6 +254,7 @@ New per-file detail goes there, never here.
 ### Work queue (`docs/architecture/work-queue.md`)
 
 - `lib/workspace/work_queue_history.rb` — Age-pruned `work-queue-history.jsonl` of finished queue items: append, filtered reads, id-prefix lookup and clear.
+- `lib/workspace/work_queue_item.rb` — Pure reads of one queue item Hash: its one-line summary and the next actions it offers.
 - `lib/workspace/work_queue_store.rb` — Flock-guarded `work-queue.json` of pending queue items: revision, toggle, pause, claims and one `transaction` for the advance pass.
 - `lib/workspace/work_queue_starters.rb` — The `workflow` and `go` starters of a queue item, run in the queue workspace's checkout.
 - `lib/workspace/work_queue_advance.rb` — One advance pass of a work queue: reconciles the current item from its run, then claims, starts and records the next.
@@ -321,6 +323,7 @@ New per-file detail goes there, never here.
 - `lib/workspace/typing_safety.rb` — The one test of whether text may be typed into a pane.
 - `lib/workspace/idle_prompt_check.rb` — Says whether a pane's input box is empty and nothing is running.
 - `lib/workspace/pane_locator.rb` — Strict pane resolver for `agent-run send`, `focus --pane` and `ask answer --deliver`.
+- `lib/workspace/tmux_socket_block.rb` — Gives the tmux socket (path or name) and session name a client needs to reach a workspace's tmux session.
 - `lib/workspace/pane_bindings.rb` — `bindings.json`: which run, review or play each tmux pane works on.
 - `lib/workspace/pane_dispatch.rb` — The pane steps `plan start` and `spine start` share: find, spawn, wait and type.
 - `lib/workspace/question_closed_check.rb` — Proves from the screen that a question dialog has closed.
@@ -534,6 +537,9 @@ New per-file detail goes there, never here.
 - `lib/workspace/cockpit_view.rb` — The cockpit's pure frame renderer: header strip, grouped rows, selected-row detail, overlays, status and footer, cut to a width and height.
 - `lib/workspace/cockpit_terminal.rb` — The cockpit's io/console adapter: raw mode, the alternate screen, key decoding, terminal size and whole-frame drawing.
 - `lib/workspace/commands/cockpit.rb` — `Commands::Cockpit`, `workspace cockpit`: one frame with `once:`, else the key loop over the digest document and an in-process follow thread stopped through its sleeper.
+- `lib/workspace/work_items.rb` — Builds one workspace's work items (goal, runs, queue items) with a state, reason and actions as argv, from existing outputs only.
+- `lib/workspace/work_reader.rb` — Reads one workspace's runs, goal, queue and tmux block, skipping any source that fails, and builds its work items; holds the CLI's daemon-snapshot adapter.
+- `lib/workspace/commands/work.rb` — `workspace work`: lists every work item over all workspaces or one project, counts dormant ones, and adds the digest counts.
 
 ## Key Details
 

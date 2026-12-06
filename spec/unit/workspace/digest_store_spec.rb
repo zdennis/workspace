@@ -139,4 +139,28 @@ RSpec.describe Workspace::DigestStore do
       expect(ran).to be(false)
     end
   end
+
+  describe "#damaged?" do
+    let(:dir) { Dir.mktmpdir("digest-damaged") }
+    let(:path) { File.join(dir, "situations.json") }
+
+    after { FileUtils.remove_entry(dir) }
+
+    it "is false for a missing, blank or valid file" do
+      store = described_class.new(path: path)
+      expect(store.damaged?).to be(false)
+      File.write(path, "  \n")
+      expect(store.damaged?).to be(false)
+      File.write(path, '{"revision":1,"situations":{}}')
+      expect(store.damaged?).to be(false)
+    end
+
+    it "is true for text that is not a situations document" do
+      store = described_class.new(path: path)
+      File.write(path, "{oops")
+      expect(store.damaged?).to be(true)
+      File.write(path, "[1]")
+      expect(store.damaged?).to be(true)
+    end
+  end
 end
