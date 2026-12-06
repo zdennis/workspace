@@ -4901,9 +4901,10 @@ module Workspace
         opts.separator "#{@config.digest_dir}/situations.json."
         opts.separator ""
         opts.separator "Classes: #{DigestDocument::CLASSES.join(", ")}."
+        opts.separator "The strip prints `need` as \"need you\" and `default` as \"to review\"; see docs/README.digest.md."
         opts.separator ""
         opts.separator "Options:"
-        opts.on("--since CURSOR", "List what changed after CURSOR (a d1.N cursor from an earlier run), handled situations included; with --follow, printed first as catch-up lines") { |value| options[:since] = value }
+        opts.on("--since CURSOR", "List what changed after CURSOR (a d1.N cursor from an earlier run), handled situations included in --json; readable output lists open situations only; with --follow, printed first as catch-up lines") { |value| options[:since] = value }
         opts.on("--class LIST", "Only these classes in the list, comma-separated (counts are not filtered); with --follow, only changes to these classes") do |value|
           classes = value.split(",").map(&:strip).reject(&:empty?)
           raise UsageError, "--class needs at least one class: #{DigestDocument::CLASSES.join(", ")}." if classes.empty?

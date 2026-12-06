@@ -98,4 +98,10 @@ RSpec.describe Workspace::DigestDocument do
       expect(described_class.new(state_with).strip).to eq("all clear")
     end
   end
+
+  describe "SCHEMA_VERSION" do
+    it "is the revision the digest capability reports" do
+      expect(described_class::SCHEMA_VERSION).to eq(Workspace::Commands::Capabilities::FEATURES.fetch("digest"))
+    end
+  end
 end

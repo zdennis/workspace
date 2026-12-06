@@ -37,7 +37,7 @@ A repeated `--class` merges its values: `--class stuck --class need` is `--class
 The strip line, then one line for each open situation:
 
 ```
-1 stuck · 2 to review · 172 fyi
+1 stuck · 1 to review
 stuck  myapp  failed_check  (run-stuck:wr_2612060332095qgm:failed_check)
 default  myapp  Review the plan  (inbox-group:workspace:myapp:review_request:Review the plan)
 ```
@@ -173,11 +173,11 @@ A situation:
 
 `situation` is the whole situation as it stood after that change. `cursor` is `d1.<revision>` after the batch that made it, so a follower can save the last one and later run `digest --json --since CURSOR` to read what it missed.
 
-`--follow --class LIST` prints only the `situation_*` lines whose situation's class is in `LIST`. The counts in `follow_started` are not filtered.
+`--follow --class LIST` prints only the `situation_*` lines whose situation's class is in `LIST`. The counts in `follow_started` are not filtered. The filter is the situation's class after the change, so a follower does not learn when a situation leaves its class (a `stuck` situation that becomes `fyi` is not printed to `--class stuck`).
 
 `--follow --since CURSOR` prints, right after `follow_started`, one catch-up line for every situation whose `rev` is above the cursor, oldest change first, so a client that resumes from its last cursor misses nothing; then it goes live. A catch-up line can't tell opened from updated, so it is `situation_updated`, or `situation_resolved` for a handled situation, and its `cursor` is the current one. `--class` filters the catch-up lines too. A cursor that isn't `d1.<revision>` is `invalid_cursor`, raised before anything is printed.
 
-A follower exits 0 on SIGINT or when its reader closes the pipe; those are the only two ways it ends with exit 0. SIGTERM ends it by signal, so a supervisor should not read its status as a clean exit. A file it can't read stops it with an error.
+A follower exits 0 on SIGINT or when its reader closes the pipe; those are the only two ways it ends with exit 0. SIGTERM ends it by signal, so a supervisor should not read its status as a clean exit. A file it can't read stops it with an error: it prints one final line with no `type` and `"ok":false` (the error document) and exits non-zero.
 
 Without `--since`, a follower gets only `follow_started`, whose `counts` say how many situations are already open, not which. A client that needs them should run one-shot `digest --json` first, or pass `--since`.
 
