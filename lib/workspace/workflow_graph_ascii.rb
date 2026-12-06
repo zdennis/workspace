@@ -41,6 +41,8 @@ module Workspace
 
     def self.block(node)
       title = TerminalText.escape(WorkflowGraphText.node_title(node))
+      mark = WorkflowGraphText.mark_for(node["state"])
+      title = "#{mark} #{title}" if mark
       return [["(#{title})"], 0] if %w[start end].include?(node["kind"])
       return [["(#{title}, side by side)"], 0] if node["kind"] == "fork"
       return [["(#{title})"], 0] if node["kind"] == "join"
