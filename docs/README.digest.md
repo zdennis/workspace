@@ -20,12 +20,15 @@ workspace digest [--since CURSOR] [--class LIST] [--strip] [--follow] [--json]
 
 Each of these is a usage error (exit 1, code `usage`):
 
-- an unknown class in `--class`, or an empty list: `Unknown class: x. Classes are stuck, need, default, fyi, progress, done.`
+- an unknown class in `--class`: `Unknown class: x. Classes are stuck, need, default, fyi, progress, done.`
+- an empty `--class` (`--class ""` or `--class ,`): `--class needs at least one class: stuck, need, default, fyi, progress, done.`
 - `--strip` with `--json`, `--follow`, `--since` or `--class` (the strip prints totals only)
 - `--follow` without `--json`
 - a leftover argument
 
 A `--since` that is not a `d1.<revision>` cursor is a usage error with the code `invalid_cursor`. With `--json`, the error document goes to stdout like any other.
+
+A repeated `--class` merges its values: `--class stuck --class need` is `--class stuck,need`.
 
 `--since` and `--class` apply to the one-shot reads (readable or `--json`) and to `--follow` (see Follow). `--strip` refuses both.
 
@@ -56,7 +59,7 @@ The strip lists each non-zero count in class order as `<n> <label>`, joined by `
 
 When every count is zero the strip is `all clear`.
 
-`--strip` folds with local reads only when the lock is free, so a status bar can call it often. When another `digest` holds the lock, it prints the strip of the last saved file and returns. It reads no pane states, which come from the agent daemons, so a waiting pane can show in a one-shot `digest` before it shows in the strip.
+`--strip` folds with local reads only when the lock is free, so a status bar can call it often. When another `digest` holds the lock, it prints the strip of the last saved file and returns. It reads no pane states, which come from the agent daemons, so a waiting pane can show in a one-shot `digest` before it shows in the strip. With no pane facts, a `notification` event opens a wait only for the types that mean the agent waits on a person (`permission_prompt`, `permission_request`, `elicitation_dialog`); `idle_prompt` and the rest open none.
 
 ## Situations
 
@@ -172,11 +175,13 @@ A situation:
 
 `--follow --since CURSOR` prints, right after `follow_started`, one catch-up line for every situation whose `rev` is above the cursor, oldest change first, so a client that resumes from its last cursor misses nothing; then it goes live. A catch-up line can't tell opened from updated, so it is `situation_updated`, or `situation_resolved` for a handled situation, and its `cursor` is the current one. `--class` filters the catch-up lines too. A cursor that isn't `d1.<revision>` is `invalid_cursor`, raised before anything is printed.
 
-A follower exits 0 on SIGINT or when its reader closes the pipe. A file it can't read stops it with an error.
+A follower exits 0 on SIGINT or when its reader closes the pipe; those are the only two ways it ends with exit 0. SIGTERM ends it by signal, so a supervisor should not read its status as a clean exit. A file it can't read stops it with an error.
+
+Without `--since`, a follower gets only `follow_started`, whose `counts` say how many situations are already open, not which. A client that needs them should run one-shot `digest --json` first, or pass `--since`.
 
 ## Cursor
 
-`d1.<revision>` names a revision of the digest's state. The revision goes up by one each time a fold changes the situations, so `--since d1.40` lists every situation whose `rev` is above 40. The cursor belongs to `digest`; it is not an [`events`](README.events.md) cursor and `events --since` refuses it. A cursor that isn't `d1.` followed by digits is `invalid_cursor`.
+`d1.<revision>` names a revision of the digest's state. The revision goes up by one each time a fold changes the situations, so `--since d1.40` lists every situation whose `rev` is above 40. The cursor belongs to `digest`; it is not an [`events`](README.events.md) cursor and `events --since` refuses it. A cursor that isn't `d1.` followed by digits is `invalid_cursor`. A damaged or reset state file restarts the revision at 0, so a client holding a higher `d1.N` cursor than the one it now reads should treat the lower cursor as a reset and re-read without `--since`.
 
 ## How it is kept
 

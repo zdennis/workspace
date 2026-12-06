@@ -5072,6 +5072,24 @@ RSpec.describe Workspace::CLI do
       expect(digest_command).not_to have_received(:call)
     end
 
+    it "refuses an empty class list with its own message" do
+      doc = usage_error_of("digest", "--json", "--class", "")
+
+      expect(doc["error"]).to match(/--class needs at least one class: stuck, need, default, fyi, progress, done/)
+      expect(digest_command).not_to have_received(:call)
+    end
+
+    it "refuses a class list of only commas the same way" do
+      expect(usage_error_of("digest", "--json", "--class", ",")["error"]).to include("--class needs at least one class")
+      expect(digest_command).not_to have_received(:call)
+    end
+
+    it "merges repeated --class values" do
+      cli.run(["digest", "--json", "--class", "stuck", "--class", "need,stuck"])
+
+      expect(digest_command).to have_received(:call).with(strip: false, follow: false, json: true, only: %w[stuck need], since: nil)
+    end
+
     it "refuses --strip with --json" do
       expect(usage_error_of("digest", "--strip", "--json")["error"]).to include("--strip")
       expect(digest_command).not_to have_received(:call)

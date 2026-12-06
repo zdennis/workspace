@@ -4906,9 +4906,10 @@ module Workspace
         opts.on("--since CURSOR", "List what changed after CURSOR (a d1.N cursor from an earlier run), handled situations included; with --follow, printed first as catch-up lines") { |value| options[:since] = value }
         opts.on("--class LIST", "Only these classes in the list, comma-separated (counts are not filtered); with --follow, only changes to these classes") do |value|
           classes = value.split(",").map(&:strip).reject(&:empty?)
+          raise UsageError, "--class needs at least one class: #{DigestDocument::CLASSES.join(", ")}." if classes.empty?
           unknown = classes - DigestDocument::CLASSES
-          raise UsageError, "Unknown class: #{unknown.join(", ")}. Classes are #{DigestDocument::CLASSES.join(", ")}." unless unknown.empty? && !classes.empty?
-          options[:only] = classes
+          raise UsageError, "Unknown class: #{unknown.join(", ")}. Classes are #{DigestDocument::CLASSES.join(", ")}." unless unknown.empty?
+          options[:only] = (options[:only] || []) | classes
         end
         opts.on("--strip", "Print only the one-line summary, without waiting for a lock or asking a daemon") { options[:strip] = true }
         opts.on("--follow", "Keep folding and print one JSON line per change until stopped (needs --json)") { options[:follow] = true }
