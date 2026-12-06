@@ -67,7 +67,10 @@ module Workspace
       private
 
       def print_strip
-        outcome = @store.try_transaction(now: @clock.now) { |state| [state, fold_pass(state, @local_reads, strip: true)] }
+        outcome = @store.try_transaction(now: @clock.now) do |state|
+          next [state, []] if state["events_cursor"].nil?
+          [state, fold_pass(state, @local_reads, strip: true)]
+        end
         state = outcome ? outcome.first : @store.read
         @output.puts DigestDocument.new(state).strip
       end
@@ -139,8 +142,9 @@ module Workspace
           changes.concat(@fold.reconcile(state, reads.full, now: now))
           state["last_reconciled_at"] = now.utc.iso8601(3) unless strip
         end
-        state["gap_reconciled"] = gaps.any? ? cursor : nil
-        state["events_cursor"] = stream.cursor_string if cursor.nil? || gaps.any? || lines.any?
+        written = (cursor.nil? || gaps.any? || lines.any?) ? stream.cursor_string : cursor
+        state["events_cursor"] = written
+        state["gap_reconciled"] = gaps.any? ? written : nil
         changes
       end
 

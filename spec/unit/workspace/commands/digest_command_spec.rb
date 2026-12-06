@@ -184,15 +184,28 @@ RSpec.describe Workspace::Commands::DigestCommand do
       expect(store.state["events_cursor"]).to eq("1.stored")
     end
 
-    it "reconciles again for a later gap once the cursor has moved" do
+    it "stores the exact cursor it wrote as the one a gap was reconciled for, even when lines were read" do
       store.state["events_cursor"] = "1.stored"
       gaps << {"type" => "gap", "cursor" => "1.stored"}
-      allow(stream).to receive(:cursor_string).and_return("1.stored", "1.moved", "1.moved")
-      stream.queue = [[], [], []]
+      stream.queue = [[perm(1)], [], []]
 
-      3.times { command.call(json: true) }
+      command.call(json: true)
 
-      expect(full_calls).to eq([:daemon, :daemon])
+      expect(store.state["events_cursor"]).to eq("1.cursor1")
+      expect(store.state["gap_reconciled"]).to eq("1.cursor1")
+    end
+
+    it "reconciles for a gap at a cursor other than the one it last reconciled for" do
+      store.state["events_cursor"] = "1.stored"
+      store.state["gap_reconciled"] = "1.older"
+      gaps << {"type" => "gap", "cursor" => "1.stored"}
+      allow(stream).to receive(:cursor_string).and_return("1.stored")
+      stream.queue = [[]]
+
+      command.call(json: true)
+
+      expect(full_calls).to eq([:daemon])
+      expect(store.state["gap_reconciled"]).to eq("1.stored")
     end
 
     describe "periodic full re-read" do
@@ -292,10 +305,24 @@ RSpec.describe Workspace::Commands::DigestCommand do
     let(:batches) { [[perm(1)]] }
 
     it "folds with the local reads and prints the strip line" do
+      store.state["events_cursor"] = "1.stored"
+      store.state["last_reconciled_at"] = "2026-12-05T11:58:00.000Z"
+
       command.call(strip: true)
 
       expect(output.string).to eq("1 need you\n")
-      expect(full_calls).to eq([:local])
+      expect(full_calls).to be_empty
+    end
+
+    it "does no first fold when there is no stored cursor, and prints the saved state" do
+      store.state["situations"] = {"k" => {"class" => "stuck", "state" => "open"}}
+
+      command.call(strip: true)
+
+      expect(output.string).to eq("1 stuck\n")
+      expect(streams_built).to be_empty
+      expect(full_calls).to be_empty
+      expect(store.state["events_cursor"]).to be_nil
     end
 
     it "prints the last saved strip and reads no stream when the lock is busy" do

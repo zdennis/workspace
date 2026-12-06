@@ -83,10 +83,15 @@ module Workspace
       state["saved_at"] = parsed["saved_at"] if parsed["saved_at"].is_a?(String)
       state["gap_reconciled"] = parsed["gap_reconciled"] if parsed["gap_reconciled"].is_a?(String)
       state["last_reconciled_at"] = parsed["last_reconciled_at"] if parsed["last_reconciled_at"].is_a?(String)
-      state["situations"] = parsed["situations"].select { |_key, situation| situation.is_a?(Hash) && situation["refs"].is_a?(Hash) }
+      state["situations"] = parsed["situations"].select { |_key, situation| valid_situation?(situation) }
       state
     rescue JSON::ParserError
       empty_state
+    end
+
+    def valid_situation?(situation)
+      situation.is_a?(Hash) && situation["refs"].is_a?(Hash) && situation["key"].is_a?(String) &&
+        !situation["state"].nil? && !situation["class"].nil?
     end
 
     def parse_time(text)

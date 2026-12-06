@@ -109,7 +109,7 @@ RSpec.describe "workspace digest (bin/workspace in a throwaway HOME)" do
       tidy = doc["situations"].find { |s| s["key"].start_with?("inbox-group:") && s["class"] == "fyi" }
       expect(tidy["count"]).to eq(2)
       expect(tidy["refs"]["inbox"]).to contain_exactly("t1", "t2")
-      expect(doc["situations"].map { |s| s["key"] }).to include("progress:alpha", "done:beta")
+      expect(doc["situations"].map { |s| s["key"] }).to include("progress:queue:alpha", "done:beta")
       expect(doc["situations"].map { |s| s["reason"] }).not_to include("Review gone run")
     end
 
@@ -144,13 +144,12 @@ RSpec.describe "workspace digest (bin/workspace in a throwaway HOME)" do
     before { seed_all }
 
     it "prints one line of counts in class order and is stable across runs" do
+      digest_json # the first fold belongs to a one-shot run; --strip only reads and folds from a saved cursor
       out, err, status = digest("--strip")
 
       expect(status).to be_success, err
       expect(out.lines.size).to eq(1)
-      # --strip never asks a daemon, so the permission the hook log opened still counts here; a one-shot
-      # run reads the panes and resolves it.
-      expect(out.chomp).to eq("2 need you · 1 fyi · 1 running · 1 done")
+      expect(out.chomp).to eq("1 need you · 1 fyi · 1 running · 1 done")
       expect(digest("--strip").first).to eq(out)
     end
 

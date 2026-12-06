@@ -59,7 +59,7 @@ The strip lists each non-zero count in class order as `<n> <label>`, joined by `
 
 When every count is zero the strip is `all clear`.
 
-`--strip` folds with local reads only when the lock is free, so a status bar can call it often. When another `digest` holds the lock, it prints the strip of the last saved file and returns. It reads no pane states, which come from the agent daemons, so a waiting pane can show in a one-shot `digest` before it shows in the strip. With no pane facts, a `notification` event opens a wait only for the types that mean the agent waits on a person (`permission_prompt`, `permission_request`, `elicitation_dialog`); `idle_prompt` and the rest open none.
+With no stored position yet (a fresh install or a reset file), `--strip` folds nothing: it prints the strip of the saved state, which is `all clear` for an empty file, and leaves the first fold to a one-shot run or `--follow`. Otherwise `--strip` folds with local reads only when the lock is free, so a status bar can call it often. When another `digest` holds the lock, it prints the strip of the last saved file and returns. It reads no pane states, which come from the agent daemons, so a waiting pane can show in a one-shot `digest` before it shows in the strip. With no pane facts, a `notification` event opens a wait only for the types that mean the agent waits on a person (`permission_prompt`, `permission_request`, `elicitation_dialog`); `idle_prompt` and the rest open none.
 
 ## Situations
 
@@ -88,7 +88,9 @@ A situation is one cause that needs, or tells, a person something. The fold keep
 | `queue-held:<ws>:<item or "paused">` | `stuck` | a held work queue item, or a paused queue | the item moves on, finishes, or the queue resumes |
 | `lock-wait:<repo>:<lock>` | `fyi`, then `stuck` | `lock_wait_started` | the lock is acquired, released, taken over, the dev environment stops, or the wait gives up, clears or is abandoned |
 | `inbox-group:<scope>:<type>:<dedupe key or title>` | by inbox type, below | open inbox items in that scope | no open item is left in the group |
-| `progress:<run or ws>` | `progress` | a run's step, a work queue item started, or a plan checklist change | the run ends, the queue item finishes, or 24 hours pass without an update |
+| `progress:<run>` | `progress` | a run's step | the run ends, or 24 hours pass without an update |
+| `progress:plan:<ws>` | `progress` | a plan checklist change | 24 hours pass without an update |
+| `progress:queue:<ws>` | `progress` | a work queue item started | the queue item finishes, or 24 hours pass without an update |
 | `done:<run or ws>` | `done` | a run completed, or a worktree finished | 24 hours pass without an update |
 
 Two rules sit across the table:
@@ -195,7 +197,10 @@ A run does one full re-read of everything the digest watches, resolving situatio
 
 - there is no stored position (the first run, which reads the retained logs from the start), or the stored one can't be read;
 - a `gap` line came, because the stream lost lines (a cursor older than what is kept);
-- the stream opened on a gap that left nothing to read. The digest remembers the position it reconciled for, so the same gap reconciles once.
+- the stream opened on a gap that left nothing to read. The digest remembers the position it reconciled for (the exact position it saved), so the same gap reconciles once;
+- the last full re-read, kept as `last_reconciled_at`, is missing (a file from an older version) or more than 10 minutes old. `--strip` never does this one.
+
+A `stopped`, `killed`, `pruned` or `worktree_finished` event resolves that workspace's permission, `waiting`, `ask`, `queue-held` and workspace-scoped `inbox-group` situations.
 
 ## Limits
 

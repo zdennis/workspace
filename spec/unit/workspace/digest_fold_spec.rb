@@ -255,11 +255,12 @@ RSpec.describe Workspace::DigestFold do
       expect(kinds(fold.fold(state, life("work_queue_item_held", id: "i2"), facts: facts, now: now))).to eq([[:resolved, "queue-held:ws:i1"]])
     end
 
-    it "keeps queue progress per workspace" do
+    it "keeps queue progress per workspace, apart from plan progress" do
+      fold.fold(state, life("plan_progress", current: "Task 2"), now: now)
       fold.fold(state, life("work_queue_item_started", id: "i1"), now: now)
-      expect(keys("progress")).to eq(["progress:ws"])
+      expect(keys("progress")).to contain_exactly("progress:plan:ws", "progress:queue:ws")
       fold.fold(state, life("work_queue_item_finished", id: "i1"), now: now)
-      expect(keys("progress")).to be_empty
+      expect(keys("progress")).to eq(["progress:plan:ws"])
     end
   end
 
@@ -383,7 +384,7 @@ RSpec.describe Workspace::DigestFold do
     it "keeps plan progress per workspace and counts repeats" do
       fold.fold(state, life("plan_progress", current: "T2"), now: now)
       changes = fold.fold(state, life("plan_progress", current: "T3"), now: now)
-      expect(changes.first[:situation]).to include("key" => "progress:ws", "count" => 2, "reason" => "T3")
+      expect(changes.first[:situation]).to include("key" => "progress:plan:ws", "count" => 2, "reason" => "T3")
     end
 
     it "opens done for a finished worktree, and ages progress and done out after a day" do
@@ -391,7 +392,7 @@ RSpec.describe Workspace::DigestFold do
       fold.fold(state, life("plan_progress", current: "T2"), now: now)
       expect(keys("done")).to eq(["done:ws"])
       later = Time.utc(2026, 12, 6, 12, 0, 1)
-      expect(kinds(fold.tick(state, now: later))).to contain_exactly([:resolved, "done:ws"], [:resolved, "progress:ws"])
+      expect(kinds(fold.tick(state, now: later))).to contain_exactly([:resolved, "done:ws"], [:resolved, "progress:plan:ws"])
     end
   end
 

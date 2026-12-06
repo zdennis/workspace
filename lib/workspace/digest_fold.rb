@@ -34,7 +34,7 @@ module Workspace
   #   note are fyi. A review_request whose run has ended, or is unknown, is left out.
   # - `stopped`, `killed`, `pruned` and `worktree_finished` resolve that workspace's `perm:`, `waiting:`, `ask:`,
   #   `queue-held:` and workspace-scoped `inbox-group:` situations.
-  # - `progress:<run or ws>` (progress) and `done:<run or ws>` (done): one per subject, replaced in place; both
+  # - `progress:<run>`, `progress:plan:<ws>` and `progress:queue:<ws>` (progress) and `done:<run or ws>` (done): one per subject, replaced in place; both
   #   are handled after {AGE_OUT}.
   #
   # == Facts
@@ -191,7 +191,7 @@ module Workspace
       when "workflow_process_exited" then process_exited(pass, f, facts["run"])
       when "ask_created", "ask_answered", "ask_withdrawn" then ask_event(pass, type, f, facts["asks"])
       when "inbox_changed" then inbox_changed(pass, facts["inbox"])
-      when "work_queue_item_started" then upsert(pass, "progress:#{f["workspace"]}", "progress", f["workspace"], reason: "queue item #{f["id"]}")
+      when "work_queue_item_started" then upsert(pass, "progress:queue:#{f["workspace"]}", "progress", f["workspace"], reason: "queue item #{f["id"]}")
       when "work_queue_item_finished" then queue_finished(pass, f, facts["queue"])
       when "work_queue_item_held", "work_queue_paused" then queue_held(pass, type, f, facts["queue"])
       when "lock_wait_started" then lock_wait_started(pass, f)
@@ -199,7 +199,7 @@ module Workspace
         "lock_wait_gave_up", "lock_wait_cleared", "lock_wait_abandoned" then lock_wait_ended(pass, f)
       when "stopped", "killed", "pruned" then workspace_ended(pass, f)
       when "worktree_finished" then workspace_ended(pass, f) && upsert(pass, "done:#{f["workspace"]}", "done", f["workspace"], reason: "finished: #{f["outcome"] || "done"}")
-      when "plan_progress" then upsert(pass, "progress:#{f["workspace"]}", "progress", f["workspace"], reason: clean(f["current"]) || "plan progress")
+      when "plan_progress" then upsert(pass, "progress:plan:#{f["workspace"]}", "progress", f["workspace"], reason: clean(f["current"]) || "plan progress")
       end
     end
 
@@ -381,7 +381,7 @@ module Workspace
     end
 
     def queue_finished(pass, f, queue)
-      resolve(pass, "progress:#{f["workspace"]}")
+      resolve(pass, "progress:queue:#{f["workspace"]}")
       return sync(pass, "queue-held:#{f["workspace"]}:", queue_specs(queue)) if queue
       resolve(pass, "queue-held:#{f["workspace"]}:#{f["id"]}")
     end
