@@ -5,7 +5,7 @@ module Workspace
   # disagree about an item's shape or state.
   #
   # An item is `id`, `kind`, `project`, `workspace`, `title`, `state`, `reason` (`code`, `text`, `since`,
-  # `source`), `run` (`id`, `workflow`, `node`, `attempt`, `dots`; nil for an item with no run), `tmux`
+  # `source`), `run` (`id`, `workflow`, `node`, `attempt`, `loops`, `dots`; nil for an item with no run), `tmux`
   # (`socket`, `session`, `pane`), `holds`, `blocked_by` and `actions` (`label`, `argv`, `needs`).
   #
   # A workspace's goal and its newest going run are one item, `kind: "goal"`, id `goal:<workspace>`. Any
@@ -49,14 +49,15 @@ module Workspace
     #   `reason_code`), with an optional `title` and an optional `action` ({NextAction} entry); nil for no goal
     # @param queue_items [Array<Hash>] {WorkQueueStore} items
     # @param dots [Hash{String=>String}] one-line run marks by run id
+    # @param loops [Hash{String=>Hash}] loop counts by run id, `loop_key` to count, as the `fail` edges of {WorkflowGraphStates.mark} give them
     # @return [Array<Hash>] the goal's item, the further runs' items, then the queue items
-    def items(workspace:, project:, tmux:, runs: [], goal: nil, queue_items: [], dots: {})
+    def items(workspace:, project:, tmux:, runs: [], goal: nil, queue_items: [], dots: {}, loops: {})
       needing = @needs_me.rows(runs).group_by { |row| row["run"] }
       ordered = runs.sort_by { |run| run["created_at"].to_s }.reverse
       lead = goal && ordered.shift
       found = []
-      found << (lead ? goal_run_item(lead, goal, needing, dots, workspace, project, tmux) : goal_item(goal, workspace, project, tmux)) if goal
-      ordered.each { |run| found << run_item(run, "run", "run:#{run["id"]}", needing, dots, workspace, project, tmux) }
+      found << (lead ? goal_run_item(lead, goal, needing, dots, loops, workspace, project, tmux) : goal_item(goal, workspace, project, tmux)) if goal
+      ordered.each { |run| found << run_item(run, "run", "run:#{run["id"]}", needing, dots, loops, workspace, project, tmux) }
       covered = runs.map { |run| run["id"] }
       queue_items.each do |item|
         run_id = item.dig("result", "run_id")
@@ -80,11 +81,11 @@ module Workspace
 
     private
 
-    def goal_run_item(run, goal, needing, dots, workspace, project, tmux)
-      run_item(run, "goal", "goal:#{workspace}", needing, dots, workspace, project, tmux, title: goal["title"])
+    def goal_run_item(run, goal, needing, dots, loops, workspace, project, tmux)
+      run_item(run, "goal", "goal:#{workspace}", needing, dots, loops, workspace, project, tmux, title: goal["title"])
     end
 
-    def run_item(run, kind, id, needing, dots, workspace, project, tmux, title: nil)
+    def run_item(run, kind, id, needing, dots, loops, workspace, project, tmux, title: nil)
       current = run["current"] || {}
       rows = Array(needing[run["id"]])
       row = rows.find { |each| each["step"] == current["step"] } || rows.first
@@ -94,7 +95,7 @@ module Workspace
       state, code, text, since, actions = terminal ? finished(run) : going(current, row, reason)
       item(id, kind, workspace, project, title || run["title"] || run["workflow"], state,
         {"code" => code, "text" => text, "since" => since, "source" => "run"}, tmux.merge("pane" => run["pane"]),
-        run: {"id" => run["id"], "workflow" => run["workflow"], "node" => current["step"], "attempt" => current["attempt"], "dots" => dots[run["id"]]},
+        run: {"id" => run["id"], "workflow" => run["workflow"], "node" => current["step"], "attempt" => current["attempt"], "loops" => loops[run["id"]] || {}, "dots" => dots[run["id"]]},
         blocked_by: terminal ? [] : blocked_by(code, reason), actions: WorkItems.actions(actions))
     end
 
@@ -135,7 +136,7 @@ module Workspace
       run_id = queue_item.dig("result", "run_id")
       item("queue:#{workspace}:#{queue_item["id"]}", "queue", workspace, project, WorkQueueItem.summary(queue_item), state,
         {"code" => queue_item["state"].to_s, "text" => text, "since" => queue_item["started_at"] || queue_item["added_at"], "source" => "queue"},
-        tmux.merge("pane" => nil), run: run_id ? {"id" => run_id, "workflow" => nil, "node" => nil, "attempt" => nil, "dots" => nil} : nil,
+        tmux.merge("pane" => nil), run: run_id ? {"id" => run_id, "workflow" => nil, "node" => nil, "attempt" => nil, "loops" => {}, "dots" => nil} : nil,
         actions: WorkItems.actions(WorkQueueItem.item_actions(queue_item, workspace)))
     end
 

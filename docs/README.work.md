@@ -37,7 +37,7 @@ Without `--project`, every workspace that has a going workflow run, a work queue
       "title": "Add the export",
       "state": "needs_you",
       "reason": {"code": "waiting_you", "text": "...", "since": "2026-12-06T09:00:00Z", "source": "run"},
-      "run": {"id": "wr_...", "workflow": "rpiv", "node": "plan", "attempt": 1, "dots": "..."},
+      "run": {"id": "wr_...", "workflow": "rpiv", "node": "plan", "attempt": 1, "loops": {"verify->implement": 2}, "dots": "..."},
       "tmux": {"socket": {"kind": "default", "value": null}, "session": "my-app", "pane": "%12"},
       "holds": [],
       "blocked_by": [],
@@ -101,6 +101,12 @@ The agent daemon writes a `work_changed` line to the event log when an item is n
 
 - Delivery (pushed, merged) is not judged, since that needs git. Use `workspace goal show` for it.
 - A `watch` block (the sweep and daemons) is reserved and absent.
+- `digest` replaces the design's `mail` and `cursor`.
+- `reason.detected_at` is not given yet; it belongs with the sweep (item 11).
+- There is no item-level `needs`: each action carries its own `needs`.
+- `blocked_by` entries are `{resource, holder}`, read from a lock reason, not the design's `{kind, id, holder, until}`.
+- `holds` is always empty today.
+- `run.loops` maps each loop key (`STEP->GOTO`) to the run's count, the same counts `workflow graph --run --json` puts on its `fail` edges. It is `{}` for a run with no stored definition or no loops.
 
 ## Readable output
 

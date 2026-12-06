@@ -22,10 +22,10 @@ RSpec.describe Workspace::WorkItems do
   describe "a run" do
     it "is needs_you when WorkflowNeedsMe lists it, with its actions as argv" do
       gate = {"code" => "waiting_you", "since" => "2026-12-06T11:00:00Z", "details" => {"kind" => "gate"}, "actions" => gate_actions}
-      item = build(runs: [run("wr_1", current: {"reason" => gate})], dots: {"wr_1" => "ab"}).first
+      item = build(runs: [run("wr_1", current: {"reason" => gate})], dots: {"wr_1" => "ab"}, loops: {"wr_1" => {"verify->plan" => 2}}).first
       expect(item).to include("id" => "run:wr_1", "kind" => "run", "state" => "needs_you", "project" => "proj", "workspace" => "alpha", "title" => "Title wr_1")
       expect(item["reason"]).to include("code" => "waiting_you", "since" => "2026-12-06T11:00:00Z", "source" => "run")
-      expect(item["run"]).to eq("id" => "wr_1", "workflow" => "rpiv", "node" => "plan", "attempt" => 1, "dots" => "ab")
+      expect(item["run"]).to eq("id" => "wr_1", "workflow" => "rpiv", "node" => "plan", "attempt" => 1, "loops" => {"verify->plan" => 2}, "dots" => "ab")
       expect(item["tmux"]).to eq(tmux.merge("pane" => "%5"))
       expect(item["actions"].first).to eq("label" => "workflow approve", "argv" => %w[workspace workflow approve wr_1 --step plan --attempt 1], "needs" => [])
     end

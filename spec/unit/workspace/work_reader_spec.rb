@@ -43,7 +43,7 @@ RSpec.describe Workspace::WorkReader do
     item = result.items.first
 
     expect(item).to include("id" => "goal:alpha", "kind" => "goal", "project" => "proj", "state" => "running", "title" => "Ship it")
-    expect(item["run"]).to include("id" => "wr_1", "dots" => "▶ ·")
+    expect(item["run"]).to include("id" => "wr_1", "dots" => "▶ ·", "loops" => {})
     expect(item["tmux"]).to eq(tmux.merge("pane" => "%5"))
     expect(result.skipped).to eq([])
   end
@@ -57,11 +57,21 @@ RSpec.describe Workspace::WorkReader do
     expect(goal_reader).to have_received(:read).with(runs: [run_row])
   end
 
+  it "reads a run's loop counts from the fail edges of its marked graph" do
+    looping = {"id" => "wf", "steps" => [{"id" => "plan", "prompt" => "go"}, {"id" => "build", "prompt" => "go", "on_fail" => {"goto" => "plan"}}]}
+    run_rows << run_row
+    stored_runs << Workspace::WorkflowRun.from_h("id" => "wr_1", "workspace" => "alpha", "workflow" => "wf", "state" => "running", "definition" => looping,
+      "created_at" => "2026-12-06T10:00:00Z", "current" => "plan", "loops" => {"build->plan" => 2}, "steps" => {"plan" => {"state" => "running", "attempts" => []}})
+
+    expect(reader.items("alpha").items.first["run"]["loops"]).to eq("build->plan" => 2)
+  end
+
   it "gives no marks for a run with no stored definition" do
     run_rows << run_row
     stored_runs << Workspace::WorkflowRun.from_h("id" => "wr_1", "workspace" => "alpha", "state" => "running")
 
     expect(reader.items("alpha").items.first["run"]["dots"]).to be_nil
+    expect(reader.items("alpha").items.first["run"]["loops"]).to eq({})
   end
 
   it "gives a goal item with no run, and queue items alone" do

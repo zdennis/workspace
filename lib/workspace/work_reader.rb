@@ -97,15 +97,18 @@ module Workspace
       tmux = guarded("tmux") { @socket_block.for(workspace) }
       project = guarded("project") { @project_of&.call(workspace) }
       failed += [goal, queue, tmux, project].filter_map(&:failed)
+      marks = marks(stored.value || [])
       built = @items.items(workspace: workspace, project: project.value, tmux: tmux.value || {}, runs: rows.value || [], goal: goal.value,
-        queue_items: queue.value || [], dots: dots(stored.value || []))
+        queue_items: queue.value || [], dots: marks[:dots], loops: marks[:loops])
       Result.new(items: built, skipped: failed)
     end
 
-    def dots(stored)
-      stored.each_with_object({}) do |run, found|
+    def marks(stored)
+      stored.each_with_object({dots: {}, loops: {}}) do |run, found|
         next unless run.definition.is_a?(Hash)
-        found[run.id] = WorkflowGraphLine.render(WorkflowGraphStates.mark(WorkflowGraph.build(run.definition).to_h, run, now: nil))
+        marked = WorkflowGraphStates.mark(WorkflowGraph.build(run.definition).to_h, run, now: nil)
+        found[:dots][run.id] = WorkflowGraphLine.render(marked)
+        found[:loops][run.id] = marked["edges"].select { |edge| edge["kind"] == "fail" }.to_h { |edge| [edge["loop_key"], edge["loops"]] }
       end
     end
   end
