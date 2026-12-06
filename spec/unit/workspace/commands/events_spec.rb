@@ -156,6 +156,15 @@ RSpec.describe Workspace::Commands::Events do
       expect(pages(3, name: "beta").flat_map { |d| d["events"] }).to eq(beta)
     end
 
+    it "says more: false with a cursor over every line read when a filter drops the rest of the page" do
+      document = page(limit: 8, types: ["tool_started"])
+
+      expect(document["events"].size).to eq(6)
+      expect(document["more"]).to be(false)
+      expect(document["cursor"]).to eq(page["cursor"])
+      expect(page(since: document["cursor"])["events"]).to be_empty
+    end
+
     it "prints every gap line without counting it" do
       cursor = page(limit: 2)["cursor"]
       %w[alpha beta].each do |workspace|
