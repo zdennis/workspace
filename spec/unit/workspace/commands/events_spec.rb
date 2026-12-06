@@ -45,6 +45,66 @@ RSpec.describe Workspace::Commands::Events do
     expect(document["cursor"]).to eq(document["events"].last["cursor"])
   end
 
+  describe "the one-shot document" do
+    def recording_output(sizes)
+      out = StringIO.new
+      out.define_singleton_method(:write) do |text|
+        sizes << text.bytesize
+        super(text)
+      end
+      out
+    end
+
+    it "is written in pieces no bigger than the buffer plus a line, across several reads, and parses whole" do
+      40.times { |n| hook("tool_started", n % 10) }
+      sizes = []
+      out = recording_output(sizes)
+      paged = described_class.new(output: out, clock: clock, sleeper: sleeper, write_buffer: 512,
+        stream_factory: -> { Workspace::EventStream.new(lifecycle_path: lifecycle, hook_dir: hook_dir, clock: clock, max_read: 700) })
+
+      paged.call(json: true)
+
+      document = JSON.parse(out.string)
+      expect(document.keys).to eq(%w[schema_version ok events cursor more])
+      expect(document).to include("schema_version" => 1, "ok" => true, "more" => false)
+      expect(document["events"].size).to eq(40)
+      expect(document["cursor"]).to eq(document["events"].last["cursor"])
+      line_size = document["events"].map { |e| JSON.generate(e).bytesize }.max + 1
+      expect(sizes.size).to be > 2
+      expect(sizes.max).to be < 512 + line_size
+    end
+
+    it "gives an empty events list when nothing is kept" do
+      command.call(json: true)
+
+      expect(JSON.parse(output.string)).to include("events" => [], "more" => false)
+      expect(output.string).to end_with("}\n")
+    end
+
+    it "turns a write the output refuses into an error, not a crash" do
+      hook("tool_started", 1)
+      allow(output).to receive(:write).and_raise(Errno::EINVAL)
+
+      expect { command.call(json: true) }.to raise_error(Workspace::Error, /could not write the events/)
+    end
+
+    it "turns a read that fails into an error" do
+      stream = instance_double(Workspace::EventStream, open: [], cursor_string: "1.x")
+      allow(stream).to receive(:read).and_raise(Errno::EIO)
+      failing = described_class.new(output: output, clock: clock, sleeper: sleeper, stream_factory: -> { stream })
+
+      expect { failing.call(json: true) }.to raise_error(Workspace::Error, /could not read the event files/)
+    end
+
+    it "stops quietly when the reader goes away" do
+      hook("tool_started", 1)
+      allow(output).to receive(:write).and_raise(Errno::EPIPE)
+
+      expect { command.call(json: true) }.not_to raise_error
+      expect { command.call }.not_to raise_error
+    end
+  end
+
   it "keeps only the types asked for, and its cursor still covers the lines left out" do
     hook("tool_started", 1)
     hook("tool_finished", 2)

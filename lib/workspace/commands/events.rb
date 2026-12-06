@@ -20,6 +20,10 @@ module Workspace
       # Line types printed whatever --types says, since they are about the stream itself.
       STREAM_TYPES = %w[gap follow_started].freeze
 
+      # Bytes gathered before one write to the output. An unfiltered document
+      # can run to gigabytes; macOS refuses a single write past 2 GiB.
+      WRITE_BUFFER = 1_048_576
+
       # Fields left out of a readable line: the envelope and the stream's own.
       HIDDEN_FIELDS = %w[type at timestamp workspace project data source cursor boot_id seq].freeze
 
@@ -27,8 +31,10 @@ module Workspace
       # @param output [IO] where lines are printed
       # @param clock [#now] time source, for follow_started
       # @param sleeper [#call] waits the given seconds between reads
-      def initialize(stream_factory:, output: $stdout, clock: Time, sleeper: ->(seconds) { sleep(seconds) })
+      # @param write_buffer [Integer] bytes gathered before one write of a plain read
+      def initialize(stream_factory:, output: $stdout, clock: Time, sleeper: ->(seconds) { sleep(seconds) }, write_buffer: WRITE_BUFFER)
         @stream_factory = stream_factory
+        @write_buffer = write_buffer
         @output = output
         @clock = clock
         @sleeper = sleeper
@@ -81,15 +87,64 @@ module Workspace
 
       private
 
+      # Writes each read's lines as it comes, so the whole read is never held
+      # at once nor written in one call. The JSON document is built in pieces;
+      # a failure after the first piece leaves it cut short on the output.
       def print_once(stream, gaps, json, filter)
-        lines = gaps + stream.read(discover: false, select: filter.selector)
-        lines.concat(stream.read(discover: false, select: filter.selector)) while stream.more?
-        if json
-          @output.puts JSON.generate("schema_version" => JSON_SCHEMA_VERSION, "ok" => true, "events" => lines, "cursor" => stream.cursor_string)
-        else
-          lines.each { |line| @output.puts format(line) }
+        out = BufferedOutput.new(@output, @write_buffer)
+        out << %({"schema_version":#{JSON_SCHEMA_VERSION},"ok":true,"events":[) if json
+        first = true
+        each_line(stream, gaps, filter) do |line|
+          if json
+            out << "," unless first
+            out << JSON.generate(line)
+          else
+            out << format(line) << "\n"
+          end
+          first = false
+        end
+        out << %(],"cursor":#{JSON.generate(stream.cursor_string)},"more":false}\n) if json
+        out.flush
+      rescue Errno::EPIPE
+        nil
+      rescue SystemCallError, IOError => e
+        raise Workspace::Error, "could not read the event files (#{e.message})"
+      end
+
+      def each_line(stream, gaps, filter, &block)
+        gaps.each(&block)
+        loop do
+          stream.read(discover: false, select: filter.selector).each(&block)
+          break unless stream.more?
         end
       end
+
+      # Gathers small writes into ones of about +size+ bytes.
+      class BufferedOutput
+        def initialize(output, size)
+          @output = output
+          @size = size
+          @buffer = +""
+        end
+
+        def <<(text)
+          @buffer << text
+          flush if @buffer.bytesize >= @size
+          self
+        end
+
+        # @raise [Workspace::Error] when the output refuses the write (other than a closed pipe)
+        def flush
+          @output.write(@buffer) unless @buffer.empty?
+          @buffer = +""
+          @output.flush
+        rescue Errno::EPIPE
+          raise
+        rescue SystemCallError, IOError => e
+          raise Workspace::Error, "could not write the events (#{e.message})"
+        end
+      end
+      private_constant :BufferedOutput
 
       def follow_stream(stream, gaps, json, filter, max_polls)
         started = {"type" => "follow_started", "at" => @clock.now.utc.iso8601(3), "source" => "stream", "cursor" => stream.cursor_string}
