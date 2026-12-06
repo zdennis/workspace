@@ -34,9 +34,9 @@ RSpec.describe Workspace::CockpitView do
       "Cockpit  1 stuck · 1 need you · 1 to review",
       "STUCK (1)",
       row("> ", "alpha", "step plan failed twice", "2h"),
-      "NEED (1)",
+      "NEED YOU (1)",
       row("  ", "beta", "gate plan waits", "30m"),
-      "DEFAULT (1)",
+      "TO REVIEW (1)",
       row("  ", "gamma", "review ready", "2d")
     ]
     expected += [""] * 27
@@ -95,7 +95,7 @@ RSpec.describe Workspace::CockpitView do
 
     expect(lines.size).to eq(20)
     body = lines.join("\n")
-    expect(body).to include("STUCK (3)", "NEED (3)")
+    expect(body).to include("STUCK (3)", "NEED YOU (3)")
     3.times { |i| expect(body).to include("stuck#{i}", "need#{i}") }
     expect(body).to match(/… \d+ more/)
     expect(lines.first).to eq("Cockpit  3 stuck · 3 need you · 34 fyi")
@@ -136,7 +136,7 @@ RSpec.describe Workspace::CockpitView do
     lines = render(model, height: 14, color: true).split("\n", -1)
 
     expect(lines.grep(/\e\[7m> #{deep}/).size).to eq(1)
-    expect(lines.join("\n")).to include("NEED (8)")
+    expect(lines.join("\n")).to include("NEED YOU (8)")
   end
 
   describe "size sweep" do

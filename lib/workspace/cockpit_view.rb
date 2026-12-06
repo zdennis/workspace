@@ -121,7 +121,7 @@ module Workspace
       end
 
       entries = model.groups.flat_map do |group|
-        heading = style.bold(fit("#{group[:class].upcase} (#{group[:count]})", width))
+        heading = style.bold(fit("#{DigestDocument::STRIP_LABELS.fetch(group[:class]).upcase} (#{group[:count]})", width))
         rows = group[:situations].map { |s| [row(s, model, width, now, style), true, false, s["id"] == model.selected_id] }
         [[heading, false, true, false]] + rows
       end
