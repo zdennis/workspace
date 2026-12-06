@@ -110,6 +110,12 @@ module Workspace
       @situations[@selected_id]
     end
 
+    # @param id [String] a situation id
+    # @return [Hash, nil] the held open situation with that id
+    def situation(id)
+      @situations[id]
+    end
+
     # Moves the selection along the rows and stops at either end.
     #
     # @param delta [Integer] +1 for the next row, -1 for the previous
@@ -127,7 +133,7 @@ module Workspace
     #
     # - `f` and `p` (focus, peek) need `refs.pane` and a workspace.
     # - `r` (resume) needs `refs.run` and a `run-stuck:` key; a `lock-wait` run gains nothing from it.
-    # - `a` (approve) needs `refs.run` and a `gate:` key.
+    # - `a` (approve) needs `refs.run` and a `gate:<run>:<step>` key with a step.
     # - `d` (inbox done) needs `refs.inbox`.
     # - `i` (answer) needs `refs.ask`.
     #
@@ -141,7 +147,7 @@ module Workspace
       keys = []
       keys.push("f", "p") if present?(refs["pane"]) && present?(situation["workspace"])
       keys << "r" if present?(refs["run"]) && key.start_with?("run-stuck:")
-      keys << "a" if present?(refs["run"]) && key.start_with?("gate:")
+      keys << "a" if present?(refs["run"]) && key.start_with?("gate:") && present?(key.split(":", 3)[2])
       keys << "d" if Array(refs["inbox"]).any?
       keys << "i" if present?(refs["ask"])
       keys

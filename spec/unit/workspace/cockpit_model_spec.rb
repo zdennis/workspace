@@ -272,6 +272,10 @@ RSpec.describe Workspace::CockpitModel do
       expect(actions("gate:wr_1:plan", {"run" => "wr_1"})).to eq(%w[a])
     end
 
+    it "offers no approve on a gate key without a step" do
+      expect(actions("gate:wr_1", {"run" => "wr_1"})).to eq([])
+    end
+
     it "offers resume on a stuck run" do
       expect(actions("run-stuck:wr_1:pane_gone", {"run" => "wr_1"}, klass: "stuck")).to eq(%w[r])
     end

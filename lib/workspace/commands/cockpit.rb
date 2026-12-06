@@ -186,7 +186,7 @@ module Workspace
       def key(key, model, terminal)
         return nil if key.nil?
         @status = nil
-        return overlay_key(key) if @overlay
+        return overlay_key(key, model) if @overlay
         return :quit if QUIT_KEYS.include?(key)
         if MOVES.key?(key)
           model.move(MOVES.fetch(key))
@@ -202,13 +202,13 @@ module Workspace
         nil
       end
 
-      def overlay_key(key)
+      def overlay_key(key, model)
         return :quit if key == :interrupt
         if @overlay[:type] == :confirm
           confirmed = @overlay
           @overlay = nil
           if key == "y"
-            perform(confirmed.fetch(:key), confirmed.fetch(:situation))
+            confirm_still_holds(model, confirmed)
             @redraw = true
           else
             @status = "Cancelled: #{confirmed.fetch(:label)}"
@@ -217,6 +217,19 @@ module Workspace
           @overlay = nil
         end
         nil
+      end
+
+      # Runs a confirmed action only when the live situation still offers the key and its key and refs are the
+      # ones the overlay named; else nothing is done.
+      def confirm_still_holds(model, confirmed)
+        key = confirmed.fetch(:key)
+        was = confirmed.fetch(:situation)
+        current = model.situation(was["id"])
+        if current && model.actions_for(current).include?(key) && current["key"] == was["key"] && current["refs"] == was["refs"]
+          perform(key, current)
+        else
+          @status = "#{confirmed.fetch(:label)}: the situation changed or resolved; nothing done"
+        end
       end
 
       # Runs the action a key names on the selected situation, which offers it. An action whose collaborator was
@@ -446,7 +459,7 @@ module Workspace
       def reload(model, only)
         model.apply_document(read_document(only))
         @feed_error = nil
-      rescue Workspace::Error => e
+      rescue Workspace::Error, JSON::ParserError => e
         @status = "Could not read the digest again: #{e.message}"
       end
 

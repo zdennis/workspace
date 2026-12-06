@@ -435,6 +435,59 @@ RSpec.describe Workspace::Commands::Cockpit do
       expect(output.string).to be_empty
     end
 
+    context "when the feed resolves the confirmed situation" do
+      let(:release) { Queue.new }
+      let(:follow) do
+        gate_queue = release
+        resolved = stuck.merge("state" => "resolved", "rev" => 2)
+        lambda do |out, sleeper|
+          out.puts JSON.generate({"type" => "follow_started", "cursor" => "d1.5", "counts" => {}})
+          gate_queue.pop
+          out.puts JSON.generate({"type" => "situation_resolved", "cursor" => "d1.6", "situation" => resolved})
+          loop { sleeper.call(0.25) }
+        rescue Interrupt
+          nil
+        end
+      end
+
+      it "does nothing on y and says the situation changed or resolved" do
+        gone = {until: -> {
+          release << :go if release.empty? && release.num_waiting > 0
+          last_frame.include?("(y/N)") && !last_frame.include?("step plan failed")
+        }, key: "y"}
+        keys.replace(["r", gone, wait_for("nothing done", "q")])
+
+        run_cockpit
+
+        expect(calls).to be_empty
+        expect(last_frame).to include("Resume run wr_1: the situation changed or resolved; nothing done")
+      end
+    end
+
+    context "when a reload reads a damaged document" do
+      let(:broken) do
+        Class.new { define_method(:to_json) { |*| "{not json" } }.new
+      end
+      let(:documents) { [document, broken] }
+      let(:follow) do
+        lambda do |out, sleeper|
+          out.puts JSON.generate({"type" => "follow_started", "cursor" => "d1.5", "counts" => {}})
+          out.puts JSON.generate({"type" => "situation_updated", "cursor" => "d1.1", "situation" => stuck})
+          loop { sleeper.call(0.25) }
+        rescue Interrupt
+          nil
+        end
+      end
+
+      it "shows a status and keeps the key loop going" do
+        keys.replace([wait_for("Could not read the digest again", "q")])
+
+        run_cockpit
+
+        expect(last_frame).to include("Could not read the digest again")
+      end
+    end
+
     it "runs nothing for n, Esc or any other key, and says it was cancelled" do
       keys.replace(["r", wait_for("(y/N)", "n"), wait_for("Cancelled: Resume run wr_1", "r"),
         wait_for("(y/N)", :escape), wait_for("Cancelled", "r"), wait_for("(y/N)", "Y"), wait_for("Cancelled", "q")])
