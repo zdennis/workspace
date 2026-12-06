@@ -760,6 +760,73 @@ RSpec.describe Workspace::Commands::Sessions do
     ensure
       servers&.each(&:close)
     end
+
+    it "gives each member its own tmux block under --json" do
+      tmux = FakeTmux.new(socket_args: {"proj.worktree-a" => ["-L", "wt-a"]})
+      command = described_class.new(config: config, project_config: project_config, output: output,
+        error_output: error_output, tmux: tmux)
+
+      with_member_daemons("proj" => true, "proj.worktree-a" => true) do
+        command.call(name: "proj", json: true, worktrees: true)
+      end
+
+      blocks = JSON.parse(output.string)["workspaces"].to_h { |member| [member["workspace"], member["tmux"]] }
+      expect(blocks).to eq(
+        "proj" => {"socket" => {"kind" => "name", "value" => "default"}, "session" => "proj"},
+        "proj.worktree-a" => {"socket" => {"kind" => "name", "value" => "wt-a"}, "session" => "proj_worktree-a"}
+      )
+    end
+  end
+
+  describe "tmux block" do
+    def json_with(tmux)
+      command = described_class.new(config: config, output: output, error_output: error_output, tmux: tmux)
+      with_daemon { command.call(name: "proj", json: true) }
+      JSON.parse(output.string)
+    end
+
+    it "names the default server when the config picks no socket" do
+      expect(json_with(FakeTmux.new)["tmux"]).to eq(
+        "socket" => {"kind" => "name", "value" => "default"}, "session" => "proj"
+      )
+    end
+
+    it "reports a -L socket as a name" do
+      tmux = FakeTmux.new(socket_args: {"proj" => ["-L", "mysocket"]})
+
+      expect(json_with(tmux)["tmux"]["socket"]).to eq("kind" => "name", "value" => "mysocket")
+    end
+
+    it "reports a -S socket as a path" do
+      tmux = FakeTmux.new(socket_args: {"proj" => ["-S", "/tmp/my.sock"]})
+
+      expect(json_with(tmux)["tmux"]["socket"]).to eq("kind" => "path", "value" => "/tmp/my.sock")
+    end
+
+    it "gives the session name tmux stores" do
+      tmux = FakeTmux.new(session_names: {"proj" => "foo.js"})
+
+      expect(json_with(tmux)["tmux"]["session"]).to eq("foo_js")
+    end
+
+    it "keeps schema_version the first key" do
+      expect(json_with(FakeTmux.new).keys.first).to eq("schema_version")
+    end
+
+    it "leaves the block out without a tmux reader" do
+      with_daemon { command.call(name: "proj", json: true) }
+
+      expect(JSON.parse(output.string)).not_to have_key("tmux")
+    end
+
+    it "keeps the table free of the block" do
+      command = described_class.new(config: config, output: output, error_output: error_output,
+        tmux: FakeTmux.new(socket_args: {"proj" => ["-L", "mysocket"]}))
+
+      with_daemon { command.call(name: "proj") }
+
+      expect(output.string).not_to include("mysocket")
+    end
   end
 
   describe "--watch" do

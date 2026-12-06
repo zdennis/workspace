@@ -37,7 +37,8 @@ class FakeTmux
   # @param sessions_error [Exception, nil] raised by `sessions`
   # @param session_name [String, nil] the one name `session_name_for` gives every config (default: the config)
   # @param session_names [Hash{String=>String}] a name per config, before `session_name`
-  # @param sockets [Hash{String=>String}] `custom_socket_option` per config
+  # @param sockets [Hash{String=>String}] `custom_socket_option` per config, before `socket_args`
+  # @param socket_args [Hash{String=>Array<String>}] `socket_arguments` per config (`["-L", "name"]`)
   # @param details [Array<Hash>, nil] what `pane_details` lists (`window: nil` lists all, else one window); nil lists none
   # @param strict_windows [Boolean] `pane_details` refuses a call that does not ask for every window
   # @param screens [Array<String>] the screens `capture_screen` shows in turn, the last one repeating
@@ -51,7 +52,7 @@ class FakeTmux
   # @param captures [Array<String>, nil] the answers of `capture_pane` in turn, the last repeating (default: `captured_output`)
   # @param pane_sessions [Hash{String=>String}] the session `session_name_for_pane` names for a pane id (nil for one not listed)
   # @param client_sessions [Hash{String=>String}] the session `client_session_name` names for a `$TMUX` value (nil for one not listed)
-  def initialize(sessions: [], sessions_error: nil, session_name: nil, session_names: {}, sockets: {}, details: nil,
+  def initialize(sessions: [], sessions_error: nil, session_name: nil, session_names: {}, sockets: {}, socket_args: {}, details: nil,
     strict_windows: false, screens: [""], captures: nil, styled_screens: nil, server_pid: "4242", start_commands: [], session_gone: false, typing: false,
     pane_sessions: {}, client_sessions: {})
     @pane_sessions = pane_sessions
@@ -63,6 +64,7 @@ class FakeTmux
     @session_name = session_name
     @session_names = session_names
     @sockets = sockets
+    @socket_args = socket_args
     @details = details
     @strict_windows = strict_windows
     @screens = screens.dup
@@ -98,7 +100,9 @@ class FakeTmux
 
   def kill_session(_name, project: nil, socket: nil) = nil
 
-  def custom_socket_option(config_name) = @sockets[config_name]
+  def custom_socket_option(config_name) = @sockets.fetch(config_name) { socket_arguments(config_name)&.first }
+
+  def socket_arguments(config_name) = @socket_args[config_name]
 
   def rename_window(_session, _index, _name) = nil
 
