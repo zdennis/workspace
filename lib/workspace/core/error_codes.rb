@@ -284,7 +284,7 @@ module Workspace
       "ask_not_open" => "`ask answer` or `ask withdraw` named a question that is no longer open (answered or withdrawn). `details.id`, `details.status`.",
       "ask_not_answered" => "`ask deliver` named a question that has no recorded answer (still open or withdrawn). `details.id`, `details.status`.",
       "use_ask_answer" => "An `ask:` id can't be acked or snoozed: a question leaves the inbox when it is answered or withdrawn. `details.id`.",
-      "invalid_cursor" => "events --since or daemon watch --since was given something that isn't a cursor a line of that same command printed (for daemon watch, of the same workspace).",
+      "invalid_cursor" => "events --since, daemon watch --since or digest --since was given something that isn't a cursor a line of that same command printed (for daemon watch, of the same workspace; for digest, a `d1.<revision>` cursor).",
       "events_lost" => "A workflow trace warning: events of the run could not be written to its history, so the trace may lack them. The warning carries count and types.",
       "run_steps_unreadable" => "A workflow trace warning: the stored run keeps its steps in a form the trace cannot read, so it has no waiting reasons, stalls or clock figures.",
       "event_line_skipped" => "A workflow trace warning: a line of the run history could not be read and was skipped; message names the line.",

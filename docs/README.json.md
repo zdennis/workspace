@@ -580,7 +580,7 @@ The plan (`rename --dry-run --json`, from `RenamePlan::Plan#to_h`) has these fie
 | `ask_not_open` | `ask answer` or `ask withdraw` named a question that is already answered or withdrawn. `details.id`, `details.status`. |
 | `ask_not_answered` | `ask deliver` named a question with no recorded answer (still open or withdrawn). `details.id`, `details.status`. |
 | `use_ask_answer` | `inbox ack` or `inbox snooze` named an `ask:` id; answer the question with `ask answer` (or close it with `ask withdraw`) instead. `details.id`. |
-| `invalid_cursor` | `events --since` or `daemon watch --since` was given something that isn't a cursor a line of that same command printed (for `daemon watch`, of the same workspace). |
+| `invalid_cursor` | `events --since`, `daemon watch --since` or `digest --since` was given something that isn't a cursor a line of that same command printed (for `daemon watch`, of the same workspace; for `digest`, a `d1.<revision>` cursor). |
 | `events_lost` | A `workflow trace` warning, not an error: events of the run could not be written to its history, so the trace may lack them. Carries `count` and `types`. |
 | `run_steps_unreadable` | A `workflow trace` warning, not an error: the stored run keeps its `steps` in a form the trace cannot read, so it has no waiting reasons, stalls or clock figures. |
 | `event_line_skipped` | A `workflow trace` warning, not an error: a line of the run history could not be read and was skipped; `message` names the line. |

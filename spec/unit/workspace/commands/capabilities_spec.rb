@@ -74,6 +74,12 @@ RSpec.describe Workspace::Commands::Capabilities do
       expect(document["features"]).to include("workflow" => 66, "workflow_events_follow" => 2, "workflow_trace" => 1)
     end
 
+    it "reports the digest feature" do
+      command.call(json: true)
+
+      expect(document["features"]).to include("digest" => 1)
+    end
+
     it "reports the restore feature" do
       command.call(json: true)
 
