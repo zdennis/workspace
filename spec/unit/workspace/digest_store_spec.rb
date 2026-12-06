@@ -10,7 +10,7 @@ RSpec.describe Workspace::DigestStore do
   after { FileUtils.remove_entry(tmpdir) if File.directory?(tmpdir) }
 
   def situation(state: "open", last_seen: now)
-    {"state" => state, "last_seen" => last_seen.utc.iso8601}
+    {"state" => state, "last_seen" => last_seen.utc.iso8601, "refs" => {}}
   end
 
   describe "#read" do
@@ -24,6 +24,15 @@ RSpec.describe Workspace::DigestStore do
       FileUtils.mkdir_p(File.dirname(path))
       File.write(path, "{not json")
       expect(store.read["situations"]).to eq({})
+    end
+
+    it "drops situations that are not hashes or have no refs hash" do
+      FileUtils.mkdir_p(File.dirname(path))
+      good = {"state" => "open", "refs" => {}}
+      File.write(path, JSON.generate("revision" => 3, "situations" => {"a" => good, "b" => 5, "c" => {"state" => "open"}, "d" => {"refs" => []}}))
+      state = store.read
+      expect(state["situations"]).to eq("a" => good)
+      expect(state["revision"]).to eq(3)
     end
 
     it "reads as empty when the file is not a state document" do

@@ -223,6 +223,12 @@ RSpec.describe Workspace::Commands::DigestCommand do
       expect(document["counts"]).to include("need" => 1)
     end
 
+    it "refuses a bad since before folding or taking the lock" do
+      expect { command.call(json: true, since: "nope") }.to raise_error(Workspace::UsageError) { |e| expect(e.code).to eq("invalid_cursor") }
+      expect(streams_built).to be_empty
+      expect(full_calls).to be_empty
+    end
+
     it "refuses a since that is not a digest cursor" do
       expect { command.call(json: true, since: "1.abc") }.to raise_error(Workspace::UsageError) { |e| expect(e.code).to eq("invalid_cursor") }
     end
@@ -330,6 +336,7 @@ RSpec.describe Workspace::Commands::DigestCommand do
         expect { command.call(follow: true, json: true, since: "nope", max_polls: 1) }
           .to raise_error(Workspace::UsageError) { |e| expect(e.code).to eq("invalid_cursor") }
         expect(output.string).to eq("")
+        expect(streams_built).to be_empty
       end
     end
   end

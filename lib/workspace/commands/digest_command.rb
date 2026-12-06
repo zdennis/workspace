@@ -51,6 +51,7 @@ module Workspace
       # @return [void]
       # @raise [Workspace::UsageError] `invalid_cursor` when +since+ is not a digest cursor
       def call(strip: false, follow: false, json: false, only: nil, since: nil, max_polls: nil)
+        DigestDocument.parse_cursor(since) if since && !strip
         if strip
           print_strip
         elsif follow

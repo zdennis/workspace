@@ -66,6 +66,18 @@ module Workspace
        situations: kept.sort_by { |s| [s["rev"].to_i, s["key"].to_s] }, counts: counts}
     end
 
+    # The revision a `d1.<revision>` cursor names.
+    #
+    # @param text [String] the cursor
+    # @return [Integer]
+    # @raise [UsageError] `invalid_cursor` when +text+ is not a digest cursor
+    def self.parse_cursor(text)
+      match = CURSOR_PATTERN.match(text.to_s)
+      return match[1].to_i if match
+      raise UsageError.new("That cursor can't be read; pass a `d1.<revision>` cursor (for example #{CURSOR_PREFIX}12) " \
+        "that a digest line printed, or leave out --since.", code: "invalid_cursor")
+    end
+
     private
 
     def situations
@@ -77,10 +89,7 @@ module Workspace
     end
 
     def parse_cursor(text)
-      match = CURSOR_PATTERN.match(text.to_s)
-      return match[1].to_i if match
-      raise UsageError.new("That cursor can't be read; pass a `d1.<revision>` cursor (for example #{CURSOR_PREFIX}12) " \
-        "that a digest line printed, or leave out --since.", code: "invalid_cursor")
+      self.class.parse_cursor(text)
     end
   end
 end

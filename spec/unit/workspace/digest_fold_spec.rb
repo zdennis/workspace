@@ -394,6 +394,14 @@ RSpec.describe Workspace::DigestFold do
       expect(keys).to eq(["perm:%1:1"])
     end
 
+    it "keeps a situation's workspace and reason when a later read gives none" do
+      scope = {"scope" => "workspace:ws", "workspace" => "ws", "items" => [{"id" => "i1", "type" => "alert", "title" => "T", "state" => "open"}]}
+      fold.reconcile(state, {"inbox" => [scope]}, now: now)
+      later = {"scope" => "workspace:ws", "workspace" => nil, "items" => [{"id" => "i1", "type" => "alert", "title" => "T", "state" => "open"}]}
+      expect(fold.reconcile(state, {"inbox" => [later]}, now: now)).to eq([])
+      expect(state["situations"]["inbox-group:workspace:ws:alert:T"]).to include("workspace" => "ws", "reason" => "T")
+    end
+
     it "resolves waits for panes that no longer wait and opens ones the events missed" do
       fold.fold(state, life("agent_state", pane_id: "%1", state: "waiting"), now: now)
       fold.fold(state, hook("permission_requested", pane_id: "%2", seq: 1), now: now)

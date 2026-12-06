@@ -437,7 +437,7 @@ module Workspace
           "last_seen" => [existing["last_seen"].to_s, pass.at].max, "rev" => pass.rev)
         record(pass, :updated, existing)
       else
-        wanted = {"class" => cls, "workspace" => workspace, "reason" => reason, "refs" => existing["refs"].merge(refs),
+        wanted = {"class" => cls, "workspace" => workspace || existing["workspace"], "reason" => reason || existing["reason"], "refs" => existing["refs"].merge(refs),
                   "count" => count || existing["count"]}
         return if wanted.all? { |name, value| existing[name] == value }
         existing.merge!(wanted).merge!("last_seen" => [existing["last_seen"].to_s, pass.at].max, "rev" => pass.rev)
