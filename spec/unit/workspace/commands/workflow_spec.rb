@@ -968,7 +968,7 @@ RSpec.describe Workspace::Commands::Workflow do
 
     it "prints the guard's warnings, the run having gone on" do
       warned = shown("guard_warnings" => [{"code" => "config_changed", "step" => "plan", "attempt" => 2, "message" => "the config changed"}])
-      allow(status).to receive(:runs).with(workspace: "app", all: false).and_return("runs" => [warned], "warnings" => [])
+      allow(status).to receive(:runs).with(workspace: "app", all: false, going: false, since: nil).and_return("runs" => [warned], "warnings" => [])
 
       command.status(scope: workspace_scope("app"))
 
@@ -979,7 +979,7 @@ RSpec.describe Workspace::Commands::Workflow do
       stopped = shown("state" => "waiting", "current" => {"step" => "plan", "attempt" => 1, "state" => "failed", "flags" => [],
                                                           "reason" => {"code" => "failed_check", "details" => {"step" => "plan", "cause" => "guard", "guard" => "head_moved", "code" => "head_moved"},
                                                                        "recovery" => "Move HEAD back to abc\e[31m123, then resume.", "actions" => [{"action" => "workflow resume", "args" => ["wr_1"], "needs" => []}]}})
-      allow(status).to receive(:runs).with(workspace: "app", all: false).and_return("runs" => [stopped], "warnings" => [])
+      allow(status).to receive(:runs).with(workspace: "app", all: false, going: false, since: nil).and_return("runs" => [stopped], "warnings" => [])
 
       command.status(scope: workspace_scope("app"))
 
@@ -993,7 +993,7 @@ RSpec.describe Workspace::Commands::Workflow do
         "steps" => [{"id" => "lint", "state" => "passed", "group" => "checks", "attempt" => 1, "reason" => gate, "flags" => ["idle"]},
           {"id" => "test", "state" => "running", "group" => "checks", "attempt" => 1, "reason" => nil, "flags" => []},
           {"id" => "docs", "state" => "pending", "group" => "checks"}, {"id" => "report", "state" => "pending"}])
-      allow(status).to receive(:runs).with(workspace: "app", all: false).and_return("runs" => [grouped], "warnings" => [])
+      allow(status).to receive(:runs).with(workspace: "app", all: false, going: false, since: nil).and_return("runs" => [grouped], "warnings" => [])
 
       command.status(scope: workspace_scope("app"))
 
@@ -1004,7 +1004,7 @@ RSpec.describe Workspace::Commands::Workflow do
     describe "an automatic restart" do
       def printed(retry_row, reason: nil)
         row = shown("current" => {"step" => "plan", "attempt" => 1, "state" => "running", "reason" => reason, "flags" => [], "infra_retry" => retry_row})
-        allow(status).to receive(:runs).with(workspace: "app", all: false).and_return("runs" => [row], "warnings" => [])
+        allow(status).to receive(:runs).with(workspace: "app", all: false, going: false, since: nil).and_return("runs" => [row], "warnings" => [])
         command.status(scope: workspace_scope("app"))
         output.string
       end
@@ -1041,7 +1041,7 @@ RSpec.describe Workspace::Commands::Workflow do
 
     it "prints the source and file the run's definition was read from" do
       sourced = shown("definition_source" => "builtin", "definition_path" => "/lib/rpiv.yml")
-      allow(status).to receive(:runs).with(workspace: "app", all: false).and_return("runs" => [sourced], "warnings" => [])
+      allow(status).to receive(:runs).with(workspace: "app", all: false, going: false, since: nil).and_return("runs" => [sourced], "warnings" => [])
 
       command.status(scope: workspace_scope("app"))
 
@@ -1050,7 +1050,7 @@ RSpec.describe Workspace::Commands::Workflow do
 
     it "prints the path alone when a run records no definition source" do
       unsourced = shown("definition_source" => nil, "definition_path" => "/lib/rpiv.yml")
-      allow(status).to receive(:runs).with(workspace: "app", all: false).and_return("runs" => [unsourced], "warnings" => [])
+      allow(status).to receive(:runs).with(workspace: "app", all: false, going: false, since: nil).and_return("runs" => [unsourced], "warnings" => [])
 
       command.status(scope: workspace_scope("app"))
 
@@ -1060,7 +1060,7 @@ RSpec.describe Workspace::Commands::Workflow do
 
     it "escapes run-file values in the definition line" do
       escaped = shown("definition_source" => "builtin\e[31m", "definition_path" => "/lib/rpiv\e[31m.yml")
-      allow(status).to receive(:runs).with(workspace: "app", all: false).and_return("runs" => [escaped], "warnings" => [])
+      allow(status).to receive(:runs).with(workspace: "app", all: false, going: false, since: nil).and_return("runs" => [escaped], "warnings" => [])
 
       command.status(scope: workspace_scope("app"))
 
@@ -1069,7 +1069,7 @@ RSpec.describe Workspace::Commands::Workflow do
     end
 
     it "prints no definition line for a run that does not record where its definition came from" do
-      allow(status).to receive(:runs).with(workspace: "app", all: false).and_return("runs" => [shown], "warnings" => [])
+      allow(status).to receive(:runs).with(workspace: "app", all: false, going: false, since: nil).and_return("runs" => [shown], "warnings" => [])
 
       command.status(scope: workspace_scope("app"))
 
@@ -1078,7 +1078,7 @@ RSpec.describe Workspace::Commands::Workflow do
 
     it "prints the run timeout with the clock it is measured on" do
       timed = shown("deadline" => {"clock" => "active", "used" => 11400.0, "limit" => 28800, "timeout" => 28800, "spent" => false})
-      allow(status).to receive(:runs).with(workspace: "app", all: false).and_return("runs" => [timed], "warnings" => [])
+      allow(status).to receive(:runs).with(workspace: "app", all: false, going: false, since: nil).and_return("runs" => [timed], "warnings" => [])
 
       command.status(scope: workspace_scope("app"))
 
@@ -1087,7 +1087,7 @@ RSpec.describe Workspace::Commands::Workflow do
 
     it "prints the token spend, adding the live figure and marking it" do
       budgeted = shown("budget" => {"allowance" => 40_000_000, "used" => 12_000_000, "live" => 400_000, "spent" => false, "live_spent" => false})
-      allow(status).to receive(:runs).with(workspace: "app", all: false).and_return("runs" => [budgeted], "warnings" => [])
+      allow(status).to receive(:runs).with(workspace: "app", all: false, going: false, since: nil).and_return("runs" => [budgeted], "warnings" => [])
 
       command.status(scope: workspace_scope("app"))
 
@@ -1096,7 +1096,7 @@ RSpec.describe Workspace::Commands::Workflow do
 
     it "prints the stored token spend alone when there is no live figure" do
       budgeted = shown("budget" => {"allowance" => 40_000_000, "used" => 12_000_000, "live" => nil, "spent" => false, "live_spent" => false})
-      allow(status).to receive(:runs).with(workspace: "app", all: false).and_return("runs" => [budgeted], "warnings" => [])
+      allow(status).to receive(:runs).with(workspace: "app", all: false, going: false, since: nil).and_return("runs" => [budgeted], "warnings" => [])
 
       command.status(scope: workspace_scope("app"))
 
@@ -1106,7 +1106,7 @@ RSpec.describe Workspace::Commands::Workflow do
     it "prints where a parked resume waits and until when" do
       parked = shown("state" => "running", "current" => {"step" => "plan", "attempt" => 1, "state" => "running", "flags" => ["parked"], "reason" => nil,
                                                          "parked" => {"pane" => "%5", "expires_at" => "2026-10-04T14:00:00Z"}})
-      allow(status).to receive(:runs).with(workspace: "app", all: false).and_return("runs" => [parked], "warnings" => [])
+      allow(status).to receive(:runs).with(workspace: "app", all: false, going: false, since: nil).and_return("runs" => [parked], "warnings" => [])
 
       command.status(scope: workspace_scope("app"))
 
@@ -1116,7 +1116,7 @@ RSpec.describe Workspace::Commands::Workflow do
     it "says on a line under the current step what a refused continue line saw" do
       refused = shown("pane" => "%5", "current" => {"step" => "plan", "attempt" => 1, "state" => "running", "reason" => nil, "flags" => [],
                                                     "refusal" => {"error" => "pane_busy", "seen" => {"state" => "working", "state_since" => "2026-10-04T12:01:02Z", "changed_by" => "screen"}}})
-      allow(status).to receive(:runs).with(workspace: "app", all: false).and_return("runs" => [refused], "warnings" => [])
+      allow(status).to receive(:runs).with(workspace: "app", all: false, going: false, since: nil).and_return("runs" => [refused], "warnings" => [])
 
       command.status(scope: workspace_scope("app"))
 
@@ -1126,7 +1126,7 @@ RSpec.describe Workspace::Commands::Workflow do
     it "names an agent hook as what set a refused pane's state, and leaves out a since it does not have" do
       refused = shown("current" => {"step" => "plan", "attempt" => 1, "state" => "running", "reason" => nil, "flags" => [],
                                     "refusal" => {"error" => "pane_busy", "seen" => {"state" => "working", "changed_by" => "UserPromptSubmit"}}})
-      allow(status).to receive(:runs).with(workspace: "app", all: false).and_return("runs" => [refused], "warnings" => [])
+      allow(status).to receive(:runs).with(workspace: "app", all: false, going: false, since: nil).and_return("runs" => [refused], "warnings" => [])
 
       command.status(scope: workspace_scope("app"))
 
@@ -1137,7 +1137,7 @@ RSpec.describe Workspace::Commands::Workflow do
       round = {"round" => 1, "max_rounds" => 3, "need" => 1, "approvals" => 0, "pending" => ["owl"], "pane" => "%9", "stopped" => false, "held" => nil, "next_round" => nil, "reviews" => [],
                "refusal" => {"error" => "pane_busy", "seen" => {"state" => "waiting", "state_since" => "2026-10-04T12:01:02Z", "changed_by" => "restore", "read_after" => true}}}
       refused = shown("current" => {"step" => "plan", "attempt" => 1, "state" => "reviewing", "reason" => nil, "flags" => [], "review" => round})
-      allow(status).to receive(:runs).with(workspace: "app", all: false).and_return("runs" => [refused], "warnings" => [])
+      allow(status).to receive(:runs).with(workspace: "app", all: false, going: false, since: nil).and_return("runs" => [refused], "warnings" => [])
 
       command.status(scope: workspace_scope("app"))
 
@@ -1150,7 +1150,7 @@ RSpec.describe Workspace::Commands::Workflow do
       stopped = shown("state" => "waiting", "current" => {"step" => "plan", "attempt" => 1, "state" => "reviewing", "flags" => [], "review" => round,
                                                           "reason" => reason("review_incomplete", {"step" => "plan", "round" => 2, "problem" => "a verdict is missing"},
                                                             [{"action" => "workflow resume", "args" => ["wr_1"], "needs" => []}])})
-      allow(status).to receive(:runs).with(workspace: "app", all: false).and_return("runs" => [stopped], "warnings" => [])
+      allow(status).to receive(:runs).with(workspace: "app", all: false, going: false, since: nil).and_return("runs" => [stopped], "warnings" => [])
 
       command.status(scope: workspace_scope("app"))
 
@@ -1170,7 +1170,7 @@ RSpec.describe Workspace::Commands::Workflow do
                "rerun" => ["scribe"], "reviews" => []}
       stopped = shown("state" => "waiting", "current" => {"step" => "plan", "attempt" => 2, "state" => "reviewing", "flags" => [], "review" => round,
                                                           "reason" => reason("review_no_change", {"step" => "plan", "round" => 2, "rejected_round" => 1}, [])})
-      allow(status).to receive(:runs).with(workspace: "app", all: false).and_return("runs" => [stopped], "warnings" => [])
+      allow(status).to receive(:runs).with(workspace: "app", all: false, going: false, since: nil).and_return("runs" => [stopped], "warnings" => [])
 
       command.status(scope: workspace_scope("app"))
 
@@ -1184,7 +1184,7 @@ RSpec.describe Workspace::Commands::Workflow do
                "rounds_spent" => true, "reviews" => []}
       stopped = shown("state" => "waiting", "current" => {"step" => "plan", "attempt" => 1, "state" => "reviewing", "flags" => [], "review" => round,
                                                           "reason" => reason("review_incomplete", {"step" => "plan", "round" => 6}, [])})
-      allow(status).to receive(:runs).with(workspace: "app", all: false).and_return("runs" => [stopped], "warnings" => [])
+      allow(status).to receive(:runs).with(workspace: "app", all: false, going: false, since: nil).and_return("runs" => [stopped], "warnings" => [])
 
       command.status(scope: workspace_scope("app"))
 
@@ -1200,7 +1200,7 @@ RSpec.describe Workspace::Commands::Workflow do
     end
 
     it "prints each run with its step, and why it is not moving with the commands that resolve it" do
-      allow(status).to receive(:runs).with(workspace: "app", all: false).and_return("runs" => [gate], "warnings" => ["The daemon did not answer."])
+      allow(status).to receive(:runs).with(workspace: "app", all: false, going: false, since: nil).and_return("runs" => [gate], "warnings" => ["The daemon did not answer."])
 
       command.status(scope: workspace_scope("app"))
 
@@ -1222,7 +1222,7 @@ RSpec.describe Workspace::Commands::Workflow do
       end
 
       def printed(turn_failed)
-        allow(status).to receive(:runs).with(workspace: "app", all: false).and_return("runs" => [failed_run(turn_failed)], "warnings" => [])
+        allow(status).to receive(:runs).with(workspace: "app", all: false, going: false, since: nil).and_return("runs" => [failed_run(turn_failed)], "warnings" => [])
         command.status(scope: workspace_scope("app"))
         output.string
       end
@@ -1436,13 +1436,51 @@ RSpec.describe Workspace::Commands::Workflow do
       command.status(scope: Workspace::StatusScope::Scope.new(kind: :project, project: project), json: true)
       command.status(scope: Workspace::StatusScope::Scope.new(kind: :all), json: true)
 
-      expect(status).to have_received(:runs).with(workspace: "app", all: false)
-      expect(status).to have_received(:in_project).with(project)
-      expect(status).to have_received(:runs).with(workspace: nil, all: true)
+      expect(status).to have_received(:runs).with(workspace: "app", all: false, going: false, since: nil)
+      expect(status).to have_received(:in_project).with(project, going: false, since: nil)
+      expect(status).to have_received(:runs).with(workspace: nil, all: true, going: false, since: nil)
+    end
+
+    it "passes going and a cutoff Time from the clock to every scope" do
+      project = Struct.new(:name).new("my-app")
+      cutoff = Time.utc(2026, 10, 4, 13, 0, 0) - 172_800
+      allow(status).to receive(:runs).and_return("runs" => [], "warnings" => [])
+      allow(status).to receive(:in_project).and_return("runs" => [], "warnings" => [])
+
+      command.status(scope: workspace_scope("app"), json: true, since: 172_800)
+      command.status(scope: Workspace::StatusScope::Scope.new(kind: :project, project: project), json: true, going: true)
+      command.status(scope: Workspace::StatusScope::Scope.new(kind: :project, project: project), json: true, since: 172_800)
+      command.status(scope: Workspace::StatusScope::Scope.new(kind: :all), json: true, going: true, since: nil)
+
+      expect(status).to have_received(:runs).with(workspace: "app", all: false, going: false, since: cutoff)
+      expect(status).to have_received(:in_project).with(project, going: true, since: nil)
+      expect(status).to have_received(:in_project).with(project, going: false, since: cutoff)
+      expect(status).to have_received(:runs).with(workspace: nil, all: true, going: true, since: nil)
+    end
+
+    context "with --table" do
+      let(:workspace_facts) { instance_double(Workspace::WorkflowWorkspaceFacts, call: {}) }
+
+      it "passes going to the table path, which reads finished runs at workspace scope" do
+        allow(status).to receive(:runs).and_return("runs" => [], "warnings" => [])
+
+        command.status(scope: workspace_scope("app"), json: true, table: true, going: true)
+
+        expect(status).to have_received(:runs).with(workspace: "app", all: true, going: true, since: nil)
+      end
+    end
+
+    it "says no run matched the filter when a filter leaves none, without the finished-runs hint" do
+      allow(status).to receive(:runs).and_return("runs" => [], "warnings" => [])
+
+      command.status(scope: workspace_scope("app"), going: true)
+      command.status(scope: workspace_scope("app"), since: 3600)
+
+      expect(output.string).to eq("No workflow runs matched the filter.\nNo workflow runs matched the filter.\n")
     end
 
     it "prints one document with the time it was made" do
-      allow(status).to receive(:runs).with(workspace: nil, all: true).and_return("runs" => [gate], "warnings" => [])
+      allow(status).to receive(:runs).with(workspace: nil, all: true, going: false, since: nil).and_return("runs" => [gate], "warnings" => [])
 
       command.status(scope: Workspace::StatusScope::Scope.new(kind: :all), json: true)
 
