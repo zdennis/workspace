@@ -1,0 +1,262 @@
+require "spec_helper"
+require "json"
+
+RSpec.describe Workspace::Commands::DigestCommand do
+  let(:now) { Time.utc(2026, 12, 5, 12, 0, 0) }
+  let(:clock) { double(now: now) }
+  let(:output) { flushing_io.new }
+  let(:flushing_io) do
+    Class.new(StringIO) do
+      def flushes
+        @flushes ||= 0
+      end
+
+      def flush
+        @flushes = flushes + 1
+        super
+      end
+    end
+  end
+  let(:sleeps) { [] }
+  let(:sleeper) { ->(seconds) { sleeps << seconds } }
+
+  # Holds a state in memory the way DigestStore does: the revision goes up when the situations changed.
+  let(:store_class) do
+    Class.new do
+      attr_accessor :state, :busy
+
+      def initialize
+        @state = {"version" => 1, "revision" => 0, "events_cursor" => nil, "saved_at" => nil, "situations" => {}}
+        @busy = false
+      end
+
+      def transaction(now: Time.now)
+        before = JSON.generate(@state["situations"])
+        result = yield @state
+        @state["revision"] += 1 if JSON.generate(@state["situations"]) != before
+        result
+      end
+
+      def try_transaction(now: Time.now, &block)
+        busy ? nil : transaction(now: now, &block)
+      end
+
+      def read
+        @state
+      end
+    end
+  end
+  let(:store) { store_class.new }
+
+  # Gives each read what was queued for it; open records its arguments.
+  let(:stream_class) do
+    Class.new do
+      attr_reader :opened, :gaps
+      attr_accessor :queue
+
+      def initialize(queue, gaps)
+        @queue = queue
+        @gaps = gaps
+        @opened = []
+      end
+
+      def open(cursor: nil, at: :end)
+        @opened << {cursor: cursor, at: at}
+        @gaps
+      end
+
+      def read(discover: true)
+        @queue.shift || []
+      end
+
+      def more?
+        false
+      end
+
+      def cursor_string
+        "1.cursor#{@opened.size}"
+      end
+    end
+  end
+  let(:gaps) { [] }
+  let(:batches) { [[]] }
+  let(:stream) { stream_class.new(batches, gaps) }
+  let(:full_calls) { [] }
+  let(:reads_class) do
+    calls = full_calls
+    Class.new do
+      define_method(:initialize) { |label| @label = label }
+      define_method(:for_line) { |_line| {} }
+      define_method(:full) do
+        calls << @label
+        {"runs" => []}
+      end
+    end
+  end
+  let(:reads) { reads_class.new(:daemon) }
+  let(:local_reads) { reads_class.new(:local) }
+  let(:streams_built) { [] }
+  let(:command) do
+    built = streams_built
+    live = stream
+    described_class.new(store: store, stream_factory: -> { built << 1 && live }, fold: Workspace::DigestFold.new,
+      reads: reads, local_reads: local_reads, output: output, clock: clock, sleeper: sleeper)
+  end
+
+  def perm(seq, at: "2026-12-05T11:59:00.000Z")
+    {"type" => "permission_requested", "at" => at, "workspace" => "api", "pane_id" => "%1", "boot_id" => "B",
+     "seq" => seq, "tool" => "Bash"}
+  end
+
+  def resolved(seq)
+    {"type" => "permission_resolved", "at" => "2026-12-05T11:59:30.000Z", "workspace" => "api", "pane_id" => "%1",
+     "boot_id" => "B", "seq" => seq}
+  end
+
+  def json_lines
+    output.string.lines.map { |line| JSON.parse(line) }
+  end
+
+  describe "one-shot" do
+    let(:batches) { [[perm(1)]] }
+
+    it "opens the stream from the start with no cursor, reconciles once and saves the cursor" do
+      command.call(json: true)
+
+      expect(stream.opened).to eq([{cursor: nil, at: :start}])
+      expect(full_calls).to eq([:daemon])
+      expect(store.state["events_cursor"]).to eq("1.cursor1")
+      document = JSON.parse(output.string)
+      expect(document["situations"].map { |s| s["key"] }).to eq(["perm:%1:1"])
+      expect(document["counts"]).to include("need" => 1)
+      expect(document["cursor"]).to eq("d1.1")
+    end
+
+    it "resumes from the stored cursor and does not reconcile" do
+      store.state["events_cursor"] = "1.stored"
+
+      command.call(json: true)
+
+      expect(stream.opened).to eq([{cursor: "1.stored", at: :start}])
+      expect(full_calls).to be_empty
+    end
+
+    it "leaves the stored cursor alone when nothing was read" do
+      store.state["events_cursor"] = "1.stored"
+      stream.queue = [[]]
+
+      command.call(json: true)
+
+      expect(store.state["events_cursor"]).to eq("1.stored")
+    end
+
+    it "reconciles once for a batch that holds a gap line, whatever else it holds" do
+      store.state["events_cursor"] = "1.stored"
+      stream.queue = [[{"type" => "gap"}, perm(1), {"type" => "gap"}]]
+
+      command.call(json: true)
+
+      expect(full_calls).to eq([:daemon])
+    end
+
+    it "reconciles once for a gap that opening the stream reported" do
+      store.state["events_cursor"] = "1.stored"
+      gaps << {"type" => "gap", "cursor" => "1.x"}
+      stream.queue = [[]]
+
+      command.call(json: true)
+
+      expect(full_calls).to eq([:daemon])
+      expect(store.state["events_cursor"]).to eq("1.cursor1")
+    end
+
+    it "starts over and reconciles when the stored cursor can't be read" do
+      store.state["events_cursor"] = "junk"
+      calls = []
+      allow(stream).to receive(:open) do |cursor:, at:|
+        calls << cursor
+        raise Workspace::EventStream::InvalidCursor if cursor
+        []
+      end
+
+      command.call(json: true)
+
+      expect(calls).to eq(["junk", nil])
+      expect(full_calls).to eq([:daemon])
+    end
+
+    it "prints the strip line then a line per open situation without --json" do
+      command.call
+
+      expect(output.string.lines.map(&:chomp)).to eq(["1 need you", "need  api  permission for Bash  (perm:%1:1)"])
+    end
+
+    it "keeps one class in the listed situations only" do
+      command.call(json: true, only: "stuck")
+
+      document = JSON.parse(output.string)
+      expect(document["situations"]).to eq([])
+      expect(document["counts"]).to include("need" => 1)
+    end
+
+    it "refuses a since that is not a digest cursor" do
+      expect { command.call(json: true, since: "1.abc") }.to raise_error(Workspace::UsageError) { |e| expect(e.code).to eq("invalid_cursor") }
+    end
+  end
+
+  describe "strip" do
+    let(:batches) { [[perm(1)]] }
+
+    it "folds with the local reads and prints the strip line" do
+      command.call(strip: true)
+
+      expect(output.string).to eq("1 need you\n")
+      expect(full_calls).to eq([:local])
+    end
+
+    it "prints the last saved strip and reads no stream when the lock is busy" do
+      store.state["situations"] = {"k" => {"class" => "stuck", "state" => "open"}}
+      store.busy = true
+
+      command.call(strip: true)
+
+      expect(output.string).to eq("1 stuck\n")
+      expect(streams_built).to be_empty
+    end
+  end
+
+  describe "follow" do
+    let(:batches) { [[], [perm(1)], [resolved(1)]] }
+
+    it "prints follow_started with the cursor and counts, then a line per change, flushed" do
+      command.call(follow: true, json: true, max_polls: 1)
+
+      lines = json_lines
+      expect(lines.map { |l| l["type"] }).to eq(%w[follow_started situation_opened])
+      expect(output.flushes).to be >= 2
+      expect(lines.first).to include("cursor" => "d1.0", "at" => "2026-12-05T12:00:00.000Z")
+      expect(lines.first["counts"]).to include("need" => 0)
+      expect(lines.last["situation"]["key"]).to eq("perm:%1:1")
+      expect(lines.last["cursor"]).to eq("d1.1")
+      expect(sleeps).to eq([])
+    end
+
+    it "prints situation_resolved when a later batch resolves it" do
+      command.call(follow: true, json: true, max_polls: 2)
+
+      expect(json_lines.map { |l| l["type"] }).to eq(%w[follow_started situation_opened situation_resolved])
+    end
+
+    it "ends quietly on a closed pipe" do
+      allow(output).to receive(:puts).and_raise(Errno::EPIPE)
+
+      expect { command.call(follow: true, json: true, max_polls: 2) }.not_to raise_error
+    end
+
+    it "turns a read failure into a Workspace::Error" do
+      allow(stream).to receive(:read).and_raise(Errno::EIO)
+
+      expect { command.call(follow: true, json: true, max_polls: 2) }.to raise_error(Workspace::Error, /could not read the event files/)
+    end
+  end
+end

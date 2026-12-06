@@ -513,6 +513,7 @@ New per-file detail goes there, never here.
 - `lib/workspace/event_stream.rb` — Reads the lifecycle event log and every agent daemon's hook event file as one stream, and keeps the cursor that resumes it.
 - `lib/workspace/events_config.rb` — Reads the global `events:` block, as written by `workspace config set`.
 - `lib/workspace/commands/events.rb` — `workspace events`: the lifecycle event log and every agent daemon's hook event file, read as one stream (see {Workspace::EventStream}).
+- `lib/workspace/commands/digest_command.rb` — `Commands::DigestCommand`, `workspace digest`: folds the event streams past a stored cursor into the digest store, then prints the situations, the strip line, or follows each change.
 - `lib/workspace/hook_runner.rb` — Executes hook scripts defined in project configuration.
 - `lib/workspace/delivery_facts.rb` — Where a branch's commits have got to, from local git only (no fetch, no `gh`): pushed to its upstream, and on the default branch by {Workspace::Git#branch_vs_base}'s one rule.
 - `lib/workspace/liveness.rb` — Answers "is this workspace's tmux session still there?" for tracked projects, so `list` and `status` can tell a running workspace from a stale state-file entry.
