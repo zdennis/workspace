@@ -158,7 +158,7 @@ It reads constants, config paths and the `PATH`. It starts no process and touche
 | `step_expect_fail` | `step expect-fail [--match-file PATH] [--timeout SECONDS] [--] FILE...` runs the workspace's `commands.test` on the given test files and exits 0 only when it fails (and, with `--match-file`, its output holds that file's trimmed text): the checker a fail-first `require: exec:` proof runs from no pane. An older `workspace` answers it with its unknown-verb usage error (see [Required proofs](README.workflow.md#required-proofs)) |
 | `step_check_ids` | `step check-ids` checks that every numbered ID one file defines is covered by another file or the plan's Task details, and exits 0 only when none is missing: the checker a step's `status:` command runs to hold an agent to ID coverage with a check it cannot edit. An older `workspace` answers it with its unknown-verb usage error |
 | `capture_json` | `capture --json` prints one bounded document with the pane's facts and a cursor, instead of raw scrollback |
-| `capture_follow` | `capture --follow --json [--since CURSOR] [--interval DURATION]` streams a pane as JSONL, each line carrying a cursor, so a reader need not re-read the whole pane |
+| `capture_follow` | `capture --follow --json [--since CURSOR] [--interval SECONDS]` streams a pane as JSONL, each line carrying a cursor, so a reader need not re-read the whole pane |
 | `bookkeeping_excluded` | Workspace's own bookkeeping files stay out of `git status` and review diffs: backups (`*.workspace-backup-*`) and a settings file workspace created are listed in the repository's `info/exclude` (see [`init`](README.init.md#agent-session-hooks)). A tracked file is never listed |
 
 ## Examples

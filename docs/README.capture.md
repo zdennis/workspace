@@ -73,7 +73,7 @@ How a client keeps the view:
 - The first record is the tail with `reset: true`, unless `--since` matched: when the cursor names this pane and its hash matches the current screen, nothing is sent first and the stream waits for a change. The hash is over the lines after the caps, so a `--lines` that differs from the call that made the cursor never matches, and the first record is a reset tail.
 - A `--since` for another pane is a `usage` error.
 
-The stream ends with a `follow_ended` record whose `reason` is `pane_gone` (the session lists panes but not this one), `session_gone` (the session is no longer listed) or `interrupted` (SIGINT or SIGTERM). Its `cursor` is the last cursor emitted, the matched `--since`, or `null`. When the pane listing comes back empty, the read is treated as failed and that poll is skipped. The interval defaults to 1 s and is raised to 0.25 s when shorter.
+The stream ends with a `follow_ended` record whose `reason` is `pane_gone` (the session lists panes but not this one), `session_gone` (the session is no longer listed) or `interrupted` (SIGINT or SIGTERM). Every one of these endings exits 0, so read `reason` to tell them apart. Its `cursor` is the last cursor emitted, the matched `--since`, or `null`. When the pane listing comes back empty, the read is treated as failed and that poll is skipped. The interval defaults to 1 s and is raised to 0.25 s when shorter.
 
 If an unexpected error stops the stream, the last line is the CLI's `{"ok":false,"code",...}` error envelope with no `follow_ended` record. A client should treat any end of stream without `follow_ended` as the end. A closed pipe ends the command quietly.
 
