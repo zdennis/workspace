@@ -925,15 +925,10 @@ module Workspace
 
       # Every scope that has a file, labeled from its path.
       def every_scope
-        dir = @config.inbox_dir
-        workspaces = Dir.glob(File.join(dir, "workspace", "*.json")).sort.map do |path|
-          Scope.new("workspace", nil, nil, "workspace:#{File.basename(path, ".json")}", path)
+        InboxStore.scope_files(@config.inbox_dir).map do |file|
+          kind = file[:label].split(":").first
+          Scope.new(kind, nil, nil, file[:label], file[:path])
         end
-        projects = Dir.glob(File.join(dir, "project", "*.json")).sort.map do |path|
-          Scope.new("project", nil, nil, "project:#{File.basename(path, ".json")}", path)
-        end
-        global = global_scope
-        workspaces + projects + (File.exist?(global.path) ? [global] : [])
       end
 
       def store_for(scope, error_output = @error_output)

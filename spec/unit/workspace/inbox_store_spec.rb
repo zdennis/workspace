@@ -661,4 +661,22 @@ RSpec.describe Workspace::InboxStore do
       expect(File.exist?(path)).to be(false)
     end
   end
+
+  describe ".scope_files" do
+    it "lists workspaces sorted, projects sorted, then global" do
+      %w[workspace/web.json workspace/api.json project/zed-1.json project/alpha-2.json global.json workspace/notes.txt].each do |rel|
+        FileUtils.mkdir_p(File.dirname(File.join(tmpdir, rel)))
+        File.write(File.join(tmpdir, rel), "[]")
+      end
+
+      rows = described_class.scope_files(tmpdir)
+
+      expect(rows.map { |r| r[:label] }).to eq(%w[workspace:api workspace:web project:alpha-2 project:zed-1 global])
+      expect(rows.first[:path]).to eq(File.join(tmpdir, "workspace", "api.json"))
+    end
+
+    it "is empty when the directory holds no scope files" do
+      expect(described_class.scope_files(tmpdir)).to eq([])
+    end
+  end
 end

@@ -33,6 +33,22 @@ module Workspace
     # @!attribute changed [Boolean] false when it was already in the state
     Transition = Struct.new(:record, :changed)
 
+    # The scope files that exist under an inbox directory, labeled from their paths:
+    # workspaces sorted, then projects sorted, then the global list when present.
+    #
+    # @param dir [String] the inbox directory
+    # @return [Array<Hash>] `{label:, path:}` rows (`workspace:api`, `project:name`, `global`)
+    def self.scope_files(dir)
+      workspaces = Dir.glob(File.join(dir, "workspace", "*.json")).sort.map do |path|
+        {label: "workspace:#{File.basename(path, ".json")}", path: path}
+      end
+      projects = Dir.glob(File.join(dir, "project", "*.json")).sort.map do |path|
+        {label: "project:#{File.basename(path, ".json")}", path: path}
+      end
+      global = File.join(dir, "global.json")
+      workspaces + projects + (File.exist?(global) ? [{label: "global", path: global}] : [])
+    end
+
     # Called with each item an earlier-set expiry dismissed during a write, after
     # the write is done and the lock released (the caller logs `expired`).
     # @return [#call, nil]
