@@ -84,6 +84,11 @@ RSpec.describe Workspace::WorkItems do
       expect(items.last).to include("id" => "run:wr_1", "kind" => "run", "state" => "running")
     end
 
+    it "takes a goal with no run's reason.since from the goal's since" do
+      item = build(goal: {"state" => "done", "since" => "2026-12-01T08:00:00Z"}).first
+      expect(item["reason"]).to include("since" => "2026-12-01T08:00:00Z", "source" => "goal")
+    end
+
     it "makes every run a run item with no goal" do
       expect(build(runs: [run("wr_1")]).map { |i| i["kind"] }).to eq(%w[run])
     end

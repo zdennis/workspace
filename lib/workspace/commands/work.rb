@@ -13,7 +13,7 @@ module Workspace
     #
     # `dormant` items are counted in `dormant` and left out of `items`. `since` filters the listed items only,
     # by `reason.since`: it keeps an item at or after it, so a person-waiting item older than the cutoff is
-    # left out, and `dormant` is not affected. An item with no `reason.since` (a goal with no run carries
+    # left out, and `dormant` is not affected. An item with no `reason.since` (a goal with no run and no plan file carries
     # none), or one whose time can't be read, is kept, so work is never hidden for lack of a timestamp.
     #
     # `warnings` lists what could not be read: a source of one workspace (`workspace`, `source`), a source
@@ -75,7 +75,7 @@ module Workspace
       # @param since [Time, nil]
       # @param project [String, nil]
       # @param working_dir [String, nil]
-      # @return [Hash] `schema_version`, `items`, `dormant`, `digest` (`cursor`, `counts`), `warnings` and
+      # @return [Hash] `schema_version`, `ok` (true), `items`, `dormant`, `digest` (`cursor`, `counts`), `warnings` and
       #   `complete` (false when `warnings` is not empty)
       # @raise [Workspace::UsageError] for an empty project name
       def document(since: nil, project: nil, working_dir: nil)
@@ -88,7 +88,7 @@ module Workspace
         listed = listed.sort_by { |item| [order.index(item["state"]) || order.size, item["workspace"].to_s, item["id"].to_s] }
         warnings = warnings(results)
         warnings << {"source" => "digest"} if @digest_store.damaged?
-        {"schema_version" => SCHEMA_VERSION, "items" => listed, "dormant" => dormant.size, "digest" => digest,
+        {"schema_version" => SCHEMA_VERSION, "ok" => true, "items" => listed, "dormant" => dormant.size, "digest" => digest,
          "warnings" => warnings, "complete" => warnings.empty?}
       end
 

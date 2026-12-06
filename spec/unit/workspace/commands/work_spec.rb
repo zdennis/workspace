@@ -100,7 +100,7 @@ RSpec.describe Workspace::Commands::Work do
       document = command.document
       expect(document["items"].map { |i| i["id"] }).to eq(%w[c d a])
       expect(document["dormant"]).to eq(2)
-      expect(document["schema_version"]).to eq(1)
+      expect(document).to include("schema_version" => 1, "ok" => true)
     end
 
     it "filters by --since, keeping an item with no timestamp or an unreadable one" do

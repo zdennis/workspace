@@ -157,6 +157,10 @@ The same pane list carries `waits` per pane: every open wait as `agent_id`, `too
 
 `goal show [REF] --json` prints `{"schema_version":1,"ok":true,"goal":{...},"warnings":[]}` and `goal list [--all] --json` prints `{"schema_version":1,"ok":true,"goals":[...],"warnings":[]}`. Both are read-only; a source that can't answer is a null level plus a warning. `show` also carries `done_means` and `not_yet` (lists of `{code, text}`) and `delivery`, and `list` rows `delivered` and `not_yet_codes`: a finished plan or spine is `done` only once the branch's commits are on the default branch (local git only). Every field, the closed value sets, nullability and warning codes are in [README.goal.md](README.goal.md).
 
+## Work
+
+`work --json` prints `{"schema_version":1,"ok":true,"items":[...],"dormant":N,"digest":{"cursor","counts"},"warnings":[...],"complete":true}`. Each item is `{id,kind,project,workspace,title,state,reason,run,tmux,holds,blocked_by,actions}`; `actions` entries are `{label,argv,needs}`. A bad `--since` is a `usage` error. See [README.work.md](README.work.md).
+
 ## Work queue
 
 `work-queue` (alias `wq`) action verbs (`add`, `rm`, `move`, `cancel`, `enable`, `disable`, `resume`, `skip`, `advance`, `history clear`) print an [action document](#actions) with two more top-level keys, `queue` (the workspace) and `revision` (the queue file's revision, which `move --if-revision` takes). Each row is `{"workspace","outcome","id","position","kind"}`; `id`, `position` and `kind` are null where no item applies (`enable`, `resume`, `history clear`, an `advance` refusal). There is no `message` key. Rows add keys where they apply:

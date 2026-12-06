@@ -1,0 +1,111 @@
+# workspace work
+
+List every piece of work in progress as one list of items: a workspace's goal (with its newest going workflow run), further runs and queued work items. Each item has a state, the reason for it, its tmux pane and the actions that move it on. The list is read from saved state and the agent daemons' sockets; it never takes the digest lock, never folds the event streams and runs no git.
+
+## Usage
+
+```sh
+workspace work [--since WINDOW] [--project NAME] [--json]
+```
+
+## Options
+
+| Option | Description |
+|--------|-------------|
+| `--since WINDOW` | Keep the items whose `reason.since` is at or after the cutoff; items with no timestamp are kept. `WINDOW` is a look-back (`90s`, `5m`, `2h`, `3d`, `1w`) or an ISO-8601 time (`2026-12-06T09:00:00Z`). A digest cursor (`d1.4`) is not accepted |
+| `--project NAME` | Only the workspaces of this project: its members and the workspaces of going runs that belong to it |
+| `--json` | One document (below) |
+
+A bad `--since`, an empty `--project` or a leftover argument is a usage error (exit 1, code `usage`). An unknown project is `unknown_workspace`.
+
+## Default scope
+
+Without `--project`, every workspace that has a going workflow run, a work queue file, an active task or a plan file. The list is not narrowed to the current workspace.
+
+## JSON
+
+```json
+{
+  "schema_version": 1,
+  "ok": true,
+  "items": [
+    {
+      "id": "goal:my-app",
+      "kind": "goal",
+      "project": "my-app",
+      "workspace": "my-app",
+      "title": "Add the export",
+      "state": "needs_you",
+      "reason": {"code": "waiting_you", "text": "...", "since": "2026-12-06T09:00:00Z", "source": "run"},
+      "run": {"id": "wr_...", "workflow": "rpiv", "node": "plan", "attempt": 1, "dots": "..."},
+      "tmux": {"socket": {"kind": "default", "value": null}, "session": "my-app", "pane": "%12"},
+      "holds": [],
+      "blocked_by": [],
+      "actions": [{"label": "Approve the plan", "argv": ["workspace", "workflow", "approve", "wr_..."], "needs": []}]
+    }
+  ],
+  "dormant": 3,
+  "digest": {"cursor": "d1.0", "counts": {"stuck": 0, "need": 0, "default": 0, "fyi": 0, "progress": 0, "done": 0}},
+  "warnings": [],
+  "complete": true
+}
+```
+
+Items are ordered by state (the order below), then workspace, then id.
+
+### States
+
+| State | Meaning |
+|-------|---------|
+| `needs_you` | A person has to act: a run waits for approval or an answer, a goal is stuck or waits on a person, a queue item is held |
+| `running` | An agent or a workflow step is working on it, or a queue item is starting or active |
+| `waiting` | It waits for something that is not a person: a lock, CI or an agent |
+| `queued` | A queue item waits its turn |
+| `done` | A run has ended, or the goal is done |
+| `dormant` | A goal with nothing moving it (stopped, idle or none). Dormant items are counted in `dormant` and not listed in `items` |
+
+States come from the rules that already exist ([`workflow status`](README.workflow.md), `goal show`, the work queue); `work` does not re-derive them.
+
+### Kinds and ids
+
+| Kind | Id | What it is |
+|------|----|------------|
+| `goal` | `goal:<workspace>` | A workspace's goal. When the workspace has a going run, its newest run is part of this item (`run` block) |
+| `run` | `run:<run id>` | A further going run in the same workspace |
+| `queue` | `queue:<workspace>:<item id>` | A work queue item. One whose run is already shown as an item is not listed twice |
+| `task` | | Reserved for a future backlog. No item has this kind yet |
+
+`project` is the project's name, or null when it can't be found. `run` is null for an item with no run; a queue item with a run carries only `run.id`. `holds` is reserved and always empty. `blocked_by` lists `{resource, holder}` for a run waiting on a lock.
+
+### Actions
+
+Each action is `{label, argv, needs}`. `argv` is `["workspace", ...words, ...args]`, ready to run. When `needs` is not empty, the caller appends one value per entry, after the entry's `flag` unless the flag is null, as [`workflow status`](README.workflow.md) documents; no placeholder is ever in `argv`.
+
+### `--since`
+
+`--since` filters the listed items by `reason.since`: an item is kept when that time is at or after the cutoff. An item with no `reason.since` (a goal with no run takes its plan file's modification time, and has none without a plan) or one whose time can't be read is kept, so work is never hidden for lack of a timestamp. `dormant` is not affected.
+
+### `digest`
+
+`digest.cursor` and `digest.counts` are the digest's own, read from its saved file without the lock (see [`digest`](README.digest.md)). Use the cursor with `digest --since` to read what changed. Every count is zero and the cursor is `d1.0` until `workspace digest` has run once.
+
+### `warnings` and `complete`
+
+A source that could not be read is skipped and the rest kept. `warnings` names each one: `{"workspace", "source"}` for one workspace's `goal`, `queue`, `tmux` or `project`, `{"source"}` alone for a read every workspace shares (`runs`, `marks`), and `{"source": "digest"}` for an unreadable digest file. `complete` is false when there is any warning. A caller that acts on the list should check it.
+
+### Not in the document
+
+- Delivery (pushed, merged) is not judged, since that needs git. Use `workspace goal show` for it.
+- A `watch` block (the sweep and daemons) is reserved and absent.
+
+## Readable output
+
+One line per item: state, id, title and reason code. Then a warning line for each warning, and a last line with the dormant count and the digest's cursor and counts, for example `3 dormant. Digest d1.0: all clear.`
+
+## Examples
+
+```sh
+workspace work                          # one line per item
+workspace work --json --project my-app  # one project's items, for a program
+workspace work --json --since 2h        # what changed in the last two hours
+```

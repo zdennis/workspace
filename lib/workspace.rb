@@ -1546,6 +1546,33 @@ module Workspace
       )
     end
     digest_command = digest_factory.call(output: output)
+    work_goal_reader_for = lambda do |workspace|
+      monitor = WorkReader::DaemonMonitor.new(workspace: workspace, client: agent_snapshot_client)
+      monitor_client = GoalReader::MonitorClient.new(monitor: monitor)
+      status = WorkflowStatus.new(store: workflow_store, panes: workflow_panes_for.call(monitor_client), snapshot_client: monitor_client, ask_store_for: ask_store_for,
+        gate_note: workflow_gate_note, recovery_entry: workflow_recovery_entry, downtime: workflow_downtime, live_usage: workflow_live_usage)
+      GoalReader.new(workspace: workspace, monitor: monitor, plan: plan_command, plan_state: plan_state, plan_config: plan_config,
+        spine: spine_command, ask_store: ask_store_for.call(workspace), workflow_status: status,
+        delivery: nil, checkout: nil, branch: nil)
+    end
+    work_project_names = nil
+    work_project_names_of = lambda do
+      work_project_names ||= project_catalog.all.each_with_object({}) do |project, names|
+        project.members.each { |member| names[member.workspace] = project.name if member.workspace }
+      end
+    end
+    work_reader = WorkReader.new(status: workflow_status, goal_reader_for: work_goal_reader_for, queue_store_for: work_queue_store_for,
+      run_store: workflow_store, socket_block: TmuxSocketBlock.new(tmux: tmux), project_of: ->(workspace) { work_project_names_of.call[workspace] })
+    work_command = Commands::Work.new(reader: work_reader, run_store: workflow_store, status: workflow_status, scope: status_scope, task_store: task_store,
+      queue_workspaces: -> { Dir.glob(config.work_queue_path("*")).map { |path| File.basename(File.dirname(path)) } & project_config.available_projects },
+      plan_workspaces: lambda do
+        project_config.available_projects.select do |workspace|
+          File.file?(plan_command.path_for(workspace))
+        rescue Workspace::Error, SystemCallError
+          false
+        end
+      end,
+      digest_store: DigestStore.new(path: File.join(config.digest_dir, "situations.json")), output: output)
     # The cockpit gets its own Focus, Workflow, Inbox and Ask with captured output, built through the same
     # build_*_command lambdas as the shared ones, and only when `cockpit` runs.
     cockpit_command = Deferred.new do
@@ -1647,6 +1674,7 @@ module Workspace
       snapshot_command: snapshot_command,
       events_command: events_command,
       digest_command: digest_command,
+      work_command: work_command,
       cockpit_command: cockpit_command,
       project_actions_command: project_actions_command,
       groups_command: groups_command,

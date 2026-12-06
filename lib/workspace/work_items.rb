@@ -125,7 +125,7 @@ module Workspace
       end
       code = goal["reason_code"] || goal["state"].to_s
       item("goal:#{workspace}", "goal", workspace, project, goal["title"] || workspace, state,
-        {"code" => code, "text" => GOAL_TEXTS.fetch(goal["state"].to_s, WorkflowGraphNow.text(code, nil)), "since" => nil, "source" => "goal"},
+        {"code" => code, "text" => GOAL_TEXTS.fetch(goal["state"].to_s, WorkflowGraphNow.text(code, nil)), "since" => goal["since"], "source" => "goal"},
         tmux.merge("pane" => nil), actions: WorkItems.actions([goal["action"]]))
     end
 

@@ -1,3 +1,5 @@
+require "time"
+
 module Workspace
   # Reads one workspace's goal for the agent daemon, the way `goal show` judges it, from reads the
   # daemon already holds: its own monitor's panes, the plan and spine files, the ask store and the
@@ -60,11 +62,13 @@ module Workspace
     # @param runs [Array<Hash>, nil] the workspace's run rows as {WorkflowStatus#runs} gives them, when the caller has
     #   read them already; nil reads them
     # @return [Hash{String=>String, nil}] frozen; `state`, `waiting_on`, `step`, `next_event`, `reason_code` and
-    #   `title` (the plan's frontmatter title, else its current task's; nil with no plan)
+    #   `title` (the plan's frontmatter title, else its current task's; nil with no plan) and `since` (the plan file's
+    #   modification time as ISO-8601 UTC; nil with no plan)
     # @raise [Workspace::Error, SystemCallError] when a source can't be read; the caller skips the pass. A bug raises as itself.
     def read(runs: nil)
       panes = Array(@monitor.snapshot["panes"])
-      plan = PlanFile.read(@plan.path_for(@workspace))
+      plan_path = @plan.path_for(@workspace)
+      plan = PlanFile.read(plan_path)
       questions = @ask_store.list(open_only: true).map { |record| {"id" => record["id"]} }
       member = {"running" => true, "daemon" => {"up" => true}, "panes" => panes, "questions" => questions,
                 "plan" => plan_block(plan, panes, questions.size), "spine" => spine_block}
@@ -75,10 +79,17 @@ module Workspace
         plan_present: !plan.nil?, delivery: @delivery && -> { delivery })
       step = run ? status.step_id : plan && GoalLevels.current_task(plan)&.id
       {"state" => status.state, "waiting_on" => status.waiting_on, "step" => step,
-       "next_event" => status.next_step&.dig("event"), "reason_code" => status.reason_code, "title" => title_of(plan)}.freeze
+       "next_event" => status.next_step&.dig("event"), "reason_code" => status.reason_code, "title" => title_of(plan),
+       "since" => plan && plan_mtime(plan_path)}.freeze
     end
 
     private
+
+    def plan_mtime(path)
+      File.mtime(path).utc.iso8601
+    rescue SystemCallError
+      nil
+    end
 
     # The runs of the workspace, newest first, as `goal show` sorts them.
     def ordered(rows)

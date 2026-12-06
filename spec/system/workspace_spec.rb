@@ -122,6 +122,13 @@ RSpec.describe Workspace do
       lock_store.acquire_run([name], run: {run_id: run_id, step: "verify", workflow: "rpiv", workspace: "bindws", worktree: repo, pane: "%0"})
     end
 
+    it "prints an empty work document for a HOME with no work" do
+      expect(run_cli("work", "--json")).to eq(0)
+
+      expect(JSON.parse(out.string)).to include("schema_version" => 1, "items" => [], "dormant" => 0, "warnings" => [], "complete" => true,
+        "digest" => include("counts" => include("need" => 0)))
+    end
+
     it "tells the pane bound by `binding set` that its run already holds the lock" do
       git_repo
       pane = start_session("bindws")

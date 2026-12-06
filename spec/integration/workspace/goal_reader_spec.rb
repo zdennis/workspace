@@ -45,7 +45,7 @@ RSpec.describe Workspace::GoalReader do
 
     result = reader.read
 
-    expect(result).to eq("state" => "working", "waiting_on" => "agent", "step" => "T1", "next_event" => "turn_ended", "reason_code" => nil, "title" => "first")
+    expect(result).to include("state" => "working", "waiting_on" => "agent", "step" => "T1", "next_event" => "turn_ended", "reason_code" => nil, "title" => "first")
     expect(result).to be_frozen
   end
 
@@ -54,7 +54,7 @@ RSpec.describe Workspace::GoalReader do
              "current" => {"step" => "plan", "attempt" => 1, "state" => "running", "flags" => [],
                            "reason" => {"code" => "waiting_you", "details" => {"kind" => "gate"}, "actions" => []}}}
 
-    expect(reader.read).to eq("state" => "waiting", "waiting_on" => "person", "step" => "plan", "next_event" => "gate_approved", "reason_code" => "waiting_you", "title" => nil)
+    expect(reader.read).to eq("state" => "waiting", "waiting_on" => "person", "step" => "plan", "next_event" => "gate_approved", "reason_code" => "waiting_you", "title" => nil, "since" => nil)
   end
 
   it "takes the newest run" do
@@ -119,6 +119,14 @@ RSpec.describe Workspace::GoalReader do
     expect(reader.read["title"]).to eq("first task")
   end
 
+  it "gives the plan file's modification time as since, nil with no plan" do
+    expect(reader.read["since"]).to be_nil
+
+    write_plan("- [ ] T1 first")
+    File.utime(Time.utc(2026, 12, 1, 8), Time.utc(2026, 12, 1, 8), File.join(dir, "IMPLEMENTATION_PLAN.md"))
+    expect(reader.read["since"]).to eq("2026-12-01T08:00:00Z")
+  end
+
   it "uses the run rows it is given instead of reading them" do
     row = {"id" => "r9", "workspace" => "ws", "created_at" => "2026-12-06T10:00:00Z",
            "current" => {"step" => "given", "state" => "running", "flags" => [], "reason" => {"code" => "waiting_you", "details" => {"kind" => "gate"}}}}
@@ -127,7 +135,7 @@ RSpec.describe Workspace::GoalReader do
   end
 
   it "is none with no run, plan, spine or panes" do
-    expect(reader.read).to eq("state" => "none", "waiting_on" => "nothing", "step" => nil, "next_event" => nil, "reason_code" => nil, "title" => nil)
+    expect(reader.read).to eq("state" => "none", "waiting_on" => "nothing", "step" => nil, "next_event" => nil, "reason_code" => nil, "title" => nil, "since" => nil)
   end
 
   it "reads a plan with no spine folder without inventing a stage" do
