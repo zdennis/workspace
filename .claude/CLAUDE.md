@@ -341,6 +341,7 @@ New per-file detail goes there, never here.
 - `lib/workspace/process_tree.rb` — One-shot `ps` snapshot with parent and child lookups.
 - `lib/workspace/agent_labels.rb` — Names the coding agent each tmux pane runs, by the label `workspace sessions` shows in its TITLE column ("Claude Code", "Codex").
 - `lib/workspace/capture_text.rb` — The pure line, cap, cursor and screen-diff rules of `capture --json` and `capture --follow --json`.
+- `lib/workspace/capture_follow.rb` — The polling loop of `capture --follow --json`: diffs each capped screen and writes one flushed JSON line per change.
 - `lib/workspace/commands/capture.rb` — Reads a tmux pane's scrollback buffer and writes it to output.
 - `lib/workspace/commands/sessions.rb` — Shows which panes in a workspace are running a coding agent, whether each is working, idle, or waiting on a person, and what sub-agents they have started.
 - `lib/workspace/commands/wait_until_content.rb` — Polls a tmux pane's scrollback until it contains a target string, then execs a follow-up command so it replaces this process and owns the terminal (direct Ctrl-C, untouched STDIN/STDOUT/STDERR).

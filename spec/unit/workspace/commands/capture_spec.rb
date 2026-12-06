@@ -319,5 +319,56 @@ RSpec.describe Workspace::Commands::Capture do
       expect(output.string).to eq("some output\n")
       expect(snapshot_client).not_to have_received(:fetch)
     end
+    [
+      ["a snapshot that is not a Hash", ["panes"]],
+      ["null panes", {"panes" => nil}],
+      ["panes that are not an Array", {"panes" => "none"}],
+      ["rows that are not Hashes", {"panes" => [nil, "row", 3]}]
+    ].each do |label, reply|
+      it "gives null kind and state for #{label}" do
+        allow(snapshot_client).to receive(:fetch).and_return(reply)
+        json_command.call("myproject", json: true)
+        expect(doc).to include("ok" => true)
+        expect(doc["pane"]).to include("kind" => nil, "state" => nil)
+      end
+    end
+  end
+
+  describe "--follow" do
+    let(:snapshot_client) { double("snapshot_client") }
+    let(:follower) { double("follower", call: nil) }
+    let(:follow_command) do
+      described_class.new(tmux: tmux, snapshot_client: snapshot_client, follower: follower, output: output, error_output: error_output)
+    end
+
+    before do
+      allow(snapshot_client).to receive(:fetch).with("myproject", timeout: 0.5).and_return({"panes" => [{"pane_id" => "%12", "kind" => "claude", "state" => "idle"}]})
+    end
+
+    it "hands the resolved pane, with its agent facts fetched once, to the follower" do
+      follow_command.call("myproject", lines: 50, json: true, follow: true, since: "c1.x", interval: 0.5, max_polls: 2)
+
+      expect(follower).to have_received(:call).with(
+        session_name: "myproject", pane: {id: "%12", window: 0, index: 2, kind: "claude", state: "idle"},
+        lines: 50, interval: 0.5, since: "c1.x", max_polls: 2
+      )
+      expect(snapshot_client).to have_received(:fetch).once
+      expect(tmux).not_to have_received(:capture_pane_by_id)
+    end
+
+    it "polls every second when no interval is given" do
+      follow_command.call("myproject", json: true, follow: true)
+
+      expect(follower).to have_received(:call).with(hash_including(interval: 1.0, since: nil))
+    end
+
+    it "streams through the default follower over the same tmux and output" do
+      allow(tmux).to receive(:capture_pane_by_id).with("%12", lines: 100).and_return("hi\n")
+      command = described_class.new(tmux: tmux, output: output, error_output: error_output)
+
+      command.call("myproject", json: true, follow: true, max_polls: 1)
+
+      expect(JSON.parse(output.string)).to include("type" => "lines", "seq" => 1, "text" => ["hi"], "reset" => true)
+    end
   end
 end

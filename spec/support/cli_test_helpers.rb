@@ -511,7 +511,7 @@ module CLITestHelpers
       @calls = []
     end
 
-    def call(project, pane: :bottom, lines: 100, all: false, json: false, follow: false, since: nil, interval: nil)
+    def call(project, pane: :bottom, lines: 100, all: false, json: false, follow: false, since: nil, interval: nil, max_polls: nil)
       @calls << {project: project, pane: pane, lines: lines, all: all, json: json, follow: follow, since: since, interval: interval}
     end
   end

@@ -4724,6 +4724,81 @@ RSpec.describe Workspace::CLI do
       expect(JSON.parse(output.string)).to include("ok" => false, "code" => "no_session", "details" => {"workspace" => "x"})
     end
 
+    it "passes --follow with --since and a default interval of one second" do
+      capture_command = CLITestHelpers::FakeCaptureCommand.new
+      cli, _, _ = build_test_cli(capture_command: capture_command)
+      since = Workspace::CaptureText.cursor("%3", ["a"])
+      cli.run(["capture", "myproject", "--follow", "--json", "--since", since])
+
+      expect(capture_command.calls.first).to include(json: true, follow: true, since: since, interval: 1.0)
+    end
+
+    it "passes --interval to the follow" do
+      capture_command = CLITestHelpers::FakeCaptureCommand.new
+      cli, _, _ = build_test_cli(capture_command: capture_command)
+      cli.run(["capture", "myproject", "--follow", "--json", "--interval", "2.5"])
+
+      expect(capture_command.calls.first).to include(follow: true, interval: 2.5)
+    end
+
+    it "raises an --interval below 0.25 to 0.25" do
+      capture_command = CLITestHelpers::FakeCaptureCommand.new
+      cli, _, _ = build_test_cli(capture_command: capture_command)
+      cli.run(["capture", "myproject", "--follow", "--json", "--interval", "0.1"])
+
+      expect(capture_command.calls.first[:interval]).to eq(0.25)
+    end
+
+    it "passes no follow, since or interval without --follow" do
+      capture_command = CLITestHelpers::FakeCaptureCommand.new
+      cli, _, _ = build_test_cli(capture_command: capture_command)
+      cli.run(["capture", "myproject", "--json"])
+
+      expect(capture_command.calls.first).to include(follow: false, since: nil, interval: nil)
+    end
+
+    [
+      [["--follow", "--json", "--interval", "0"], "--interval must be a positive number"],
+      [["--follow", "--json", "--interval", "-1"], "--interval must be a positive number"],
+      [["--follow", "--json", "--interval", "Infinity"], "--interval must be a positive number"],
+      [["--follow", "--json", "--interval", "soon"], "--interval must be a positive number"],
+      [["--follow", "--json", "--all"], "--follow and --all are mutually exclusive"],
+      [["--json", "--since", "c1.abc"], "--since needs --follow"],
+      [["--json", "--interval", "1"], "--interval needs --follow"],
+      [["--follow", "--json", "--since", "not-a-cursor"], "Invalid cursor"]
+    ].each do |flags, message|
+      it "emits a usage envelope for capture #{flags.join(" ")}" do
+        capture_command = CLITestHelpers::FakeCaptureCommand.new
+        cli, output, _ = build_test_cli(capture_command: capture_command)
+        expect { cli.run(["capture", "myproject", *flags]) }.to raise_error(FakeSystemExit) { |e|
+          expect(e.status).to eq(1)
+        }
+        expect(JSON.parse(output.string)).to include("ok" => false, "code" => "usage", "error" => a_string_including(message))
+        expect(capture_command.calls).to be_empty
+      end
+    end
+
+    it "emits a usage envelope when --since names another pane, from the real capture command" do
+      tmux = FakeTmux.new(sessions: ["myproject"], details: [{id: "%3", window: 0, index: 0}], captures: ["a\n"])
+      capture_command = Workspace::Commands::Capture.new(tmux: tmux, output: StringIO.new, error_output: StringIO.new)
+      cli, output, _ = build_test_cli(capture_command: capture_command)
+      since = Workspace::CaptureText.cursor("%8", ["a"])
+      expect { cli.run(["capture", "myproject", "--pane", "%3", "--follow", "--json", "--since", since]) }.to raise_error(FakeSystemExit) { |e|
+        expect(e.status).to eq(1)
+      }
+      expect(JSON.parse(output.string)).to include("ok" => false, "code" => "usage", "error" => a_string_including("--since names pane %8"))
+    end
+
+    it "refuses --follow without --json" do
+      capture_command = CLITestHelpers::FakeCaptureCommand.new
+      cli, _, error = build_test_cli(capture_command: capture_command)
+      expect { cli.run(["capture", "myproject", "--follow"]) }.to raise_error(FakeSystemExit) { |e|
+        expect(e.status).to eq(1)
+      }
+      expect(error.string).to include("--follow needs --json")
+      expect(capture_command.calls).to be_empty
+    end
+
     it "passes --pane N as a string to capture_command (TmuxPane resolves at runtime)" do
       capture_command = CLITestHelpers::FakeCaptureCommand.new
       cli, _, _ = build_test_cli(capture_command: capture_command)
