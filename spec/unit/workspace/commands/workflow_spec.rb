@@ -443,13 +443,47 @@ RSpec.describe Workspace::Commands::Workflow do
         expect(catalog).not_to have_received(:find)
       end
 
-      it "prints the marked model under graph with --json" do
-        allow(store).to receive(:run).with("wr_simulated").and_return(looped_run)
+      describe "with --json" do
+        let(:row) { {"id" => "wr_simulated", "current" => {}} }
+        let(:now) { {"since" => nil, "reason" => {"code" => "working", "text" => "An agent is working on it."}, "waiting_on" => "agent"} }
 
-        command.graph(id: "rpiv", run: "wr_simulated", json: true)
+        before { allow(store).to receive(:run).with("wr_simulated").and_return(looped_run) }
 
-        verify = json["graph"]["nodes"].find { |node| node["id"] == "verify" }
-        expect(verify).to include("state" => "current", "passes" => 0, "attempts" => 3)
+        it "prints the marked model under graph, with now on the current step node built from the status row" do
+          allow(status).to receive(:run).with("wr_simulated").and_return("runs" => [row], "warnings" => [])
+          allow(Workspace::WorkflowGraphNow).to receive(:build).with(row: row, run: looped_run).and_return(now)
+
+          command.graph(id: "rpiv", run: "wr_simulated", json: true)
+
+          nodes = json["graph"]["nodes"]
+          expect(nodes.find { |node| node["id"] == "verify" }).to include("state" => "current", "passes" => 0, "attempts" => 3, "now" => now)
+          expect(nodes.count { |node| node.key?("now") }).to eq(1)
+        end
+
+        it "still draws the graph, without now, when status raises a Workspace::Error" do
+          allow(status).to receive(:run).and_raise(Workspace::Error.new("gone", code: "unknown_run"))
+
+          command.graph(id: "rpiv", run: "wr_simulated", json: true)
+
+          nodes = json["graph"]["nodes"]
+          expect(nodes.find { |node| node["id"] == "verify" }).to include("state" => "current")
+          expect(nodes.none? { |node| node.key?("now") }).to be(true)
+        end
+
+        it "does not ask status for ascii, mermaid or dot" do
+          allow(status).to receive(:run)
+
+          %w[ascii mermaid dot].each { |format| command.graph(id: "rpiv", run: "wr_simulated", format: format) }
+
+          expect(status).not_to have_received(:run)
+        end
+
+        it "refuses a run of another workflow before asking status" do
+          allow(status).to receive(:run)
+
+          expect { command.graph(id: "explore", run: "wr_simulated", json: true) }.to raise_error(Workspace::UsageError, /is of workflow "rpiv"/)
+          expect(status).not_to have_received(:run)
+        end
       end
 
       describe "with watch:" do

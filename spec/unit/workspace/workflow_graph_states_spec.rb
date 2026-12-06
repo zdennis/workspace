@@ -6,9 +6,9 @@ RSpec.describe Workspace::WorkflowGraphStates do
     JSON.parse(File.read(File.join(PROJECT_ROOT, "spec", "fixtures", "workflow_runs", "#{name}.json")))
   end
 
-  def mark(hash)
+  def mark(hash, **opts)
     run = Workspace::WorkflowRun.from_h(hash)
-    described_class.mark(Workspace::WorkflowGraph.build(run.definition).to_h, run)
+    described_class.mark(Workspace::WorkflowGraph.build(run.definition).to_h, run, **opts)
   end
 
   def nodes(model)
@@ -83,6 +83,63 @@ RSpec.describe Workspace::WorkflowGraphStates do
     hash["steps"]["build"]["attempts"] = [{"n" => 1, "outcome" => "failed"}, {"n" => 2, "outcome" => "overridden"}]
 
     expect(nodes(mark(hash))["build"]).to eq("state" => "passed", "passes" => 1, "attempts" => 2)
+  end
+
+  describe "now:" do
+    let(:now) { {"since" => nil, "reason" => {"code" => "working", "text" => "x"}, "waiting_on" => "agent"} }
+
+    def carriers(model)
+      model["nodes"].select { |node| node.key?("now") }.map { |node| node["id"] }
+    end
+
+    it "puts now on the current step node of a running step and nowhere else" do
+      model = mark(fixture("running_attempt"), now: now)
+
+      expect(carriers(model)).to eq(["build"])
+      expect(model["nodes"].find { |node| node["id"] == "build" }).to include("state" => "current", "now" => now)
+      expect(model["nodes"].find { |node| node["id"] == "build" }["now"]).to be_frozen
+    end
+
+    it "puts now on a waiting step node held for a lock (hand-built waiting_lock run)" do
+      hash = fixture("waiting_gate")
+      hash["steps"]["build"] = hash["steps"]["build"].merge("state" => "waiting")
+
+      model = mark(hash, now: now)
+
+      expect(carriers(model)).to eq(["build"])
+      expect(model["nodes"].find { |node| node["id"] == "build" }["state"]).to eq("waiting")
+    end
+
+    it "puts now on the step node, not the gate node, for a gate wait" do
+      model = mark(fixture("waiting_gate"), now: now)
+
+      expect(carriers(model)).to eq(["build"])
+      expect(model["nodes"].find { |node| node["id"] == "build.gate" }["state"]).to eq("waiting")
+    end
+
+    it "puts now on the step node, not the review node, for a review wait" do
+      model = mark(fixture("reviewing"), now: now)
+
+      expect(carriers(model)).to eq(["build"])
+      expect(model["nodes"].find { |node| node["id"] == "build" }["state"]).to eq("current")
+      expect(model["nodes"].find { |node| node["id"] == "build.review" }["state"]).to eq("waiting")
+    end
+
+    it "puts now on a current step whatever its state, such as a failed one while the run goes on" do
+      hash = fixture("running_attempt")
+      hash["steps"]["build"] = hash["steps"]["build"].merge("state" => "failed")
+
+      expect(carriers(mark(hash, now: now))).to eq(["build"])
+    end
+
+    it "puts now on no node of a terminal run, even when one is passed" do
+      %w[completed cancelled].each { |name| expect(carriers(mark(fixture(name), now: now))).to eq([]) }
+    end
+
+    it "puts now on no node when none is passed, or when no step node has the run's current id" do
+      expect(carriers(mark(fixture("running_attempt")))).to eq([])
+      expect(carriers(mark(fixture("running_attempt").merge("current" => "nope"), now: now))).to eq([])
+    end
   end
 
   describe "states a fixture does not hold" do

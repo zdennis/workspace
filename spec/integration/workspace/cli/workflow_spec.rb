@@ -88,6 +88,7 @@ RSpec.describe Workspace::CLI do
       let(:out) { StringIO.new }
       let(:err) { StringIO.new }
       let(:root) { Dir.mktmpdir }
+      let(:snapshot_client) { instance_double(Workspace::AgentSnapshotClient, fetch: {"panes" => []}) }
       let(:looped_text) { File.read(File.join(PROJECT_ROOT, "spec/fixtures/workflow_runs/looped_twice.json")) }
       let(:real_cli) do
         FileUtils.mkdir_p(File.join(root, "global"))
@@ -96,7 +97,9 @@ RSpec.describe Workspace::CLI do
         File.write(File.join(root, "runs", "wr_simulated.json"), looped_text)
         store = Workspace::WorkflowRunStore.new(dir: File.join(root, "runs"), archive_dir: File.join(root, "archive"))
         catalog = Workspace::WorkflowCatalog.new(config: instance_double(Workspace::Config, workflows_dir: File.join(root, "global"), builtin_workflows_dir: Workspace::Config.new.builtin_workflows_dir))
-        command = Workspace::Commands::Workflow.new(lint: nil, catalog: catalog, engine: nil, status: nil, store: store, panes: nil, files: nil, run_files: nil, process_tree: nil, lock_holder: nil, output: out)
+        status = Workspace::WorkflowStatus.new(store: store, panes: instance_double(Workspace::WorkflowPanes, pane_of: "%sim", alive?: true, daemon_running?: true), snapshot_client: snapshot_client,
+          ask_store_for: ->(_) { instance_double(Workspace::AskStore, list: []) }, gate_note: instance_double(Workspace::WorkflowGateNote, find: nil))
+        command = Workspace::Commands::Workflow.new(lint: nil, catalog: catalog, engine: nil, status: status, store: store, panes: nil, files: nil, run_files: nil, process_tree: nil, lock_holder: nil, output: out)
         build_test_cli(workflow_command: command, output: out, error_output: err)[0]
       end
 
@@ -119,6 +122,53 @@ RSpec.describe Workspace::CLI do
         nodes = JSON.parse(out.string)["graph"]["nodes"]
         expect(nodes.map { |node| node["id"] }).to eq(%w[.start research plan plan.gate implement verify .end])
         expect(nodes.find { |node| node["id"] == "implement" }).to include("state" => "passed", "passes" => 3, "attempts" => 3)
+      end
+
+      describe "now, over the run fixtures the engine wrote" do
+        # Pairs of (node mark, now.waiting_on) the plan allows; see the plan's open questions.
+        let(:pairs) do
+          {"current" => %w[agent ci person], "waiting" => %w[lock agent person]}
+        end
+
+        def now_nodes(fixture)
+          cli = real_cli
+          text = File.read(File.join(PROJECT_ROOT, "spec/fixtures/workflow_runs/#{fixture}.json"))
+          File.write(File.join(root, "runs", "wr_simulated.json"), text)
+          cli.run(["workflow", "graph", "demo", "--run", "wr_simulated", "--json"])
+          JSON.parse(out.string)["graph"]["nodes"].select { |node| node.key?("now") }
+        end
+
+        {"retry_backoff" => ["test", "waiting"], "reviewing" => ["build", "current"], "running_attempt" => ["build", "current"]}.each do |fixture, (step, mark)|
+          it "puts now on step #{step}, marked #{mark}, for #{fixture}.json, with a waiting_on the mark allows" do
+            carriers = now_nodes(fixture)
+
+            expect(carriers.map { |node| node["id"] }).to eq([step])
+            expect(carriers.first["state"]).to eq(mark)
+            expect(pairs.fetch(mark)).to include(carriers.first["now"]["waiting_on"])
+          end
+        end
+
+        it "puts now on the passed step node build, not its waiting gate node, with person and waiting_you, for waiting_gate.json" do
+          carriers = now_nodes("waiting_gate")
+          now = carriers.first["now"]
+
+          expect(carriers.map { |node| [node["id"], node["state"]] }).to eq([["build", "passed"]])
+          expect(now).to include("waiting_on" => "person")
+          expect(now["reason"]["code"]).to eq("waiting_you")
+        end
+
+        it "names the backoff's agent for retry_backoff.json" do
+          now = now_nodes("retry_backoff").first["now"]
+
+          expect(now).to include("waiting_on" => "agent")
+          expect(now["reason"]["code"]).to eq("retry_backoff")
+        end
+
+        %w[completed cancelled].each do |fixture|
+          it "puts now on no node for #{fixture}.json" do
+            expect(now_nodes(fixture)).to eq([])
+          end
+        end
       end
 
       it "exits 1 with unknown_run for an unknown run" do

@@ -17,9 +17,15 @@ module Workspace
 
     # @param model [Hash] {WorkflowGraph#to_h}
     # @param run [WorkflowRun]
+    # @param now [Hash, nil] {WorkflowGraphNow.build}'s hash; it goes on the step node named by `run.current`
+    #   (never a gate or review node), and nowhere when the run has ended
     # @return [Hash] a frozen copy of +model+ with the run's marks
-    def self.mark(model, run)
-      nodes = model["nodes"].map { |node| node_with(node, run) }
+    def self.mark(model, run, now: nil)
+      now = nil if ended?(run)
+      nodes = model["nodes"].map do |node|
+        marked = node_with(node, run)
+        (now && node["kind"] == "step" && node["id"] == run.current) ? marked.merge("now" => now) : marked
+      end
       edges = model["edges"].map do |edge|
         (edge["kind"] == "fail") ? edge.merge("loops" => loops(run, edge)) : edge
       end
