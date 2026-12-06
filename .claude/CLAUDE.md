@@ -190,6 +190,7 @@ New per-file detail goes there, never here.
 - `lib/workspace/daemon_watch.rb` — One stream of a workspace's workflow decision lines and its runs' events, oldest first, with one cursor that resumes both.
 - `lib/workspace/permission_policy.rb` — Decides allow, ask or deny for an agent tool call from layered rules, deny first, matching each piece of a Bash command.
 - `lib/workspace/permission_policy_config.rb` — Builds the permission policy for a workspace from every config layer and its bound run, or nothing on any error.
+- `lib/workspace/goal_reader.rb` — Reads one workspace's goal for the agent daemon from its own monitor, plan, spine, asks and runs, never running git per call.
 
 ### Templates (`docs/architecture/template.md`)
 
