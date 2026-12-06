@@ -1634,6 +1634,66 @@ RSpec.describe Workspace::Tmux do
 
       expect(tmux.socket_arguments("proj")).to be_nil
     end
+
+    it "reads tmuxinator's socket_name key" do
+      File.write(source, "name: proj\nsocket_name: mysocket\nwindows: []\n")
+
+      expect(tmux.socket_arguments("proj")).to eq(["-L", "mysocket"])
+    end
+
+    it "reads tmuxinator's socket_path key" do
+      File.write(source, "name: proj\nsocket_path: /tmp/my.sock\nwindows: []\n")
+
+      expect(tmux.socket_arguments("proj")).to eq(["-S", "/tmp/my.sock"])
+    end
+
+    it "prefers socket_path over socket_name, as tmux prefers -S over -L" do
+      File.write(source, "name: proj\nsocket_name: mysocket\nsocket_path: /tmp/my.sock\nwindows: []\n")
+
+      expect(tmux.socket_arguments("proj")).to eq(["-S", "/tmp/my.sock"])
+    end
+
+    it "drops quotes and a trailing comment from a socket key's value" do
+      File.write(source, "name: proj\nsocket_name: \"my socket\" # shared\nwindows: []\n")
+
+      expect(tmux.socket_arguments("proj")).to eq(["-L", "my socket"])
+    end
+
+    it "prefers -S in tmux_options over the socket_name key" do
+      File.write(source, "name: proj\nsocket_name: mysocket\ntmux_options: -CC -S /tmp/opt.sock\nwindows: []\n")
+
+      expect(tmux.socket_arguments("proj")).to eq(["-S", "/tmp/opt.sock"])
+    end
+
+    it "prefers the socket_path key over -L in tmux_options" do
+      File.write(source, "name: proj\nsocket_path: /tmp/my.sock\ntmux_options: -CC -L opt\nwindows: []\n")
+
+      expect(tmux.socket_arguments("proj")).to eq(["-S", "/tmp/my.sock"])
+    end
+
+    it "prefers the socket_name key over -L in tmux_options, as tmuxinator appends its -L last" do
+      File.write(source, "name: proj\nsocket_name: mysocket\ntmux_options: -CC -L opt\nwindows: []\n")
+
+      expect(tmux.socket_arguments("proj")).to eq(["-L", "mysocket"])
+    end
+
+    it "prefers -S over an earlier -L in tmux_options" do
+      File.write(source, "name: proj\ntmux_options: -L opt -S /tmp/opt.sock\nwindows: []\n")
+
+      expect(tmux.socket_arguments("proj")).to eq(["-S", "/tmp/opt.sock"])
+    end
+
+    it "treats an empty socket_name key as unset" do
+      File.write(source, "name: proj\nsocket_name:\nwindows: []\n")
+
+      expect(tmux.socket_arguments("proj")).to be_nil
+    end
+
+    it "ignores an indented socket_name line" do
+      File.write(source, "name: proj\nwindows:\n  - main:\n      socket_name: mysocket\n")
+
+      expect(tmux.socket_arguments("proj")).to be_nil
+    end
   end
 
   describe "#kill_session" do

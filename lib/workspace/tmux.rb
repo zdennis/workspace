@@ -1092,37 +1092,46 @@ module Workspace
     end
 
     # @param config_name [String] tmuxinator config name (without .yml)
-    # @return [String, nil] the -L/-S flag if the project's tmux_options
-    #   selects a custom tmux socket, else nil. Every Tmux call here (this
-    #   method included) talks to the default socket, so a session started
-    #   on another one would never be seen; headless launch refuses these
-    #   configs rather than silently missing the session.
+    # @return [String, nil] the -L/-S flag if the project selects a custom
+    #   tmux socket ({#socket_arguments}: the `socket_path:` or
+    #   `socket_name:` key, or `-S`/`-L` in `tmux_options:`), else nil. Every
+    #   Tmux call here (this method included) talks to the default socket, so
+    #   a session started on another one would never be seen; headless launch
+    #   refuses these configs rather than silently missing the session.
     def custom_socket_option(config_name)
       socket_arguments(config_name)&.first
     end
 
+    # Reads the socket the project's tmuxinator config starts its session on,
+    # as tmuxinator builds the command (`tmux <tmux_options> -S <socket_path>`
+    # or `-L <socket_name>`) and tmux reads it (`-S` beats `-L`): the
+    # top-level `socket_path:` key, else `-S` in `tmux_options:`, else the
+    # `socket_name:` key, else `-L` in `tmux_options:`. A key's value is read
+    # as YAML (quotes and a trailing comment dropped); an empty or
+    # unparseable one counts as unset.
+    #
     # @param config_name [String] tmuxinator config name (without .yml)
     # @return [Array<String>, nil] the flag and its value (`["-L", "name"]`)
     #   that selects the project's custom tmux socket, or nil
     def socket_arguments(config_name)
       source = @config.config_path_for(config_name)
       return nil unless File.exist?(source)
+      keys = {}
+      options = []
       File.foreach(source) do |line|
-        next unless line.match?(/^tmux_options:/)
-        value = line.split(":", 2).last.to_s.strip
-        quoted = value.match(/\A(["'])(.*)\1\z/)
-        options = begin
-          Shellwords.split(quoted ? quoted[2] : value)
-        rescue ArgumentError
-          # Unbalanced quotes: not detectable, same as no custom socket found.
-          []
+        if line.match?(/^tmux_options:/)
+          options = tmux_options_words(line)
+        elsif (key = line[/\Asocket_(?:name|path)(?=:)/])
+          keys[key] = top_level_scalar(line, key)
         end
-        flag = options.find { |option| option.match?(/\A-[LS]/) }
-        next unless flag
-        value = (flag.length > 2) ? flag[2..] : options[options.index(flag) + 1]
-        return [flag[0, 2], value].compact
       end
-      nil
+      option_flags = socket_flags_in(options)
+      if keys["socket_path"] then ["-S", keys["socket_path"]]
+      elsif option_flags["-S"] then option_flags["-S"]
+      elsif keys["socket_name"] then ["-L", keys["socket_name"]]
+      else
+        option_flags["-L"]
+      end
     end
 
     # @param config_name [String] tmuxinator config file name (without .yml)
@@ -1154,6 +1163,35 @@ module Workspace
     end
 
     private
+
+    # The words of a `tmux_options:` line, or none when its quotes don't balance (not detectable, same as no custom socket).
+    def tmux_options_words(line)
+      value = line.split(":", 2).last.to_s.strip
+      quoted = value.match(/\A(["'])(.*)\1\z/)
+      Shellwords.split(quoted ? quoted[2] : value)
+    rescue ArgumentError
+      []
+    end
+
+    # The first -S and the first -L in tmux options, each as its flag and value (`-Lname` or `-L name`).
+    def socket_flags_in(options)
+      options.each_with_index.each_with_object({}) do |(option, index), found|
+        next unless option.match?(/\A-[LS]/)
+        flag = option[0, 2]
+        found[flag] ||= [flag, (option.length > 2) ? option[2..] : options[index + 1]].compact
+      end
+    end
+
+    # The non-empty string value of a top-level `key: value` line read as YAML, else nil.
+    def top_level_scalar(line, key)
+      require "yaml"
+      value = YAML.safe_load(line)
+      value = value[key] if value.is_a?(Hash)
+      value = value.to_s if value.is_a?(Numeric)
+      (value.is_a?(String) && !value.strip.empty?) ? value : nil
+    rescue Psych::Exception
+      nil
+    end
 
     # The value of a `name: ...` line read as YAML, else (an ERB tag, an unbalanced quote) the text after the key.
     def name_line_value(line)
