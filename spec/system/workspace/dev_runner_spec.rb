@@ -669,9 +669,11 @@ RSpec.describe Workspace::ProcessGroupTerminator do
   end
 
   it "sends SIGTERM and reports :terminated once the group exits" do
-    pgid = spawn_group("sleep 30")
+    pgid = spawn_group("sleep 120")
 
-    expect(described_class.new.terminate(pgid, stop_timeout: 5)).to eq(:terminated)
+    # The group exits on the SIGTERM; a long limit only matters on a loaded machine, where reaping the
+    # leader has taken more than 5s, and costs nothing when the exit is quick.
+    expect(described_class.new.terminate(pgid, stop_timeout: 60)).to eq(:terminated)
     expect(described_class.new.running?(pgid)).to be(false)
   end
 
@@ -775,9 +777,11 @@ RSpec.describe Workspace::ProcessGroupTerminator do
     end
 
     it "stops a live holder's group through its wrapper pid" do
-      pgid = spawn_group("sleep 30")
+      pgid = spawn_group("sleep 120")
 
-      result = described_class.new.stop_holder({"pid" => pgid, "started" => "s", "pgid" => pgid}, liveness: FakeLockLiveness.new, stop_timeout: 5)
+      # The group exits on the SIGTERM; a long limit only matters on a loaded machine, where reaping the
+      # leader has taken more than 5s, and costs nothing when the exit is quick.
+      result = described_class.new.stop_holder({"pid" => pgid, "started" => "s", "pgid" => pgid}, liveness: FakeLockLiveness.new, stop_timeout: 60)
 
       expect(result).to eq(:terminated)
     end
