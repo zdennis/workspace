@@ -97,6 +97,27 @@ module Workspace
       detail[:id]
     end
 
+    # Resolves the spec to the pane's details row (:id, :window, :index, ...),
+    # for every spec form: a pane id is looked up across the session, any
+    # other form in its window ("window.pane" names its own).
+    #
+    # @param session_name [String] tmux session name
+    # @param window [String] window index (default "0")
+    # @return [Hash] the row {Tmux#pane_details} gives for the pane
+    # @raise [Workspace::Error] if pane cannot be found or is out of range
+    def detail(session_name, window: "0")
+      window, spec = split_window_pane(window)
+      return resolve_pane_id(spec, session_name) if spec.is_a?(String) && spec.match?(PANE_ID)
+
+      index = resolve(session_name, window: window)
+      row = @tmux.pane_details(session_name, window: window).find { |d| d[:index] == index }
+      unless row
+        raise Workspace::Error,
+          "No pane with index #{index} in window #{window} of session '#{session_name}'"
+      end
+      row
+    end
+
     # Returns a qualified tmux pane target string (e.g. "0.1").
     #
     # @param session_name [String] tmux session name
