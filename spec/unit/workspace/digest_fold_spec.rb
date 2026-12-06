@@ -363,6 +363,19 @@ RSpec.describe Workspace::DigestFold do
       expect(fold.reconcile(state, facts, now: now)).to eq([])
     end
 
+    it "leaves the state unchanged when the same runs are reconciled again, gate and stuck included" do
+      facts = {"runs" => [
+        {"id" => "r1", "workspace" => "ws", "state" => "running", "step" => "plan", "reason" => "waiting_you", "gate_waiting" => true},
+        {"id" => "r2", "workspace" => "ws", "state" => "running", "step" => "plan", "reason" => "pane_gone", "gate_waiting" => false}
+      ]}
+      later = now + 60
+      fold.reconcile(state, facts, now: now)
+      expect(keys).to include("gate:r1:plan", "run-stuck:r2:pane_gone")
+      before = Marshal.load(Marshal.dump(state))
+      expect(fold.reconcile(state, facts, now: later)).to eq([])
+      expect(state).to eq(before)
+    end
+
     it "leaves event-only situations alone when their facts are not given" do
       fold.fold(state, hook("permission_requested", seq: 1), now: now)
       expect(fold.reconcile(state, {"asks" => []}, now: now)).to eq([])

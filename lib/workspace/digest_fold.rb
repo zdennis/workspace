@@ -280,17 +280,17 @@ module Workspace
       stuck = STUCK_REASONS.include?(view["reason"]) ? "run-stuck:#{run_id}:#{view["reason"]}" : nil
       resolve_prefix(pass, "run-stuck:#{run_id}:", except: stuck)
       upsert(pass, stuck, "stuck", workspace, reason: view["reason"], refs: refs, bump: bump) if stuck
-      gate(pass, run_id, workspace, view)
+      gate(pass, run_id, workspace, view, bump: bump)
       run_progress(pass, run_id, workspace, view) if progress
     end
 
-    def gate(pass, run_id, workspace, view)
+    def gate(pass, run_id, workspace, view, bump: true)
       prefix = "gate:#{run_id}:"
       step = view["step"]
       case view["gate_waiting"]
       when true
         resolve_prefix(pass, prefix, except: "#{prefix}#{step}")
-        upsert(pass, "#{prefix}#{step}", "need", workspace, reason: "gate", refs: {"run" => run_id})
+        upsert(pass, "#{prefix}#{step}", "need", workspace, reason: "gate", refs: {"run" => run_id}, bump: bump)
       when false
         resolve_prefix(pass, prefix)
       else
