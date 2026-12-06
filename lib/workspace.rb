@@ -179,6 +179,10 @@ require_relative "workspace/context_store"
 require_relative "workspace/context_reader"
 require_relative "workspace/statusline_renderer"
 require_relative "workspace/ask_store"
+require_relative "workspace/digest_store"
+require_relative "workspace/digest_fold"
+require_relative "workspace/digest_reads"
+require_relative "workspace/digest_document"
 require_relative "workspace/prompt_queue_store"
 require_relative "workspace/hang_guard_counter"
 require_relative "workspace/work_queue_history"
@@ -422,6 +426,7 @@ require_relative "workspace/agent_resume_command"
 require_relative "workspace/commands/restore"
 require_relative "workspace/commands/snapshot"
 require_relative "workspace/commands/events"
+require_relative "workspace/commands/digest_command"
 require_relative "workspace/commands/project_actions"
 require_relative "workspace/commands/config"
 require_relative "workspace/commands/statusline"
@@ -1466,6 +1471,21 @@ module Workspace
 
     work_queue_family = CLI::WorkQueue.new(work_queue_command: work_queue_command, common: common)
 
+    digest_reads_for = lambda do |**pane_parts|
+      DigestReads.new(config: config, run_store: workflow_store,
+        inbox_store_factory: ->(path:, scope:) { InboxStore.new(path: path, scope: scope, error_output: error_output) },
+        ask_store_factory: ->(path) { AskStore.new(path: path, error_output: error_output) },
+        queue_store_factory: work_queue_store_for, **pane_parts)
+    end
+    digest_command = Commands::DigestCommand.new(
+      store: DigestStore.new(path: File.join(config.digest_dir, "situations.json")),
+      stream_factory: -> { EventStream.new(lifecycle_path: config.event_log_file, hook_dir: config.hook_events_dir) },
+      fold: DigestFold.new,
+      reads: digest_reads_for.call(snapshot_client: agent_snapshot_client,
+        pane_workspaces: -> { project_config.available_projects.select { |name| config.agent_running?(name) } }),
+      local_reads: digest_reads_for.call, output: output
+    )
+
     CLI.new(
       common: common,
       names: names,
@@ -1533,6 +1553,7 @@ module Workspace
       restore_command: restore_command,
       snapshot_command: snapshot_command,
       events_command: events_command,
+      digest_command: digest_command,
       project_actions_command: project_actions_command,
       groups_command: groups_command,
       session_event_command: session_event_command,
