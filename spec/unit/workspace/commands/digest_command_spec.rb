@@ -86,6 +86,7 @@ RSpec.describe Workspace::Commands::DigestCommand do
     calls = full_calls
     Class.new do
       define_method(:initialize) { |label| @label = label }
+      define_method(:begin_batch) {}
       define_method(:for_line) { |_line| {} }
       define_method(:full) do
         calls << @label

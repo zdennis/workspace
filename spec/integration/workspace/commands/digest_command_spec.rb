@@ -33,6 +33,7 @@ RSpec.describe Workspace::Commands::DigestCommand do
     inner = reads
     calls = full_calls
     Class.new do
+      define_method(:begin_batch) { inner.begin_batch }
       define_method(:for_line) { |line| inner.for_line(line) }
       define_method(:full) { inner.full.tap { calls << 1 } }
     end.new

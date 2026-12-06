@@ -122,6 +122,7 @@ module Workspace
       # that leaves nothing to read keeps the cursor where it was, so the stored cursor is remembered as reconciled
       # and the same gap does not reconcile again.
       def fold_pass(state, reads)
+        reads.begin_batch
         stream = @stream_factory.call
         cursor = state["events_cursor"]
         gaps = open_stream(stream, cursor) { cursor = nil }

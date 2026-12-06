@@ -110,8 +110,20 @@ RSpec.describe Workspace::DigestFold do
 
   describe "waiting:<pane>" do
     it "opens on a notification and resolves when the pane stops waiting" do
-      expect(kinds(fold.fold(state, hook("notification", notification_type: "idle_prompt"), now: now))).to eq([[:opened, "waiting:%1"]])
+      expect(kinds(fold.fold(state, hook("notification", notification_type: "elicitation_dialog"), now: now))).to eq([[:opened, "waiting:%1"]])
       expect(kinds(fold.fold(state, life("agent_state", pane_id: "%1", state: "idle"), now: now))).to eq([[:resolved, "waiting:%1"]])
+    end
+
+    it "opens no wait for a notification that does not mean waiting when no pane fact says otherwise" do
+      %w[idle_prompt auth_success].each { |type| fold.fold(state, hook("notification", notification_type: type), now: now) }
+      fold.fold(state, hook("notification"), now: now)
+      expect(keys).to be_empty
+    end
+
+    it "opens a wait for an idle_prompt notification when the pane fact says it waits" do
+      pane = {"pane_id" => "%1", "state" => "waiting", "waiting_reason" => "input"}
+      fold.fold(state, hook("notification", notification_type: "idle_prompt"), now: now, facts: {"pane" => pane})
+      expect(keys).to eq(["waiting:%1"])
     end
 
     it "opens on a waiting agent_state or agent_alert, but not on an idle alert" do

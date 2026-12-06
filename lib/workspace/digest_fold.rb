@@ -65,6 +65,10 @@ module Workspace
       gap lock_wait_gave_up lock_wait_cleared lock_wait_abandoned
     ].freeze
 
+    # Notification types that mean the agent waits on a person. With no pane fact to say so, any other type
+    # (`idle_prompt`, `auth_success`) opens no wait.
+    WAITING_NOTIFICATIONS = %w[permission_prompt permission_request elicitation_dialog].freeze
+
     # Run reasons that make a run stuck.
     STUCK_REASONS = %w[failed_check run_timed_out budget_spent pane_gone agent_gone step_timed_out].freeze
 
@@ -218,6 +222,7 @@ module Workspace
       return resolve(pass, "waiting:#{pane}") if pane_fact && pane_fact["state"] != "waiting"
       return if pane_fact && pane_fact["waiting_reason"] == "permission"
       return if open_perms(pass.state, pane).any?
+      return if pane_fact.nil? && f["type"] == "notification" && !WAITING_NOTIFICATIONS.include?(f["notification_type"])
       reason = (pane_fact && pane_fact["waiting_reason"]) || f["notification_type"] || "waiting"
       upsert(pass, "waiting:#{pane}", "need", f["workspace"], reason: clean(reason), refs: {"pane" => pane})
     end

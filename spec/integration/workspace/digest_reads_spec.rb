@@ -135,6 +135,38 @@ RSpec.describe Workspace::DigestReads do
       expect(reads.for_line(line)["pane"]).to eq("pane_id" => "%1", "workspace" => "api", "state" => "waiting", "waiting_reason" => "permission")
     end
 
+    context "with many pane lines in one batch" do
+      let(:fetches) { [] }
+      let(:client) do
+        log = fetches
+        table = replies
+        Class.new do
+          define_method(:fetch) do |name, timeout: nil|
+            log << name
+            reply = table.fetch(name)
+            raise reply if reply.is_a?(Exception)
+            reply
+          end
+        end.new
+      end
+
+      it "asks each workspace's daemon once until the next batch" do
+        reads.begin_batch
+        5.times { reads.for_line(line) }
+        expect(fetches).to eq(["api"])
+        reads.begin_batch
+        reads.for_line(line)
+        expect(fetches).to eq(%w[api api])
+      end
+
+      it "does not ask again after a daemon failed to answer" do
+        replies["api"] = Workspace::AgentSnapshotClient::Unavailable.new("none", reason: :no_daemon)
+        reads.begin_batch
+        3.times { expect(reads.for_line(line)).to eq({}) }
+        expect(fetches.size).to eq(1)
+      end
+    end
+
     context "when the daemon is unavailable" do
       let(:replies) { {"api" => Workspace::AgentSnapshotClient::Unavailable.new("none", reason: :no_daemon)} }
 

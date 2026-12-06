@@ -34,6 +34,14 @@ module Workspace
       @snapshot_client = snapshot_client
       @pane_workspaces = pane_workspaces
       @snapshot_timeout = snapshot_timeout
+      @snapshots = {}
+    end
+
+    # Starts a batch of {#for_line} reads: each workspace's daemon is asked at most once until the next call.
+    #
+    # @return [void]
+    def begin_batch
+      @snapshots = {}
     end
 
     # Re-reads the one thing a line names.
@@ -172,11 +180,20 @@ module Workspace
 
     def pane_for(pane_id, workspace)
       return {} unless pane_id && workspace && @snapshot_client
-      row = Array(@snapshot_client.fetch(workspace, timeout: @snapshot_timeout)["panes"]).find { |pane| pane["pane_id"] == pane_id }
+      row = snapshot_panes(workspace).find { |pane| pane["pane_id"] == pane_id }
       return {} unless row
       {"pane" => pane_fact(row, workspace)}
-    rescue Workspace::Error
-      {}
+    end
+
+    # The workspace's panes from its daemon, asked once per batch; a daemon that cannot answer reads as no panes.
+    def snapshot_panes(workspace)
+      @snapshots.fetch(workspace) do
+        @snapshots[workspace] = begin
+          Array(@snapshot_client.fetch(workspace, timeout: @snapshot_timeout)["panes"])
+        rescue Workspace::Error
+          []
+        end
+      end
     end
 
     # Nil when any daemon cannot answer: a part of the panes would make the fold resolve the rest.
