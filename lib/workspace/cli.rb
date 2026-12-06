@@ -4903,8 +4903,8 @@ module Workspace
         opts.separator "Classes: #{DigestDocument::CLASSES.join(", ")}."
         opts.separator ""
         opts.separator "Options:"
-        opts.on("--since CURSOR", "List what changed after CURSOR (a d1.N cursor from an earlier run), handled situations included") { |value| options[:since] = value }
-        opts.on("--class LIST", "Only these classes in the list, comma-separated (counts are not filtered)") do |value|
+        opts.on("--since CURSOR", "List what changed after CURSOR (a d1.N cursor from an earlier run), handled situations included; with --follow, printed first as catch-up lines") { |value| options[:since] = value }
+        opts.on("--class LIST", "Only these classes in the list, comma-separated (counts are not filtered); with --follow, only changes to these classes") do |value|
           classes = value.split(",").map(&:strip).reject(&:empty?)
           unknown = classes - DigestDocument::CLASSES
           raise UsageError, "Unknown class: #{unknown.join(", ")}. Classes are #{DigestDocument::CLASSES.join(", ")}." unless unknown.empty? && !classes.empty?
@@ -4925,6 +4925,7 @@ module Workspace
       return @output.puts(parser.help) if help
       raise UsageError, "Unexpected argument: #{args.first}\n\n#{parser.help}" unless args.empty?
       raise UsageError, "--strip cannot be combined with --json or --follow" if options[:strip] && (options[:json] || options[:follow])
+      raise UsageError, "--strip prints totals only and cannot be combined with --since or --class" if options[:strip] && (options[:since] || options[:only])
       raise UsageError, "--follow needs --json" if options[:follow] && !options[:json]
 
       @digest_command.call(**options)

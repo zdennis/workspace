@@ -21,13 +21,13 @@ workspace digest [--since CURSOR] [--class LIST] [--strip] [--follow] [--json]
 Each of these is a usage error (exit 1, code `usage`):
 
 - an unknown class in `--class`, or an empty list: `Unknown class: x. Classes are stuck, need, default, fyi, progress, done.`
-- `--strip` with `--json` or `--follow`
+- `--strip` with `--json`, `--follow`, `--since` or `--class` (the strip prints totals only)
 - `--follow` without `--json`
 - a leftover argument
 
 A `--since` that is not a `d1.<revision>` cursor is a usage error with the code `invalid_cursor`. With `--json`, the error document goes to stdout like any other.
 
-`--since` and `--class` apply to the one-shot reads (readable or `--json`). `--strip` and `--follow` ignore both.
+`--since` and `--class` apply to the one-shot reads (readable or `--json`) and to `--follow` (see Follow). `--strip` refuses both.
 
 ## Readable output
 
@@ -167,6 +167,10 @@ A situation:
 | `situation_resolved` | `situation` (now `handled`), `cursor` |
 
 `situation` is the whole situation as it stood after that change. `cursor` is `d1.<revision>` after the batch that made it, so a follower can save the last one and later run `digest --json --since CURSOR` to read what it missed.
+
+`--follow --class LIST` prints only the `situation_*` lines whose situation's class is in `LIST`. The counts in `follow_started` are not filtered.
+
+`--follow --since CURSOR` prints, right after `follow_started`, one catch-up line for every situation whose `rev` is above the cursor, oldest change first, so a client that resumes from its last cursor misses nothing; then it goes live. A catch-up line can't tell opened from updated, so it is `situation_updated`, or `situation_resolved` for a handled situation, and its `cursor` is the current one. `--class` filters the catch-up lines too. A cursor that isn't `d1.<revision>` is `invalid_cursor`, raised before anything is printed.
 
 A follower exits 0 on SIGINT or when its reader closes the pipe. A file it can't read stops it with an error.
 

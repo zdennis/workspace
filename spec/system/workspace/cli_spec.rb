@@ -5077,6 +5077,19 @@ RSpec.describe Workspace::CLI do
       expect(digest_command).not_to have_received(:call)
     end
 
+    it "refuses --strip with --since or --class" do
+      expect { cli.run(["digest", "--strip", "--since", "d1.4"]) }.to raise_error(FakeSystemExit)
+      expect { cli.run(["digest", "--strip", "--class", "stuck"]) }.to raise_error(FakeSystemExit)
+
+      expect(digest_command).not_to have_received(:call)
+    end
+
+    it "passes --since and --class on with --follow" do
+      cli.run(["digest", "--follow", "--json", "--since", "d1.4", "--class", "stuck"])
+
+      expect(digest_command).to have_received(:call).with(strip: false, follow: true, json: true, only: %w[stuck], since: "d1.4")
+    end
+
     it "refuses --follow without --json" do
       expect { cli.run(["digest", "--follow"]) }.to raise_error(FakeSystemExit)
 

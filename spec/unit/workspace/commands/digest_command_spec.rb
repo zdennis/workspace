@@ -281,5 +281,55 @@ RSpec.describe Workspace::Commands::DigestCommand do
 
       expect { command.call(follow: true, json: true, max_polls: 2) }.to raise_error(Workspace::Error, /could not read the event files/)
     end
+
+    it "prints only the changes in the --class list, with the counts unfiltered" do
+      command.call(follow: true, json: true, only: ["stuck"], max_polls: 2)
+
+      lines = json_lines
+      expect(lines.map { |l| l["type"] }).to eq(%w[follow_started])
+      expect(lines.first["counts"]).to include("need" => 0)
+    end
+
+    it "keeps the changes whose class is in the --class list" do
+      command.call(follow: true, json: true, only: %w[stuck need], max_polls: 2)
+
+      expect(json_lines.map { |l| l["type"] }).to eq(%w[follow_started situation_opened situation_resolved])
+    end
+
+    context "with --since" do
+      let(:batches) { [[], [perm(1)]] }
+
+      before do
+        store.state["revision"] = 7
+        store.state["events_cursor"] = "1.saved"
+        store.state["situations"] = {
+          "old" => {"key" => "old", "class" => "stuck", "state" => "open", "rev" => 3},
+          "a" => {"key" => "a", "class" => "stuck", "state" => "open", "rev" => 6},
+          "b" => {"key" => "b", "class" => "fyi", "state" => "open", "rev" => 5},
+          "c" => {"key" => "c", "class" => "need", "state" => "handled", "rev" => 7}
+        }
+      end
+
+      it "prints a catch-up line for each situation after the cursor, oldest first, before the live changes" do
+        command.call(follow: true, json: true, since: "d1.4", max_polls: 1)
+
+        lines = json_lines
+        expect(lines.map { |l| l["type"] }).to eq(%w[follow_started situation_updated situation_updated situation_resolved situation_opened])
+        expect(lines[1..3].map { |l| l["situation"]["key"] }).to eq(%w[b a c])
+        expect(lines[1..3].map { |l| l["cursor"] }.uniq).to eq(["d1.7"])
+      end
+
+      it "filters the catch-up lines by --class" do
+        command.call(follow: true, json: true, since: "d1.4", only: ["stuck"], max_polls: 1)
+
+        expect(json_lines.map { |l| l["situation"] && l["situation"]["key"] }).to eq([nil, "a"])
+      end
+
+      it "refuses a bad cursor before printing anything" do
+        expect { command.call(follow: true, json: true, since: "nope", max_polls: 1) }
+          .to raise_error(Workspace::UsageError) { |e| expect(e.code).to eq("invalid_cursor") }
+        expect(output.string).to eq("")
+      end
+    end
   end
 end

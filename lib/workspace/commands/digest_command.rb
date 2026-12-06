@@ -46,7 +46,7 @@ module Workspace
       # @param follow [Boolean] keep folding and print each change as a JSON line until stopped (needs +json+)
       # @param json [Boolean] JSON instead of readable lines
       # @param only [String, Array<String>, nil] keep these classes in the listed situations
-      # @param since [String, nil] a `d1.<revision>` cursor; list what changed after it
+      # @param since [String, nil] a `d1.<revision>` cursor; list what changed after it (with +follow+, print it as catch-up)
       # @param max_polls [Integer, nil] stop following after this many batches (for tests)
       # @return [void]
       # @raise [Workspace::UsageError] `invalid_cursor` when +since+ is not a digest cursor
@@ -54,7 +54,7 @@ module Workspace
         if strip
           print_strip
         elsif follow
-          follow_changes(max_polls)
+          follow_changes(max_polls, only, since)
         else
           print_once(json, only, since)
         end
@@ -80,15 +80,18 @@ module Workspace
         end
       end
 
-      def follow_changes(max_polls)
+      def follow_changes(max_polls, only, since)
         state, = batch
         document = DigestDocument.new(state)
+        catch_up = since ? document.to_h(only: only, since: since)[:situations] : []
         emit([{"type" => "follow_started", "at" => @clock.now.utc.iso8601(3), "cursor" => document.cursor, "counts" => document.counts}])
+        emit(catch_up.map { |situation| {"type" => catch_up_type(situation), "situation" => situation, "cursor" => document.cursor} })
         polls = 0
         loop do
           polls += 1
           state, changes = batch
           cursor = DigestDocument.new(state).cursor
+          changes = changes.select { |change| only_class?(only, change[:situation]) }
           emit(changes.map { |change| {"type" => CHANGE_TYPES.fetch(change[:kind]), "situation" => change[:situation], "cursor" => cursor} })
           break if max_polls && polls >= max_polls
           @sleeper.call(POLL_INTERVAL)
@@ -97,6 +100,16 @@ module Workspace
         nil
       rescue SystemCallError, IOError => e
         raise Workspace::Error, "could not read the event files (#{e.message})"
+      end
+
+      # A catch-up line can't tell opened from updated, so a handled situation is `situation_resolved` and
+      # every other one is `situation_updated`.
+      def catch_up_type(situation)
+        CHANGE_TYPES.fetch((situation["state"] == "handled") ? :resolved : :updated)
+      end
+
+      def only_class?(only, situation)
+        only.nil? || Array(only).include?(situation["class"])
       end
 
       # One batch under the lock.
