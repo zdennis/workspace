@@ -63,14 +63,15 @@ RSpec.describe "Workspace.build_cli wiring" do
     expect(launcher_args[:hook_setup]).to equal(start_args[:agent_hook_setup])
   end
 
-  it "gives sessions the shared Tmux, so sessions --json carries the tmux block" do
+  it "gives sessions a socket block over the shared Tmux, so sessions --json carries the tmux block" do
     tmux = FakeTmux.new
     sessions_args = nil
     allow(Workspace::Commands::Sessions).to receive(:new) { |**kw| (sessions_args = kw) && instance_double(Workspace::Commands::Sessions) }
 
     build(tmux: tmux)
 
-    expect(sessions_args[:tmux]).to equal(tmux)
+    expect(sessions_args[:tmux_socket_block]).to be_a(Workspace::TmuxSocketBlock)
+    expect(sessions_args[:tmux_socket_block].for("proj")).to eq(Workspace::TmuxSocketBlock.new(tmux: tmux).for("proj"))
   end
 
   it "installs the checkout's hooks on a real `launch --json --headless` and keeps stdout one JSON document" do

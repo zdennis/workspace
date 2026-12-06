@@ -764,7 +764,7 @@ RSpec.describe Workspace::Commands::Sessions do
     it "gives each member its own tmux block under --json" do
       tmux = FakeTmux.new(socket_args: {"proj.worktree-a" => ["-L", "wt-a"]})
       command = described_class.new(config: config, project_config: project_config, output: output,
-        error_output: error_output, tmux: tmux)
+        error_output: error_output, tmux_socket_block: Workspace::TmuxSocketBlock.new(tmux: tmux))
 
       with_member_daemons("proj" => true, "proj.worktree-a" => true) do
         command.call(name: "proj", json: true, worktrees: true)
@@ -780,7 +780,7 @@ RSpec.describe Workspace::Commands::Sessions do
 
   describe "tmux block" do
     def json_with(tmux)
-      command = described_class.new(config: config, output: output, error_output: error_output, tmux: tmux)
+      command = described_class.new(config: config, output: output, error_output: error_output, tmux_socket_block: Workspace::TmuxSocketBlock.new(tmux: tmux))
       with_daemon { command.call(name: "proj", json: true) }
       JSON.parse(output.string)
     end
@@ -821,7 +821,7 @@ RSpec.describe Workspace::Commands::Sessions do
 
     it "keeps the table free of the block" do
       command = described_class.new(config: config, output: output, error_output: error_output,
-        tmux: FakeTmux.new(socket_args: {"proj" => ["-L", "mysocket"]}))
+        tmux_socket_block: Workspace::TmuxSocketBlock.new(tmux: FakeTmux.new(socket_args: {"proj" => ["-L", "mysocket"]})))
 
       with_daemon { command.call(name: "proj") }
 

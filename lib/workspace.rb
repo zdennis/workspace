@@ -74,6 +74,7 @@ require_relative "workspace/tmux_pane"
 require_relative "workspace/pane"
 require_relative "workspace/pane_factory"
 require_relative "workspace/pane_locator"
+require_relative "workspace/tmux_socket_block"
 require_relative "workspace/pane_bindings"
 require_relative "workspace/library_store"
 require_relative "workspace/recipe_file"
@@ -1010,7 +1011,7 @@ module Workspace
     run_liveness = RunLiveness.new(dir: config.workflow_runs_dir)
     lock_holder = LockHolder.new(process_tree: process_tree, run_liveness: run_liveness, tmux: tmux)
     sessions_command = Commands::Sessions.new(config: config, lock_namespace: lock_namespace, lock_holder: lock_holder,
-      project_config: project_config, snapshot_client: agent_snapshot_client, output: output, error_output: error_output, tmux: tmux)
+      project_config: project_config, snapshot_client: agent_snapshot_client, output: output, error_output: error_output, tmux_socket_block: TmuxSocketBlock.new(tmux: tmux))
     bound_run = BoundRun.new(pane_bindings: pane_bindings, tmux: tmux)
     session_ledger = SessionLedger.new(path: File.join(config.state_dir, "ledger.jsonl"), logger: logger)
     recovery_stop_marker = RecoveryStopMarker.new(state_dir: config.state_dir)

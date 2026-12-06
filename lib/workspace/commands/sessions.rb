@@ -45,10 +45,10 @@ module Workspace
       # @param error_output [IO] stream for the no-daemon message
       # @param clock [#now] time source, injected for deterministic tests
       # @param sleeper [#call] delay between refreshes, injected for tests
-      # @param tmux [Workspace::Tmux, nil] reads each workspace's tmux socket
-      #   and session name for the `--json` `tmux` block; nil leaves the block out
+      # @param tmux_socket_block [Workspace::TmuxSocketBlock, nil] gives each workspace's tmux
+      #   socket and session name for the `--json` `tmux` block; nil leaves the block out
       def initialize(config:, lock_namespace: nil, lock_holder: nil, project_config: nil, output: $stdout,
-        error_output: $stderr, snapshot_client: nil, clock: Time, sleeper: ->(seconds) { sleep(seconds) }, tmux: nil)
+        error_output: $stderr, snapshot_client: nil, clock: Time, sleeper: ->(seconds) { sleep(seconds) }, tmux_socket_block: nil)
         @config = config
         @snapshot_client = snapshot_client || AgentSnapshotClient.new(config: config)
         @lock_namespace = lock_namespace
@@ -58,7 +58,7 @@ module Workspace
         @error_output = error_output
         @clock = clock
         @sleeper = sleeper
-        @tmux = tmux
+        @tmux_socket_block = tmux_socket_block
       end
 
       # @param name [String] workspace name; when `worktrees` is true, this is
@@ -232,21 +232,8 @@ module Workspace
       def json_payload(name, snapshot)
         payload = {"schema_version" => JSON_SCHEMA_VERSION, "ok" => true}.merge(snapshot)
         payload["schema_version"] = JSON_SCHEMA_VERSION
-        payload["tmux"] = tmux_block(name) if @tmux
+        payload["tmux"] = @tmux_socket_block.for(name) if @tmux_socket_block
         payload
-      end
-
-      # Where a client finds the workspace's tmux session: the socket its
-      # tmuxinator config starts it on (`-S` is a path, `-L` a name; the
-      # default server is the name `default`) and the session name tmux stores.
-      def tmux_block(name)
-        flag, value = @tmux.socket_arguments(name)
-        socket = case flag
-        when "-S" then {"kind" => "path", "value" => value}
-        when "-L" then {"kind" => "name", "value" => value}
-        else {"kind" => "name", "value" => "default"}
-        end
-        {"socket" => socket, "session" => @tmux.session_name_for(name)}
       end
 
       def render_table(snapshot)

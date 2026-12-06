@@ -321,6 +321,7 @@ New per-file detail goes there, never here.
 - `lib/workspace/typing_safety.rb` — The one test of whether text may be typed into a pane.
 - `lib/workspace/idle_prompt_check.rb` — Says whether a pane's input box is empty and nothing is running.
 - `lib/workspace/pane_locator.rb` — Strict pane resolver for `agent-run send`, `focus --pane` and `ask answer --deliver`.
+- `lib/workspace/tmux_socket_block.rb` — Gives the tmux socket (path or name) and session name a client needs to reach a workspace's tmux session.
 - `lib/workspace/pane_bindings.rb` — `bindings.json`: which run, review or play each tmux pane works on.
 - `lib/workspace/pane_dispatch.rb` — The pane steps `plan start` and `spine start` share: find, spawn, wait and type.
 - `lib/workspace/question_closed_check.rb` — Proves from the screen that a question dialog has closed.
