@@ -174,9 +174,28 @@ RSpec.describe Workspace::Commands::Capture do
       e.code
     end
 
+    def details_of(&block)
+      block.call
+    rescue Workspace::Error => e
+      e.details
+    end
+
     it "codes a missing session no_session" do
       allow(tmux).to receive(:sessions).and_return([])
       expect(code_of { command.call("myproject") }).to eq("no_session")
+    end
+
+    it "names the workspace in a no_session error" do
+      allow(tmux).to receive(:sessions).and_return([])
+      expect(details_of { command.call("myproject") }).to eq("workspace" => "myproject")
+    end
+
+    it "names the pane as given in a no_such_pane error" do
+      expect(details_of { command.call("myproject", pane: 99) }).to eq("pane" => "99")
+      allow(tmux).to receive(:find_pane_by_title).and_return(nil)
+      expect(details_of { command.call("myproject", pane: "nothing here") }).to eq("pane" => "nothing here")
+      allow(tmux).to receive(:pane_details).with("myproject", window: nil).and_return(window_zero)
+      expect(details_of { command.call("myproject", pane: "%99") }).to eq("pane" => "%99")
     end
 
     it "codes an out-of-range index no_such_pane" do

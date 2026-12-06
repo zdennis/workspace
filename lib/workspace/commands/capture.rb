@@ -31,7 +31,7 @@ module Workspace
         unless @tmux.sessions.include?(session_name)
           raise Workspace::Error.new(
             "No active tmux session for '#{project}'.\nRun 'workspace launch #{project}' to start it.",
-            code: "no_session"
+            code: "no_session", details: {"workspace" => project}
           )
         end
 

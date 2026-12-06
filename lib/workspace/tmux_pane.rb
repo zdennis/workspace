@@ -51,7 +51,7 @@ module Workspace
       return resolve_pane_id(spec, session_name)[:index] if spec.is_a?(String) && spec.match?(PANE_ID)
 
       pane_list = @tmux.panes(session_name, window: window)
-      raise Workspace::Error.new("No panes found for session '#{session_name}'", code: "no_such_pane") if pane_list.empty?
+      raise Workspace::Error.new("No panes found for session '#{session_name}'", code: "no_such_pane", details: {"pane" => @spec.to_s}) if pane_list.empty?
 
       case spec
       when nil, :bottom, "bottom"
@@ -70,7 +70,7 @@ module Workspace
           raise Workspace::Error.new(
             "No pane matching #{spec.inspect} found in session '#{session_name}' " \
             "(searched pane titles and agent labels; see `workspace sessions`)",
-            code: "no_such_pane"
+            code: "no_such_pane", details: {"pane" => @spec.to_s}
           )
         end
         index
@@ -90,15 +90,7 @@ module Workspace
       window, spec = split_window_pane(window)
       return spec if spec.is_a?(String) && spec.match?(PANE_ID)
 
-      index = resolve(session_name, window: window)
-      detail = @tmux.pane_details(session_name, window: window).find { |d| d[:index] == index }
-      unless detail
-        raise Workspace::Error.new(
-          "No pane with index #{index} in window #{window} of session '#{session_name}'",
-          code: "no_such_pane"
-        )
-      end
-      detail[:id]
+      detail(session_name, window: window)[:id]
     end
 
     # Resolves the spec to the pane's details row (:id, :window, :index, ...),
@@ -118,7 +110,7 @@ module Workspace
       unless row
         raise Workspace::Error.new(
           "No pane with index #{index} in window #{window} of session '#{session_name}'",
-          code: "no_such_pane"
+          code: "no_such_pane", details: {"pane" => @spec.to_s}
         )
       end
       row
@@ -150,7 +142,7 @@ module Workspace
     def resolve_pane_id(spec, session_name)
       detail = @tmux.pane_details(session_name, window: nil).find { |d| d[:id] == spec }
       unless detail
-        raise Workspace::Error.new("No pane with id #{spec} in session '#{session_name}'", code: "no_such_pane")
+        raise Workspace::Error.new("No pane with id #{spec} in session '#{session_name}'", code: "no_such_pane", details: {"pane" => @spec.to_s})
       end
       detail
     end
@@ -186,7 +178,7 @@ module Workspace
       raise Workspace::Error.new(
         "Pane #{index} does not exist for '#{session_name}' " \
         "(available: #{pane_list.join(", ")})",
-        code: "no_such_pane"
+        code: "no_such_pane", details: {"pane" => @spec.to_s}
       )
     end
   end
