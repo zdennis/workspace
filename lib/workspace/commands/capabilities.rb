@@ -79,6 +79,7 @@ module Workspace
         "skills" => 1,
         "template" => 1,
         "goal" => 3,
+        "work" => 1,
         "work_queue" => 3,
         "spine" => 3,
         "spine_eval" => 3,

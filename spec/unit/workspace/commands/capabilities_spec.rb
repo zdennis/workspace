@@ -194,6 +194,12 @@ RSpec.describe Workspace::Commands::Capabilities do
       expect(document["features"]).to include("goal" => 3)
     end
 
+    it "reports work 1 once workspace work lists the work in progress" do
+      command.call(json: true)
+
+      expect(document["features"]).to include("work" => 1)
+    end
+
     it "reports spine 3 once spine show has roll-ups, --stage, --body and the check counts" do
       command.call(json: true)
 
