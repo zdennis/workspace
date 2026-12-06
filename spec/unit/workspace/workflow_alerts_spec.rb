@@ -123,4 +123,174 @@ RSpec.describe Workspace::WorkflowAlerts do
       expect(sent).to be_empty
     end
   end
+
+  describe "the workflow_alert event line" do
+    let(:lines) { [] }
+    let(:event_log) { double("event_log").tap { |log| allow(log).to receive(:record) { |**line| lines << line } } }
+    let(:now) { Time.utc(2026, 12, 5, 10, 0, 0) }
+    subject(:alerts) { described_class.new(alert_config: alert_config, spawner: ->(_argv, env, _log) { sent << env }, error_output: errors, event_log: event_log, clock: -> { now }) }
+    let(:errors) { StringIO.new }
+
+    def plain(**extra)
+      {"id" => "wr_1", "workspace" => "app", "current" => "plan", "state" => "running", "steps" => {"plan" => {"attempts" => [{"n" => 1}, {"n" => 2}]}}}.merge(extra)
+    end
+
+    it "writes one line per new episode with every field" do
+      gate = plain("state" => "waiting", "steps" => {"plan" => {"attempts" => [{"n" => 1}, {"n" => 2}], "gate" => {"state" => "waiting", "since" => "2026-12-05T09:00:00Z"}}},
+        "definition" => {"max_attempts" => 3}, "extra_attempts" => 1)
+      alerts.fire(alerts.marks(plain), gate)
+
+      expect(lines).to eq([{type: "workflow_alert", project: "app", data: {"kind" => "gate", "run" => "wr_1", "workspace" => "app", "step" => "plan", "reason" => nil,
+                                                                           "attempt" => 2, "max" => 4, "since" => "2026-12-05T09:00:00Z", "detected_at" => "2026-12-05T10:00:00Z", "dedupe_key" => "wr_1/plan/gate"}}])
+    end
+
+    it "keys a failure by its reason and takes since from it" do
+      failed = plain("state" => "waiting", "steps" => {"plan" => {"attempts" => [{"n" => 1}], "reason" => {"code" => "failed_check", "since" => "2026-12-05T09:30:00Z"}}})
+      alerts.fire(alerts.marks(plain), failed)
+
+      expect(lines.map { |line| line[:data].values_at("kind", "reason", "since", "dedupe_key") }).to eq([%w[failed failed_check 2026-12-05T09:30:00Z wr_1/plan/failed_check]])
+    end
+
+    it "writes a finished line with no reason and the run's ended_at" do
+      alerts.fire(alerts.marks(plain), plain("state" => "completed", "ended_at" => "2026-12-05T09:59:00Z"))
+
+      expect(lines.map { |line| line[:data].values_at("kind", "reason", "since", "dedupe_key") }).to eq([["finished", nil, "2026-12-05T09:59:00Z", "wr_1/plan/finished"]])
+    end
+
+    it "writes one line per new stall cause, keyed by cause, with a non-ISO since left nil" do
+      stalled = plain("sweep" => {"step" => "plan", "attempt" => 2, "stalled" => {"pane_gone" => "2026-12-05T09:10:00Z", "agent_gone" => "t"}})
+      alerts.fire(alerts.marks(plain), stalled)
+
+      expect(lines.map { |line| line[:data].values_at("kind", "since", "dedupe_key") }).to contain_exactly(
+        %w[stalled 2026-12-05T09:10:00Z wr_1/plan/stalled:pane_gone], ["stalled", nil, "wr_1/plan/stalled:agent_gone"]
+      )
+    end
+
+    it "writes one line, for the new cause only, when a stall grows from one cause to two" do
+      one = plain("sweep" => {"step" => "plan", "attempt" => 2, "stalled" => {"pane_gone" => "2026-12-05T09:10:00Z"}})
+      two = plain("sweep" => {"step" => "plan", "attempt" => 2, "stalled" => {"pane_gone" => "2026-12-05T09:10:00Z", "agent_gone" => "2026-12-05T09:20:00Z"}})
+      alerts.fire(alerts.marks(one), two)
+
+      expect(lines.map { |line| line[:data].values_at("kind", "dedupe_key") }).to eq([%w[stalled wr_1/plan/stalled:agent_gone]])
+    end
+
+    it "writes a failed line with a nil reason when the run's state is failed with no reason code" do
+      alerts.fire(alerts.marks(plain), plain("state" => "failed"))
+
+      expect(lines.map { |line| line[:data].values_at("kind", "reason", "dedupe_key") }).to eq([["failed", nil, "wr_1/plan/failed"]])
+    end
+
+    it "writes no line when the marks are unchanged" do
+      waiting = plain("state" => "waiting", "steps" => {"plan" => {"attempts" => [{"n" => 1}], "gate" => {"state" => "waiting"}}})
+      alerts.fire(alerts.marks(waiting), waiting)
+
+      expect(lines).to be_empty
+    end
+
+    it "writes the line when no notify command is set" do
+      settings[:notify] = nil
+      alerts.fire(alerts.marks(plain), plain("state" => "completed"))
+
+      expect(lines.size).to eq(1)
+      expect(sent).to be_empty
+    end
+
+    it "writes a line for each fan_out sibling that gates, under its own step" do
+      definition = {"steps" => %w[lint spec].map { |id| {"id" => id, "group" => "checks"} }}
+      steps = %w[lint spec].to_h { |id| [id, {"attempts" => [{"n" => 1}], "gate" => {"state" => "waiting"}}] }
+      before = alerts.marks(plain("definition" => definition, "steps" => steps.transform_values { |s| s.except("gate") }, "current" => "lint"))
+      alerts.fire(before, plain("definition" => definition, "steps" => steps, "current" => "lint", "state" => "waiting"))
+
+      expect(lines.map { |line| line[:data].values_at("kind", "step") }).to contain_exactly(%w[gate lint], %w[gate spec])
+    end
+
+    # WorkflowStatus hides turn_ended_incomplete for a short grace period, so this line may fire for a turn that recovers within seconds.
+    describe "a turn_ended_incomplete reason" do
+      let(:reason) { {"code" => "turn_ended_incomplete", "since" => "2026-12-05T09:45:00Z"} }
+
+      def incomplete(**extra)
+        plain("state" => "waiting", "steps" => {"plan" => {"attempts" => [{"n" => 1}], "reason" => reason}}).merge(extra)
+      end
+
+      it "marks the step failed and writes one failed line" do
+        run = incomplete
+        expect(alerts.marks(run)[:failed]).to eq("plan")
+        alerts.fire(alerts.marks(plain), run)
+
+        expect(lines.map { |line| line[:data].values_at("kind", "reason", "since", "dedupe_key") }).to eq([%w[failed turn_ended_incomplete 2026-12-05T09:45:00Z wr_1/plan/turn_ended_incomplete]])
+        expect(sent.first["WORKSPACE_ALERT_TEXT"]).to include("ended its turn with the step unfinished at plan")
+      end
+
+      it "writes a failed line for a fan_out sibling under its own step" do
+        definition = {"steps" => %w[lint spec].map { |id| {"id" => id, "group" => "checks"} }}
+        steps = %w[lint spec].to_h { |id| [id, {"attempts" => [{"n" => 1}]}] }
+        steps["spec"]["reason"] = reason
+        base = plain("definition" => definition, "current" => "lint", "state" => "waiting")
+        alerts.fire(alerts.marks(base.merge("steps" => {"lint" => steps["lint"], "spec" => {"attempts" => [{"n" => 1}]}})), base.merge("steps" => steps))
+
+        expect(lines.map { |line| line[:data].values_at("kind", "step", "dedupe_key") }).to eq([%w[failed spec wr_1/spec/turn_ended_incomplete]])
+      end
+
+      it "writes no second line for a repeat fire with the same reason" do
+        run = incomplete
+        alerts.fire(alerts.marks(run), run)
+
+        expect(lines).to be_empty
+      end
+    end
+
+    it "leaves max nil when nothing caps attempts" do
+      alerts.fire(alerts.marks(plain), plain("state" => "completed"))
+
+      expect(lines.first[:data]["max"]).to be_nil
+    end
+
+    it "still sends the alert and reports when the line can't be written" do
+      allow(event_log).to receive(:record).and_raise("disk full")
+      alerts.fire(alerts.marks(plain), plain("state" => "completed"))
+
+      expect(sent.size).to eq(1)
+      expect(errors.string).to include("could not record the alert line", "disk full")
+    end
+
+    describe "#unreadable" do
+      let(:path) { "/state/.workflows/wr_bad.json" }
+      let(:line) do
+        {type: "workflow_alert", project: "", data: {"kind" => "unreadable_run", "run" => "wr_bad", "workspace" => nil, "step" => nil, "reason" => nil,
+                                                     "attempt" => nil, "max" => nil, "since" => nil, "detected_at" => "2026-12-05T10:00:00Z", "dedupe_key" => "wr_bad/unreadable_run"}}
+      end
+
+      it "writes the line without notify and returns true with nothing delivered" do
+        settings.replace(notify: nil, workflow: [])
+
+        expect(alerts.unreadable(path)).to be(true)
+        expect(lines).to eq([line])
+        expect(sent).to be_empty
+      end
+
+      it "writes the line and delivers when notify names unreadable_run" do
+        settings[:workflow] = %w[unreadable_run]
+
+        expect(alerts.unreadable(path)).to be(true)
+        expect(lines).to eq([line])
+        expect(sent.size).to eq(1)
+      end
+
+      it "still delivers and reports when the line can't be written" do
+        allow(event_log).to receive(:record).and_raise("disk full")
+        settings[:workflow] = %w[unreadable_run]
+
+        expect(alerts.unreadable(path)).to be(true)
+        expect(sent.size).to eq(1)
+        expect(errors.string).to include("could not record the alert line", "disk full")
+      end
+
+      it "returns false with no event log and no notify" do
+        bare = described_class.new(alert_config: alert_config, spawner: ->(_argv, env, _log) { sent << env }, error_output: errors)
+        settings.replace(notify: nil, workflow: [])
+
+        expect(bare.unreadable(path)).to be(false)
+      end
+    end
+  end
 end

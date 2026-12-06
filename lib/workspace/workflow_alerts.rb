@@ -15,6 +15,9 @@ module Workspace
   # A stall whose attempt has an automatic restart under way (see {WorkflowTransitions.infra_retry}) is left out of
   # {#marks}, so `stalled` does not fire for it; once the restarts give up the stall shows and the alert fires once.
   #
+  # Each episode also writes one `workflow_alert` line to the lifecycle event log when one is given (one per new stall
+  # cause), whether or not a notify command is set, so a reader sees the alert without the command.
+  #
   # The command gets the alert only as `WORKSPACE_ALERT_*` environment
   # variables. Their values come from the run file, so they are escaped for a
   # terminal and cut short. The run's suggested next action is never passed on.
@@ -28,11 +31,17 @@ module Workspace
   # line on the error stream, never an error; the supervisor's own reports go
   # to +log_path+.
   class WorkflowAlerts
+    # The type of the line {#fire} writes to the lifecycle event log for each alert episode.
+    EVENT_TYPE = "workflow_alert"
+
     # The names `alerts.workflow` accepts.
     EVENTS = %w[gate failed stalled finished unreadable_run].freeze
 
     # The {WorkflowTransitions.infra_retry} states in which a stall's `stalled` alert is held back.
     HELD_STATES = %i[waiting due claimed stale_claim].freeze
+
+    # The step reason codes that count as a `failed` alert.
+    FAILED_CODES = %w[failed_check budget_spent run_timed_out turn_ended_incomplete].freeze
 
     # The longest an environment value is, in characters.
     MAX_VALUE = 200
@@ -58,13 +67,15 @@ module Workspace
     # @param spawner [#call] starts a detached process: `(argv, env, log_path)`; injected for tests
     # @param clock [#call] returns the current Time, which a restart's claim age is judged at
     # @param error_output [IO] where a problem starting the alert is reported
-    def initialize(alert_config:, log_path: nil, timeout: TIMEOUT, spawner: nil, error_output: $stderr, clock: -> { Time.now })
+    # @param event_log [Workspace::EventLog, nil] gets one `workflow_alert` line per episode
+    def initialize(alert_config:, log_path: nil, timeout: TIMEOUT, spawner: nil, error_output: $stderr, clock: -> { Time.now }, event_log: nil)
       @alert_config = alert_config
       @log_path = log_path
       @timeout = timeout
       @spawner = spawner || method(:spawn_detached)
       @error_output = error_output
       @clock = clock
+      @event_log = event_log
     end
 
     # What a run stands in now, for {#fire} to compare with a later reading.
@@ -79,7 +90,7 @@ module Workspace
       stalled = swept["stalled"]
       marked = {
         gate: (step if run.step(step)&.gate_waiting?),
-        failed: (step if run.state == "failed" || %w[failed_check budget_spent run_timed_out].include?(run.reason_for(run.current)&.dig("code"))),
+        failed: (step if run.state == "failed" || FAILED_CODES.include?(run.reason_for(run.current)&.dig("code"))),
         stalled: stalled.is_a?(Hash) ? (stalled.keys.map(&:to_s) - held_causes(run)).map { |cause| ["#{swept["step"]}:#{swept["attempt"]}", cause] } : [],
         finished: run.state == "completed"
       }
@@ -100,6 +111,11 @@ module Workspace
       after = marks(run)
       episodes = new_episodes(before, after)
       return if episodes.empty?
+      begin
+        record_lines(episodes, run, before, after)
+      rescue => e
+        report "workspace workflow: could not record the alert line for #{clean(run.id)}: #{clean(e.message)}"
+      end
       alerts = @alert_config.for_workspace(run.workspace.to_s)
       command = alerts[:notify]
       return unless command
@@ -123,25 +139,78 @@ module Workspace
     # Sends `unreadable_run` for a run file that can't be read, so it has no workspace: the global layer is read.
     #
     # @param path [String] the run file
-    # @return [Boolean] whether an alert was delivered
+    # @return [Boolean] whether a `workflow_alert` line was written or an alert delivered, so a sweep tells of the file once
     def unreadable(path)
+      recorded = record_unreadable(path)
       alerts = @alert_config.for_workspace("")
-      return false unless alerts[:notify] && Array(alerts[:workflow]).include?("unreadable_run")
+      return recorded unless alerts[:notify] && Array(alerts[:workflow]).include?("unreadable_run")
       id = clean(File.basename(path, ".json"))
       deliver(alerts[:notify], {"WORKSPACE_ALERT" => "workflow", "WORKSPACE_ALERT_EVENT" => "unreadable_run", "WORKSPACE_ALERT_RUN_ID" => id,
         "WORKSPACE_ALERT_TEXT" => "workflow run file #{clean(path)} can't be read; its locks stay held: `workspace lock clear NAME`"})
       true
     rescue => e
       report "workspace workflow: could not send alerts for #{clean(path)}: #{clean(e.message)}"
-      false
+      recorded || false
     end
 
     private
 
+    # Writes the `workflow_alert` line for an unreadable run file; false when there is no event log or the write fails.
+    def record_unreadable(path)
+      return false unless @event_log
+      run = File.basename(path, ".json")
+      @event_log.record(type: EVENT_TYPE, project: "",
+        data: {"kind" => "unreadable_run", "run" => run, "workspace" => nil, "step" => nil, "reason" => nil, "attempt" => nil,
+               "max" => nil, "since" => nil, "detected_at" => @clock.call.utc.iso8601, "dedupe_key" => "#{run}/unreadable_run"})
+      true
+    rescue => e
+      report "workspace workflow: could not record the alert line for #{clean(path)}: #{clean(e.message)}"
+      false
+    end
+
+    # Writes one `workflow_alert` line per episode, one per new cause for a stall.
+    def record_lines(episodes, run, before, after)
+      return unless @event_log
+      detected = @clock.call.utc.iso8601
+      episodes.each do |event, sibling|
+        step = sibling || run.current
+        causes = (event == "stalled") ? (after[:stalled] - Array(before[:stalled])).map(&:last) : [nil]
+        causes.each do |cause|
+          reason = (event == "finished") ? nil : run.reason_for(step)&.dig("code")
+          key = [run.id, step, cause ? "stalled:#{cause}" : (reason || event)].join("/")
+          @event_log.record(type: EVENT_TYPE, project: run.workspace.to_s,
+            data: {"kind" => event, "run" => run.id, "workspace" => run.workspace, "step" => step, "reason" => reason,
+                   "attempt" => run.step(step)&.last_attempt&.to_h&.dig("n"), "max" => alert_max(run, step),
+                   "since" => alert_since(event, run, step, cause), "detected_at" => detected, "dedupe_key" => key})
+        end
+      end
+    end
+
+    def alert_max(run, step)
+      hash = run.to_h
+      WorkflowTransitions.step_allowance(hash, step) || (WorkflowTransitions.attempt_allowance(hash) if hash.dig("definition", "max_attempts").is_a?(Integer))
+    end
+
+    def alert_since(event, run, step, cause)
+      since = case event
+      when "failed" then run.reason_for(step)&.dig("since")
+      when "gate" then run.step(step)&.gate&.dig("since")
+      when "stalled" then WorkflowEngine.sweep_marks(run.to_h).dig("stalled", cause)
+      when "finished" then run.ended_at
+      end
+      iso8601?(since) ? since : nil
+    end
+
+    def iso8601?(value)
+      value.is_a?(String) && Time.iso8601(value) && true
+    rescue ArgumentError
+      false
+    end
+
     # What one fan_out sibling stands in, so two siblings that gate or fail at once each alert once.
     def sibling_mark(run, id)
       {gate: run.step(id)&.gate_waiting? || nil,
-       failed: %w[failed_check budget_spent run_timed_out].include?(run.reason_for(id)&.dig("code")) || nil}
+       failed: FAILED_CODES.include?(run.reason_for(id)&.dig("code")) || nil}
     end
 
     # The events a change started, as `[event, step]` pairs; a step is nil for an event of the run (and for every
@@ -209,7 +278,8 @@ module Workspace
     end
 
     def reason_phrase(reason)
-      {"budget_spent" => "has used its token budget", "run_timed_out" => "has used its time limit"}[reason]
+      {"budget_spent" => "has used its token budget", "run_timed_out" => "has used its time limit",
+       "turn_ended_incomplete" => "ended its turn with the step unfinished"}[reason]
     end
 
     def phrase(event)
