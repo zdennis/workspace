@@ -1,6 +1,16 @@
 module Workspace
   # The words every workflow graph renderer shares: an edge's label and the legend as one line.
   module WorkflowGraphText
+    MARKS = {"current" => "▶", "passed" => "✓", "failed" => "✗", "waiting" => "◆", "pending" => "·", "skipped" => "-"}.freeze
+
+    # @param state [String, nil] a node `state` of {WorkflowGraphStates.mark}
+    # @return [String, nil] its one-character mark (`▶` current, `✓` passed, `✗` failed, `◆` waiting, `·` pending,
+    #   `-` skipped); nil when the node has no state or an unknown one. `▶`, `◆` and `·` are ambiguous width in
+    #   Unicode (one column unless the terminal draws ambiguous characters wide); `✓` and `✗` are neutral.
+    def self.mark_for(state)
+      MARKS[state.to_s]
+    end
+
     # @param edge [Hash] an edge of {WorkflowGraph#to_h}, or of {WorkflowGraphStates.mark}
     # @return [String, nil] nil for a plain `next` edge; `fail: max 3`, `reject (or --to an earlier step)` and
     #   `review_rejected: max_rounds 6` for the loop edges, with ` (looped 2)` after a `fail` edge a run took

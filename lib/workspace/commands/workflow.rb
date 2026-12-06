@@ -23,10 +23,10 @@ module Workspace
       REPORT_STATUSES = (%w[pass fail] + WorkflowReportedStatus::STATES).freeze
 
       # The drawings `graph` makes, by `--format`; json prints the model itself.
-      GRAPH_FORMATS = %w[mermaid dot ascii json].freeze
+      GRAPH_FORMATS = %w[mermaid dot ascii json line].freeze
 
       # The renderers `graph` uses unless it is given others.
-      DEFAULT_GRAPH_RENDERERS = {"mermaid" => WorkflowGraphMermaid, "dot" => WorkflowGraphDot, "ascii" => WorkflowGraphAscii}.freeze
+      DEFAULT_GRAPH_RENDERERS = {"mermaid" => WorkflowGraphMermaid, "dot" => WorkflowGraphDot, "ascii" => WorkflowGraphAscii, "line" => WorkflowGraphLine}.freeze
 
       # @param catalog [Workspace::WorkflowCatalog]
       # @param graph_renderers [Hash{String=>#render}] draws a graph model as text, by format (`graph`)
@@ -175,13 +175,15 @@ module Workspace
         raise UsageError, "--json prints the graph as json: drop --format #{format}, or use --format json." if json && format && format != "json"
         format ||= json ? "json" : "ascii"
         model = if run
-          run_graph(id, @store.run(run))
+          stored = @store.run(run)
+          run_graph(id, stored, now: format == "json")
         else
           definition = @catalog.find(id, project: project)
           WorkflowGraph.build(definition.to_h, origins: definition.origins).to_h
         end
         return document("graph" => model) if format == "json"
-        @output.puts @graph_renderers.fetch(format).render(model)
+        marks = @graph_renderers.fetch(format).render(model)
+        @output.puts((format == "line") ? "#{TerminalText.escape(id)} #{marks}" : marks)
       end
 
       LIST_HEADER = ["ID", "SOURCE", "DESCRIPTION", "PATH"].freeze
@@ -1330,13 +1332,22 @@ module Workspace
         end
       end
 
-      def run_graph(id, stored)
+      # The run's `now` block for `graph --run --json`; nil when status cannot read the run, so the graph still draws.
+      def graph_now(stored)
+        row = @status.run(stored.id)["runs"].first
+        row && WorkflowGraphNow.build(row: row, run: stored)
+      rescue Workspace::Error
+        nil
+      end
+
+      # @param now [Boolean] whether to read the run's `now` block, once the run is known to be of workflow +id+
+      def run_graph(id, stored, now: false)
         definition = stored.definition.is_a?(Hash) ? stored.definition : {}
         workflow = stored.workflow || definition["id"]
         unless workflow == id
           raise UsageError, "Run #{stored.id} is of workflow #{workflow.to_s[0, 60].inspect}, not #{id.to_s[0, 60].inspect}: use `workspace workflow graph #{TerminalText.escape(workflow.to_s[0, 60])} --run #{stored.id}`."
         end
-        WorkflowGraphStates.mark(WorkflowGraph.build(definition).to_h, stored)
+        WorkflowGraphStates.mark(WorkflowGraph.build(definition).to_h, stored, now: now ? graph_now(stored) : nil)
       end
 
       # The stall `show` reports: the definition's own, else the global default (read now, not at build time).

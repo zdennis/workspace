@@ -13,6 +13,23 @@ RSpec.describe Workspace::WorkflowGraphAscii do
     expect(actual).to eq(WorkflowGraphGolden.pin(actual, "rpiv-looped.txt"))
   end
 
+  it "gives every row of each box in the looped run the same String#length" do
+    segments = described_class.render(WorkflowGraphGolden.looped_model).lines.map { |row| row[/(\+[-=]+\+|\| .+? \|)(?=\s|$)/, 1] }.compact
+    tops = segments.each_index.select { |at| segments[at].start_with?("+") }.each_slice(2).to_a
+    expect(tops.size).to eq(5)
+    tops.each do |top, bottom|
+      expect(segments[top..bottom].map(&:length).uniq.size).to eq(1)
+    end
+  end
+
+  it "puts a mark and a space before the title of a node with a state and leaves other nodes as they were" do
+    model = Workspace::WorkflowGraph.build({"steps" => [{"id" => "a"}, {"id" => "b"}]}).to_h
+    marked = model.merge("nodes" => model["nodes"].map { |node| (node["id"] == "a") ? node.merge("state" => "passed", "passes" => 1) : node })
+    text = described_class.render(marked)
+    expect(text).to include("| ✓ a [passed] |", "| b |")
+    expect(text).not_to include("| a |")
+  end
+
   describe "a hostile title" do
     let(:text) { described_class.render(Workspace::WorkflowGraph.build(WorkflowGraphGolden::TRICKY).to_h) }
 

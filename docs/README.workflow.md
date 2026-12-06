@@ -634,9 +634,38 @@ On a terminal the text is written with control, bidi and zero-width characters e
 Run limits: max_attempts 10
 ```
 
-`--format` picks the drawing: `ascii` (the default, readable anywhere), `mermaid` (a `stateDiagram-v2` to paste into a Markdown file), `dot` (Graphviz input: `workspace workflow graph rpiv --format dot | dot -Tsvg`) or `json` (the model the others draw). The run limits that apply to every step (`max_attempts`, `timeout`, `timeout_action`, `stall`, `budget`) are the legend: a `Run limits:` line in ASCII, a note in Mermaid and the graph label in DOT.
+`--format` picks the drawing: `ascii` (the default, readable anywhere), `mermaid` (a `stateDiagram-v2` to paste into a Markdown file), `dot` (Graphviz input: `workspace workflow graph rpiv --format dot | dot -Tsvg`), `line` (needs `workflow` 67; see below) or `json` (the model the others draw). The run limits that apply to every step (`max_attempts`, `timeout`, `timeout_action`, `stall`, `budget`) are the legend: a `Run limits:` line in ASCII, a note in Mermaid and the graph label in DOT.
 
 `--run RUN` draws the definition the run stored, not the file in the catalog, which may have changed since, and marks where the run stands. Each step, gate and review node is `passed`, `current`, `waiting`, `failed`, `skipped` or `pending`; each step shows its passes and attempts, and each `fail` edge the loops the run took. A failed step that is the run's current step while the run waits reads `waiting`: the run waits there, and the attempts show the failures. A gate or review rejected with `--to` another step is `pending` while the run goes on and `failed` once it ended. The run must be of workflow ID: another workflow's run is refused with `usage`, an unknown RUN with `unknown_run`. A run's stored definition carries no `extends:` origin, so a `--run` drawing has none.
+
+In the ascii drawing of a `--run` graph (needs `workflow` 67), each node title starts with a mark and a space: `▶` current, `✓` passed, `✗` failed, `◆` waiting, `·` pending, `-` skipped. A graph drawn without `--run` has no marks. `▶`, `◆` and `·` are ambiguous width in Unicode: they take one column in most terminals, but two in one set to draw ambiguous characters wide, where the right border of a marked title row shifts by one. `✓` and `✗` are always one column.
+
+`--format line` prints the workflow id and one mark for each step, gate and review node, in model order, such as `rpiv ✓ ✓ ✓ ▶ ·`; start, end, fork and join nodes are left out. It names no run, so a script that needs the run or a step's identity should use `--json`. `·` is printed both for a pending step and for every node when no `--run` is given. `--format line` is refused with `--json` and with `--watch`, like `mermaid` and `dot`.
+
+`--run RUN --json` (or `--format json`) adds a `now` block to the step node named by the run's current step, while the run goes on and whatever that node's mark. A gate wait or a review wait is told by `now.reason`, not by moving `now` to the gate or review node: those keep their own `state` and get no `now`. In a `fan_out` group only the run's current step has `now`. The fields:
+
+| Field | Meaning |
+| --- | --- |
+| `since` | When the current reason or, without one, the last attempt began; null when neither is known |
+| `reason` | `{code, text}`: the code `workflow status` shows for the step (`working`, `checking`, `queued`, `stalled`, `idle` or `turn_failed` when it shows none) and a short sentence |
+| `waiting_on` | Who must act next: `person`, `agent`, `lock` or `ci` |
+| `attempt`, `max_attempts` | The current attempt and the most the step may make (null when no allowance is set) |
+| `turn` | Always null; reserved for a count of the agent's turns |
+| `pane` | The review pane while the step is reviewed, else the step's pane |
+| `uses_free` | Null when the step has no `uses:`; false while it waits for a lock; else true |
+
+`waiting_on` is `lock` for `waiting_lock`; `ci` while the step's `status:` command or proofs run (state `checking`, no reason); `agent` for `working`, `queued`, `retry_backoff`, `turn_ended_background` and a delivery wait; and `person` for everything else: gates, prompts, permissions, asks, reviewers, `failed_check`, `paused`, `budget_spent`, `run_timed_out`, `stalled`, `idle`, `turn_failed`, `pane_gone` and any code not listed. `now` is absent when the run has ended or its status can't be read; the graph is drawn without it then. `--watch` and the other formats don't build it.
+
+The mark says what the step is doing, and `waiting_on` says who must act, so neither is worked out from the other. These pairs are the ones to expect:
+
+| Mark of the step node | `waiting_on` | When |
+| --- | --- | --- |
+| `▶` | `agent` | An agent works on the step |
+| `▶` | `ci` | The step's check or proofs run |
+| `◆` | `lock` | The step waits for a `uses:` lock |
+| `◆` | `agent` | The step is queued, delivering or in `retry_backoff` |
+| `▶` or `◆` | `person` | The step is held for a person: `stalled`, `idle`, a failed turn, `paused`, `budget_spent`, a failed check, a prompt and the rest. The mark is `▶` when the step's own state is still running, checking or reviewing, and `◆` when it is queued or the run waits |
+| `✓` | `person` | The run waits at the step's gate: the step is passed, the gate node is `◆` |
 
 ```sh
 workspace workflow graph rpiv --run wr_261117123627abcd --watch

@@ -394,7 +394,7 @@ module Workspace
         ]
       },
       "graph" => {
-        usage: ["workflow graph [ID] [--run RUN [--watch [--interval SECONDS]]] [--format mermaid|dot|ascii|json] [--json]"],
+        usage: ["workflow graph [ID] [--run RUN [--watch [--interval SECONDS]]] [--format mermaid|dot|ascii|line|json] [--json]"],
         summary: "Draw a workflow's steps, gates, reviews and loops",
         about: [
           "With ID left out and --run RUN, that run's workflow is the ID. With ID left out and no --run, the",
@@ -410,18 +410,36 @@ module Workspace
           "passes and attempts, and each fail edge with the loops the run took. The run must be of workflow ID:",
           "another workflow's run is refused with usage, and an unknown RUN with unknown_run.",
           "",
+          "In the ascii drawing of a --run graph each node title starts with a mark: ▶ current, ✓ passed, ✗ failed,",
+          "◆ waiting, · pending, - skipped. ▶ ◆ · are ambiguous width: in a terminal set to draw ambiguous characters",
+          "wide they take two columns and a marked title's right border shifts by one. ✓ and ✗ are one column.",
+          "",
+          "--run RUN with --json (or --format json) also puts a \"now\" block on the step node named by the run's",
+          "current step while the run goes on, whatever that node's state (a gate or review wait is told by now.reason;",
+          "the step's gate and review nodes get no now). Its fields: since (when the step's current reason or attempt",
+          "began, or null), reason {code, text} (the code is the one `workflow status` shows, the text a short",
+          "sentence), waiting_on (who must act next: person, agent, lock or ci), attempt, max_attempts (null when",
+          "none is set), turn (always null; reserved), pane (the review pane while reviewing, else the step's pane)",
+          "and uses_free (null when the step has no uses:, false while it waits for a lock, else true). now is absent",
+          "when the status can't be read or the run has ended. The mark and waiting_on answer different questions:",
+          "the mark says what the step is doing, waiting_on who must act. At a gate the step node is ✓ passed, the",
+          "gate node ◆ waiting and waiting_on person.",
+          "",
           "--watch (with --run) redraws the marked graph every --interval seconds (default 2) and ends after the frame",
           "that shows the run completed, failed or cancelled, or on Ctrl-C, both with exit 0. It needs --run, draws",
           "ascii only, and is refused with --json or another --format, because a redrawn screen is not a document.",
           "A run pruned while watching ends the watch with unknown_run.",
           "",
           "--format picks the drawing: ascii (the default, readable with no tools), mermaid (a stateDiagram-v2 to",
-          "paste into a Markdown file), dot (Graphviz) or json (the model the others draw). --json is the same as",
+          "paste into a Markdown file), dot (Graphviz), line (one line: the workflow id, then one mark for each step,",
+          "gate and review node, such as `rpiv ✓ ✓ ✓ ▶ ·`) or json (the model the others draw). --json is the same as",
           "--format json: one document with the model under \"graph\" as {nodes, edges, legend}. --json with another",
-          "--format is refused. An unknown ID is refused with unknown_workflow."
+          "--format is refused. line names no run: it prints the workflow id, so use --json when a script needs the run or",
+          "step identity. Its · means a pending step, or any node when no --run is given. An unknown ID is refused with",
+          "unknown_workflow."
         ],
         options: [["--run RUN", "Mark where that run of ID stands, on the definition it stored"], ["--watch", "With --run: redraw where the run stands until it finishes or Ctrl-C"], ["--interval SECONDS", "With --watch: seconds between redraws (default 2; above 0)"],
-          ["--format FMT", "mermaid, dot, ascii (default) or json"],
+          ["--format FMT", "mermaid, dot, ascii (default), line or json"],
           name_opt("The workspace whose project's definitions are read first (default: the current workspace)"), JSON_OPT],
         examples: [
           ["workspace workflow graph rpiv", "see the steps, the gate and the verify loop as text"],
@@ -429,6 +447,8 @@ module Workspace
           ["workspace workflow graph rpiv --format dot", "Graphviz input: pipe it to `dot -Tsvg`"],
           ["workspace workflow graph rpiv --json", "the nodes and edges as one document, for a script"],
           ["workspace workflow graph rpiv --run wr_261117123627abcd", "where that run is, and how often verify sent it back"],
+          ["workspace workflow graph rpiv --run wr_261117123627abcd --format line", "one line of marks: where that run stands"],
+          ["workspace workflow graph rpiv --run wr_261117123627abcd --json", "the graph with a now block on the current step"],
           ["workspace workflow graph rpiv --run wr_261117123627abcd --watch", "keep that run's graph on screen until it finishes"]
         ]
       },
