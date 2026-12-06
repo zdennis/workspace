@@ -57,9 +57,14 @@ module Workspace
           @name = name
         end
 
-        def apply(lines)
-          return lines if @types.empty? && @name.nil?
-          lines.select { |line| STREAM_TYPES.include?(line["type"]) || (type?(line) && workspace?(line)) }
+        # @return [#call, nil] the per-line test for {Workspace::EventStream#read}'s +select:+; nil keeps every line
+        def selector
+          return nil if @types.empty? && @name.nil?
+          method(:keep?)
+        end
+
+        def keep?(line)
+          STREAM_TYPES.include?(line["type"]) || (type?(line) && workspace?(line))
         end
 
         private
@@ -77,8 +82,8 @@ module Workspace
       private
 
       def print_once(stream, gaps, json, filter)
-        lines = gaps + filter.apply(stream.read(discover: false))
-        lines.concat(filter.apply(stream.read(discover: false))) while stream.more?
+        lines = gaps + stream.read(discover: false, select: filter.selector)
+        lines.concat(stream.read(discover: false, select: filter.selector)) while stream.more?
         if json
           @output.puts JSON.generate("schema_version" => JSON_SCHEMA_VERSION, "ok" => true, "events" => lines, "cursor" => stream.cursor_string)
         else
@@ -92,7 +97,7 @@ module Workspace
         polls = 0
         loop do
           polls += 1
-          emit(filter.apply(stream.read(discover: (polls % DISCOVER_EVERY).zero?)), json)
+          emit(stream.read(discover: (polls % DISCOVER_EVERY).zero?, select: filter.selector), json)
           break if max_polls && polls >= max_polls
           @sleeper.call(POLL_INTERVAL) unless stream.more?
         end

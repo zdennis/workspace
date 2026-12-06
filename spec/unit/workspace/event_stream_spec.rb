@@ -423,4 +423,46 @@ RSpec.describe Workspace::EventStream do
       expect(described_class.decode_cursor(lines.last["cursor"])["h"].size).to eq(50)
     end
   end
+
+  describe "read(select:)" do
+    it "returns only the lines select keeps, each with the cursor it has in an unfiltered read" do
+      life(1)
+      hook("alpha", 2, 1)
+      hook("beta", 3, 1, "tool_finished")
+      hook("alpha", 4, 2, "tool_finished")
+      life(5)
+
+      all = stream.tap { |s| s.open(at: :start) }.read
+      s = stream
+      s.open(at: :start)
+      kept = s.read(select: ->(line) { line["type"] == "tool_finished" })
+
+      expect(kept).to eq(all.select { |line| line["type"] == "tool_finished" })
+      expect(s.cursor_string).to eq(all.last["cursor"])
+    end
+
+    it "hands select the line without a cursor" do
+      hook("alpha", 2, 1)
+      seen = []
+
+      s = stream
+      s.open(at: :start)
+      s.read(select: ->(line) { seen << line.key?("cursor") })
+
+      expect(seen).to eq([false])
+    end
+
+    it "moves the cursor past the lines it drops, so a later read returns nothing old" do
+      hook("alpha", 2, 1)
+      hook("alpha", 3, 2)
+
+      s = stream
+      s.open(at: :start)
+      expect(s.read(select: ->(_line) { false })).to eq([])
+
+      later = stream
+      later.open(cursor: s.cursor_string)
+      expect(later.read).to eq([])
+    end
+  end
 end

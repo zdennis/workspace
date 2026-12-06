@@ -58,6 +58,22 @@ RSpec.describe Workspace::Commands::Events do
     expect(JSON.parse(output.string)["events"]).to eq([])
   end
 
+  it "hands the stream its filter, so lines left out get no cursor built, and reads unfiltered without one" do
+    stream = instance_double(Workspace::EventStream, open: [], read: [], more?: false, cursor_string: "1.x")
+    filtered = described_class.new(output: output, clock: clock, sleeper: sleeper, stream_factory: -> { stream })
+
+    filtered.call(json: true, types: ["tool_started"], name: "proj")
+    filtered.call(json: true)
+
+    expect(stream).to have_received(:read).with(discover: false, select: nil)
+    keeps = ->(select) do
+      select.respond_to?(:call) && select.call("type" => "tool_started", "workspace" => "proj") &&
+        !select.call("type" => "tool_finished", "workspace" => "proj") && !select.call("type" => "tool_started", "workspace" => "other") &&
+        select.call("type" => "gap", "workspace" => "other")
+    end
+    expect(stream).to have_received(:read).with(discover: false, select: satisfy(&keeps))
+  end
+
   it "follows: a follow_started line with a cursor first, then each new line as it is written" do
     hook("tool_started", 1)
     writes << -> { hook("tool_finished", 2) } << -> { life("plan_changed") }

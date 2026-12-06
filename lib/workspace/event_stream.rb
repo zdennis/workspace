@@ -93,8 +93,11 @@ module Workspace
     # that appeared since are read from their start.
     #
     # @param discover [Boolean] look for daemon files that appeared since
+    # @param select [#call, nil] given each line (without its cursor); a line
+    #   it answers false for is read past but not returned, and gets no cursor
+    #   built. nil returns every line
     # @return [Array<Hash>] the lines, each with `source` and `cursor` added
-    def read(discover: true)
+    def read(discover: true, select: nil)
       if discover
         (hook_names - @sources.keys.filter_map { |key| key.delete_prefix("hook:") if key.start_with?("hook:") }).each do |name|
           source = hook_source(name)
@@ -103,7 +106,7 @@ module Workspace
         end
       end
       pending = @sources.to_h { |key, source| [key, source.read_lines] }
-      lines = merge(pending)
+      lines = merge(pending, select)
       @sources.reject! { |_, source| source.gone? }
       lines
     end
@@ -178,7 +181,7 @@ module Workspace
     # order they have in their own file however the sources interleave. Equal
     # times go to the source that comes first in the stream. A heap of each
     # source's next line keeps a step from looking at every source.
-    def merge(pending)
+    def merge(pending, select)
       heap = MergeHeap.new
       queues = pending.values
       keys = pending.keys
@@ -190,6 +193,7 @@ module Workspace
         entry = lines.shift
         heap.push([lines.first[:time].to_s, order]) unless lines.empty?
         @sources[keys[order]].commit(entry[:position])
+        next if select && !select.call(entry[:line])
         out << entry[:line].merge("cursor" => cursor_string)
       end
       out
