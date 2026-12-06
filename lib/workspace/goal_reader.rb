@@ -3,7 +3,7 @@ module Workspace
   # daemon already holds: its own monitor's panes, the plan and spine files, the ask store and the
   # run files. It builds only the keys of the snapshot member row that {Workspace::GoalState} reads,
   # then picks the levels with {Workspace::GoalLevels}. It never runs git per call: delivery is read
-  # at most once per `delivery_ttl`, and only when {GoalState} asks.
+  # with its checkout and branch at most once per `delivery_ttl`, and only when {GoalState} asks.
   class GoalReader
     # Answers {WorkflowStatus}'s daemon read from the daemon's own monitor instead of its socket.
     class MonitorClient
@@ -54,7 +54,6 @@ module Workspace
       @delivery_ttl = delivery_ttl
       @delivery_read_at = nil
       @delivery_facts = nil
-      @delivery_key = nil
     end
 
     # @return [Hash{String=>String, nil}] frozen; `state`, `waiting_on`, `step`, `next_event`, `reason_code`
@@ -106,10 +105,8 @@ module Workspace
 
     def delivery
       now = @clock.call
-      key = [value_of(@checkout), value_of(@branch)]
-      if key != @delivery_key || @delivery_read_at.nil? || now - @delivery_read_at >= @delivery_ttl
-        @delivery_facts = @delivery.call(*key)
-        @delivery_key = key
+      if @delivery_read_at.nil? || now - @delivery_read_at >= @delivery_ttl
+        @delivery_facts = @delivery.call(value_of(@checkout), value_of(@branch))
         @delivery_read_at = now
       end
       @delivery_facts
