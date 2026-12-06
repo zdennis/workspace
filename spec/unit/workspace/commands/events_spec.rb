@@ -45,6 +45,149 @@ RSpec.describe Workspace::Commands::Events do
     expect(document["cursor"]).to eq(document["events"].last["cursor"])
   end
 
+  describe "the one-shot document" do
+    let(:recording_io) do
+      Class.new(StringIO) do
+        def sizes
+          @sizes ||= []
+        end
+
+        def write(text)
+          sizes << text.bytesize
+          super
+        end
+      end
+    end
+
+    it "is written in pieces no bigger than the buffer plus a line, across several reads, and parses whole" do
+      40.times { |n| hook("tool_started", n % 10) }
+      out = recording_io.new
+      paged = described_class.new(output: out, clock: clock, sleeper: sleeper, write_buffer: 512,
+        stream_factory: -> { Workspace::EventStream.new(lifecycle_path: lifecycle, hook_dir: hook_dir, clock: clock, max_read: 700) })
+
+      paged.call(json: true)
+
+      document = JSON.parse(out.string)
+      expect(document.keys).to eq(%w[schema_version ok events cursor more])
+      expect(document).to include("schema_version" => 1, "ok" => true, "more" => false)
+      expect(document["events"].size).to eq(40)
+      expect(document["cursor"]).to eq(document["events"].last["cursor"])
+      line_size = document["events"].map { |e| JSON.generate(e).bytesize }.max + 1
+      expect(out.sizes.size).to be > 2
+      expect(out.sizes.max).to be < 512 + line_size
+    end
+
+    it "gives an empty events list when nothing is kept" do
+      command.call(json: true)
+
+      expect(JSON.parse(output.string)).to include("events" => [], "more" => false)
+      expect(output.string).to end_with("}\n")
+    end
+
+    it "turns a write the output refuses into an error, not a crash" do
+      hook("tool_started", 1)
+      allow(output).to receive(:write).and_raise(Errno::EINVAL)
+
+      expect { command.call(json: true) }.to raise_error(Workspace::Error, /could not write the events/)
+    end
+
+    it "turns a read that fails into an error" do
+      stream = instance_double(Workspace::EventStream, open: [], cursor_string: "1.x")
+      allow(stream).to receive(:read).and_raise(Errno::EIO)
+      failing = described_class.new(output: output, clock: clock, sleeper: sleeper, stream_factory: -> { stream })
+
+      expect { failing.call(json: true) }.to raise_error(Workspace::Error, /could not read the event files/)
+    end
+
+    it "stops quietly when the reader goes away" do
+      hook("tool_started", 1)
+      allow(output).to receive(:write).and_raise(Errno::EPIPE)
+
+      expect { command.call(json: true) }.not_to raise_error
+      expect { command.call }.not_to raise_error
+    end
+  end
+
+  describe "limit" do
+    def hook_in(workspace, type, second, seq)
+      File.open(File.join(hook_dir, "#{workspace}.jsonl"), "a") do |f|
+        f.puts JSON.generate("type" => type, "at" => format("2026-10-17T12:00:%02d.000Z", second), "workspace" => workspace,
+          "pane_id" => "%1", "boot_id" => "B", "seq" => seq)
+      end
+    end
+
+    before do
+      12.times do |n|
+        hook_in(%w[alpha beta gamma][n % 3], n.even? ? "tool_started" : "tool_finished", n, n)
+      end
+    end
+
+    def page(**options)
+      output.reopen(+"")
+      command.call(json: true, **options)
+      JSON.parse(output.string)
+    end
+
+    def pages(limit, **options)
+      documents = [page(limit: limit, **options)]
+      documents << page(limit: limit, since: documents.last["cursor"], **options) while documents.last["more"]
+      documents
+    end
+
+    it "reads in pages that join to exactly the unlimited read, more true on all but the last" do
+      all = page["events"]
+      documents = pages(5)
+
+      expect(documents.map { |d| d["events"].size }).to eq([5, 5, 2])
+      expect(documents.map { |d| d["more"] }).to eq([true, true, false])
+      expect(documents.flat_map { |d| d["events"] }).to eq(all)
+      expect(documents.first["cursor"]).to eq(documents.first["events"].last["cursor"])
+    end
+
+    it "says more: false when the last page is exactly full" do
+      expect(pages(6).map { |d| [d["events"].size, d["more"]] }).to eq([[6, true], [6, false]])
+    end
+
+    it "pages with --types and with --name" do
+      started = page(types: ["tool_started"])["events"]
+      expect(pages(2, types: ["tool_started"]).flat_map { |d| d["events"] }).to eq(started)
+
+      beta = page(name: "beta")["events"]
+      expect(pages(3, name: "beta").flat_map { |d| d["events"] }).to eq(beta)
+    end
+
+    it "says more: false with a cursor over every line read when a filter drops the lines after a full page" do
+      document = page(limit: 6, types: ["tool_started"])
+
+      expect(document["events"].size).to eq(6)
+      expect(document["more"]).to be(false)
+      expect(document["cursor"]).to eq(page["cursor"])
+      expect(page(since: document["cursor"])["events"]).to be_empty
+    end
+
+    it "prints every gap line without counting it" do
+      cursor = page(limit: 2)["cursor"]
+      %w[alpha beta].each do |workspace|
+        path = File.join(hook_dir, "#{workspace}.jsonl")
+        2.times do |n|
+          File.rename(path, "#{path}.1")
+          hook_in(workspace, "tool_started", 30 + n, 30 + n)
+        end
+      end
+
+      document = page(limit: 1, since: cursor)
+      expect(document["events"].map { |e| e["type"] }).to eq(%w[gap gap tool_started])
+      expect(document["more"]).to be(true)
+    end
+
+    it "caps readable lines too" do
+      output.reopen(+"")
+      command.call(limit: 4)
+
+      expect(output.string.lines.size).to eq(4)
+    end
+  end
+
   it "keeps only the types asked for, and its cursor still covers the lines left out" do
     hook("tool_started", 1)
     hook("tool_finished", 2)
@@ -56,6 +199,22 @@ RSpec.describe Workspace::Commands::Events do
     output.reopen(+"")
     command.call(json: true, since: document["cursor"])
     expect(JSON.parse(output.string)["events"]).to eq([])
+  end
+
+  it "hands the stream its filter, so lines left out get no cursor built, and reads unfiltered without one" do
+    stream = instance_double(Workspace::EventStream, open: [], read: [], more?: false, cursor_string: "1.x")
+    filtered = described_class.new(output: output, clock: clock, sleeper: sleeper, stream_factory: -> { stream })
+
+    filtered.call(json: true, types: ["tool_started"], name: "proj")
+    filtered.call(json: true)
+
+    expect(stream).to have_received(:read).with(discover: false, select: nil)
+    keeps = ->(select) do
+      select.respond_to?(:call) && select.call("type" => "tool_started", "workspace" => "proj") &&
+        !select.call("type" => "tool_finished", "workspace" => "proj") && !select.call("type" => "tool_started", "workspace" => "other") &&
+        select.call("type" => "gap", "workspace" => "other")
+    end
+    expect(stream).to have_received(:read).with(discover: false, select: satisfy(&keeps))
   end
 
   it "follows: a follow_started line with a cursor first, then each new line as it is written" do

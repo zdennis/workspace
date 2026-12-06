@@ -5180,8 +5180,8 @@ RSpec.describe Workspace::CLI do
       cli.run(["events", "--follow", "--json", "--types", "tool_started, tool_finished", "--types", "gap", "--since", "1.abc"])
       cli.run(["events"])
 
-      expect(events_command).to have_received(:call).with(follow: true, json: true, types: %w[tool_started tool_finished gap], since: "1.abc", name: nil)
-      expect(events_command).to have_received(:call).with(follow: false, json: false, types: [], since: nil, name: nil)
+      expect(events_command).to have_received(:call).with(follow: true, json: true, types: %w[tool_started tool_finished gap], since: "1.abc", name: nil, limit: nil)
+      expect(events_command).to have_received(:call).with(follow: false, json: false, types: [], since: nil, name: nil, limit: nil)
     end
 
     it "passes --name to the command for a known workspace" do
@@ -5190,7 +5190,7 @@ RSpec.describe Workspace::CLI do
 
       cli.run(["events", "--name", "proj", "--json"])
 
-      expect(events_command).to have_received(:call).with(follow: false, json: true, types: [], since: nil, name: "proj")
+      expect(events_command).to have_received(:call).with(follow: false, json: true, types: [], since: nil, name: "proj", limit: nil)
     end
 
     it "refuses an unknown --name as unknown_workspace" do
@@ -5207,6 +5207,23 @@ RSpec.describe Workspace::CLI do
       expect { cli.run(["events", "--json", "extra"]) }.to raise_error(FakeSystemExit) { |e| expect(e.status).to eq(1) }
 
       expect(JSON.parse(output.string)).to include("ok" => false, "code" => "usage")
+      expect(events_command).not_to have_received(:call)
+    end
+
+    it "passes --limit N" do
+      cli.run(["events", "--json", "--limit", "500", "--since", "1.abc"])
+
+      expect(events_command).to have_received(:call).with(follow: false, json: true, types: [], since: "1.abc", name: nil, limit: 500)
+    end
+
+    it "refuses a --limit that isn't a positive integer, and --limit with --follow" do
+      [%w[--limit 0], %w[--limit x], %w[--limit -3], %w[--limit 0x10], %w[--limit 5 --follow]].each do |flags|
+        expect { cli.run(["events", "--json", *flags]) }.to raise_error(FakeSystemExit) { |e| expect(e.status).to eq(1) }
+      end
+
+      codes = output.string.lines.map { |line| JSON.parse(line)["code"] }
+      expect(codes).to eq(%w[usage usage usage usage usage])
+      expect(output.string).to include("--limit must be a positive integer").and include("can't be used with --follow")
       expect(events_command).not_to have_received(:call)
     end
 

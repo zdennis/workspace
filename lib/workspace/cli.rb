@@ -4850,10 +4850,10 @@ module Workspace
     EVENT_LOG_JSON_SCHEMA_VERSION = 1
 
     def cmd_events(args)
-      options = {follow: false, json: false, types: [], since: nil, name: nil}
+      options = {follow: false, json: false, types: [], since: nil, name: nil, limit: nil}
       help = false
       parser = OptionParser.new do |opts|
-        opts.banner = "Usage: workspace events [--follow] [--json] [--types A,B] [--since CURSOR] [--name WS]"
+        opts.banner = "Usage: workspace events [--follow] [--json] [--types A,B] [--since CURSOR] [--name WS] [--limit N]"
         opts.separator ""
         opts.separator "Read the event log (#{@config.event_log_file}) and every agent daemon's"
         opts.separator "hook events (#{@config.hook_events_dir}/<workspace>.jsonl) as one stream,"
@@ -4869,19 +4869,30 @@ module Workspace
         opts.separator ""
         opts.separator "Options:"
         opts.on("--follow", "Keep reading new lines until stopped (JSONL with --json)") { options[:follow] = true }
-        opts.on("--json", "JSON: one line per event with --follow, else one {schema_version, ok, events, cursor} document") { options[:json] = true }
+        opts.on("--json", "JSON: one line per event with --follow, else one {schema_version, ok, events, cursor, more} document") { options[:json] = true }
         opts.on("--types A,B", "Only these types (repeatable, or comma-separated)") do |value|
           options[:types].concat(value.split(",").map(&:strip).reject(&:empty?))
         end
         opts.on("--since CURSOR", "Resume after the line that printed CURSOR") { |value| options[:since] = value }
         opts.on("--name WS", "Only this workspace's events (this workspace only; its worktree workspaces are not included)") { |value| options[:name] = settle_name(value) }
+        opts.on("--limit N", "Print at most N lines (gap lines not counted); not with --follow") do |value|
+          options[:limit] = Integer(value, 10, exception: false)
+          raise UsageError, "--limit must be a positive integer.\n\n#{opts.help}" unless options[:limit]&.positive?
+        end
         opts.on("-h", "--help", "Show this help") { help = true }
         opts.separator ""
         opts.separator "Without --since, --follow starts at the end of every file, and a plain read prints"
         opts.separator "what is kept: the current event log and each daemon's file and its rotated copy."
+        opts.separator "Every line's cursor names every daemon file, so an unfiltered read of a busy"
+        opts.separator "machine can run to gigabytes: page it with --limit. A page that stopped at the"
+        opts.separator "limit says more: true and ends with its last line's cursor; pass that to --since"
+        opts.separator "for the next page. more: false means the read reached the end. Without --json,"
+        opts.separator "the text output is only truncated by --limit: its lines carry no cursor, so"
+        opts.separator "it cannot page."
         opts.separator ""
         opts.separator "Examples:"
         opts.separator "  workspace events    # read everything kept so far, as text, oldest first"
+        opts.separator "  workspace events --json --limit 1000 --since \"$CURSOR\"    # the next 1000 lines after CURSOR (leave out --since for the first page); repeat with the document's cursor while more is true"
         opts.separator "  workspace events --types session_started,session_ended    # which sessions started and ended"
         opts.separator "  workspace events --follow --json    # watch every workspace live from a program, one JSON line per event; runs until stopped"
         opts.separator "  workspace events --follow --json --since \"$LAST_CURSOR\"    # pick a follower up after a restart; LAST_CURSOR is the cursor of the last line it printed (every line has one); runs until stopped"
@@ -4890,6 +4901,7 @@ module Workspace
       parser.parse!(args)
       return @output.puts(parser.help) if help
       raise UsageError, "Unexpected argument: #{args.first}\n\n#{parser.help}" unless args.empty?
+      raise UsageError, "--limit pages a plain read; it can't be used with --follow.\n\n#{parser.help}" if options[:limit] && options[:follow]
 
       require_known_workspace!(options[:name]) if options[:name]
       @events_command.call(**options)

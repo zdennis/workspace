@@ -24,6 +24,7 @@ module Workspace
         "snapshot" => 7,
         "waiting_detail" => 1,
         "events_follow" => 1,
+        "events_limit" => 1,
         "events_tool_input" => 1,
         "events_permission_wait" => 1,
         "digest" => 1,
