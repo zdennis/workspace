@@ -1,3 +1,5 @@
+require "shellwords"
+
 module Workspace
   module Commands
     # `go`: the shortest way to start a workflow. Reads the argument, picks the workflow, says
@@ -53,9 +55,11 @@ module Workspace
       # @param ticket_source [Workspace::TicketSource] reads a bare key found in text, to know it is a ticket
       # @param protected_branch [Workspace::ProtectedBranch]
       # @param branch_name_picker [Workspace::BranchNamePicker] names the branch for free text that starts a new workspace
+      # @param project_catalog [Workspace::ProjectCatalog] resolves `--project`
       # @param output [IO]
       # @param working_dir [String] the directory the command runs in
-      def initialize(workflow_start:, workflow:, workflow_defaults:, catalog:, start_ref:, git:, project_detector:, project_config:, go_task:, ticket_source:, protected_branch:, branch_name_picker:, output: $stdout, working_dir: Dir.pwd)
+      def initialize(workflow_start:, workflow:, workflow_defaults:, catalog:, start_ref:, git:, project_detector:, project_config:, go_task:, ticket_source:, protected_branch:, branch_name_picker:, project_catalog:, output: $stdout, working_dir: Dir.pwd)
+        @project_catalog = project_catalog
         @workflow_start = workflow_start
         @workflow = workflow
         @workflow_defaults = workflow_defaults
@@ -87,11 +91,13 @@ module Workspace
       #   (no `@git.root`, no detection from the working directory) and implies +here+. The caller vouches for it:
       #   {#in_place_checkout}'s checks (linked worktree, configured root, unprotected branch) are not run again
       # @param note [String, nil] added to every step's instructions of the run `go` starts
+      # @param project [String, nil] a project name, member workspace name or path (`--project`), read as `projects show` reads it: go starts a
+      #   new worktree workspace in that project's main checkout, whatever the working directory. It needs a ref or free text, and is refused with +here+ or +checkout+
       # @return [Hash{String=>Object}] the row of `workflow run` or `workflow start` (of `plan task add` on the task path, route `task`), plus "decision" (+workflow+, +source+,
       #   +kind+, +route+, +reason+, +extracted+: the token read out of the text, else nil) and "warnings"
-      # @raise [Workspace::UsageError] an empty argument, no argument where `go` can't run in place, `--here` with a ref for another branch, or free text with no letters or digits for a new branch, or `--text` with no argument or one holding no whitespace
-      # @raise [Workspace::Error] outside a git repository; code `go_here_unavailable` (`--here` where this checkout can't run in place), `unknown_ref`, `unknown_base`, `branch_not_allowed`, `branch_exists`, `workflow_needs_claude`, or any of {WorkflowStart#call} and {Workflow#run}
-      def call(argument: nil, workflow: nil, inputs: {}, headless: false, dry_run: false, caller_pane: nil, here: false, base: nil, text: false, file: nil, checkout: nil, note: nil)
+      # @raise [Workspace::UsageError] an empty argument, +project+ with +here+, +checkout+ or no argument, an ambiguous +project+, no argument where `go` can't run in place, `--here` with a ref for another branch, or free text with no letters or digits for a new branch, or `--text` with no argument or one holding no whitespace
+      # @raise [Workspace::Error] outside a git repository; code `go_here_unavailable` (`--here` where this checkout can't run in place), `unknown_project`, `unknown_ref`, `unknown_base`, `branch_not_allowed`, `branch_exists`, `workflow_needs_claude`, or any of {WorkflowStart#call} and {Workflow#run}
+      def call(argument: nil, workflow: nil, inputs: {}, headless: false, dry_run: false, caller_pane: nil, here: false, base: nil, text: false, file: nil, checkout: nil, note: nil, project: nil)
         raise Workspace::UsageError, "--file takes the place of --workflow: use one." if file && workflow
         argument = argument&.gsub(/\A[[:space:]]+|[[:space:]]+\z/, "")
         raise Workspace::UsageError, "go was given an empty argument. Name a ref, or quote free text." if argument == ""
@@ -99,14 +105,18 @@ module Workspace
           raise Workspace::UsageError, argument ? "--text needs a quoted sentence with a space in it (got #{argument.inspect}). Quote the sentence, or drop --text." : "--text needs a quoted sentence; none was given."
         end
 
-        if checkout
+        if project
+          root = named_project_root(project, here: here, checkout: checkout, argument: argument)
+          project_ref = @start_ref.project(root)
+          checkout = nil
+        elsif checkout
           root = checkout.path
           here = true
-          project = @start_ref.project(root)
+          project_ref = @start_ref.project(root)
         else
           root = @git.root
-          project = root && @start_ref.project(root)
-          checkout = checkout_here(root, project, caller_pane)
+          project_ref = root && @start_ref.project(root)
+          checkout = checkout_here(root, project_ref, caller_pane)
         end
         if argument.nil? && checkout.nil? && !here
           raise Workspace::UsageError, "go needs a ref or free text here: it runs in place only in a linked worktree workspace off the default branch."
@@ -120,12 +130,12 @@ module Workspace
         reading = classify(argument, root, workflow || file, here || text)
         if reading.ref
           naming(reading.extracted) do
-            refuse_protected!(reading.ref.branch, project)
-            refuse_other_branch!(reading.ref.branch, project)
+            refuse_protected!(reading.ref.branch, project_ref)
+            refuse_other_branch!(reading.ref.branch, project_ref)
           end
         end
 
-        same_branch = reading.ref && checkout && @protected_branch.same?(reading.ref.branch, @git.worktree_branch(root), project)
+        same_branch = reading.ref && checkout && @protected_branch.same?(reading.ref.branch, @git.worktree_branch(root), project_ref)
         if here && reading.ref && !same_branch
           raise Workspace::UsageError, "--here runs in this checkout, and #{reading.ref.input} is another branch. Drop --here to make or reuse its worktree workspace."
         end
@@ -145,13 +155,13 @@ module Workspace
         derived_branch, pick_warnings = nil, []
         if reading.text && !reading.ref && !in_place
           @workflow_start.check_agent_kind!(nil, project_workspace: project_workspace)
-          refuse_slug!(StartRef.slug(reading.text), project)
+          refuse_slug!(StartRef.slug(reading.text), project_ref)
           if reading.combined_branch
             derived_branch = reading.combined_branch
           else
-            derived_branch, pick_warnings = pick_branch(reading.text, project, project_workspace, root)
+            derived_branch, pick_warnings = pick_branch(reading.text, project_ref, project_workspace, root)
           end
-          refuse_slug!(derived_branch || StartRef.slug(reading.text), project)
+          refuse_slug!(derived_branch || StartRef.slug(reading.text), project_ref)
         end
         route = in_place ? "run" : "start"
         reason = reason_for(source, reading.kind)
@@ -169,7 +179,7 @@ module Workspace
         elsif in_place
           run_here(reading.text, definition, checkout, project_workspace, root, **shared)
         else
-          start_from_text(reading.text, project, definition, headless: headless, derived_branch: derived_branch, root: root, **shared)
+          start_from_text(reading.text, project_ref, definition, headless: headless, derived_branch: derived_branch, root: root, project_name: project, **shared)
         end
         decision = {"workflow" => id, "source" => source, "kind" => reading.kind, "route" => route, "reason" => reason, "extracted" => reading.extracted}
         row.merge("decision" => decision, "warnings" => Array(row["warnings"]) + warnings + pick_warnings)
@@ -200,6 +210,24 @@ module Workspace
       end
 
       private
+
+      # The main checkout of the project `--project` names. Such a go can only start a new worktree workspace.
+      def named_project_root(name, here:, checkout:, argument:)
+        raise Workspace::UsageError, "--project starts a new worktree workspace in that project; drop --here." if here
+        raise Workspace::UsageError, "--project starts a new worktree workspace in that project; it can't be given a checkout to run in." if checkout
+        raise Workspace::UsageError, "go --project needs a ref or free text: it starts a new worktree workspace in that project." if argument.nil?
+
+        found = begin
+          @project_catalog.find(name)
+        rescue Workspace::Error => e
+          raise unless e.code == "unknown_workspace"
+
+          raise Workspace::Error.new("Unknown project '#{name}'. `workspace projects` lists the projects workspace knows.", code: "unknown_project", details: {"name" => name})
+        end
+        raise Workspace::Error, "go --project needs a git project; #{found.name} at #{found.path} is not one." unless found.vcs == "git"
+
+        found.path
+      end
 
       # A run in place starts from where the checkout is, so a base would be ignored. A value
       # starting with `-` would be read by git as an option, so it is refused before any lookup.
@@ -514,31 +542,32 @@ module Workspace
         @workflow.run(**(file ? {definition: definition} : {id: id}), workspace: here.workspace, worktree: here.path, inputs: inputs, dry_run: dry_run, caller_pane: here.caller_pane, note: note, project: @workflow_start.catalog_project(root))
       end
 
-      def start_from_text(text, project, definition, derived_branch: nil, **options)
+      def start_from_text(text, project, definition, derived_branch: nil, project_name: nil, **options)
         @workflow_start.call(prompt: text, derived_branch: derived_branch, **options)
       rescue Workspace::Error => e
         raise unless e.code == "branch_exists"
 
-        raise Workspace::Error.new(existing_message(e.details, project, options[:id], definition, options[:file]), code: e.code, details: e.details, retry_with: e.retry)
+        raise Workspace::Error.new(existing_message(e.details, project, options[:id], definition, options[:file], project_name), code: e.code, details: e.details, retry_with: e.retry)
       end
 
       # `go BRANCH` only helps when that command would work: not when the checkout for it holds
       # another branch, and not when no branch has that name, where it would be `unknown_ref`.
-      def existing_message(details, project, id, definition, file = nil)
+      def existing_message(details, project, id, definition, file = nil, project_name = nil)
         name, path = details.values_at("branch", "path")
         if (other = other_checkout(name, project))
           "The text makes the branch name #{name}, but the checkout at #{other[0]} holds #{other[1] || "no branch"}. Reword the text."
         elsif @git.branch_names(project.root).include?(name)
-          "The text makes the branch name #{name}, which already exists. To work on it, run `#{go_command(name, id, definition, file)}`; for a new branch, reword the text."
+          "The text makes the branch name #{name}, which already exists. To work on it, run `#{go_command(name, id, definition, file, project_name)}`; for a new branch, reword the text."
         else
           "The text makes the branch name #{name}, but #{path} is already there with no such branch. Reword the text, or move that path."
         end
       end
 
-      def go_command(name, id, definition, file = nil)
+      def go_command(name, id, definition, file = nil, project_name = nil)
         parts = ["workspace go", name]
         parts.push(*(file ? ["--file", file] : ["--workflow", id]))
         parts.push("--input", "task=TEXT") if declares_task?(definition)
+        parts.push("--project", Shellwords.escape(project_name)) if project_name
         parts.join(" ")
       end
     end

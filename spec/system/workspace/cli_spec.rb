@@ -6240,7 +6240,7 @@ RSpec.describe Workspace::CLI do
 
       cli.run(["go", "try the thing", "--workflow", "investigate", "--input", "task=x", "--input", "spec=y", "--dry-run"])
 
-      expect(go_command.calls).to eq([{argument: "try the thing", workflow: "investigate", inputs: {"task" => "x", "spec" => "y"}, headless: false, dry_run: true, caller_pane: "%9", here: false, base: nil, text: false, file: nil}])
+      expect(go_command.calls).to eq([{argument: "try the thing", workflow: "investigate", inputs: {"task" => "x", "spec" => "y"}, headless: false, dry_run: true, caller_pane: "%9", here: false, base: nil, text: false, file: nil, project: nil}])
     end
 
     it "passes --file to go" do
@@ -6255,6 +6255,27 @@ RSpec.describe Workspace::CLI do
       expect { cli.run(["go", "try the thing", "--file", " "]) }.to raise_error(FakeSystemExit)
       expect(error_output.string).to include("--file needs a PATH")
       expect(go_command.calls).to be_empty
+    end
+
+    it "passes --project to go" do
+      cli.run(["go", "PROJ-1", "--project", "api"])
+
+      expect(go_command.calls.last).to include(argument: "PROJ-1", project: "api")
+    end
+
+    it "refuses --project with --here at parse time" do
+      expect { cli.run(["go", "try the thing", "--project", "api", "--here"]) }.to raise_error(FakeSystemExit)
+
+      expect(error_output.string).to include("--project starts a new worktree workspace in that project; drop --here.")
+      expect(go_command.calls).to be_empty
+    end
+
+    it "prints the unknown_project error envelope under --json" do
+      go_command.error = Workspace::Error.new("No project named nope", code: "unknown_project", details: {"name" => "nope"})
+
+      expect { cli.run(["go", "x", "--project", "nope", "--json"]) }.to raise_error(FakeSystemExit)
+
+      expect(JSON.parse(output.string.lines.last)).to include("code" => "unknown_project", "details" => {"name" => "nope"})
     end
 
     it "passes --here to go" do

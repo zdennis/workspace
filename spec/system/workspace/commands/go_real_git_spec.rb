@@ -14,6 +14,7 @@ RSpec.describe Workspace::Commands::Go, "against a real repository" do
   let(:workflow_defaults) { instance_double(Workspace::WorkflowDefaults, lookup: nil) }
   let(:state) { instance_double(Workspace::State, load: nil, keys: []) }
   let(:project_config) { instance_double(Workspace::ProjectConfig) }
+  let(:project_catalog) { instance_double(Workspace::ProjectCatalog) }
 
   around do |example|
     Dir.mktmpdir do |dir|
@@ -64,7 +65,7 @@ RSpec.describe Workspace::Commands::Go, "against a real repository" do
     command = described_class.new(workflow_start: workflow_start, workflow: workflow, workflow_defaults: workflow_defaults, catalog: catalog,
       start_ref: Workspace::StartRef.new(lineage: LineageSupport.lineage, git: git), git: git, project_detector: Workspace::ProjectDetector.new(state: state, project_config: project_config),
       project_config: project_config, go_task: instance_double(Workspace::Commands::GoTask, run_for: nil), ticket_source: instance_double(Workspace::TicketSource),
-      protected_branch: Workspace::ProtectedBranch.new(git: git), branch_name_picker: instance_double(Workspace::BranchNamePicker, call: picked), output: StringIO.new, working_dir: from)
+      protected_branch: Workspace::ProtectedBranch.new(git: git), branch_name_picker: instance_double(Workspace::BranchNamePicker, call: picked), project_catalog: project_catalog, output: StringIO.new, working_dir: from)
     command.call(**args)
   end
 

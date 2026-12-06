@@ -291,11 +291,12 @@ module Workspace
       status.success? ? stdout.strip : nil
     end
 
+    # @param repo [String, nil] a checkout of the repository to ask (`git -C`); nil asks the process's own
     # @return [String] the default branch name (main or master)
-    def default_branch
-      stdout, _, status = Open3.capture3("git", "symbolic-ref", "refs/remotes/origin/HEAD")
+    def default_branch(repo: nil)
+      stdout, _, status = Open3.capture3(*in_repo(repo), "symbolic-ref", "refs/remotes/origin/HEAD")
       return stdout.strip.sub("refs/remotes/origin/", "") if status.success? && !stdout.strip.empty?
-      system("git", "show-ref", "--verify", "--quiet", "refs/heads/main") ? "main" : "master"
+      system(*in_repo(repo), "show-ref", "--verify", "--quiet", "refs/heads/main") ? "main" : "master"
     end
 
     # @return [String] the current branch name
@@ -343,18 +344,20 @@ module Workspace
       names_under(path, "refs/heads")
     end
 
+    # @param repo [String, nil] a checkout of the repository to ask (`git -C`); nil asks the process's own
     # @return [Array<String>] list of remote branch names (without origin/ prefix)
-    def fetch_remote_branches
-      Open3.capture3("git", "fetch", "--prune")
-      stdout, _ = Open3.capture3("git", "branch", "-r")
+    def fetch_remote_branches(repo: nil)
+      Open3.capture3(*in_repo(repo), "fetch", "--prune")
+      stdout, _ = Open3.capture3(*in_repo(repo), "branch", "-r")
       stdout.lines.map { |l| l.strip.sub("origin/", "") }.reject { |b| b.include?("->") }
     end
 
     # @param pattern [String] search pattern
     # @param branches [Array<String>, nil] optional branch list (falls back to fetch_remote_branches)
+    # @param repo [String, nil] a checkout of the repository to ask (`git -C`); nil asks the process's own
     # @return [Array<String>] matching branches ordered by priority (exact > contains > case-insensitive)
-    def find_matching_branches(pattern, branches: nil)
-      remote_branches = branches || fetch_remote_branches
+    def find_matching_branches(pattern, branches: nil, repo: nil)
+      remote_branches = branches || fetch_remote_branches(repo: repo)
 
       exact = remote_branches.select { |b| b == pattern }
       return exact unless exact.empty?
@@ -949,18 +952,19 @@ module Workspace
     # @param path [String] worktree path
     # @param branch [String] branch name
     # @param base [String, nil] base branch for new branch creation
+    # @param repo [String, nil] a checkout of the repository to add the worktree to (`git -C`); nil uses the process's own
     # @return [void]
     # @raise [Workspace::Error] if worktree creation fails
     # @note A branch that exists only on origin is created locally tracking
     #   +origin/<branch>+. A new branch gets no upstream, whatever its base, until
     #   the first push sets one, so a push with no destination can't land on
     #   the base under +push.default=upstream+.
-    def create_worktree(path, branch, base: nil, quiet: false)
-      cmd = ["git", "worktree", "add"]
+    def create_worktree(path, branch, base: nil, quiet: false, repo: nil)
+      cmd = [*in_repo(repo), "worktree", "add"]
       created_branch = false
-      if local_branch_exists?(branch)
+      if local_branch_exists?(branch, repo: repo)
         cmd += [path, branch]
-      elsif remote_branch_exists?(branch)
+      elsif remote_branch_exists?(branch, repo: repo)
         # Named outright: git only guesses the upstream when exactly one remote
         # has the branch, and refuses the checkout when several do.
         cmd += ["--track", "-b", branch, path, "origin/#{branch}"]

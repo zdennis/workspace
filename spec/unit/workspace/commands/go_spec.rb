@@ -31,6 +31,7 @@ RSpec.describe Workspace::Commands::Go do
   let(:project_detector) { instance_double(Workspace::ProjectDetector, detect: detected) }
   let(:project_config) { instance_double(Workspace::ProjectConfig, project_root_for: configured_root) }
   let(:output) { StringIO.new }
+  let(:project_catalog) { instance_double(Workspace::ProjectCatalog) }
   let(:ticket_source) { instance_double(Workspace::TicketSource, fetch: {"title" => "T"}) }
   let(:running) { nil }
   let(:go_task) { instance_double(Workspace::Commands::GoTask, run_for: running) }
@@ -39,7 +40,7 @@ RSpec.describe Workspace::Commands::Go do
 
   subject(:command) do
     described_class.new(workflow_start: workflow_start, workflow: workflow, workflow_defaults: workflow_defaults, catalog: catalog, start_ref: start_ref,
-      git: git, project_detector: project_detector, project_config: project_config, go_task: go_task, ticket_source: ticket_source, protected_branch: Workspace::ProtectedBranch.new(git: git), branch_name_picker: picker, output: output, working_dir: root || "/nowhere")
+      git: git, project_detector: project_detector, project_config: project_config, go_task: go_task, ticket_source: ticket_source, protected_branch: Workspace::ProtectedBranch.new(git: git), branch_name_picker: picker, project_catalog: project_catalog, output: output, working_dir: root || "/nowhere")
   end
 
   before do
@@ -1733,6 +1734,103 @@ RSpec.describe Workspace::Commands::Go do
       it "says nothing otherwise" do
         expect(command.call(argument: "fix it", here: true)["warnings"]).to eq([])
       end
+    end
+  end
+
+  describe "project:" do
+    let(:other_root) { "/src/other" }
+    let(:found) { Workspace::ProjectCatalog::Project.new(name: "other", id: "other", path: other_root, vcs: "git", members: []) }
+    let(:other_project) { Workspace::StartRef::Project.new(root: other_root, name: "other", from_worktree: false) }
+
+    before do
+      allow(project_catalog).to receive(:find).with("other").and_return(found)
+      allow(start_ref).to receive(:project).with(other_root).and_return(other_project)
+      allow(git).to receive(:worktree_branch).with(other_root).and_return("main")
+    end
+
+    it "starts a new workspace in the catalog's path without asking git for the root" do
+      expect(git).not_to receive(:root)
+
+      row = command.call(argument: "fix the bug", project: "other")
+
+      expect(workflow_start).to have_received(:call).with(hash_including(prompt: "fix the bug", root: other_root))
+      expect(workflow).not_to have_received(:run)
+      expect(row["decision"]["route"]).to eq("start")
+    end
+
+    it "classifies a ref against the named project's root" do
+      allow(git).to receive(:local_branch_names).with(other_root).and_return(%w[main])
+      allow(git).to receive(:branch_names).with(other_root).and_return(%w[Proj-1 main])
+
+      row = command.call(argument: "PROJ-1", project: "other")
+
+      expect(row["decision"]).to include("kind" => "jira", "route" => "start")
+      expect(git).to have_received(:branch_names).with(other_root).at_least(:once)
+      expect(git).to have_received(:local_branch_names).with(other_root).at_least(:once)
+      expect(workflow_start).to have_received(:call).with(hash_including(ref: "PROJ-1", root: other_root))
+    end
+
+    it "carries --project, escaped, in the command it suggests for an existing branch" do
+      allow(project_catalog).to receive(:find).with("my app").and_return(found)
+      allow(git).to receive(:branch_names).with(other_root).and_return(%w[main other])
+      allow(git).to receive(:local_branch_names).with(other_root).and_return(%w[main other])
+      allow(workflow_start).to receive(:call).and_raise(Workspace::Error.new("Pass --branch.", code: "branch_exists", details: {"branch" => "other", "path" => "/src/other/.worktrees/other", "worktree" => false}))
+
+      error = refusal(argument: "other !", project: "my app")
+
+      expect(error.message).to include("`workspace go other --workflow rpiv --input task=TEXT --project #{"my app".shellescape}`")
+    end
+
+    it "refuses an unknown name as unknown_project with the name" do
+      allow(project_catalog).to receive(:find).with("nope").and_raise(Workspace::Error.new("Unknown project or workspace 'nope'", code: "unknown_workspace", details: {"name" => "nope"}))
+
+      error = refusal(argument: "fix the bug", project: "nope")
+
+      expect(error.code).to eq("unknown_project")
+      expect(error.details).to eq("name" => "nope")
+      expect(error.message).to include("workspace projects")
+      expect_nothing_ran
+    end
+
+    it "lets an ambiguous name through unchanged" do
+      allow(project_catalog).to receive(:find).with("dup").and_raise(Workspace::UsageError, "Ambiguous project 'dup'")
+
+      expect(refusal(argument: "fix the bug", project: "dup")).to be_a(Workspace::UsageError)
+    end
+
+    it "refuses a project that is not git" do
+      allow(project_catalog).to receive(:find).with("other").and_return(found.dup.tap { |p| p.vcs = "none" })
+
+      error = refusal(argument: "fix the bug", project: "other")
+
+      expect(error.message).to include("needs a git project")
+      expect_nothing_ran
+    end
+
+    it "refuses --here" do
+      error = refusal(argument: "fix the bug", project: "other", here: true)
+
+      expect(error).to be_a(Workspace::UsageError)
+      expect(error.message).to include("drop --here")
+      expect_nothing_ran
+    end
+
+    it "refuses a given checkout" do
+      given = Workspace::Commands::WorkflowStart::Here.new(workspace: "w", path: checkout, caller_pane: nil)
+
+      error = refusal(argument: "fix the bug", project: "other", checkout: given)
+
+      expect(error).to be_a(Workspace::UsageError)
+      expect(error.message).to include("can't be given a checkout")
+      expect_nothing_ran
+    end
+
+    it "refuses no argument" do
+      error = refusal(project: "other")
+
+      expect(error).to be_a(Workspace::UsageError)
+      expect(error.message).to include("needs a ref or free text")
+      expect_nothing_ran
     end
   end
 

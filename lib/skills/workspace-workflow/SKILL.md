@@ -11,7 +11,7 @@ Never run `workflow approve` or `workflow reject` unless the person asked for th
 
 ## Start with go
 
-`workspace go [REF | "TEXT"] [--workflow ID | --file PATH] [--input KEY=VALUE]... [--here] [--text] [--base REF] [--dry-run] [--json]`. Check `workspace capabilities --json` for `features.go`; if it is absent, use `workflow start`. `--here`, `--base` and `decision.route: task` need `features.go >= 2`; `--text` and a ref read out of a sentence need `>= 3`; `--file PATH` needs `>= 4`; at 1 those flags are invalid options, and free text from a worktree runs there. Run with `--dry-run` first, then the same command without it.
+`workspace go [REF | "TEXT"] [--workflow ID | --file PATH] [--input KEY=VALUE]... [--here] [--project NAME] [--text] [--base REF] [--dry-run] [--json]`. Check `workspace capabilities --json` for `features.go`; if it is absent, use `workflow start`. `--here`, `--base` and `decision.route: task` need `features.go >= 2`; `--text` and a ref read out of a sentence need `>= 3`; `--file PATH` needs `>= 4`; `--project NAME` needs `>= 5` (a new workspace in that project from any directory; needs a ref or text, not with `--here`); at 1 those flags are invalid options, and free text from a worktree runs there. Run with `--dry-run` first, then the same command without it.
 
 - Any whitespace makes the argument a sentence: free text, unless it holds exactly one pull request, issue or ticket link or key, which `go` runs as that ref with the sentence as the task (`decision.extracted` names the token; a link beats a bare key, and a bare key needs its ticket to read). A key inside a sentence must be uppercase (`fix proj-123` is not read); only a lone word may be lowercase. `--text` keeps a sentence plain, and `--workflow` turns off the lone lowercase key lookup. A lone word is a ref, so `go rpiv` looks for a branch named rpiv: name a workflow with `--workflow`. Quote `'#123'`.
 - The workflow is `--workflow`, then `workflows.by_ref.KIND`, then `workflows.default`, then `pr-feedback` for a pull request, else `rpiv`.
@@ -34,6 +34,7 @@ Never run `workflow approve` or `workflow reject` unless the person asked for th
 | `unknown_base` | `--base` names nothing git can find, or starts with `-`. Nothing started. |
 | `branch_not_allowed` | The default branch or the main checkout's branch. Pick another. `workflow run` is no way round it: running on the default branch is the person's decision. |
 | `branch_exists`, `unknown_ref` | Name taken, or no such branch (`details.did_you_mean` for a case variant). |
+| `unknown_project` | `--project NAME` matches no project, workspace or path (`details.name`). `workspace projects` lists them. |
 | `unknown_workflow` | No such id. `workflow show` lists them. |
 | `dirty_worktree` | A step that must leave the checkout alone found it unclean. Ask the person. |
 | `fork_pull_request` | Stop and tell the person. Going round it with `start` or `workflow run` is theirs to decide: it runs an agent on a stranger's code. |

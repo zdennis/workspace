@@ -1268,7 +1268,7 @@ module Workspace
     )
     go_command = Commands::Go.new(
       workflow_start: workflow_start_command, workflow: workflow_command, workflow_defaults: workflow_defaults, catalog: workflow_catalog,
-      start_ref: start_ref, git: git, project_detector: project_detector, project_config: project_config, go_task: go_task, ticket_source: ticket_source, protected_branch: protected_branch, branch_name_picker: branch_name_picker, output: output
+      start_ref: start_ref, git: git, project_detector: project_detector, project_config: project_config, go_task: go_task, ticket_source: ticket_source, protected_branch: protected_branch, branch_name_picker: branch_name_picker, project_catalog: project_catalog, output: output
     )
     held_locks = HeldLocks.new(lock_namespace: lock_namespace, lock_holder: lock_holder, bound_run: bound_run, env: env)
     promote_command = Commands::Promote.new(

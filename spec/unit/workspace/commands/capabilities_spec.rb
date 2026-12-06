@@ -176,10 +176,10 @@ RSpec.describe Workspace::Commands::Capabilities do
       expect(document["features"]["go"]).to be >= 3
     end
 
-    it "reports go 4 once go takes a definition file with --file" do
+    it "reports go 5 once go takes --project" do
       command.call(json: true)
 
-      expect(document["features"]).to include("go" => 4)
+      expect(document["features"]).to include("go" => 5)
     end
 
     it "reports template 1 once template list, show and path exist" do
