@@ -194,6 +194,13 @@ module Workspace
       File.join(state_dir, ".inbox")
     end
 
+    # Dotted, like {#inbox_dir}, so no workspace name can produce it. Holds the digest's `situations.json`.
+    #
+    # @return [String] path to the directory holding the digest's state
+    def digest_dir
+      File.join(state_dir, ".digest")
+    end
+
     # Dotted, like {#inbox_dir}, so no workspace name can produce it. Holds the lock files `spine set`
     # takes per workspace; the notes directory never holds one.
     #
