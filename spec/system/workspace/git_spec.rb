@@ -522,6 +522,43 @@ RSpec.describe Workspace::Git do
       end
     end
 
+    describe "with repo: from another directory" do
+      let(:elsewhere) { Dir.mktmpdir }
+
+      after { FileUtils.remove_entry(elsewhere) }
+
+      it "default_branch asks the given repository" do
+        Dir.chdir(elsewhere) do
+          expect(git.default_branch(repo: @repo_dir)).to eq("main")
+        end
+      end
+
+      it "fetch_remote_branches and find_matching_branches read the given repository" do
+        run!("git", "push", "origin", "main:feature/far", chdir: @repo_dir)
+
+        Dir.chdir(elsewhere) do
+          expect(git.fetch_remote_branches(repo: @repo_dir)).to include("feature/far")
+          expect(git.find_matching_branches("far", repo: @repo_dir)).to eq(["feature/far"])
+        end
+      end
+
+      it "create_worktree makes a new branch's worktree in the given repository" do
+        path = File.join(@repo_dir, ".worktrees", "other")
+        Dir.chdir(elsewhere) { git.create_worktree(path, "other", base: "main", quiet: true, repo: @repo_dir) }
+
+        expect(git.worktree_branch(path)).to eq("other")
+        expect(git.local_branch_exists?("other", repo: @repo_dir)).to be true
+      end
+
+      it "create_worktree tracks a remote-only branch of the given repository" do
+        run!("git", "push", "origin", "main:feature/far", chdir: @repo_dir)
+        path = File.join(@repo_dir, ".worktrees", "far")
+        Dir.chdir(elsewhere) { git.create_worktree(path, "feature/far", quiet: true, repo: @repo_dir) }
+
+        expect(git.worktree_branch(path)).to eq("feature/far")
+      end
+    end
+
     describe "#create_worktree" do
       def upstream_of(path)
         stdout, _ = Open3.capture3("git", "-C", path, "rev-parse", "--abbrev-ref", "@{upstream}")

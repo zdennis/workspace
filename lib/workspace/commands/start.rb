@@ -248,7 +248,7 @@ module Workspace
         if pr
           result = {branch_name: branch_name, base_branch: nil}
         else
-          result = resolve_or_create_branch(branch_name, base: base, yes: yes, interactive: interactive, quiet: quiet)
+          result = resolve_or_create_branch(branch_name, base: base, yes: yes, interactive: interactive, quiet: quiet, root: root)
           return if result == :cancelled
 
           branch_name = result[:branch_name]
@@ -265,7 +265,7 @@ module Workspace
 
         # gh would otherwise reuse or reset a stale pr-<n> branch (left by a
         # removed worktree) in ways that can drop local commits.
-        if pr && @git.local_branch_exists?(branch_name)
+        if pr && @git.local_branch_exists?(branch_name, repo: root)
           raise Workspace::Error,
             "Branch '#{branch_name}' already exists but has no worktree here.\n" \
             "Delete it with `git branch -D #{branch_name}` and rerun, or check it out yourself " \
@@ -282,7 +282,7 @@ module Workspace
               log(quiet, "No upstream set for #{branch_name}; the first `workspace push` or `workspace pr create` sets one.")
             end
           else
-            @git.create_worktree(worktree_path, branch_name, base: result[:base_branch], quiet: quiet)
+            @git.create_worktree(worktree_path, branch_name, base: result[:base_branch], quiet: quiet, repo: root)
           end
         rescue Errno::EEXIST
           # A concurrent `start` finished creating .worktrees/ at the same moment; harmless.
@@ -689,13 +689,13 @@ module Workspace
         @launch_command.call([config_name], **kwargs)
       end
 
-      def resolve_or_create_branch(branch_name, base:, yes:, interactive:, quiet:)
-        if @git.branch_exists?(branch_name)
+      def resolve_or_create_branch(branch_name, base:, yes:, interactive:, quiet:, root:)
+        if @git.branch_exists?(branch_name, repo: root)
           note_base_ignored(branch_name, quiet: quiet) if base
           return {branch_name: branch_name, base_branch: nil}
         end
 
-        matches = @git.find_matching_branches(branch_name)
+        matches = @git.find_matching_branches(branch_name, repo: root)
         if matches.any?
           if matches.size == 1 && matches.first == branch_name
             return {branch_name: branch_name, base_branch: nil}
@@ -714,15 +714,15 @@ module Workspace
           # "none", both fall through to creating branch_name from a base below.
         end
 
-        base_branch = resolve_base_branch(base: base, yes: yes, interactive: interactive)
+        base_branch = resolve_base_branch(base: base, yes: yes, interactive: interactive, root: root)
         return :cancelled if base_branch == :cancelled
 
         {branch_name: branch_name, base_branch: base_branch}
       end
 
-      def resolve_base_branch(base:, yes:, interactive:)
+      def resolve_base_branch(base:, yes:, interactive:, root:)
         return base if base
-        return @git.default_branch if yes
+        return @git.default_branch(repo: root) if yes
 
         unless interactive
           raise Workspace::UsageError,

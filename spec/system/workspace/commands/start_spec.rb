@@ -43,7 +43,7 @@ RSpec.describe Workspace::Commands::Start do
         allow(git).to receive(:sanitize_for_filesystem).with("pr-123").and_return("pr-123")
         allow(git).to receive(:worktree_exists?).and_return(false)
         allow(git).to receive(:find_worktree_by_branch).and_return(nil)
-        allow(git).to receive(:local_branch_exists?).with("pr-123").and_return(false)
+        allow(git).to receive(:local_branch_exists?).with("pr-123", repo: anything).and_return(false)
         allow(git).to receive(:checkout_pr_worktree)
         allow(git).to receive(:drop_unresolved_upstream).and_return(false)
         allow(project_config).to receive(:create_worktree).and_return("myproject.worktree-pr-123")
@@ -139,7 +139,7 @@ RSpec.describe Workspace::Commands::Start do
 
       it "stops with a clear error when a stale pr-<n> branch has no worktree, instead of letting gh reset it" do
         stub_pr({type: :pr_url, value: "#123", repo: nil, number: "123"})
-        allow(git).to receive(:local_branch_exists?).with("pr-123").and_return(true)
+        allow(git).to receive(:local_branch_exists?).with("pr-123", repo: anything).and_return(true)
 
         expect { command.call("#123") }.to raise_error(Workspace::Error, /Branch 'pr-123' already exists but has no worktree.*git branch -D pr-123/m)
 
@@ -240,7 +240,7 @@ RSpec.describe Workspace::Commands::Start do
         allow(git).to receive(:sanitize_for_filesystem).with("PROJ-123").and_return("proj-123")
         allow(git).to receive(:worktree_exists?).and_return(false)
         allow(git).to receive(:find_worktree_by_branch).and_return(nil)
-        allow(git).to receive(:branch_exists?).with("PROJ-123").and_return(true)
+        allow(git).to receive(:branch_exists?).with("PROJ-123", repo: anything).and_return(true)
         allow(git).to receive(:create_worktree)
         allow(project_config).to receive(:create_worktree).and_return("myproject.worktree-proj-123")
         allow(launch_command).to receive(:call)
@@ -278,7 +278,7 @@ RSpec.describe Workspace::Commands::Start do
         allow(git).to receive(:sanitize_for_filesystem).with("PROJ-123").and_return("proj-123")
         allow(git).to receive(:worktree_exists?).and_return(false)
         allow(git).to receive(:find_worktree_by_branch).and_return(nil)
-        allow(git).to receive(:branch_exists?).with("PROJ-123").and_return(true)
+        allow(git).to receive(:branch_exists?).with("PROJ-123", repo: anything).and_return(true)
         allow(git).to receive(:create_worktree)
         allow(project_config).to receive(:create_worktree).and_return("myproject.worktree-proj-123")
         allow(launch_command).to receive(:call)
@@ -491,7 +491,7 @@ RSpec.describe Workspace::Commands::Start do
         allow(git).to receive(:sanitize_for_filesystem).with("issue-42").and_return("issue-42")
         allow(git).to receive(:worktree_exists?).and_return(false)
         allow(git).to receive(:find_worktree_by_branch).and_return(nil)
-        allow(git).to receive(:branch_exists?).with("issue-42").and_return(true)
+        allow(git).to receive(:branch_exists?).with("issue-42", repo: anything).and_return(true)
         allow(git).to receive(:create_worktree)
         allow(project_config).to receive(:create_worktree).and_return("myproject.worktree-issue-42")
         allow(launch_command).to receive(:call)
@@ -509,7 +509,7 @@ RSpec.describe Workspace::Commands::Start do
         allow(git).to receive(:sanitize_for_filesystem).with("PROJ-123").and_return("proj-123")
         allow(git).to receive(:worktree_exists?).and_return(false)
         allow(git).to receive(:find_worktree_by_branch).and_return(nil)
-        allow(git).to receive(:branch_exists?).with("PROJ-123").and_return(true)
+        allow(git).to receive(:branch_exists?).with("PROJ-123", repo: anything).and_return(true)
         allow(git).to receive(:create_worktree)
         allow(project_config).to receive(:create_worktree).and_return("myproject.worktree-proj-123")
         launch_result = {exit_code: 1, prompt_failures: {"myproject.worktree-proj-123" => "no coding agent"}}
@@ -544,7 +544,7 @@ RSpec.describe Workspace::Commands::Start do
         allow(git).to receive(:sanitize_for_filesystem).with("PROJ-123").and_return("proj-123")
         allow(git).to receive(:worktree_exists?).and_return(false)
         allow(git).to receive(:find_worktree_by_branch).and_return(nil)
-        allow(git).to receive(:branch_exists?).with("PROJ-123").and_return(true)
+        allow(git).to receive(:branch_exists?).with("PROJ-123", repo: anything).and_return(true)
         allow(git).to receive(:create_worktree)
         allow(project_config).to receive(:exists?).and_return(false)
         allow(project_config).to receive(:create_worktree).and_return("myproject.worktree-proj-123")
@@ -1050,7 +1050,7 @@ RSpec.describe Workspace::Commands::Start do
         allow(git).to receive(:sanitize_for_filesystem).with("PROJ-123").and_return("proj-123")
         allow(git).to receive(:worktree_exists?).and_return(false)
         allow(git).to receive(:find_worktree_by_branch).and_return(nil)
-        allow(git).to receive(:branch_exists?).with("PROJ-123").and_return(true)
+        allow(git).to receive(:branch_exists?).with("PROJ-123", repo: anything).and_return(true)
         allow(git).to receive(:create_worktree)
         allow(project_config).to receive(:exists?).and_return(false)
         allow(project_config).to receive(:create_worktree).and_return("myproject.worktree-proj-123")
@@ -1250,7 +1250,7 @@ RSpec.describe Workspace::Commands::Start do
         allow(git).to receive(:parse_start_input).with("feature-branch").and_return({type: :branch, value: "feature-branch"})
         allow(git).to receive(:sanitize_for_filesystem).with("feature-branch").and_return("feature-branch")
         allow(git).to receive(:worktree_exists?).and_return(false)
-        allow(git).to receive(:branch_exists?).with("feature-branch").and_return(true)
+        allow(git).to receive(:branch_exists?).with("feature-branch", repo: anything).and_return(true)
         allow(git).to receive(:find_worktree_by_branch).with("feature-branch", repo: tmpdir).and_return(external_path)
         allow(project_config).to receive(:create_worktree).and_return("myproject.worktree-feature-branch")
         allow(launch_command).to receive(:call)
@@ -1279,7 +1279,7 @@ RSpec.describe Workspace::Commands::Start do
         allow(git).to receive(:sanitize_for_filesystem).with("PROJ-456").and_return("proj-456")
         allow(git).to receive(:worktree_exists?).and_return(false)
         allow(git).to receive(:find_worktree_by_branch).and_return(nil)
-        allow(git).to receive(:branch_exists?).with("PROJ-456").and_return(true)
+        allow(git).to receive(:branch_exists?).with("PROJ-456", repo: anything).and_return(true)
         allow(git).to receive(:create_worktree) { FileUtils.mkdir_p(worktree_path) }
         allow(project_config).to receive(:create_worktree).and_return("myproject.worktree-proj-456")
         allow(launch_command).to receive(:call)
@@ -1315,7 +1315,7 @@ RSpec.describe Workspace::Commands::Start do
         allow(git).to receive(:sanitize_for_filesystem).with("feature-x").and_return("feature-x")
         allow(git).to receive(:worktree_exists?).and_return(false)
         allow(git).to receive(:find_worktree_by_branch).and_return(nil)
-        allow(git).to receive(:branch_exists?).with("feature-x").and_return(true)
+        allow(git).to receive(:branch_exists?).with("feature-x", repo: anything).and_return(true)
         allow(git).to receive(:create_worktree)
         allow(project_config).to receive(:create_worktree).and_return("myproject.worktree-feature-x")
         allow(launch_command).to receive(:call)
@@ -1334,7 +1334,7 @@ RSpec.describe Workspace::Commands::Start do
         command.call("feature-x")
 
         expect(git).to have_received(:create_worktree).with(
-          File.join(tmpdir, ".worktrees", "feature-x"), "feature-x", base: nil, quiet: false
+          File.join(tmpdir, ".worktrees", "feature-x"), "feature-x", base: nil, quiet: false, repo: tmpdir
         )
         expect(git).to have_received(:find_worktree_by_branch).with("feature-x", repo: tmpdir)
         expect(project_config).to have_received(:create_worktree).with(
@@ -1360,7 +1360,7 @@ RSpec.describe Workspace::Commands::Start do
         command.call("feature-x")
 
         expect(git).to have_received(:create_worktree).with(
-          File.join(worktree_root, ".worktrees", "feature-x"), "feature-x", base: nil, quiet: false
+          File.join(worktree_root, ".worktrees", "feature-x"), "feature-x", base: nil, quiet: false, repo: anything
         )
         expect(project_config).to have_received(:create_worktree).with(
           Workspace::WorkspaceLineage.name_from_path(worktree_root), "feature-x",
@@ -1381,7 +1381,7 @@ RSpec.describe Workspace::Commands::Start do
 
           expect(error_output.string).not_to include("using parent repo")
           expect(git).to have_received(:create_worktree).with(
-            File.join(git_root, ".worktrees", "feature-x"), "feature-x", base: nil, quiet: false
+            File.join(git_root, ".worktrees", "feature-x"), "feature-x", base: nil, quiet: false, repo: anything
           )
           expect(project_config).to have_received(:create_worktree).with(
             Workspace::WorkspaceLineage.name_from_path(git_root), "feature-x",
@@ -1398,7 +1398,7 @@ RSpec.describe Workspace::Commands::Start do
 
           expect(error_output.string).not_to include("using parent repo")
           expect(git).to have_received(:create_worktree).with(
-            File.join(worktree_root, ".worktrees", "feature-x"), "feature-x", base: nil, quiet: false
+            File.join(worktree_root, ".worktrees", "feature-x"), "feature-x", base: nil, quiet: false, repo: anything
           )
           expect(project_config).to have_received(:create_worktree).with(
             Workspace::WorkspaceLineage.name_from_path(worktree_root), "feature-x",
@@ -1522,7 +1522,7 @@ RSpec.describe Workspace::Commands::Start do
         allow(git).to receive(:sanitize_for_filesystem).with("PROJ-789").and_return("proj-789")
         allow(git).to receive(:worktree_exists?).and_return(false)
         allow(git).to receive(:find_worktree_by_branch).and_return(nil)
-        allow(git).to receive(:branch_exists?).with("PROJ-789").and_return(true)
+        allow(git).to receive(:branch_exists?).with("PROJ-789", repo: anything).and_return(true)
         allow(git).to receive(:create_worktree) { FileUtils.mkdir_p(File.join(tmpdir, ".worktrees", "proj-789")) }
         allow(project_config).to receive(:create_worktree).and_return(worktree_config)
         allow(launch_command).to receive(:call)
@@ -1546,7 +1546,7 @@ RSpec.describe Workspace::Commands::Start do
         allow(git).to receive(:sanitize_for_filesystem).with("PROJ-789").and_return("proj-789")
         allow(git).to receive(:worktree_exists?).and_return(false)
         allow(git).to receive(:find_worktree_by_branch).and_return(nil)
-        allow(git).to receive(:branch_exists?).with("PROJ-789").and_return(true)
+        allow(git).to receive(:branch_exists?).with("PROJ-789", repo: anything).and_return(true)
         allow(git).to receive(:create_worktree) { FileUtils.mkdir_p(File.join(tmpdir, ".worktrees", "proj-789")) }
         allow(project_config).to receive(:create_worktree).and_return(worktree_config)
         allow(launch_command).to receive(:call)
@@ -1590,7 +1590,7 @@ RSpec.describe Workspace::Commands::Start do
         allow(git).to receive(:sanitize_for_filesystem).with("PROJ-789").and_return("proj-789")
         allow(git).to receive(:worktree_exists?).and_return(false)
         allow(git).to receive(:find_worktree_by_branch).and_return(nil)
-        allow(git).to receive(:branch_exists?).with("PROJ-789").and_return(true)
+        allow(git).to receive(:branch_exists?).with("PROJ-789", repo: anything).and_return(true)
         allow(git).to receive(:create_worktree) { FileUtils.mkdir_p(File.join(tmpdir, ".worktrees", "proj-789")) }
         allow(project_config).to receive(:create_worktree).and_return(worktree_config)
         allow(launch_command).to receive(:call)
@@ -1609,8 +1609,8 @@ RSpec.describe Workspace::Commands::Start do
         allow(git).to receive(:sanitize_for_filesystem).with("feature-x").and_return("feature-x")
         allow(git).to receive(:worktree_exists?).and_return(false)
         allow(git).to receive(:find_worktree_by_branch).and_return(nil)
-        allow(git).to receive(:branch_exists?).with("feature-x").and_return(false)
-        allow(git).to receive(:find_matching_branches).with("feature-x").and_return([])
+        allow(git).to receive(:branch_exists?).with("feature-x", repo: anything).and_return(false)
+        allow(git).to receive(:find_matching_branches).with("feature-x", repo: anything).and_return([])
         allow(git).to receive(:create_worktree)
         allow(project_config).to receive(:create_worktree).and_return("myproject.worktree-feature-x")
         allow(launch_command).to receive(:call)
@@ -1621,7 +1621,7 @@ RSpec.describe Workspace::Commands::Start do
 
         command.call("feature-x", base: "develop")
 
-        expect(git).to have_received(:create_worktree).with(anything, "feature-x", base: "develop", quiet: false)
+        expect(git).to have_received(:create_worktree).with(anything, "feature-x", base: "develop", quiet: false, repo: anything)
       end
 
       it "uses the default branch with --yes and no --base" do
@@ -1629,7 +1629,7 @@ RSpec.describe Workspace::Commands::Start do
 
         command.call("feature-x", yes: true)
 
-        expect(git).to have_received(:create_worktree).with(anything, "feature-x", base: "main", quiet: false)
+        expect(git).to have_received(:create_worktree).with(anything, "feature-x", base: "main", quiet: false, repo: anything)
       end
 
       it "raises a usage error instead of blocking on a non-TTY stdin with no --base/--yes" do
@@ -1645,7 +1645,7 @@ RSpec.describe Workspace::Commands::Start do
         command.call("feature-x")
 
         expect(git).to have_received(:prompt_base_branch)
-        expect(git).to have_received(:create_worktree).with(anything, "feature-x", base: "main", quiet: false)
+        expect(git).to have_received(:create_worktree).with(anything, "feature-x", base: "main", quiet: false, repo: anything)
       end
     end
 
@@ -1656,8 +1656,8 @@ RSpec.describe Workspace::Commands::Start do
         allow(git).to receive(:sanitize_for_filesystem).with("feature-x").and_return("feature-x")
         allow(git).to receive(:worktree_exists?).and_return(false)
         allow(git).to receive(:find_worktree_by_branch).and_return(nil)
-        allow(git).to receive(:branch_exists?).with("feature-x").and_return(false)
-        allow(git).to receive(:find_matching_branches).with("feature-x").and_return(["feature-x-a", "feature-x-b"])
+        allow(git).to receive(:branch_exists?).with("feature-x", repo: anything).and_return(false)
+        allow(git).to receive(:find_matching_branches).with("feature-x", repo: anything).and_return(["feature-x-a", "feature-x-b"])
         allow(git).to receive(:create_worktree)
         allow(project_config).to receive(:create_worktree).and_return("myproject.worktree-feature-x")
         allow(launch_command).to receive(:call)
@@ -1673,13 +1673,13 @@ RSpec.describe Workspace::Commands::Start do
 
         command.call("feature-x", yes: true)
 
-        expect(git).to have_received(:create_worktree).with(anything, "feature-x", base: "main", quiet: false)
+        expect(git).to have_received(:create_worktree).with(anything, "feature-x", base: "main", quiet: false, repo: anything)
       end
 
       it "falls through to creating a new branch with --base" do
         command.call("feature-x", base: "develop")
 
-        expect(git).to have_received(:create_worktree).with(anything, "feature-x", base: "develop", quiet: false)
+        expect(git).to have_received(:create_worktree).with(anything, "feature-x", base: "develop", quiet: false, repo: anything)
       end
     end
 
@@ -1690,7 +1690,7 @@ RSpec.describe Workspace::Commands::Start do
         allow(git).to receive(:sanitize_for_filesystem).with("PROJ-123").and_return("proj-123")
         allow(git).to receive(:worktree_exists?).and_return(false)
         allow(git).to receive(:find_worktree_by_branch).and_return(nil)
-        allow(git).to receive(:branch_exists?).with("PROJ-123").and_return(true)
+        allow(git).to receive(:branch_exists?).with("PROJ-123", repo: anything).and_return(true)
         allow(git).to receive(:create_worktree)
         allow(project_config).to receive(:create_worktree).and_return("myproject.worktree-proj-123")
       end
@@ -1799,7 +1799,7 @@ RSpec.describe Workspace::Commands::Start do
 
           expect(payload["branch"]).to eq("PROJ-123-fix-the-login-redirect-v2")
           expect(payload["task"]["title"]).to eq("Fix the Login: redirect (v2)!")
-          expect(git).to have_received(:create_worktree).with(File.join(tmpdir, ".worktrees", "PROJ-123-fix-the-login-redirect-v2"), "PROJ-123-fix-the-login-redirect-v2", base: nil, quiet: true)
+          expect(git).to have_received(:create_worktree).with(File.join(tmpdir, ".worktrees", "PROJ-123-fix-the-login-redirect-v2"), "PROJ-123-fix-the-login-redirect-v2", base: nil, quiet: true, repo: anything)
         end
 
         it "slugs the --title it was given" do
@@ -2013,7 +2013,7 @@ RSpec.describe Workspace::Commands::Start do
       allow(git).to receive(:sanitize_for_filesystem).with("feature").and_return("feature")
       allow(git).to receive(:worktree_exists?).and_return(false)
       allow(git).to receive(:find_worktree_by_branch).and_return(nil)
-      allow(git).to receive(:branch_exists?).with("feature").and_return(true)
+      allow(git).to receive(:branch_exists?).with("feature", repo: anything).and_return(true)
       allow(git).to receive(:create_worktree)
       allow(project_config).to receive(:settle_worktree_name).and_return("app.worktree-feature")
       allow(project_config).to receive(:create_worktree).and_return("app.worktree-feature")
@@ -2205,7 +2205,7 @@ RSpec.describe Workspace::Commands::Start do
       allow(git).to receive(:sanitize_for_filesystem).with("PROJ-123").and_return("proj-123")
       allow(git).to receive(:worktree_exists?).and_return(false)
       allow(git).to receive(:find_worktree_by_branch).and_return(nil)
-      allow(git).to receive(:branch_exists?).with("PROJ-123").and_return(true)
+      allow(git).to receive(:branch_exists?).with("PROJ-123", repo: anything).and_return(true)
       allow(git).to receive(:create_worktree)
       allow(project_config).to receive(:create_worktree).and_return(name)
       allow(project_config).to receive(:check_agent_kind!)
@@ -2388,7 +2388,7 @@ RSpec.describe Workspace::Commands::Start do
       allow(git).to receive(:sanitize_for_filesystem).with("PROJ-123").and_return("proj-123")
       allow(git).to receive(:worktree_exists?).and_return(false)
       allow(git).to receive(:find_worktree_by_branch).and_return(nil)
-      allow(git).to receive(:branch_exists?).with("PROJ-123").and_return(true)
+      allow(git).to receive(:branch_exists?).with("PROJ-123", repo: anything).and_return(true)
       allow(git).to receive(:create_worktree)
       allow(project_config).to receive(:create_worktree).and_return(name)
       allow(launch_command).to receive(:call)
@@ -2518,7 +2518,7 @@ RSpec.describe Workspace::Commands::Start do
       allow(git).to receive(:sanitize_for_filesystem).with("PROJ-123").and_return("proj-123")
       allow(git).to receive(:worktree_exists?).and_return(false)
       allow(git).to receive(:find_worktree_by_branch).and_return(nil)
-      allow(git).to receive(:branch_exists?).with("PROJ-123").and_return(true)
+      allow(git).to receive(:branch_exists?).with("PROJ-123", repo: anything).and_return(true)
       allow(git).to receive(:create_worktree)
       allow(project_config).to receive(:create_worktree).and_return(name)
       allow(launch_command).to receive(:call)
@@ -2667,7 +2667,7 @@ RSpec.describe Workspace::Commands::Start do
       allow(git).to receive(:sanitize_for_filesystem).with("feature").and_return("feature")
       allow(git).to receive(:worktree_exists?).and_return(false)
       allow(git).to receive(:find_worktree_by_branch).and_return(nil)
-      allow(git).to receive(:branch_exists?).with("feature").and_return(true)
+      allow(git).to receive(:branch_exists?).with("feature", repo: anything).and_return(true)
       allow(git).to receive(:create_worktree)
       allow(project_config).to receive(:settle_worktree_name).and_return("app.worktree-feature")
       allow(project_config).to receive(:create_worktree).and_return("app.worktree-feature")

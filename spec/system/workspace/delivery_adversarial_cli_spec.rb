@@ -135,7 +135,7 @@ RSpec.describe "delivery adversarial (CLI/UX)" do
       allow(git).to receive(:sanitize_for_filesystem).with("PROJ-123").and_return("proj-123")
       allow(git).to receive(:worktree_exists?).and_return(false)
       allow(git).to receive(:find_worktree_by_branch).and_return(nil)
-      allow(git).to receive(:branch_exists?).with("PROJ-123").and_return(true)
+      allow(git).to receive(:branch_exists?).with("PROJ-123", repo: anything).and_return(true)
       allow(git).to receive(:create_worktree)
       project_config = double("project_config", create_worktree: "myproject.worktree-PROJ-123", existing_name: nil)
       allow(project_config).to receive(:settle_worktree_name) { |project, dir, _path| "#{project}.worktree-#{dir}" }
