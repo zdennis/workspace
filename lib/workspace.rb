@@ -1065,9 +1065,13 @@ module Workspace
       runner: run_command, readiness: agent_readiness, main_agent: main_agent, tmux: tmux, project_config: project_config, agent_commands: agent_commands)
     agentd_config = AgentdConfig.new(config_resolver: config_resolver, project_config: project_config,
       lineage: lineage, error_output: error_output)
-    workflow_panes = WorkflowPanes.new(config: config, bindings: pane_bindings, tmux: tmux, locator: pane_locator, binder: binding_command,
-      snapshot_client: agent_snapshot_client, agent_ensurer: ensure_agent_command, idle_check: IdlePromptCheck.new, transcript: TranscriptSummary.new, error_output: error_output,
-      spawner: pane_dispatch, poll_interval_for: agentd_config.method(:poll_interval_for))
+    # The goal watch builds its own over the daemon's monitor; only the snapshot client differs.
+    workflow_panes_for = lambda do |snapshot_client|
+      WorkflowPanes.new(config: config, bindings: pane_bindings, tmux: tmux, locator: pane_locator, binder: binding_command,
+        snapshot_client: snapshot_client, agent_ensurer: ensure_agent_command, idle_check: IdlePromptCheck.new, transcript: TranscriptSummary.new, error_output: error_output,
+        spawner: pane_dispatch, poll_interval_for: agentd_config.method(:poll_interval_for))
+    end
+    workflow_panes = workflow_panes_for.call(agent_snapshot_client)
     workflow_gate_note = WorkflowGateNote.new(notes: notes_command)
     workflow_guard = WorkflowGuard.new(git_path: Which.path("git") || "git")
     workflow_checker = WorkflowCheck.new
@@ -1385,10 +1389,7 @@ module Workspace
     # monitor, not its socket. The branch is the active task's, as `goal show` reads it, else the checkout's.
     goal_watch_factory = lambda do |workspace:, monitor:|
       monitor_client = GoalReader::MonitorClient.new(monitor: monitor)
-      panes = WorkflowPanes.new(config: config, bindings: pane_bindings, tmux: tmux, locator: pane_locator, binder: binding_command,
-        snapshot_client: monitor_client, agent_ensurer: ensure_agent_command, idle_check: IdlePromptCheck.new, transcript: TranscriptSummary.new, error_output: error_output,
-        spawner: pane_dispatch, poll_interval_for: agentd_config.method(:poll_interval_for))
-      status = WorkflowStatus.new(store: workflow_store, panes: panes, snapshot_client: monitor_client, ask_store_for: ask_store_for,
+      status = WorkflowStatus.new(store: workflow_store, panes: workflow_panes_for.call(monitor_client), snapshot_client: monitor_client, ask_store_for: ask_store_for,
         gate_note: workflow_gate_note, recovery_entry: workflow_recovery_entry, downtime: workflow_downtime, live_usage: workflow_live_usage)
       checkout = -> { (root = project_config.project_root_for(workspace)) && File.expand_path(root) }
       branch = -> { task_store.active_for(workspace)&.dig("branch") || ((path = checkout.call) && git.worktree_branch(path)) }

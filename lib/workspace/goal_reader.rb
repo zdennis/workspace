@@ -57,7 +57,7 @@ module Workspace
     end
 
     # @return [Hash{String=>String, nil}] frozen; `state`, `waiting_on`, `step`, `next_event`, `reason_code`
-    # @raise [Workspace::Error, SystemCallError] when a source can't be read; the caller skips the pass
+    # @raise [Workspace::Error, SystemCallError] when a source can't be read; the caller skips the pass. A bug raises as itself.
     def read
       panes = Array(@monitor.snapshot["panes"])
       plan = PlanFile.read(@plan.path_for(@workspace))

@@ -1,11 +1,11 @@
 module Workspace
   # The agent daemon's watch of one workspace's goal: reads it through a {GoalReader} and writes a
   # `goal_changed` line to the event log when its state, who it waits on, its step or the event that moves it
-  # on has changed. It is a {HookFanout} subscriber: a hook event re-reads the goal unless a
-  # read began in the last {DEBOUNCE} seconds, so a burst of tool calls costs one read; the scan and the tick
-  # re-read it too, so a change another process made is caught. The first read is the baseline and writes
-  # nothing. Lines go out at most one per {DEBOUNCE} seconds; a change inside that window waits and goes out on
-  # the first scan or tick after it.
+  # on has changed. It is a {HookFanout} subscriber. A hook event only marks the goal dirty, so the socket
+  # thread that delivers it never waits on a read; the next scan (the monitor's thread) reads a dirty goal,
+  # and every tick (the watcher's thread) re-reads it, so a change another process made is caught too. The
+  # first read, taken on a scan so the monitor has panes to judge, is the baseline and writes nothing. Lines
+  # go out at most one per {DEBOUNCE} seconds; a change inside that window goes out on the first read after it.
   class GoalWatch
     EVENT_TYPE = "goal_changed"
 
@@ -14,7 +14,7 @@ module Workspace
 
     # @param workspace [String] the workspace watched
     # @param reader [#read] returns the goal's frozen Hash with "state", "waiting_on", "step", "next_event" and
-    #   "reason_code"; raises only {Workspace::Error} or SystemCallError
+    #   "reason_code"; a {Workspace::Error} or SystemCallError skips the pass, any other error reaches the fan-out
     # @param event_log [Workspace::EventLog] where the line is written
     # @param clock [#call] returns the current time in seconds, for the debounce window
     # @param logger [Workspace::Logger] debug logger
@@ -27,34 +27,34 @@ module Workspace
       @mutex = Mutex.new
       @last_tuple = nil
       @last_emit_at = nil
-      @last_read_at = nil
+      @dirty = false
       @in_flight = false
     end
 
-    # A hook event arrived: the goal may have changed, so it is read now, unless a read began in the last
-    # {DEBOUNCE} seconds; then the next scan or tick reads it.
+    # A hook event arrived: the goal may have changed, so the next scan reads it. Nothing is read here.
     #
     # @param _message [Hash] the `session_event` message, not read
     # @return [void]
     def session_event(_message = nil)
-      recent = @mutex.synchronize do
-        @last_read_at && @clock.call - @last_read_at < DEBOUNCE
-      end
-      check unless recent
+      @mutex.synchronize { @dirty = true }
+      nil
     end
 
-    # The session monitor's after-scan call: re-reads the goal.
+    # The session monitor's after-scan call: reads the goal when a hook event marked it dirty, or when no
+    # baseline has been taken yet.
     #
     # @return [void]
     def scan
-      check
+      due = @mutex.synchronize { @dirty || @last_tuple.nil? }
+      check if due
     end
 
-    # The socket watcher's tick: re-reads the goal.
+    # The socket watcher's tick: re-reads the goal, once a scan has taken the baseline.
     #
     # @return [void]
     def tick
-      check
+      baseline = @mutex.synchronize { !@last_tuple.nil? }
+      check if baseline
     end
 
     private
@@ -64,21 +64,25 @@ module Workspace
         return if @in_flight
 
         @in_flight = true
-        @last_read_at = @clock.call
+        @dirty = false
       end
-      goal = nil
-      payload = nil
+      # The in-flight mark is cleared only after the line is recorded, so two passes never write out of order.
       begin
-        goal = @reader.read
-      rescue Workspace::Error, SystemCallError => e
-        @logger.debug { "goal_watch: #{@workspace}: read failed (#{e.class}: #{e.message})" }
+        goal = read_goal
+        payload = @mutex.synchronize { settle(goal) } if goal
+        @event_log.record(type: EVENT_TYPE, project: @workspace, data: payload) if payload
       ensure
-        @mutex.synchronize do
-          @in_flight = false
-          payload = settle(goal) if goal
-        end
+        @mutex.synchronize { @in_flight = false }
       end
-      @event_log.record(type: EVENT_TYPE, project: @workspace, data: payload) if payload
+      nil
+    end
+
+    # The goal, or nil when a source can't be read; the goal is then marked dirty again so the next scan retries.
+    def read_goal
+      @reader.read
+    rescue Workspace::Error, SystemCallError => e
+      @logger.debug { "goal_watch: #{@workspace}: read failed (#{e.class}: #{e.message})" }
+      @mutex.synchronize { @dirty = true }
       nil
     end
 

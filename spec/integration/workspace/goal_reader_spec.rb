@@ -9,6 +9,9 @@ RSpec.describe Workspace::GoalReader do
   let(:asks) { [] }
   let(:runs) { [] }
   let(:delivery_calls) { [] }
+  let(:checkout) { -> { "/co" } }
+  let(:branch) { -> { "feat" } }
+  let(:ask_store) { double("ask_store", list: asks) }
   let(:delivery_facts) { {"base" => "origin/main", "pushed" => false, "merged" => false, "ahead_of_base" => 2} }
 
   after { FileUtils.remove_entry(dir) }
@@ -24,12 +27,12 @@ RSpec.describe Workspace::GoalReader do
     status = double("workflow_status", runs: {"runs" => runs, "warnings" => []})
     described_class.new(workspace: "ws", monitor: double("monitor", snapshot: {"panes" => panes}), plan: plan,
       plan_state: Workspace::PlanState.new(clock: -> { now }), plan_config: double("plan_config", stall_seconds_for: 600), spine: spine,
-      ask_store: double("ask_store", list: asks), workflow_status: status,
+      ask_store: ask_store, workflow_status: status,
       delivery: ->(path, branch) {
         delivery_calls << [path, branch]
         delivery_facts
       },
-      checkout: -> { "/co" }, branch: "feat", clock: -> { clock_time.first }, delivery_ttl: 60)
+      checkout: checkout, branch: branch, clock: -> { clock_time.first }, delivery_ttl: 60)
   end
 
   def agent_pane(state)
@@ -102,6 +105,30 @@ RSpec.describe Workspace::GoalReader do
 
   it "is none with no run, plan, spine or panes" do
     expect(reader.read).to eq("state" => "none", "waiting_on" => "nothing", "step" => nil, "next_event" => nil, "reason_code" => nil)
+  end
+
+  it "reads a plan with no spine folder without inventing a stage" do
+    write_plan("- [ ] T1 first")
+
+    expect(reader.read).to include("step" => "T1")
+    expect(File.exist?(File.join(dir, "spine"))).to be(false)
+  end
+
+  it "reads delivery with nil checkout and branch when the lambdas give nil" do
+    write_plan("- [x] T1 first")
+    allow(self).to receive(:checkout).and_return(-> {})
+    allow(self).to receive(:branch).and_return(-> {})
+
+    reader.read
+
+    expect(delivery_calls).to eq([[nil, nil]])
+  end
+
+  it "lets a Workspace::Error from the ask store out of read" do
+    write_plan("- [ ] T1 first")
+    allow(ask_store).to receive(:list).and_raise(Workspace::Error.new("ask store broke"))
+
+    expect { reader.read }.to raise_error(Workspace::Error, "ask store broke")
   end
 
   describe Workspace::GoalReader::MonitorClient do
