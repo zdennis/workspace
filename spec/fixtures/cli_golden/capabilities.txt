@@ -156,6 +156,8 @@ features (0 = not available):
   help_json              1
   step_expect_fail       1
   step_check_ids         1
+  capture_json           1
+  capture_follow         1
 
 dependencies:
   window-tool not found

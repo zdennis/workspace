@@ -125,7 +125,9 @@ module Workspace
         "rename" => 1,
         "help_json" => 1,
         "step_expect_fail" => 1,
-        "step_check_ids" => 1
+        "step_check_ids" => 1,
+        "capture_json" => 1,
+        "capture_follow" => 1
       }.freeze
 
       # The exit statuses commands use, by meaning.
