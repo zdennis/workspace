@@ -650,6 +650,8 @@ module Workspace
   # @param workflow_store [Workspace::WorkflowRunStore, nil] the runs the work queue desk reads; nil builds one over the config's run dirs
   # @param work_queue_desk_factory [#call, nil] given +workspace:+, builds the {Workspace::WorkQueueDesk} that starts the
   #   work queue's pass; nil builds the real one
+  # @param goal_watch_factory [#call, nil] given +workspace:+ and +monitor:+ (its session monitor), builds the
+  #   {Workspace::GoalWatch} subscriber of the {Workspace::HookFanout} that records `goal_changed`, or answers nil; nil watches nothing
   # @param permission_policy_config [Workspace::PermissionPolicyConfig, nil] lets each workspace's {Workspace::PermissionEscalationDesk}
   #   know whether a policy is configured; nil builds no such desk
   # @param token_generator [#call] returns a fresh completion token for one stage dispatch
@@ -667,7 +669,7 @@ module Workspace
     plan_paused_for: nil, hook_event_log_factory: nil, plan_progress_watcher_factory: nil, spine_watcher_factory: nil,
     spine_owner_report_factory: nil, agent_recovery_desk_factory: nil, agent_status_desk_factory: nil, prompt_queue_desk_factory: nil,
     handoff_watcher_factory: nil, restart_runner_factory: nil, pipeline_state: nil, sentinel_poller_factory: nil, workflow_nudger: nil,
-    workflow_store: nil, work_queue_desk_factory: nil, permission_policy_config: nil, ai_restart_worker_factory: nil,
+    workflow_store: nil, work_queue_desk_factory: nil, permission_policy_config: nil, ai_restart_worker_factory: nil, goal_watch_factory: nil,
     token_generator: -> { SecureRandom.hex(4) }, epoch_generator: -> { "wa-#{Commands::Agent.ulid}" }, clock: -> { Time.now }, retry_backoff: 0.5,
     logger: Workspace::Logger.new, error_output: $stderr)
     sentinel_poller_factory ||= ->(session_name:, pane:, token:, deadline:) do
@@ -778,8 +780,9 @@ module Workspace
       workflow_nudge = WorkflowNudge.new(workspace: workspace, nudger: workflow_nudger, hook_log: hook_event_log,
         turn_settled: -> { hook_fanout.turn_ended }, clock: clock)
       owner_finished = spine_owner_report && HookFanout::OwnerFinished.new(report: spine_owner_report)
+      goal_watch = goal_watch_factory&.call(workspace: workspace, monitor: monitor)
       hook_fanout = HookFanout.new(monitor: monitor, hook_log: hook_event_log, logger: logger,
-        subscribers: [handoff_watcher, workflow_nudge, owner_finished, queue_desk, recovery_desk, escalation_desk, work_queue_desk])
+        subscribers: [handoff_watcher, workflow_nudge, owner_finished, queue_desk, recovery_desk, escalation_desk, work_queue_desk, goal_watch])
       AgentdParts.new(hook_event_log: hook_event_log, monitor: monitor, restart_runner: restart_runner, restart_desk: restart_desk,
         ai_restart_desk: ai_restart_desk,
         plan_progress_watcher: plan_progress_watcher, spine_owner_report: spine_owner_report, spine_watcher: spine_watcher,
@@ -1377,6 +1380,23 @@ module Workspace
       lock_reaper: lock_reaper, ps_timeout: ps_timeout, event_log: event_log, context_reader: context_reader,
       label_reader: TranscriptLabel.new, task_store: task_store, scan_slots: scan_slots)
     notes_dir_of = ->(ws) { notes_command.info(name: ws)["dir"] }
+    goal_delivery = DeliveryFacts.new(git: git)
+    # Per workspace: WorkflowStatus#runs keeps per-call state, and the daemon reads its panes from its own
+    # monitor, not its socket. The branch is the active task's, as `goal show` reads it, else the checkout's.
+    goal_watch_factory = lambda do |workspace:, monitor:|
+      monitor_client = GoalReader::MonitorClient.new(monitor: monitor)
+      panes = WorkflowPanes.new(config: config, bindings: pane_bindings, tmux: tmux, locator: pane_locator, binder: binding_command,
+        snapshot_client: monitor_client, agent_ensurer: ensure_agent_command, idle_check: IdlePromptCheck.new, transcript: TranscriptSummary.new, error_output: error_output,
+        spawner: pane_dispatch, poll_interval_for: agentd_config.method(:poll_interval_for))
+      status = WorkflowStatus.new(store: workflow_store, panes: panes, snapshot_client: monitor_client, ask_store_for: ask_store_for,
+        gate_note: workflow_gate_note, recovery_entry: workflow_recovery_entry, downtime: workflow_downtime, live_usage: workflow_live_usage)
+      checkout = -> { (root = project_config.project_root_for(workspace)) && File.expand_path(root) }
+      branch = -> { task_store.active_for(workspace)&.dig("branch") || ((path = checkout.call) && git.worktree_branch(path)) }
+      reader = GoalReader.new(workspace: workspace, monitor: monitor, plan: plan_command, plan_state: plan_state, plan_config: plan_config,
+        spine: spine_command, ask_store: ask_store_for.call(workspace), workflow_status: status,
+        delivery: goal_delivery.method(:read), checkout: checkout, branch: branch)
+      GoalWatch.new(workspace: workspace, reader: reader, event_log: event_log, logger: logger)
+    end
     agentd_parts = build_agentd_parts(
       tmux: tmux,
       config: config,
@@ -1398,6 +1418,7 @@ module Workspace
       workflow_store: workflow_store,
       permission_policy_config: permission_policy_config,
       ai_restart_worker_factory: ai_restart_worker_factory,
+      goal_watch_factory: goal_watch_factory,
       logger: logger,
       error_output: error_output
     )
