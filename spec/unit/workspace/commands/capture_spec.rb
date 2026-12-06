@@ -246,4 +246,78 @@ RSpec.describe Workspace::Commands::Capture do
       expect(output.string).to eq("pane nine\n")
     end
   end
+
+  describe "--json" do
+    let(:snapshot_client) { double("snapshot_client") }
+    let(:snapshot) { {"panes" => [{"pane_id" => "%12", "kind" => "claude", "state" => "idle"}, {"pane_id" => "%10", "kind" => "shell", "state" => "idle"}]} }
+    let(:json_command) do
+      described_class.new(tmux: tmux, snapshot_client: snapshot_client, output: output, error_output: error_output)
+    end
+    let(:doc) { JSON.parse(output.string) }
+
+    before { allow(snapshot_client).to receive(:fetch).with("myproject", timeout: 0.5).and_return(snapshot) }
+
+    it "writes one line with the pane facts, lines and cursor" do
+      json_command.call("myproject", json: true)
+
+      expect(output.string.lines.size).to eq(1)
+      expect(doc).to eq(
+        "schema_version" => 1, "ok" => true, "workspace" => "myproject",
+        "pane" => {"id" => "%12", "window" => 0, "index" => 2, "kind" => "claude", "state" => "idle"},
+        "lines" => ["some output"], "truncated" => false,
+        "cursor" => Workspace::CaptureText.cursor("%12", ["some output"])
+      )
+    end
+
+    it "names the pane that was read when it is in window 1" do
+      rows = [{id: "%1", window: 0, index: 0}, {id: "%7", window: 1, index: 0}]
+      allow(tmux).to receive(:pane_details).with("myproject", window: nil).and_return(rows)
+      allow(tmux).to receive(:pane_details).with("myproject", window: "1").and_return([rows.last])
+      allow(tmux).to receive(:panes).with("myproject", window: "1").and_return([0])
+      allow(tmux).to receive(:capture_pane_by_id).with("%7", lines: 100, all: false).and_return("one\n")
+
+      json_command.call("myproject", pane: "1.0", json: true)
+
+      expect(doc["pane"]).to include("id" => "%7", "window" => 1, "index" => 0, "kind" => nil, "state" => nil)
+    end
+
+    it "caps the lines to --lines and sets truncated" do
+      allow(tmux).to receive(:capture_pane_by_id).and_return("a\nb\nc\nd\n")
+      json_command.call("myproject", lines: 2, json: true)
+      expect(doc).to include("lines" => %w[c d], "truncated" => true)
+    end
+
+    it "caps --all at the line limit" do
+      allow(tmux).to receive(:capture_pane_by_id).with("%12", lines: 100, all: true).and_return((1..2500).map(&:to_s).join("\n") + "\n")
+      json_command.call("myproject", all: true, json: true)
+      expect(doc["lines"].size).to eq(2000)
+      expect(doc["truncated"]).to eq(true)
+    end
+
+    it "truncates by bytes" do
+      allow(tmux).to receive(:capture_pane_by_id).and_return(("x" * 1000 + "\n") * 400)
+      json_command.call("myproject", lines: 400, json: true)
+      expect(doc["truncated"]).to eq(true)
+      expect(doc["lines"].sum { |l| l.to_json.bytesize + 1 }).to be <= Workspace::CaptureText::MAX_BYTES
+    end
+
+    it "gives null kind and state when the daemon is unavailable" do
+      allow(snapshot_client).to receive(:fetch).and_raise(Workspace::AgentSnapshotClient::Unavailable.new("none", reason: :no_daemon))
+      json_command.call("myproject", json: true)
+      expect(doc["pane"]).to include("kind" => nil, "state" => nil)
+    end
+
+    it "gives null kind and state when the client raises a plain Workspace::Error" do
+      allow(snapshot_client).to receive(:fetch).and_raise(Workspace::Error, "Malformed reply")
+      json_command.call("myproject", json: true)
+      expect(doc).to include("ok" => true)
+      expect(doc["pane"]).to include("kind" => nil, "state" => nil)
+    end
+
+    it "leaves the plain text unchanged without --json" do
+      json_command.call("myproject")
+      expect(output.string).to eq("some output\n")
+      expect(snapshot_client).not_to have_received(:fetch)
+    end
+  end
 end

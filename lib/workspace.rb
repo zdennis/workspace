@@ -1000,7 +1000,7 @@ module Workspace
     )
     run_result_store = RunResultStore.new(config: config, cleaner: run_result_cleaner)
     run_and_report_command = Commands::RunAndReport.new(run_result_store: run_result_store)
-    capture_command = Commands::Capture.new(tmux: tmux, agent_labels: agent_labels, agent_commands: agent_commands, output: output, error_output: error_output)
+    capture_command = Commands::Capture.new(tmux: tmux, agent_labels: agent_labels, agent_commands: agent_commands, snapshot_client: agent_snapshot_client, output: output, error_output: error_output)
     wait_until_content_command = Commands::WaitUntilContent.new(tmux: tmux, agent_labels: agent_labels, agent_commands: agent_commands, output: output, error_output: error_output)
 
     lock_namespace = LockNamespace.new(config: config, lineage: lineage)

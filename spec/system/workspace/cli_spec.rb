@@ -4691,6 +4691,39 @@ RSpec.describe Workspace::CLI do
       expect(call[:all]).to eq(false)
     end
 
+    it "passes --json to capture_command" do
+      capture_command = CLITestHelpers::FakeCaptureCommand.new
+      cli, _, _ = build_test_cli(capture_command: capture_command)
+      cli.run(["capture", "myproject", "--json", "--lines", "2000"])
+
+      expect(capture_command.calls.first).to include(json: true, lines: 2000)
+    end
+
+    it "emits a usage envelope for --lines above 2000 under --json" do
+      cli, output, _ = build_test_cli
+      expect { cli.run(["capture", "myproject", "--json", "--lines", "2001"]) }.to raise_error(FakeSystemExit) { |e|
+        expect(e.status).to eq(1)
+      }
+      expect(JSON.parse(output.string)).to include("schema_version" => 1, "ok" => false, "code" => "usage")
+    end
+
+    it "allows --lines above 2000 without --json" do
+      capture_command = CLITestHelpers::FakeCaptureCommand.new
+      cli, _, _ = build_test_cli(capture_command: capture_command)
+      cli.run(["capture", "myproject", "--lines", "5000"])
+      expect(capture_command.calls.first[:lines]).to eq(5000)
+    end
+
+    it "emits a coded envelope for an error under --json" do
+      capture_command = CLITestHelpers::FakeCaptureCommand.new
+      allow(capture_command).to receive(:call).and_raise(Workspace::Error.new("No active tmux session for 'x'.", code: "no_session", details: {"workspace" => "x"}))
+      cli, output, _ = build_test_cli(capture_command: capture_command)
+      expect { cli.run(["capture", "x", "--json"]) }.to raise_error(FakeSystemExit) { |e|
+        expect(e.status).to eq(1)
+      }
+      expect(JSON.parse(output.string)).to include("ok" => false, "code" => "no_session", "details" => {"workspace" => "x"})
+    end
+
     it "passes --pane N as a string to capture_command (TmuxPane resolves at runtime)" do
       capture_command = CLITestHelpers::FakeCaptureCommand.new
       cli, _, _ = build_test_cli(capture_command: capture_command)

@@ -1629,6 +1629,7 @@ module Workspace
       lines_opt = 100
       all = false
       name_opt = nil
+      json = false
 
       parser = OptionParser.new do |opts|
         opts.banner = "Usage: workspace capture [project] [options]"
@@ -1643,11 +1644,14 @@ module Workspace
           pane_opt = n
         end
         opts.on("--lines N", Integer,
-          "Number of lines from the bottom to capture (default: 100)") do |n|
+          "Number of lines from the bottom to capture (default: 100; at most 2000 with --json)") do |n|
           lines_opt = n
         end
         opts.on("--all", "Capture full pane history up to tmux history-limit") do
           all = true
+        end
+        opts.on("--json", "Print one JSON line: the pane's id, window, index, agent kind and state, its lines (at most 2000 and 256 KB, with truncated set when cut) and a cursor") do
+          json = true
         end
         opts.separator ""
         opts.separator "Examples:"
@@ -1656,6 +1660,7 @@ module Workspace
         opts.separator "  workspace capture --name scooter    # the same project, named with --name"
         opts.separator "  workspace capture scooter --all    # full pane history"
         opts.separator "  workspace capture scooter --pane 1    # specific pane by index"
+        opts.separator "  workspace capture scooter --json    # one bounded JSON document for a program"
         opts.separator "  workspace capture scooter | grep ERROR    # composable — pipe to other tools"
       end
       parser.parse!(args)
@@ -1668,12 +1673,19 @@ module Workspace
         raise UsageError, "--all and --lines are mutually exclusive.\n\n#{parser.help}"
       end
 
+      if json && lines_opt > CaptureText::MAX_LINES
+        raise UsageError, "--lines with --json is at most #{CaptureText::MAX_LINES}.\n\n#{parser.help}"
+      end
+
       project = pick_workspace_name(name_opt, args.first) || @project_detector.detect(@working_dir)
       raise UsageError, parser.help unless project
 
       pane = pane_opt || :bottom
 
-      @capture_command.call(project, pane: pane, lines: lines_opt, all: all)
+      @capture_command.call(project, pane: pane, lines: lines_opt, all: all, json: json)
+    rescue OptionParser::ParseError, Workspace::Error => e
+      raise unless json_requested?(json, args)
+      emit_json_error(Commands::Capture::JSON_SCHEMA_VERSION, e, message: e.message.lines.first.strip)
     end
 
     def cmd_wait_until_content(args)
