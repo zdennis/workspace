@@ -45,7 +45,7 @@ module Workspace
       # @param strip [Boolean] print only the strip line, without waiting for the lock or asking a daemon
       # @param follow [Boolean] keep folding and print each change as a JSON line until stopped (needs +json+)
       # @param json [Boolean] JSON instead of readable lines
-      # @param only [String, nil] keep one class in the listed situations
+      # @param only [String, Array<String>, nil] keep these classes in the listed situations
       # @param since [String, nil] a `d1.<revision>` cursor; list what changed after it
       # @param max_polls [Integer, nil] stop following after this many batches (for tests)
       # @return [void]

@@ -49,6 +49,11 @@ RSpec.describe Workspace::DigestDocument do
       expect(result[:counts]).to eq(document.counts)
     end
 
+    it "filters by a list of classes" do
+      result = document.to_h(only: %w[default stuck])
+      expect(result[:situations].map { |s| s["class"] }.uniq.sort).to eq(%w[default stuck])
+    end
+
     it "keeps what changed after the cursor, handled situations included" do
       keys = document.to_h(since: "d1.5")[:situations].map { |s| s["key"] }
       expect(keys).to eq(%w[inbox-group:a:note:n perm:%1:1])

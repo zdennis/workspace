@@ -53,7 +53,7 @@ module Workspace
       parts.empty? ? ALL_CLEAR : parts.join(" · ")
     end
 
-    # @param only [String, nil] a class to keep in `situations`; counts are not filtered
+    # @param only [String, Array<String>, nil] a class, or classes, to keep in `situations`; counts are not filtered
     # @param since [String, nil] a `d1.<revision>` cursor; keeps what changed after it, handled ones too.
     #   Without it, the situations that are not handled.
     # @return [Hash] `schema_version`, `ok`, `cursor`, `situations` (oldest change first) and `counts`
@@ -61,7 +61,7 @@ module Workspace
     def to_h(only: nil, since: nil)
       floor = since && parse_cursor(since)
       kept = situations.select { |s| floor ? s["rev"].to_i > floor : s["state"] != "handled" }
-      kept = kept.select { |s| s["class"] == only } if only
+      kept = kept.select { |s| Array(only).include?(s["class"]) } if only
       {schema_version: SCHEMA_VERSION, ok: true, cursor: cursor,
        situations: kept.sort_by { |s| [s["rev"].to_i, s["key"].to_s] }, counts: counts}
     end

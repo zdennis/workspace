@@ -143,6 +143,7 @@ RSpec.describe Workspace::CLI do
       review_command: overrides[:review_command],
       snapshot_command: overrides[:snapshot_command],
       events_command: overrides[:events_command],
+      digest_command: overrides[:digest_command],
       project_actions_command: overrides[:project_actions_command],
       remove_command: overrides[:remove_command],
       inbox_command: overrides[:inbox_command],
@@ -5037,6 +5038,60 @@ RSpec.describe Workspace::CLI do
       expect(JSON.parse(output.string)).to include("ok" => false, "code" => "usage", "error" => "--path and --json cannot be used together.")
       expect(error_output.string).to eq("")
       expect(parent_command.calls).to be_empty
+    end
+  end
+
+  describe "#run with digest" do
+    let(:digest_command) { instance_double(Workspace::Commands::DigestCommand, call: nil) }
+    let(:built) { build_test_cli(digest_command: digest_command) }
+    let(:cli) { built[0] }
+    let(:output) { built[1] }
+
+    it "passes the flags and every --class value" do
+      cli.run(["digest", "--json", "--class", "stuck, need", "--since", "d1.4"])
+      cli.run(["digest"])
+      cli.run(["digest", "--strip"])
+      cli.run(["digest", "--follow", "--json"])
+
+      expect(digest_command).to have_received(:call).with(strip: false, follow: false, json: true, only: %w[stuck need], since: "d1.4")
+      expect(digest_command).to have_received(:call).with(strip: false, follow: false, json: false, only: nil, since: nil)
+      expect(digest_command).to have_received(:call).with(strip: true, follow: false, json: false, only: nil, since: nil)
+      expect(digest_command).to have_received(:call).with(strip: false, follow: true, json: true, only: nil, since: nil)
+    end
+
+    def usage_error_of(*argv)
+      expect { cli.run(argv) }.to raise_error(FakeSystemExit) { |e| expect(e.status).to eq(1) }
+      JSON.parse(output.string)
+    end
+
+    it "refuses an unknown class and lists the six" do
+      doc = usage_error_of("digest", "--json", "--class", "stuck,loud")
+
+      expect(doc).to include("ok" => false, "code" => "usage")
+      expect(doc["error"]).to match(/Unknown class: loud.*stuck, need, default, fyi, progress, done/)
+      expect(digest_command).not_to have_received(:call)
+    end
+
+    it "refuses --strip with --json" do
+      expect(usage_error_of("digest", "--strip", "--json")["error"]).to include("--strip")
+      expect(digest_command).not_to have_received(:call)
+    end
+
+    it "refuses --follow without --json" do
+      expect { cli.run(["digest", "--follow"]) }.to raise_error(FakeSystemExit)
+
+      expect(digest_command).not_to have_received(:call)
+    end
+
+    it "refuses a stray argument" do
+      expect(usage_error_of("digest", "--json", "now")["error"]).to include("Unexpected argument: now")
+    end
+
+    it "prints its help without running" do
+      cli.run(["digest", "--help"])
+
+      expect(output.string).to include("Usage: workspace digest")
+      expect(digest_command).not_to have_received(:call)
     end
   end
 

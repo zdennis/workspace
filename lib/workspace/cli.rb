@@ -19,7 +19,7 @@ module Workspace
       template capabilities daemon sessions review snapshot ask inbox hooks session-event agent-run handoff pipeline run library lib instructions workflow step work-queue wq
       ai
       run-and-report report-run-status layout config tmux statusline current
-      list-projects list status repair cleanup prune set-command event-log events
+      list-projects list status repair cleanup prune set-command event-log events digest
       whereis lookup dir alfred shell-init version help
     ].freeze
 
@@ -86,6 +86,7 @@ module Workspace
     # @param go_command [Workspace::Commands::Go, nil] pre-built `go` command
     # @param restore_command [Workspace::Commands::Restore, nil] pre-built restore command
     # @param events_command [Workspace::Commands::Events, nil] pre-built events command
+    # @param digest_command [Workspace::Commands::DigestCommand, nil] pre-built digest command
     # @param snapshot_command [Workspace::Commands::Snapshot, nil] pre-built snapshot command
     # @param inbox_command [Workspace::Commands::Inbox, nil] pre-built inbox command
     # @param config_report [Workspace::ConfigReport, nil] builds the `config show/validate --json` documents
@@ -106,7 +107,7 @@ module Workspace
     # @param launcher [CLI::Launcher] what every launching verb shares
     # @param relauncher [CLI::Relauncher] stops and relaunches workspaces for `relaunch`
     # @param families [Hash{Symbol=>#call}] the family parser of each {ROUTES} key, called with the verb, its arguments and the {Invocation}
-    def initialize(config:, state:, project_config:, git:, window_manager:, doctor:, project_settings:, hook_runner:, project_detector:, launch_command:, kill_command:, finish_command:, start_command:, stop_command:, focus_command:, tile_command:, layout_command:, resize_command:, init_command:, repair_command:, cleanup_command:, prune_command:, claude_command:, lookup_command:, update_pane_command:, run_command:, run_result_store:, run_and_report_command:, capture_command:, wait_until_content_command:, lock_command:, dev_command:, parent_command:, session_event_command:, config_command:, statusline_command:, ask_command:, common:, names:, launcher:, relauncher:, families:, hooks_command: nil, agent_hook_setup: nil, name_migration: nil, notes_command: nil, notes_setup: nil, claude_trust: nil, ticket_command: nil, skills_command: nil, pull_request_command: nil, rebase_command: nil, push_command: nil, pr_feedback_command: nil, promote_command: nil, rename_command: nil, projects_command: nil, groups_command: nil, capabilities_command: nil, ui_command: nil, binding_command: nil, library_command: nil, library: nil, instructions_command: nil, instruction_composer: nil, workflow_start_command: nil, go_command: nil, restore_command: nil, snapshot_command: nil, events_command: nil, project_actions_command: nil, remove_command: nil, inbox_command: nil, config_report: nil, tmuxinator_report: nil, exit_handler: Kernel, logger: Workspace::Logger.new, output: $stdout, error_output: $stderr, input: $stdin, working_dir: Dir.pwd, launch_mode: nil, liveness: nil, window_liveness: nil, env: ENV, workspace_name: nil)
+    def initialize(config:, state:, project_config:, git:, window_manager:, doctor:, project_settings:, hook_runner:, project_detector:, launch_command:, kill_command:, finish_command:, start_command:, stop_command:, focus_command:, tile_command:, layout_command:, resize_command:, init_command:, repair_command:, cleanup_command:, prune_command:, claude_command:, lookup_command:, update_pane_command:, run_command:, run_result_store:, run_and_report_command:, capture_command:, wait_until_content_command:, lock_command:, dev_command:, parent_command:, session_event_command:, config_command:, statusline_command:, ask_command:, common:, names:, launcher:, relauncher:, families:, hooks_command: nil, agent_hook_setup: nil, name_migration: nil, notes_command: nil, notes_setup: nil, claude_trust: nil, ticket_command: nil, skills_command: nil, pull_request_command: nil, rebase_command: nil, push_command: nil, pr_feedback_command: nil, promote_command: nil, rename_command: nil, projects_command: nil, groups_command: nil, capabilities_command: nil, ui_command: nil, binding_command: nil, library_command: nil, library: nil, instructions_command: nil, instruction_composer: nil, workflow_start_command: nil, go_command: nil, restore_command: nil, snapshot_command: nil, events_command: nil, digest_command: nil, project_actions_command: nil, remove_command: nil, inbox_command: nil, config_report: nil, tmuxinator_report: nil, exit_handler: Kernel, logger: Workspace::Logger.new, output: $stdout, error_output: $stderr, input: $stdin, working_dir: Dir.pwd, launch_mode: nil, liveness: nil, window_liveness: nil, env: ENV, workspace_name: nil)
       @config = config
       @state = state
       @project_config = project_config
@@ -175,6 +176,7 @@ module Workspace
       @restore_command = restore_command
       @snapshot_command = snapshot_command
       @events_command = events_command
+      @digest_command = digest_command
       @config_report = config_report
       @tmuxinator_report = tmuxinator_report
       @project_actions_command = project_actions_command
@@ -332,6 +334,8 @@ module Workspace
         cmd_event_log(args)
       when "events"
         cmd_events(args)
+      when "digest"
+        cmd_digest(args)
       when "whereis"
         cmd_whereis(args)
       when "lookup"
@@ -547,6 +551,7 @@ module Workspace
           config          Show, validate, set, get, unset, edit or describe (keys) project or global configuration (this workspace's, or config get [WS] KEY)
           current         Print the workspace project name for the current directory
           daemon          List, show, restart (one or all) or read the log of agent daemons
+          digest          What needs you, by cause: stuck, need, default, fyi, progress and done situations folded from the event streams
           dev             Start, stop, or inspect this repo's dev environment (devenv lock; this workspace's, or dev up [WS])
           deactivate      Deactivate Claude in a project's tmux pane (sends Ctrl-C)
           dir             Print the root directory of a workspace project (default: the current one)
@@ -4883,6 +4888,46 @@ module Workspace
 
       require_known_workspace!(options[:name]) if options[:name]
       @events_command.call(**options)
+    end
+
+    def cmd_digest(args)
+      options = {strip: false, follow: false, json: false, only: nil, since: nil}
+      help = false
+      parser = OptionParser.new do |opts|
+        opts.banner = "Usage: workspace digest [--since CURSOR] [--class LIST] [--strip] [--follow] [--json]"
+        opts.separator ""
+        opts.separator "What needs you, by cause. The event streams (the event log and every agent daemon's"
+        opts.separator "hook events) are folded into situations, each with a class and a cause, and kept in"
+        opts.separator "#{@config.digest_dir}/situations.json."
+        opts.separator ""
+        opts.separator "Classes: #{DigestDocument::CLASSES.join(", ")}."
+        opts.separator ""
+        opts.separator "Options:"
+        opts.on("--since CURSOR", "List what changed after CURSOR (a d1.N cursor from an earlier run), handled situations included") { |value| options[:since] = value }
+        opts.on("--class LIST", "Only these classes in the list, comma-separated (counts are not filtered)") do |value|
+          classes = value.split(",").map(&:strip).reject(&:empty?)
+          unknown = classes - DigestDocument::CLASSES
+          raise UsageError, "Unknown class: #{unknown.join(", ")}. Classes are #{DigestDocument::CLASSES.join(", ")}." unless unknown.empty? && !classes.empty?
+          options[:only] = classes
+        end
+        opts.on("--strip", "Print only the one-line summary, without waiting for a lock or asking a daemon") { options[:strip] = true }
+        opts.on("--follow", "Keep folding and print one JSON line per change until stopped (needs --json)") { options[:follow] = true }
+        opts.on("--json", "JSON: one {schema_version, ok, cursor, situations, counts} document, or lines with --follow") { options[:json] = true }
+        opts.on("-h", "--help", "Show this help") { help = true }
+        opts.separator ""
+        opts.separator "Examples:"
+        opts.separator "  workspace digest    # the open situations, one line each, after the summary"
+        opts.separator "  workspace digest --strip    # just the summary, for a status bar"
+        opts.separator "  workspace digest --json --class stuck,need    # for a program: the situations that block a person"
+        opts.separator "  workspace digest --follow --json --since \"$LAST_CURSOR\"    # watch changes live; runs until stopped"
+      end
+      parser.parse!(args)
+      return @output.puts(parser.help) if help
+      raise UsageError, "Unexpected argument: #{args.first}\n\n#{parser.help}" unless args.empty?
+      raise UsageError, "--strip cannot be combined with --json or --follow" if options[:strip] && (options[:json] || options[:follow])
+      raise UsageError, "--follow needs --json" if options[:follow] && !options[:json]
+
+      @digest_command.call(**options)
     end
 
     def cmd_event_log(args)
