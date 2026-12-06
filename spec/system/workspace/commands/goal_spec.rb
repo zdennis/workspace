@@ -730,6 +730,49 @@ RSpec.describe Workspace::Commands::Goal do
     end
   end
 
+  describe "#list --active" do
+    let(:projects) { [project_struct.new("lab-wc", %w[lab-wc-lab-1 lab-wc-lab-2 lab-wc-lab-3 lab-wc-lab-4].map { |name| member_struct.new(name) })] }
+    let(:snapshot) do
+      instance_double(Workspace::Commands::Snapshot).tap do |double|
+        allow(double).to receive(:document) do |**|
+          document([
+            member_row(workspace: "lab-wc-lab-1", running: false, daemon_up: false),
+            member_row(workspace: "lab-wc-lab-2", running: false, daemon_up: false),
+            member_row(workspace: "lab-wc-lab-3", plan: {"state" => "idle"}, panes: [pane("%7", "idle")]),
+            member_row(workspace: "lab-wc-lab-4", plan: {"state" => "empty"}, spine: {"exists" => false}, panes: [])
+          ])
+        end
+      end
+    end
+
+    before { runs << run_row(workspace: "lab-wc-lab-1", state: "running", step_state: "running") }
+
+    def listed(**options)
+      output.truncate(0)
+      output.rewind
+      command.list(json: true, **options)
+      JSON.parse(output.string)["goals"].to_h { |goal| [goal["workspace"], goal["state"]] }
+    end
+
+    it "keeps a stopped goal that has a run, drops one without, and keeps the rest" do
+      all = listed(all: true)
+      expect(all["lab-wc-lab-2"]).to eq("stopped")
+      expect(all["lab-wc-lab-1"]).to eq("stopped")
+
+      active = listed(active: true)
+      expect(active).to include("lab-wc-lab-1", "lab-wc-lab-3")
+      expect(active).not_to include("lab-wc-lab-2")
+    end
+
+    it "still hides state none without --all, and with --all keeps none but drops stopped without a run" do
+      expect(listed(active: true)).not_to include("lab-wc-lab-4")
+
+      both = listed(all: true, active: true)
+      expect(both).to include("lab-wc-lab-4")
+      expect(both).not_to include("lab-wc-lab-2")
+    end
+  end
+
   describe "text output of show" do
     it "prints the levels and the next step" do
       write_plan("## Tasks")

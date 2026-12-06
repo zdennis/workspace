@@ -20,7 +20,7 @@ workspace workflow check ID STEP [--artifacts DIR] [--name WORKSPACE] [--json]
 workspace workflow simulate ID --script FILE [--input KEY=VALUE]... [--json]
 workspace workflow start [ID | --file PATH] [REF | --prompt TEXT] [--branch BRANCH] [--slug] [--base REF] [--input KEY=VALUE]... [--note TEXT]
                          [--agent-kind KIND] [--[no-]headless] [--prompt-timeout DURATION] [--force] [--dry-run] [--json]
-workspace workflow status [RUN | --name WORKSPACE | --project [NAME] | --all] [--table] [--json]
+workspace workflow status [RUN | --name WORKSPACE | --project [NAME] | --all] [--going | --since DURATION] [--table] [--json]
 workspace workflow status --needs-me [--name WORKSPACE | --project [NAME]] [--json]
 workspace workflow events [RUN] [--since N] [--types A,B] [--follow [--timeout DURATION]] [--json]
 workspace workflow files [RUN] [--json]
@@ -63,7 +63,7 @@ workspace step check-ids --prefix P[,P...] --defined FILE (--covered FILE [--eac
 | `workflow graph` | Draw a definition's steps, gates, reviews and loops as ASCII, Mermaid, Graphviz or JSON, and with `--run` where a run stands; `--run RUN --watch [--interval SECONDS]` keeps that drawing on screen until the run finishes. Writes nothing; see [Drawing a workflow](#drawing-a-workflow) |
 | `workflow render` | Print the instructions a step's agent would be sent for its first attempt, composed without a run. Writes nothing; see [Rendering a step's instructions](#rendering-a-steps-instructions) |
 | `workflow start` | Make a workspace from a ticket, pull request, issue or branch `REF`, or from `--prompt TEXT`, wait for its coding agent and run the workflow in it. The `ID` may be left out when config names a default. `--dry-run` checks everything and makes nothing. `--ref REF` in place of `ID` picks the workflow from the ref's kind ([routing](#routing-a-ref-to-a-workflow)). See [Starting from a ticket or a prompt](#starting-from-a-ticket-or-a-prompt) and [Default workflows](#default-workflows) |
-| `workflow status` | The runs still going in this workspace, another's (`--name`), a project's (`--project`) or every workspace's (`--all`), or one run (`RUN`). Each shows its step and, when it is not moving, [why](#where-a-run-is-stuck). See [Which runs `status` shows](#which-runs-status-shows). `--table` prints one row per run beside its workspace: [the status table](#the-status-table). `--needs-me` lists only the runs waiting for you: [what needs you](#what-needs-you) |
+| `workflow status` | The runs still going in this workspace, another's (`--name`), a project's (`--project`) or every workspace's (`--all`), or one run (`RUN`). Each shows its step and, when it is not moving, [why](#where-a-run-is-stuck). See [Which runs `status` shows](#which-runs-status-shows). `--table` prints one row per run beside its workspace: [the status table](#the-status-table). `--needs-me` lists only the runs waiting for you: [what needs you](#what-needs-you). `--going` leaves out finished runs; `--since D` adds runs that ended within `D` |
 | `workflow events` | A run's history (going or finished), one line per event, oldest first. `--since N` gives only the events after line N; at most 1000 at a time. `--types A,B` keeps only those types; `--follow` keeps reading and `--timeout` bounds it. See [Reading a run's events](#reading-a-runs-events) |
 | `workflow trace` | A run as a timeline, going or finished: every transition, its spans and where the time went (active, stopped, waiting by reason, tokens, loops). `--table` prints a grid, `--json` one document. Reads the run file and its events and writes nothing. See [Tracing a run](#tracing-a-run) |
 | `workflow attempts` | What a run recorded about each attempt, going or finished: outcome, failure code, HEAD before and after, hashes, packs, outputs, check, agent, session, tokens and reasons. Reads the run file and writes nothing. See [Reading a run's attempts](#reading-a-runs-attempts) |
@@ -116,7 +116,8 @@ workspace step check-ids --prefix P[,P...] --defined FILE (--covered FILE [--eac
 | `--prompt-timeout DURATION` | `start`: how long to wait for the coding agent to be ready (60s by default) |
 | `--force` | `start`: start although the workflow's `applies_to:` does not list the `REF`'s kind (otherwise refused with `workflow_not_for_ref`); the run starts with a warning |
 | `--ref REF` | `start`: take the place of `ID` and `REF`: run the workflow `workflows.by_ref.<kind>` or `workflows.default` names for the ref's kind, else the one that fits; see [Routing a ref to a workflow](#routing-a-ref-to-a-workflow). Not with an `ID`, a `REF` or `--prompt` |
-| `--since N` | `events`: only the events after line N of the run's history (a whole number, 0 or more; default 0) |
+| `--since VALUE` | `events`: only the events after line N of the run's history (a whole number, 0 or more; default 0). `status`: the runs going and those that ended within `D` (`2d`, `12h`, `90m`), at every scope; not with `RUN`, `--going` or `--needs-me` |
+| `--going` | `status`: only runs still going, leaving out finished ones; not with `RUN`, `--since` or `--needs-me` |
 | `--id ID` | `validate`: check the text as this workflow id |
 | `--project [NAME]` | `status`: every run of a project, going or finished. With no NAME, the project of the current workspace; the optional NAME takes the next bare word, so `status --project wr_x` looks for a project called `wr_x` |
 | `--all` | `status`: every workspace's runs, going and finished |
@@ -207,12 +208,14 @@ Limits:
 - Two projects with the same name share the runs matched by name.
 - A run left under a mixed-case workspace name by a rename to lowercase is not matched by `--name` or the project's members, as before.
 
-**Replacing the old forms.** Bare `workflow status` used to list the active runs of every workspace, and `--name WS --all` listed one workspace's runs of any state. `--name WS --all` is now `usage`. With `jq`:
+**Replacing the old forms.** Bare `workflow status` used to list the active runs of every workspace, and `--name WS --all` listed one workspace's runs of any state. `--name WS --all` is now `usage`. Use the flags instead of a `jq` filter:
 
 ```sh
-workspace workflow status --all --json | jq '.runs[] | select(.state != "completed" and .state != "failed" and .state != "cancelled")'
-workspace workflow status --all --json | jq '.runs[] | select(.workspace == "WS")'
+workspace workflow status --all --going --json
+workspace workflow status --all --since 2d --json
 ```
+
+`--going` keeps only runs not finished (a finished run is completed, failed, cancelled or killed). `--since D` adds the runs that ended within `D` (`2d`, `12h`, `90m`) to the ones going, at every scope, the default workspace scope included; `--going` with `--since`, either with `RUN` or `--needs-me`, and a `D` that is not a duration are `usage` errors.
 
 An agent that needs a run's inputs reads them with `workflow status RUN --json`: a bare read can return two runs.
 

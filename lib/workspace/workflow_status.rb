@@ -108,10 +108,14 @@ module Workspace
 
     # @param workspace [String, nil] only this workspace's runs
     # @param all [Boolean] finished runs too, after the ones still going
+    # @param going [Boolean] only runs still going, whatever `all` says
+    # @param since [Time, nil] runs still going, plus finished runs that ended (or, with no end, began) at
+    #   or after this time, at any scope, whatever `all` says; a finished run whose time can't be read is left out
     # @return [Hash] "runs" (see {#run}) and "warnings" (strings): a run file that can't
     #   be read or shown is left out of "runs" and named in a warning
-    def runs(workspace: nil, all: false)
-      stored = @store.going + (all ? @store.finished : [])
+    def runs(workspace: nil, all: false, going: false, since: nil)
+      finished = (all || since) ? @store.finished : []
+      stored = @store.going + finished_within(finished, going: going, since: since)
       stored = stored.select { |run| run.workspace == workspace } if workspace
       present_all(stored)
     end
@@ -125,10 +129,12 @@ module Workspace
     # name share the runs those two rules match.
     #
     # @param project [#name, #members] a {Workspace::ProjectCatalog::Project}
+    # @param going [Boolean] only runs still going
+    # @param since [Time, nil] as {#runs}
     # @return [Hash] "runs" and "warnings", as {#runs}
-    def in_project(project)
-      stored = (@store.going + @store.finished).select { |run| in_project?(run, project) }
-      present_all(stored)
+    def in_project(project, going: false, since: nil)
+      stored = @store.going + finished_within(@store.finished, going: going, since: since)
+      present_all(stored.select { |run| in_project?(run, project) })
     end
 
     # Whether a stored run belongs to a project, by the rules {#in_project} lists.
@@ -233,6 +239,20 @@ module Workspace
 
     def downtime_stops
       @downtime&.spans(@clock.call) || []
+    end
+
+    # The finished runs that `going:` and `since:` keep, chosen before any run is presented.
+    def finished_within(finished, going:, since:)
+      return [] if going
+      return finished unless since
+
+      finished.select { |run| ended_since?(run, since) }
+    end
+
+    def ended_since?(run, since)
+      Time.iso8601(run.ended_at || run.created_at) >= since
+    rescue ArgumentError, TypeError
+      false
     end
 
     # Warns of unreadable run files, then shows each stored run; a malformed one is a warning.

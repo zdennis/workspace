@@ -640,22 +640,25 @@ module Workspace
       # @param json [Boolean]
       # @param hint [Boolean] when a workspace has no run going, say where finished runs are
       # @param table [Boolean] one row per run with its workspace's status and what exists, finished runs at every scope
+      # @param going [Boolean] leave out finished runs, even those `since` would add
+      # @param since [Integer, nil] seconds: also show runs that ended within this long ago, at every scope
       # @return [void]
       # @raise [Workspace::Error] code `unknown_run`
-      def status(run: nil, scope: nil, json: false, hint: true, table: false)
+      def status(run: nil, scope: nil, json: false, hint: true, table: false, going: false, since: nil)
+        cutoff = since && @clock.call - since
         return needs_me(scope, json) if scope&.kind == :needs_me
         result = if run
           @status.run(run)
         elsif scope&.kind == :workspace
-          @status.runs(workspace: scope.workspace, all: table)
+          @status.runs(workspace: scope.workspace, all: table, going: going, since: cutoff)
         elsif scope&.kind == :project
-          @status.in_project(scope.project)
+          @status.in_project(scope.project, going: going, since: cutoff)
         else
-          @status.runs(workspace: nil, all: true)
+          @status.runs(workspace: nil, all: true, going: going, since: cutoff)
         end
         return status_table(result, scope, run, json) if table
         return document("generated_at" => @clock.call.utc.iso8601, "runs" => result["runs"], "warnings" => result["warnings"]) if json
-        @output.puts status_empty_text(scope, hint) if result["runs"].empty? && !run
+        @output.puts status_empty_text(scope, hint, going || since) if result["runs"].empty? && !run
         @output.puts status_header(result["runs"]) if !run && !result["runs"].empty?
         result["runs"].each { |each| describe(each) }
         result["warnings"].each { |warning| @output.puts "Warning: #{warning}" }
@@ -1864,7 +1867,8 @@ module Workspace
         end
       end
 
-      def status_empty_text(scope, hint)
+      def status_empty_text(scope, hint, filtered = false)
+        return "No workflow runs matched the filter." if filtered
         case scope&.kind
         when :workspace
           text = "No workflow runs in #{scope.workspace} still going."

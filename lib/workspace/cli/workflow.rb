@@ -146,7 +146,8 @@ module Workspace
           opts.on("--agent KIND", "learn reflect: the coding agent the reflection pane runs: #{AgentProvider.all.map(&:key).join(", ")} (default: the workspace's main agent)") { |v| options[:agent] = v }
           opts.on("--limit N", "insights: read this many of the newest runs (default #{WorkflowInsights::DEFAULT_RUNS}; a whole number from 1)") { |v| options[:limit] = v }
           opts.on("--last DURATION", "stats, compare, insights: only runs started in the last DURATION (30d, 2w, 12h, 90m; a run that started exactly then counts)") { |v| options[:last] = v }
-          opts.on("--since N", "events: only events after line N of the history (default 0)") { |v| options[:since] = v }
+          opts.on("--since VALUE", "events: only events after line N of the history (default 0); status: going runs and runs ended within D (2d, 12h)") { |v| options[:since] = v }
+          opts.on("--going", "status: only runs still going, leaving out finished ones") { options[:going] = true }
           opts.on("--types A,B", "events: only events of these types (repeatable, or comma-separated)") { |v| (options[:types] ||= []).concat(v.split(",").map(&:strip).reject(&:empty?)) }
           opts.on("--timeout DURATION", "events --follow: stop waiting after this long (30s, 5m, 1h) and exit 75") { |v| options[:timeout] = @common.parse_duration_option("--timeout", v, positive: true) }
           opts.on("--watch", "graph --run: redraw the graph every --interval seconds until the run finishes or Ctrl-C") { options[:watch] = true }
@@ -252,7 +253,11 @@ module Workspace
         end
         raise UsageError, "--script is for `workflow simulate ID`." if options[:script] && subcommand != "simulate"
         raise UsageError, "workflow simulate needs --script FILE (what the fake agent does; see `workspace workflow simulate --help`)." if subcommand == "simulate" && options[:script].nil?
-        raise UsageError, "--since is for `workflow events RUN`." if options[:since] && subcommand != "events"
+        raise UsageError, "--since is for `workflow events RUN` and `workflow status`." if options[:since] && !%w[events status].include?(subcommand)
+        raise UsageError, "--going is for `workflow status`." if options[:going] && subcommand != "status"
+        raise UsageError, "--going and --since do not go together: --going leaves out the finished runs --since adds." if options[:going] && options[:since]
+        raise UsageError, "--going and --since list runs and take no RUN." if subcommand == "status" && subject && (options[:going] || options[:since])
+        raise UsageError, "--needs-me lists runs waiting for you and takes no --going or --since." if options[:needs_me] && (options[:going] || options[:since])
         raise UsageError, "--follow is for `workflow events RUN`." if options[:follow] && subcommand != "events"
         raise UsageError, "--types is for `workflow events RUN`." if options[:types] && subcommand != "events"
         raise UsageError, "--timeout is for `workflow events RUN --follow`." if options[:timeout] && !(subcommand == "events" && options[:follow])
@@ -411,7 +416,7 @@ module Workspace
           elsif !subject
             @status_scope.resolve(name: options[:name], project: options[:project], all: options[:all], working_dir: @working_dir)
           end
-          outcome = @workflow_command.status(run: subject, scope: scope, json: options[:json], hint: !options[:name], table: options[:table] || false)
+          outcome = @workflow_command.status(run: subject, scope: scope, json: options[:json], hint: !options[:name], table: options[:table] || false, going: options[:going] || false, since: workflow_status_since(options[:since]))
           code = outcome[:exit_code] if outcome.is_a?(Hash)
           invocation.exit_handler.exit(code) if code && !code.zero?
         when "advance"
@@ -621,6 +626,15 @@ module Workspace
         return 0 if text.nil?
         raise UsageError, "--since needs a whole number of 0 or more, got #{text.to_s[0, 40].inspect}." unless text.match?(/\A\d+\z/)
         text.to_i
+      end
+
+      # `--since` of status, in seconds: a Duration (`90m`, `12h`) or whole days or weeks (`2d`, `1w`).
+      def workflow_status_since(text)
+        return nil if text.nil?
+        Workspace::Duration.parse_window(text)
+      rescue ArgumentError => e
+        detail = e.message.start_with?("must be") ? e.message.sub(/, got .*/, "") : "needs a duration like 2d, 12h or 90m"
+        raise UsageError, "--since #{detail}, got #{text.to_s[0, 40].inspect}."
       end
 
       def workflow_time(text, flag)

@@ -775,7 +775,7 @@ module Workspace
         ]
       },
       "status" => {
-        usage: ["workflow status [RUN | --name WORKSPACE | --project [NAME] | --all] [--table] [--json]", "workflow status --needs-me [--name WORKSPACE | --project [NAME]] [--json]"],
+        usage: ["workflow status [RUN | --name WORKSPACE | --project [NAME] | --all] [--going | --since DURATION] [--table] [--json]", "workflow status --needs-me [--name WORKSPACE | --project [NAME]] [--json]"],
         summary: "Show the runs still going, each with its step and why it is stuck",
         about: [
           RUN_ID + " With RUN, shows that one run.",
@@ -803,17 +803,21 @@ module Workspace
           "backoff, parked or holding for background tasks is left out; so are finished runs. --name or --project narrows",
           "it; --all, RUN and --table are refused. Nothing waiting prints a line and exits 0.",
           "",
+          "--going leaves out finished runs; --since D adds the runs that ended within D (2d, 12h, 90m) to those going,",
+          "at every scope. Each takes no RUN or --needs-me, and they do not go together.",
+          "",
           "--table shows one row per run, finished ones too at every scope, with its workspace as it is now: live, stopped",
           "or gone, and whether its config, tmux session, worktree and state directory exist (? when that could not be read).",
           "Stopped keeps its config with no tmux session; gone has no config left."
         ],
-        options: [name_opt("Only this workspace's runs (default: the current workspace)"), ["--project [NAME]", "All runs of a project, finished too (NAME, or the project of the current workspace)"], ["--all", "Every workspace's runs, finished too"], ["--table", "One row per run with its workspace's status and what still exists, finished runs too"], ["--needs-me", "Only the runs still going that wait for you, in every workspace, with the next command"], JSON_OPT],
+        options: [name_opt("Only this workspace's runs (default: the current workspace)"), ["--project [NAME]", "All runs of a project, finished too (NAME, or the project of the current workspace)"], ["--all", "Every workspace's runs, finished too"], ["--going", "Only the runs still going, leaving out finished ones"], ["--since DURATION", "The runs still going plus those that ended within DURATION (2d, 12h, 90m), at every scope"], ["--table", "One row per run with its workspace's status and what still exists, finished runs too"], ["--needs-me", "Only the runs still going that wait for you, in every workspace, with the next command"], JSON_OPT],
         examples: [
           ["workspace workflow status", "the runs still going in this workspace, each with its step and why it is stuck"],
           ["workspace workflow status RUN", "one run, going or finished"],
           ["workspace workflow status --name my-app", "only the runs of one workspace"],
           ["workspace workflow status --project", "the main checkout's and its worktrees' runs, finished too"],
           ["workspace workflow status --all", "every workspace's runs, finished too"],
+          ["workspace workflow status --all --since 2d", "the runs going and those that ended in the last two days"],
           ["workspace workflow status --all --table", "each run beside whether its workspace is live, stopped or gone"],
           ["workspace workflow status --needs-me", "what is waiting for you across every workspace, with the command that moves each on"],
           ["workspace workflow status --needs-me --json", "the same rows for a script: code, waiting_seconds and next_action"],
@@ -2119,13 +2123,14 @@ module Workspace
         ]
       },
       "list" => {
-        usage: ["goal list [--all] [--json]"],
+        usage: ["goal list [--all] [--active] [--json]"],
         summary: "List goals, one line each",
         about: ["Each line has the workspace, state, stage, step and agent state. It reads every workspace at once, so a state of", "stuck (an idle or timed-out run, a gone pane, a stalled plan) shows which goals need you."],
-        options: [["--all", "Include workspaces with no plan, run or spine (state none)"], JSON_OPT],
+        options: [["--all", "Include workspaces with no plan, run or spine (state none)"], ["--active", "Leave out stopped goals that have no run"], JSON_OPT],
         examples: [
           ["workspace goal list", "one line per goal"],
           ["workspace goal list --all", "also the workspaces with no plan, run or spine (state none)"],
+          ["workspace goal list --active", "without the stopped goals that have no run"],
           ["workspace goal list --json", "one JSON document, for a script"]
         ]
       }

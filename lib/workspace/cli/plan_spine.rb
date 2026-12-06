@@ -276,7 +276,7 @@ module Workspace
       def goal(args, invocation)
         return if @common.verb_help_shown?(invocation, HelpPages::GOAL, args)
 
-        options = {json: false, all: false}
+        options = {json: false, all: false, active: false}
         parser = goal_parser(options)
         parser.parse!(args)
         return invocation.output.puts(parser.help) if options[:help]
@@ -289,9 +289,10 @@ module Workspace
         if subcommand == "list"
           raise UsageError, "Unexpected argument: #{args.first}. Run 'workspace goal --help'." if args.any?
 
-          return @goal_command.list(all: options[:all], json: options[:json])
+          return @goal_command.list(all: options[:all], active: options[:active], json: options[:json])
         end
         raise UsageError, "--all applies to 'goal list' only." if options[:all]
+        raise UsageError, "--active applies to 'goal list' only." if options[:active]
         raise UsageError, "Unexpected argument: #{args[1]}. Run 'workspace goal --help'." if args.size > 1
 
         @goal_command.show(args.first || @names.current_workspace!(nil), json: options[:json])
@@ -309,6 +310,7 @@ module Workspace
           opts.separator "list: one line per goal: workspace, state, stage, step, agent state."
           opts.separator ""
           opts.on("--all", "list: include workspaces with no plan, run or spine (state none)") { options[:all] = true }
+          opts.on("--active", "list: leave out stopped goals that have no run") { options[:active] = true }
           opts.on("--json", "Print one JSON document (see docs/README.goal.md)") { options[:json] = true }
           opts.on("-h", "--help", "Show this help") { options[:help] = true }
           opts.separator ""
@@ -316,6 +318,7 @@ module Workspace
           opts.separator "  workspace goal show    # the goal of the workspace you are in"
           opts.separator "  workspace goal show LAB-1 --json    # the goal for a ticket key, as JSON"
           opts.separator "  workspace goal list    # one line per goal"
+          opts.separator "  workspace goal list --active    # without stopped goals that have no run"
         end
       end
 

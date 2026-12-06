@@ -424,7 +424,7 @@ RSpec.describe Workspace::CLI do
         expect(JSON.parse(output.string.lines.last)).to include("ok" => false, "code" => "usage")
         expect(JSON.parse(output.string.lines.last)["error"]).to match(/--since needs a whole number/)
       end
-      expect { cli.run(["workflow", "status", "--since", "1"]) }.to raise_error(FakeSystemExit)
+      expect { cli.run(["workflow", "status", "--since", "x"]) }.to raise_error(FakeSystemExit)
       expect(workflow_command.calls.map(&:first)).not_to include(:events)
     end
 
@@ -502,10 +502,10 @@ RSpec.describe Workspace::CLI do
       cli.run(["workflow", "status", "wr_1"])
 
       expect(workflow_command.calls.map(&:last).map { |kw| kw.merge(scope: kw[:scope]&.to_h) }).to eq([
-        {run: nil, scope: {kind: :workspace, workspace: "detected-ws", project: nil}, json: false, hint: true, table: false},
-        {run: nil, scope: {kind: :workspace, workspace: "api", project: nil}, json: true, hint: false, table: false},
-        {run: nil, scope: {kind: :all, workspace: nil, project: nil}, json: true, hint: true, table: false},
-        {run: "wr_1", scope: nil, json: false, hint: true, table: false}
+        {run: nil, scope: {kind: :workspace, workspace: "detected-ws", project: nil}, json: false, hint: true, table: false, going: false, since: nil},
+        {run: nil, scope: {kind: :workspace, workspace: "api", project: nil}, json: true, hint: false, table: false, going: false, since: nil},
+        {run: nil, scope: {kind: :all, workspace: nil, project: nil}, json: true, hint: true, table: false, going: false, since: nil},
+        {run: "wr_1", scope: nil, json: false, hint: true, table: false, going: false, since: nil}
       ])
     end
 
@@ -549,7 +549,7 @@ RSpec.describe Workspace::CLI do
       expect(workflow_command.calls.map(&:last).map { |kw| kw.values_at(:table, :json) }).to eq([[true, false], [true, true], [true, false]])
 
       cli.run(["workflow", "status", "--help"])
-      expect(output.string).to include("--project [NAME] | --all] [--table] [--json]").and include("--table")
+      expect(output.string).to include("--project [NAME] | --all] [--going | --since DURATION] [--table] [--json]").and include("--table")
     end
 
     it "passes --needs-me through as the needs_me scope, narrowed by --name, and refuses what it can't combine with" do
@@ -889,6 +889,56 @@ RSpec.describe Workspace::CLI do
         expect(JSON.parse(output.string.lines.last)).to include("ok" => false, "code" => "usage")
       end
       expect(workflow_command.calls).to be_empty
+    end
+
+    context "status --going and --since" do
+      let(:out) { StringIO.new }
+      let(:err) { StringIO.new }
+      let(:root) { Dir.mktmpdir }
+      let(:now) { Time.utc(2026, 1, 10, 12, 0, 0) }
+      let(:base) { JSON.parse(File.read(File.join(PROJECT_ROOT, "spec/fixtures/workflow_runs/looped_twice.json"))) }
+      let(:real_cli) do
+        runs_dir = File.join(root, "runs")
+        archive_dir = File.join(root, "archive")
+        FileUtils.mkdir_p([runs_dir, archive_dir])
+        write_run(runs_dir, "wr_going", "running", nil, "other")
+        write_run(archive_dir, "wr_recent", "completed", now - 86_400)
+        write_run(archive_dir, "wr_old", "completed", now - (7 * 86_400))
+        write_run(archive_dir, "wr_other_recent", "failed", now - 3600, "other")
+        store = Workspace::WorkflowRunStore.new(dir: runs_dir, archive_dir: archive_dir)
+        snapshot_client = instance_double(Workspace::AgentSnapshotClient, fetch: {"panes" => []})
+        status = Workspace::WorkflowStatus.new(store: store, panes: instance_double(Workspace::WorkflowPanes, pane_of: "%sim", alive?: true, daemon_running?: true), snapshot_client: snapshot_client,
+          ask_store_for: ->(_) { instance_double(Workspace::AskStore, list: []) }, gate_note: instance_double(Workspace::WorkflowGateNote, find: nil))
+        command = Workspace::Commands::Workflow.new(lint: nil, catalog: nil, engine: nil, status: status, store: store, panes: nil, files: nil, run_files: nil, process_tree: nil, lock_holder: nil, output: out, clock: -> { now })
+        build_test_cli(workflow_command: command, output: out, error_output: err)[0]
+      end
+
+      def write_run(dir, id, state, ended, workspace = "simulation")
+        run = base.merge("id" => id, "state" => state, "workspace" => workspace, "created_at" => "2026-01-01T00:00:00Z", "ended_at" => ended&.iso8601)
+        File.write(File.join(dir, "#{id}.json"), JSON.generate(run))
+      end
+
+      def run_ids(*args)
+        out.truncate(0)
+        out.rewind
+        real_cli.run(["workflow", "status", *args, "--json"])
+        JSON.parse(out.string)["runs"].map { |row| row["id"] }
+      end
+
+      after { FileUtils.remove_entry(root) }
+
+      it "returns only runs still going for --all --going" do
+        expect(run_ids("--all", "--going")).to eq(["wr_going"])
+      end
+
+      it "adds the runs that ended within the window and drops older ones for --all --since" do
+        expect(run_ids("--all", "--since", "2d")).to contain_exactly("wr_going", "wr_recent", "wr_other_recent")
+      end
+
+      it "applies the window at workspace scope too" do
+        expect(run_ids("--name", "simulation", "--since", "2d")).to eq(["wr_recent"])
+        expect(run_ids("--name", "simulation", "--since", "30d")).to contain_exactly("wr_recent", "wr_old")
+      end
     end
   end
 end
