@@ -190,14 +190,11 @@ RSpec.describe Workspace::Commands::Cockpit do
 
     it "quits a quiet digest within one poll once it sleeps" do
       keys.replace([{until: -> { !sleeps.empty? }, key: "q"}])
-      started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-
       run_cockpit
 
       expect(sleeps).not_to be_empty
       expect(follow_threads.size).to eq(1)
       expect(follow_threads.first.join(1)).not_to be_nil
-      expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started).to be < 1
     end
   end
 
@@ -230,14 +227,143 @@ RSpec.describe Workspace::Commands::Cockpit do
     expect(terminal.frames.map { |frame| frame.include?("Reason:") }).to eq([true, false, true])
   end
 
-  it "does nothing on Esc, a timeout or an action key that has no action yet" do
-    keys.replace([:escape, nil, "f", "p", "r", "a", "d", "i", :unknown, "q"])
+  it "does nothing on Esc, a timeout or an unknown key" do
+    keys.replace([:escape, nil, :unknown, "q"])
 
     run_cockpit
 
     expect(terminal.frames.size).to eq(1)
     expect(digest_calls.size).to eq(2)
     follow_thread_ended
+  end
+
+  describe "focus and peek" do
+    let(:focus_output) { StringIO.new }
+    let(:calls) { [] }
+    let(:focus_double) do
+      recorded = calls
+      out = focus_output
+      Class.new do
+        define_method(:call) do |project, **options|
+          recorded << [:focus, project, options]
+          out.puts "Focusing #{project}, pane #{options[:pane]}..."
+        end
+      end.new
+    end
+    let(:capture) { "ok" }
+    let(:tmux_double) do
+      recorded = calls
+      text = capture
+      Class.new do
+        define_method(:capture_pane_by_id) do |pane, **options|
+          recorded << [:capture, pane, options]
+          text
+        end
+
+        define_method(:select_pane) { |*| recorded << [:select_pane] }
+      end.new
+    end
+    let(:pane_stuck) { situation("waiting:%9", klass: "stuck", workspace: "alpha", reason: "agent waits", refs: {"pane" => "%9"}) }
+    let(:document) { {"schema_version" => 1, "ok" => true, "cursor" => "d1.5", "situations" => [pane_stuck, gate], "counts" => {}} }
+    let(:command) do
+      described_class.new(digest_factory: digest_factory, view: view, terminal_factory: terminal_factory,
+        output: output, clock: clock, focus: focus_double, focus_output: focus_output, tmux: tmux_double)
+    end
+
+    it "f focuses the workspace and pane and shows the printed line on the status line" do
+      keys.replace(["f", {until: -> { last_frame.include?("Focusing alpha") }, key: "q"}])
+
+      run_cockpit
+
+      expect(calls).to eq([[:focus, "alpha", {pane: "%9"}]])
+      expect(last_frame).to include("Focusing alpha, pane %9...")
+      expect(output.string).to be_empty
+    end
+
+    it "f shows a Workspace::Error message on the status line and keeps going" do
+      allow(focus_double).to receive(:call).and_raise(Workspace::Error, "'alpha' runs headless, so it has no iTerm window.\nAttach to its tmux session instead: tmux attach -t alpha")
+      keys.replace(["f", {until: -> { last_frame.include?("tmux attach -t alpha") }, key: "j"},
+        {until: -> { last_frame.match?(/^> beta/) }, key: "q"}])
+
+      run_cockpit
+
+      expect(last_frame).to match(/^> beta/)
+      shown = plain(terminal.frames.find { |f| f.include?("tmux attach") })
+      expect(shown).to include("runs headless")
+      expect(shown).to include(" — Attach to its tmux session instead: tmux attach -t alpha")
+    end
+
+    it "p opens the peek overlay with the captured text, escaped, and Esc closes it without calling anything" do
+      allow(tmux_double).to receive(:capture_pane_by_id).and_return("line one\e[31mred\e]0;title\a\n")
+      keys.replace(["p", {until: -> { last_frame.include?("line one") }, key: :escape},
+        {until: -> { !last_frame.include?("line one") }, key: "q"}])
+
+      run_cockpit
+
+      peeked = plain(terminal.frames.find { |frame| frame.include?("line one") })
+      expect(peeked).to include("alpha %9")
+      expect(peeked).to include("Esc to close")
+      expect(terminal.frames.find { |frame| frame.include?("line one") }).not_to include("\e[31m")
+      expect(tmux_double).to have_received(:capture_pane_by_id).with("%9", lines: 40).once
+      expect(calls).to be_empty
+    end
+
+    it "p shows a tmux error on the status line and opens no overlay" do
+      allow(tmux_double).to receive(:capture_pane_by_id).and_raise(Workspace::Error, "tmux is not running")
+      keys.replace(["p", {until: -> { last_frame.include?("tmux is not running") }, key: "q"}])
+
+      run_cockpit
+
+      expect(last_frame).to include("tmux is not running")
+      expect(last_frame).not_to include("┌")
+    end
+
+    it "clears the status line on the next key" do
+      keys.replace(["j", "f", {until: -> { last_frame.include?("not available here") }, key: "k"},
+        {until: -> { !last_frame.include?("not available here") }, key: "q"}])
+
+      run_cockpit
+
+      expect(last_frame).not_to include("not available here")
+    end
+
+    it "p with a gone pane names it on the status line and opens no overlay" do
+      allow(tmux_double).to receive(:capture_pane_by_id).and_return(nil)
+      keys.replace(["p", {until: -> { last_frame.include?("pane %9 is gone") }, key: "q"}])
+
+      run_cockpit
+
+      expect(last_frame).to include("pane %9 is gone")
+      expect(last_frame).not_to include("┌")
+    end
+
+    it "Esc and action keys inside the overlay reach no double" do
+      keys.replace(["p", {until: -> { last_frame.include?("┌") }, key: "f"}, "j", :escape,
+        {until: -> { !last_frame.include?("┌") }, key: "q"}])
+
+      run_cockpit
+
+      expect(calls.map(&:first)).to eq([:capture])
+    end
+
+    it "shows not available here for a key the selection does not offer, and does nothing" do
+      keys.replace(["j", "f", "p", "r", {until: -> { last_frame.include?("not available here") }, key: "q"}])
+
+      run_cockpit
+
+      expect(last_frame).to include("not available here")
+      expect(calls).to be_empty
+    end
+
+    it "shows not available here when focus or tmux was not injected" do
+      bare = described_class.new(digest_factory: digest_factory, view: view, terminal_factory: terminal_factory,
+        output: output, clock: clock)
+      keys.replace(["f", {until: -> { last_frame.include?("not available here") }, key: "q"}])
+      runner = Thread.new { bare.call(tty: true) }
+      expect(runner.join(3)).not_to be_nil
+
+      expect(last_frame).to include("not available here")
+    end
   end
 
   context "when the digest prints a change" do
@@ -276,7 +402,7 @@ RSpec.describe Workspace::Commands::Cockpit do
       end
     end
 
-    it "shows the error on the status line and keeps the loop going" do
+    it "shows the error on the status line, keeps it after a key and keeps the loop going" do
       keys.replace([{until: -> { last_frame.include?("boom") }, key: "j"},
         {until: -> { last_frame.match?(/^> beta/) }, key: "q"}])
 

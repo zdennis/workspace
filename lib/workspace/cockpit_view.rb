@@ -210,7 +210,7 @@ module Workspace
     def peek_box(overlay, width, height)
       return [] if height < 1
       inner = width - 4
-      title = fit(" #{overlay[:title]} ", width - 2)
+      title = fit(" #{overlay[:title]} · Esc to close ", width - 2)
       top = "┌#{title.ljust(width - 2, "─")}┐"
       return [top] if height < 2
       captured = overlay[:text].to_s.scrub.split("\n", -1)

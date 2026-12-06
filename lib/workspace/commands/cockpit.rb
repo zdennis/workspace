@@ -18,7 +18,13 @@ module Workspace
       KEY_TIMEOUT = 0.25
 
       # Seconds quit waits for the follow thread to end before it stops waiting.
-      JOIN_TIMEOUT = 5
+      JOIN_TIMEOUT = 1
+
+      # The status line text for a key the selected situation does not offer.
+      NOT_AVAILABLE = "not available here"
+
+      # Lines a peek captures from the bottom of the pane.
+      PEEK_LINES = 40
 
       # Keys that quit outside an overlay.
       QUIT_KEYS = ["q", :interrupt].freeze
@@ -73,12 +79,19 @@ module Workspace
       # @param terminal_factory [#call] builds a {Workspace::CockpitTerminal}
       # @param output [IO] where `once:` prints its frame
       # @param clock [#now] the time ages are counted to
-      def initialize(digest_factory:, view:, terminal_factory:, output: $stdout, clock: Time)
+      # @param focus [Workspace::Commands::Focus, nil] the cockpit's own instance, built with +focus_output+ as
+      #   its `output:`, so what it prints never reaches the terminal
+      # @param focus_output [StringIO, nil] the buffer +focus+ prints into; its last line goes to the status line
+      # @param tmux [Workspace::Tmux, nil] reads a pane's text for peek
+      def initialize(digest_factory:, view:, terminal_factory:, output: $stdout, clock: Time, focus: nil, focus_output: nil, tmux: nil)
         @digest_factory = digest_factory
         @view = view
         @terminal_factory = terminal_factory
         @output = output
         @clock = clock
+        @focus = focus
+        @focus_output = focus_output
+        @tmux = tmux
       end
 
       # @param once [Boolean] print one frame to the output and return, without a terminal
@@ -110,6 +123,7 @@ module Workspace
       # name read and set them through {#act}.
       def run(terminal, width, height, only, color)
         @status = nil
+        @feed_error = nil
         @overlay = nil
         @detail = true
         model = CockpitModel.new(read_document(only))
@@ -122,7 +136,7 @@ module Workspace
           frame = render(model, terminal, width, height, color)
           terminal.draw(frame) unless frame == drawn
           drawn = frame
-          break if key(terminal.read_key(timeout: KEY_TIMEOUT), model) == :quit
+          break if key(terminal.read_key(timeout: KEY_TIMEOUT), model, terminal) == :quit
         end
       ensure
         stop_follow(thread, stop)
@@ -131,14 +145,15 @@ module Workspace
       def render(model, terminal, width, height, color)
         rows, cols = terminal.size
         @view.render(model, width: width || cols, height: height || rows, color: color, overlay: @overlay,
-          status: @status, now: @clock.now, detail: @detail)
+          status: @status || @feed_error, now: @clock.now, detail: @detail)
       end
 
       # What one key does. An overlay takes the keys first: Esc closes it and Ctrl-C quits.
       #
       # @return [Symbol, nil] :quit to end the loop
-      def key(key, model)
+      def key(key, model, terminal)
         return nil if key.nil?
+        @status = nil
         return overlay_key(key) if @overlay
         return :quit if QUIT_KEYS.include?(key)
         if MOVES.key?(key)
@@ -146,7 +161,11 @@ module Workspace
         elsif key == :enter
           @detail = !@detail
         elsif CockpitModel::ACTION_KEYS.include?(key)
-          act(key, model.selected)
+          if model.actions_for(model.selected).include?(key)
+            act(key, model.selected, terminal)
+          else
+            @status = NOT_AVAILABLE
+          end
         end
         nil
       end
@@ -157,14 +176,63 @@ module Workspace
         nil
       end
 
-      # Runs the action a key names on the selected situation. No action is wired yet, so every key does
-      # nothing.
+      # Runs the action a key names on the selected situation, which offers it. An action whose collaborator was
+      # not injected says "not available here" and does nothing.
       #
       # @param key [String] one of {CockpitModel::ACTION_KEYS}
       # @param situation [Hash, nil]
+      # @param terminal [Workspace::CockpitTerminal] for actions that read a line
       # @return [void]
-      def act(key, situation)
-        nil
+      def act(key, situation, terminal)
+        return @status = NOT_AVAILABLE unless available?(key)
+        case key
+        when "f" then focus(situation)
+        when "p" then peek(situation)
+        end
+      end
+
+      def available?(key)
+        case key
+        when "f" then !(@focus.nil? || @focus_output.nil?)
+        when "p" then !@tmux.nil?
+        else false
+        end
+      end
+
+      def focus(situation)
+        @focus_output.truncate(0)
+        @focus_output.rewind
+        @focus.call(situation["workspace"], pane: situation.dig("refs", "pane"))
+        @status = last_line(@focus_output.string) || "Focused #{situation["workspace"]}"
+      rescue Workspace::Error => e
+        @status = cause_and_hint(e.message) || "Could not focus #{situation["workspace"]}"
+      end
+
+      def peek(situation)
+        pane = situation.dig("refs", "pane")
+        text = @tmux.capture_pane_by_id(pane, lines: PEEK_LINES)
+        if text.nil?
+          @status = "pane #{pane} is gone"
+        else
+          @overlay = {type: :peek, title: "#{situation["workspace"]} #{pane}", text: text}
+        end
+      rescue Workspace::Error => e
+        @status = cause_and_hint(e.message) || "Could not read pane #{pane}"
+      end
+
+      # The first and last line of a message, so the cause and the hint both show. When both don't fit
+      # {DEFAULT_WIDTH} columns, the cause is cut and the hint stays whole.
+      def cause_and_hint(text)
+        lines = text.to_s.lines.map(&:strip).reject(&:empty?)
+        return lines.first if lines.size < 2
+        cause, hint = lines.first, lines.last
+        room = DEFAULT_WIDTH - hint.length - 3
+        cause = "#{cause[0, room - 1]}…" if cause.length > room && room > 10
+        "#{cause} — #{hint}"
+      end
+
+      def last_line(text)
+        text.to_s.lines.map(&:strip).reject(&:empty?).last
       end
 
       def start_follow(cursor, only, feed, stop)
@@ -194,8 +262,9 @@ module Workspace
         until feed.empty?
           kind, value = feed.pop
           if kind == :error
-            @status = value
+            @feed_error = value
           else
+            @feed_error = nil
             model.apply_line(value)
           end
         end
@@ -204,6 +273,7 @@ module Workspace
 
       def reload(model, only)
         model.apply_document(read_document(only))
+        @feed_error = nil
       rescue Workspace::Error => e
         @status = "Could not read the digest again: #{e.message}"
       end

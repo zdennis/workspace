@@ -210,6 +210,7 @@ RSpec.describe Workspace::CockpitView do
 
       expect(lines.size).to eq(12)
       expect(lines[1]).to start_with("┌ pane %3 ")
+      expect(lines[1]).to include("Esc to close")
       expect(lines[1]).to end_with("┐")
       expect(lines[-3]).to start_with("└")
       expect(lines[-4]).to eq("│ #{"\\e[31mred".ljust(76)} │")
