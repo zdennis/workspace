@@ -191,6 +191,7 @@ New per-file detail goes there, never here.
 - `lib/workspace/permission_policy.rb` — Decides allow, ask or deny for an agent tool call from layered rules, deny first, matching each piece of a Bash command.
 - `lib/workspace/permission_policy_config.rb` — Builds the permission policy for a workspace from every config layer and its bound run, or nothing on any error.
 - `lib/workspace/goal_reader.rb` — Reads one workspace's goal for the agent daemon from its own monitor, plan, spine, asks and runs, never running git per call.
+- `lib/workspace/goal_watch.rb` — The daemon's fan-out subscriber that records `goal_changed` in the event log when a workspace's goal state, waiting_on, step or next event changes, debounced.
 
 ### Templates (`docs/architecture/template.md`)
 
