@@ -772,6 +772,70 @@ RSpec.describe Workspace::WorkflowStatus do
     it "adds finished runs with all" do
       expect(status.runs(all: true)["runs"].map { |run| [run["id"], run["state"]] }).to eq([%w[wr_1 running], %w[wr_2 running], %w[wr_3 completed]])
     end
+
+    describe "with going and since" do
+      let(:ids) { %w[wr_1 wr_2 wr_3 wr_4 wr_5] }
+      let(:presented) { [] }
+
+      def ids_of(**options)
+        status.runs(**options)["runs"].map { |run| run["id"] }
+      end
+
+      def finish(id, **times)
+        edit_run(store, id) { |run| run.merge!({"state" => "completed"}.merge(times)) }
+      end
+
+      before do
+        allow(snapshot_client).to receive(:fetch).and_return("panes" => [])
+        allow(store).to receive(:events_path) do |id|
+          presented << id
+          "/events/#{id}"
+        end
+      end
+
+      it "drops finished runs with going, even with all, and never presents them" do
+        expect(ids_of(all: true, going: true)).to eq(%w[wr_1 wr_2])
+        expect(presented).to eq(%w[wr_1 wr_2])
+      end
+
+      it "keeps going runs and finished runs that ended since, and drops older ones without presenting them" do
+        create(pane: "%9")
+        create(pane: "%10")
+        finish("wr_4", "ended_at" => "2026-10-03T12:00:00Z")
+
+        expect(ids_of(all: true, since: Time.utc(2026, 10, 4, 12, 30))).to eq(%w[wr_1 wr_2 wr_5 wr_3])
+        expect(presented).not_to include("wr_4")
+      end
+
+      it "reads finished runs of the workspace with since even when all is false" do
+        create(pane: "%9")
+        create(pane: "%10")
+        finish("wr_4", "ended_at" => "2026-10-03T12:00:00Z")
+
+        expect(ids_of(workspace: "app", since: Time.utc(2026, 10, 4, 12, 30))).to eq(%w[wr_1 wr_5 wr_3])
+        expect(presented).not_to include("wr_4")
+      end
+
+      it "keeps a run that ended exactly at since" do
+        expect(ids_of(since: Time.utc(2026, 10, 4, 12, 59))).to include("wr_3")
+      end
+
+      it "falls back to created_at for a finished run with no ended_at" do
+        create(pane: "%9")
+        finish("wr_4", "ended_at" => nil)
+
+        expect(ids_of(since: Time.utc(2026, 10, 4, 11, 0))).to include("wr_4")
+        expect(ids_of(since: Time.utc(2026, 10, 4, 12, 30))).not_to include("wr_4")
+      end
+
+      it "drops a finished run whose time can't be read, without presenting it" do
+        create(pane: "%9")
+        finish("wr_4", "ended_at" => "yesterday")
+
+        expect(ids_of(since: Time.utc(2026, 10, 1))).to eq(%w[wr_1 wr_2 wr_3])
+        expect(presented).not_to include("wr_4")
+      end
+    end
   end
 
   describe "a gate's note" do
@@ -1311,6 +1375,26 @@ RSpec.describe Workspace::WorkflowStatus do
 
     before do
       allow(snapshot_client).to receive(:fetch).and_return("panes" => [])
+    end
+
+    it "drops finished runs with going, and runs that ended before since, without presenting them" do
+      create(workspace: "app", bound: false)
+      create(workspace: "app", bound: false)
+      create(workspace: "app", bound: false)
+      finish("wr_2", "2026-10-04T12:50:00Z")
+      finish("wr_3", "2026-10-03T12:00:00Z")
+      presented = []
+      allow(store).to receive(:events_path) do |id|
+        presented << id
+        "/events/#{id}"
+      end
+
+      expect(status.in_project(project, going: true)["runs"].map { |run| run["id"] }).to eq(["wr_1"])
+      expect(presented).to eq(["wr_1"])
+
+      presented.clear
+      expect(status.in_project(project, since: Time.utc(2026, 10, 4, 12, 30))["runs"].map { |run| run["id"] }).to eq(%w[wr_1 wr_2])
+      expect(presented).to eq(%w[wr_1 wr_2])
     end
 
     it "lists a member's active runs, then its finished runs, leaving out another project's" do
