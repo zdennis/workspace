@@ -97,6 +97,7 @@ workspace <subcommand> [options]
 | capabilities | [README](docs/README.capabilities.md) | Print what this CLI supports, as feature revisions (for scripts and the UI) |
 | capture | [README](docs/README.capture.md) | Print a tmux pane's scrollback buffer to stdout |
 | cleanup | [README](docs/README.cleanup.md) | Detect and remove zombie sessions from state |
+| cockpit | [README](docs/README.cockpit.md) | A full-pane, live view of the digest's open situations, with keys to focus, peek, resume, approve, mark inbox items done and answer asks; `--once` prints one frame |
 | config | [README](docs/README.config.md) | Show, validate, set, get, unset, edit or describe (keys) project or global configuration |
 | current | [README](docs/README.current.md) | Print the workspace project name for the current directory |
 | daemon | [README](docs/README.daemon.md) | List, show, restart (one or all), read the log of agent daemons, or `watch` a workspace's workflow runs as they happen |

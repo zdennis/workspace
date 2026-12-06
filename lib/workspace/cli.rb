@@ -19,7 +19,7 @@ module Workspace
       template capabilities daemon sessions review snapshot ask inbox hooks session-event agent-run handoff pipeline run library lib instructions workflow step work-queue wq
       ai
       run-and-report report-run-status layout config tmux statusline current
-      list-projects list status repair cleanup prune set-command event-log events digest
+      list-projects list status repair cleanup prune set-command event-log events digest cockpit
       whereis lookup dir alfred shell-init version help
     ].freeze
 
@@ -87,6 +87,7 @@ module Workspace
     # @param restore_command [Workspace::Commands::Restore, nil] pre-built restore command
     # @param events_command [Workspace::Commands::Events, nil] pre-built events command
     # @param digest_command [Workspace::Commands::DigestCommand, nil] pre-built digest command
+    # @param cockpit_command [Workspace::Commands::Cockpit, nil] pre-built cockpit command
     # @param snapshot_command [Workspace::Commands::Snapshot, nil] pre-built snapshot command
     # @param inbox_command [Workspace::Commands::Inbox, nil] pre-built inbox command
     # @param config_report [Workspace::ConfigReport, nil] builds the `config show/validate --json` documents
@@ -107,7 +108,7 @@ module Workspace
     # @param launcher [CLI::Launcher] what every launching verb shares
     # @param relauncher [CLI::Relauncher] stops and relaunches workspaces for `relaunch`
     # @param families [Hash{Symbol=>#call}] the family parser of each {ROUTES} key, called with the verb, its arguments and the {Invocation}
-    def initialize(config:, state:, project_config:, git:, window_manager:, doctor:, project_settings:, hook_runner:, project_detector:, launch_command:, kill_command:, finish_command:, start_command:, stop_command:, focus_command:, tile_command:, layout_command:, resize_command:, init_command:, repair_command:, cleanup_command:, prune_command:, claude_command:, lookup_command:, update_pane_command:, run_command:, run_result_store:, run_and_report_command:, capture_command:, wait_until_content_command:, lock_command:, dev_command:, parent_command:, session_event_command:, config_command:, statusline_command:, ask_command:, common:, names:, launcher:, relauncher:, families:, hooks_command: nil, agent_hook_setup: nil, name_migration: nil, notes_command: nil, notes_setup: nil, claude_trust: nil, ticket_command: nil, skills_command: nil, pull_request_command: nil, rebase_command: nil, push_command: nil, pr_feedback_command: nil, promote_command: nil, rename_command: nil, projects_command: nil, groups_command: nil, capabilities_command: nil, ui_command: nil, binding_command: nil, library_command: nil, library: nil, instructions_command: nil, instruction_composer: nil, workflow_start_command: nil, go_command: nil, restore_command: nil, snapshot_command: nil, events_command: nil, digest_command: nil, project_actions_command: nil, remove_command: nil, inbox_command: nil, config_report: nil, tmuxinator_report: nil, exit_handler: Kernel, logger: Workspace::Logger.new, output: $stdout, error_output: $stderr, input: $stdin, working_dir: Dir.pwd, launch_mode: nil, liveness: nil, window_liveness: nil, env: ENV, workspace_name: nil)
+    def initialize(config:, state:, project_config:, git:, window_manager:, doctor:, project_settings:, hook_runner:, project_detector:, launch_command:, kill_command:, finish_command:, start_command:, stop_command:, focus_command:, tile_command:, layout_command:, resize_command:, init_command:, repair_command:, cleanup_command:, prune_command:, claude_command:, lookup_command:, update_pane_command:, run_command:, run_result_store:, run_and_report_command:, capture_command:, wait_until_content_command:, lock_command:, dev_command:, parent_command:, session_event_command:, config_command:, statusline_command:, ask_command:, common:, names:, launcher:, relauncher:, families:, hooks_command: nil, agent_hook_setup: nil, name_migration: nil, notes_command: nil, notes_setup: nil, claude_trust: nil, ticket_command: nil, skills_command: nil, pull_request_command: nil, rebase_command: nil, push_command: nil, pr_feedback_command: nil, promote_command: nil, rename_command: nil, projects_command: nil, groups_command: nil, capabilities_command: nil, ui_command: nil, binding_command: nil, library_command: nil, library: nil, instructions_command: nil, instruction_composer: nil, workflow_start_command: nil, go_command: nil, restore_command: nil, snapshot_command: nil, events_command: nil, digest_command: nil, cockpit_command: nil, project_actions_command: nil, remove_command: nil, inbox_command: nil, config_report: nil, tmuxinator_report: nil, exit_handler: Kernel, logger: Workspace::Logger.new, output: $stdout, error_output: $stderr, input: $stdin, working_dir: Dir.pwd, launch_mode: nil, liveness: nil, window_liveness: nil, env: ENV, workspace_name: nil)
       @config = config
       @state = state
       @project_config = project_config
@@ -177,6 +178,7 @@ module Workspace
       @snapshot_command = snapshot_command
       @events_command = events_command
       @digest_command = digest_command
+      @cockpit_command = cockpit_command
       @config_report = config_report
       @tmuxinator_report = tmuxinator_report
       @project_actions_command = project_actions_command
@@ -336,6 +338,8 @@ module Workspace
         cmd_events(args)
       when "digest"
         cmd_digest(args)
+      when "cockpit"
+        cmd_cockpit(args)
       when "whereis"
         cmd_whereis(args)
       when "lookup"
@@ -548,6 +552,7 @@ module Workspace
           capabilities    Print what this CLI supports, as feature revisions (for scripts and the UI)
           capture         Print a tmux pane's scrollback buffer to stdout
           cleanup         Detect and remove zombie sessions from state (--dry-run reports only)
+          cockpit         A full-pane view of the digest: what needs you, live, with keys to focus, peek, resume, approve and answer
           config          Show, validate, set, get, unset, edit or describe (keys) project or global configuration (this workspace's, or config get [WS] KEY)
           current         Print the workspace project name for the current directory
           daemon          List, show, restart (one or all) or read the log of agent daemons
@@ -4931,6 +4936,51 @@ module Workspace
       raise UsageError, "--follow needs --json" if options[:follow] && !options[:json]
 
       @digest_command.call(**options)
+    end
+
+    def cmd_cockpit(args)
+      options = {once: false, width: nil, height: nil, only: nil, color: nil}
+      help = false
+      parser = OptionParser.new do |opts|
+        opts.banner = "Usage: workspace cockpit [--once] [--width N] [--height N] [--class LIST] [--[no-]color]"
+        opts.separator ""
+        opts.separator "A full-pane view of `workspace digest`: the open situations by class, kept live from the"
+        opts.separator "digest's change lines. Run it in a plain pane or window; it needs a terminal on stdin and stdout."
+        opts.separator ""
+        opts.separator "Keys: j/k or arrows move, Enter shows or hides the detail, q or Ctrl-C quits, Esc closes a box."
+        opts.separator "On the selected situation: f focuses its pane, p peeks at it, i answers its ask; r resumes a"
+        opts.separator "stuck run, a approves a gate and d marks its inbox items done, each after a y/N."
+        opts.separator ""
+        opts.separator "Options:"
+        opts.on("--once", "Print one frame and exit, without a terminal or keys (for scripts and tests)") { options[:once] = true }
+        opts.on("--width N", Integer, "Frame columns (default: the terminal's, or 100 with --once)") { |value| options[:width] = positive_cockpit_size!("--width", value) }
+        opts.on("--height N", Integer, "Frame lines (default: the terminal's, or 40 with --once)") { |value| options[:height] = positive_cockpit_size!("--height", value) }
+        opts.on("--class LIST", "Only these digest classes, comma-separated (#{DigestDocument::CLASSES.join(", ")})") do |value|
+          classes = value.split(",").map(&:strip).reject(&:empty?)
+          raise UsageError, "--class needs at least one class: #{DigestDocument::CLASSES.join(", ")}." if classes.empty?
+          unknown = classes - DigestDocument::CLASSES
+          raise UsageError, "Unknown class: #{unknown.join(", ")}. Classes are #{DigestDocument::CLASSES.join(", ")}." unless unknown.empty?
+          options[:only] = (options[:only] || []) | classes
+        end
+        opts.on("--[no-]color", "Bold and inverse (default: on in the terminal, off with --once)") { |value| options[:color] = value }
+        opts.on("-h", "--help", "Show this help") { help = true }
+        opts.separator ""
+        opts.separator "Examples:"
+        opts.separator "  workspace cockpit    # watch what needs you and act on it"
+        opts.separator "  workspace cockpit --class stuck,need    # only what blocks a person"
+        opts.separator "  workspace cockpit --once --width 100 --height 30    # print one frame, for a script"
+      end
+      parser.parse!(args)
+      return @output.puts(parser.help) if help
+      raise UsageError, "Unexpected argument: #{args.first}\n\n#{parser.help}" unless args.empty?
+
+      tty = @input.tty? && @output.tty?
+      @cockpit_command.call(**options, tty: tty)
+    end
+
+    def positive_cockpit_size!(flag, value)
+      raise UsageError, "#{flag} must be a positive number" unless value.positive?
+      value
     end
 
     def cmd_event_log(args)

@@ -21,7 +21,7 @@ It reads constants, config paths and the `PATH`. It starts no process and touche
 ```json
 {"schema_version":1,"ok":true,"version":"0.27.1",
  "features":{"envelope":1,"error_codes":1,"name_scope":1,"name_suffix":1,"no_input":1,"action_json":1,
-   "sessions":7,"locks_json":2,"git_facts":1,"prune_safe":2,"snapshot":7,"waiting_detail":1,"events_follow":1,"events_tool_input":1,"events_permission_wait":1,"digest":1,
+   "sessions":7,"locks_json":2,"git_facts":1,"prune_safe":2,"snapshot":7,"waiting_detail":1,"events_follow":1,"events_tool_input":1,"events_permission_wait":1,"digest":1,"cockpit":1,
    "actions_manifest":0,"agent_send":1,"agent_spawn":1,"spawn_cleanup":2,"focus_pane":1,"focus_cycle":1,"state_done":1,
    "doctor_json":1,"daemon_control":4,"daemon_watch":1,"config_json":2,"config_scopes":2,"tmux_show":1,"tasks":1,"event_emitters":2,
    "ui_open":5,"ui_status":1,"pane_bindings":3,"library":5,"library_play":3,"library_recipes":2,"library_copy":4,"library_installed":1,"instructions":1,"restore":1,
@@ -68,6 +68,7 @@ It reads constants, config paths and the `PATH`. It starts no process and touche
 | `events_follow` | `events [--follow] [--json] [--types] [--since CURSOR]` reads the event log and every agent daemon's hook events (`tool_started`, `tool_finished`, `permission_requested`, `permission_resolved`, `notification`, `subagent_started`, `subagent_stopped`, `session_started`, `session_ended`, `prompt_submitted`, each with `boot_id` and `seq`) as one stream, with an opaque cursor on every line (see [`events`](README.events.md)) |
 | `events_permission_wait` | `events` hook lines `permission_requested` (the agent asked a person to allow a tool), `permission_resolved` (how that wait ended: `outcome` `approved`, `denied`, `interrupted` or `superseded`, `by` the event that ended it, and `wait_ms`, the milliseconds waited) and `notification` (`notification_type` only, never the text); Claude Code sends nothing on deny or Esc, so those outcomes are inferred (see [`events`](README.events.md#permission-waits)) |
 | `digest` | `digest [--since CURSOR] [--class LIST] [--strip] [--follow] [--json]` folds the event streams into situations by cause (`stuck`, `need`, `default`, `fyi`, `progress`, `done`) and prints them. `--json` is one document with `schema_version` 1, a `d1.<revision>` `cursor`, `situations` and `counts`; `--follow --json` prints one line per change (see [`digest`](README.digest.md)) |
+| `cockpit` | `cockpit [--once] [--width N] [--height N] [--class LIST] [--[no-]color]` is a full-pane terminal view of the digest that stays live and acts on the selected situation (focus, peek, resume, approve, inbox done, ask answer); `--once` prints one frame without a terminal |
 | `events_tool_input` | `events --name WS` keeps only that workspace's events (exact name), and `tool_started` and `tool_finished` lines carry `input`, a summary of the tool call of at most 4096 bytes (see [`events`](README.events.md)) |
 | `actions_manifest` | Not available yet |
 | `agent_send` | `agent-run send --pane` types text or tmux keys into one named pane; `ask answer --deliver` types an answer into the asking pane |

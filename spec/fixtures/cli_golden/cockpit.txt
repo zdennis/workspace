@@ -1,0 +1,50 @@
+### workspace cockpit --help
+--- exit 0
+--- stdout
+Usage: workspace cockpit [--once] [--width N] [--height N] [--class LIST] [--[no-]color]
+
+A full-pane view of `workspace digest`: the open situations by class, kept live from the
+digest's change lines. Run it in a plain pane or window; it needs a terminal on stdin and stdout.
+
+Keys: j/k or arrows move, Enter shows or hides the detail, q or Ctrl-C quits, Esc closes a box.
+On the selected situation: f focuses its pane, p peeks at it, i answers its ask; r resumes a
+stuck run, a approves a gate and d marks its inbox items done, each after a y/N.
+
+Options:
+        --once                       Print one frame and exit, without a terminal or keys (for scripts and tests)
+        --width N                    Frame columns (default: the terminal's, or 100 with --once)
+        --height N                   Frame lines (default: the terminal's, or 40 with --once)
+        --class LIST                 Only these digest classes, comma-separated (stuck, need, default, fyi, progress, done)
+        --[no-]color                 Bold and inverse (default: on in the terminal, off with --once)
+    -h, --help                       Show this help
+
+Examples:
+  workspace cockpit    # watch what needs you and act on it
+  workspace cockpit --class stuck,need    # only what blocks a person
+  workspace cockpit --once --width 100 --height 30    # print one frame, for a script
+--- stderr
+--- end
+### workspace cockpit --help --json
+--- exit 0
+--- stdout
+{"usage":["workspace cockpit [--once] [--width N] [--height N] [--class LIST] [--[no-]color]"],"description":"A full-pane view of `workspace digest`: the open situations by class, kept live from the\ndigest's change lines. Run it in a plain pane or window; it needs a terminal on stdin and stdout.\n\nKeys: j/k or arrows move, Enter shows or hides the detail, q or Ctrl-C quits, Esc closes a box.\nOn the selected situation: f focuses its pane, p peeks at it, i answers its ask; r resumes a\nstuck run, a approves a gate and d marks its inbox items done, each after a y/N.","options":[{"flags":"--once","description":"Print one frame and exit, without a terminal or keys (for scripts and tests)"},{"flags":"--width N","description":"Frame columns (default: the terminal's, or 100 with --once)"},{"flags":"--height N","description":"Frame lines (default: the terminal's, or 40 with --once)"},{"flags":"--class LIST","description":"Only these digest classes, comma-separated (stuck, need, default, fyi, progress, done)"},{"flags":"--[no-]color","description":"Bold and inverse (default: on in the terminal, off with --once)"},{"flags":"-h, --help","description":"Show this help"}],"examples":[{"command":"workspace cockpit","scenario":"watch what needs you and act on it"},{"command":"workspace cockpit --class stuck,need","scenario":"only what blocks a person"},{"command":"workspace cockpit --once --width 100 --height 30","scenario":"print one frame, for a script"}]}
+--- stderr
+--- end
+### workspace cockpit --bogus
+--- exit 1
+--- stdout
+--- stderr
+invalid option: --bogus
+--- end
+### workspace cockpit --bogus --json
+--- exit 1
+--- stdout
+{"schema_version":1,"ok":false,"error":"invalid option: --bogus","code":"usage"}
+--- stderr
+--- end
+### workspace cockpit
+--- exit 1
+--- stdout
+--- stderr
+cockpit needs a terminal on stdin and stdout; use --once to print one frame
+--- end

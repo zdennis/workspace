@@ -38,6 +38,7 @@ require_relative "workspace/warn"
 require_relative "workspace/core/id_patterns"
 require_relative "workspace/core/template_variables"
 require_relative "workspace/core/logger"
+require_relative "workspace/core/deferred"
 require_relative "workspace/config"
 require_relative "workspace/core/permission_rules"
 require_relative "workspace/core/config_schema"
@@ -184,6 +185,9 @@ require_relative "workspace/digest_store"
 require_relative "workspace/digest_fold"
 require_relative "workspace/digest_reads"
 require_relative "workspace/digest_document"
+require_relative "workspace/cockpit_model"
+require_relative "workspace/cockpit_view"
+require_relative "workspace/cockpit_terminal"
 require_relative "workspace/prompt_queue_store"
 require_relative "workspace/hang_guard_counter"
 require_relative "workspace/work_queue_history"
@@ -428,6 +432,7 @@ require_relative "workspace/commands/restore"
 require_relative "workspace/commands/snapshot"
 require_relative "workspace/commands/events"
 require_relative "workspace/commands/digest_command"
+require_relative "workspace/commands/cockpit"
 require_relative "workspace/commands/project_actions"
 require_relative "workspace/commands/config"
 require_relative "workspace/commands/statusline"
@@ -840,6 +845,8 @@ module Workspace
   # @param detacher [Workspace::DetachedSpawn, nil] starts the background run of a `relaunch` that includes the caller's own workspace; nil builds the real one
   # @return [Workspace::CLI] a fully-wired CLI instance
   def self.build_cli(output: $stdout, error_output: $stderr, input: $stdin, env: ENV, logger: nil, launchctl: nil, exit_handler: nil, editor_launcher: nil, tmux: nil, task_store: nil, skill_source: nil, workflow_source_runner: nil, osascript: nil, ui_osascript: nil, sleeper: nil, detacher: nil)
+    # The cockpit's raw-mode key reads need the stream itself, not the prompt wrapper.
+    terminal_input = input
     input = PromptInput.new(input, no_input: PromptInput.env_truthy?(env))
     # Every collaborator writes through the gate, so a `--json` action can send their text to stderr.
     output = OutputGate.new(output)
@@ -935,7 +942,10 @@ module Workspace
     ticket_command = Commands::Ticket.new(git: git, project_config: project_config, start_ref: start_ref, source: ticket_source, output: output, error_output: error_output)
     agent_snapshot_client = AgentSnapshotClient.new(config: config)
     send_command = Commands::Send.new(locator: pane_locator, tmux: tmux, client: agent_snapshot_client, output: output)
-    focus_command = Commands::Focus.new(state: state, window_manager: window_manager, tmux: tmux, pane_locator: pane_locator, window_liveness: WindowLiveness.new(window_manager: window_manager), focus_config: FocusConfig.new(config_resolver: config_resolver), output: output, error_output: error_output)
+    build_focus_command = lambda do |output:, error_output:|
+      Commands::Focus.new(state: state, window_manager: window_manager, tmux: tmux, pane_locator: pane_locator, window_liveness: WindowLiveness.new(window_manager: window_manager), focus_config: FocusConfig.new(config_resolver: config_resolver), output: output, error_output: error_output)
+    end
+    focus_command = build_focus_command.call(output: output, error_output: error_output)
     tile_command = Commands::Tile.new(state: state, window_manager: window_manager, window_layout: window_layout, output: output)
     layout_command = Commands::Layout.new(state: state, tmux: tmux, project_settings: project_settings, output: output)
     resize_command = Commands::Resize.new(tmux: tmux, layout_command: layout_command, output: output, error_output: error_output)
@@ -1162,44 +1172,47 @@ module Workspace
       bindings: pane_bindings, main_agent: main_agent, evidence_dir: config.workflow_evidence_dir, output: output)
     plan_access = PlanAccess.new(notes: notes_command, tmux: tmux, event_log: event_log)
     watch_loop = WatchLoop.new(output: output, sleeper: Kernel.method(:sleep))
-    workflow_command = Commands::Workflow.new(
-      watch_loop: watch_loop,
-      infra_retry: workflow_infra_retry,
-      source_installer: workflow_source_installer,
-      workflow_config: workflow_config,
-      branch_inputs: branch_inputs,
-      catalog: workflow_catalog,
-      files: WorkflowFiles.new(config: config, catalog: workflow_catalog),
-      run_files: WorkflowRunFiles.new,
-      lint: WorkflowLint.new(library: library, commands_config: commands_config, lineage: lineage, project_config: project_config,
-        workflow_config: WorkflowConfig.new(config_resolver: config_resolver), main_agent: main_agent),
-      attempts: WorkflowAttempts.new,
-      trace: WorkflowTrace.new,
-      downtime: workflow_downtime,
-      audit: WorkflowAudit.new(attempts: WorkflowAttempts.new, dir: config.workflow_evidence_dir),
-      sweep: workflow_sweep,
-      recover: workflow_recover,
-      sweep_actions: WorkflowSweepActions.new(store: workflow_store, panes: workflow_panes, status: workflow_status),
-      schedule: sweep_schedule,
-      needs_me: workflow_needs_me,
-      stats: workflow_stats,
-      compare: workflow_compare,
-      insights: WorkflowInsights.new(loader: workflow_run_loader, stats: workflow_stats, compare: workflow_compare),
-      step_check: WorkflowStepCheck.new(engine: workflow_engine, checker: workflow_checker),
-      simulator: WorkflowSimulator.new(engine_factory: ->(**parts) { build_workflow_engine(**parts) }),
-      expect_fail: WorkflowExpectFail.new(lineage: lineage, commands_config: commands_config, checker: workflow_checker),
-      check_ids: WorkflowCheckIds.new(plans: plan_access),
-      engine: workflow_engine,
-      status: workflow_status,
-      workspace_facts: workflow_workspace_facts,
-      store: workflow_store,
-      panes: workflow_panes,
-      process_tree: process_tree,
-      lock_holder: lock_holder,
-      output: output,
-      input: input,
-      error_output: error_output
-    )
+    build_workflow_command = lambda do |output:, error_output:|
+      Commands::Workflow.new(
+        watch_loop: watch_loop,
+        infra_retry: workflow_infra_retry,
+        source_installer: workflow_source_installer,
+        workflow_config: workflow_config,
+        branch_inputs: branch_inputs,
+        catalog: workflow_catalog,
+        files: WorkflowFiles.new(config: config, catalog: workflow_catalog),
+        run_files: WorkflowRunFiles.new,
+        lint: WorkflowLint.new(library: library, commands_config: commands_config, lineage: lineage, project_config: project_config,
+          workflow_config: WorkflowConfig.new(config_resolver: config_resolver), main_agent: main_agent),
+        attempts: WorkflowAttempts.new,
+        trace: WorkflowTrace.new,
+        downtime: workflow_downtime,
+        audit: WorkflowAudit.new(attempts: WorkflowAttempts.new, dir: config.workflow_evidence_dir),
+        sweep: workflow_sweep,
+        recover: workflow_recover,
+        sweep_actions: WorkflowSweepActions.new(store: workflow_store, panes: workflow_panes, status: workflow_status),
+        schedule: sweep_schedule,
+        needs_me: workflow_needs_me,
+        stats: workflow_stats,
+        compare: workflow_compare,
+        insights: WorkflowInsights.new(loader: workflow_run_loader, stats: workflow_stats, compare: workflow_compare),
+        step_check: WorkflowStepCheck.new(engine: workflow_engine, checker: workflow_checker),
+        simulator: WorkflowSimulator.new(engine_factory: ->(**parts) { build_workflow_engine(**parts) }),
+        expect_fail: WorkflowExpectFail.new(lineage: lineage, commands_config: commands_config, checker: workflow_checker),
+        check_ids: WorkflowCheckIds.new(plans: plan_access),
+        engine: workflow_engine,
+        status: workflow_status,
+        workspace_facts: workflow_workspace_facts,
+        store: workflow_store,
+        panes: workflow_panes,
+        process_tree: process_tree,
+        lock_holder: lock_holder,
+        output: output,
+        input: input,
+        error_output: error_output
+      )
+    end
+    workflow_command = build_workflow_command.call(output: output, error_output: error_output)
     workflow_nudger = WorkflowNudger.new(store: workflow_store, panes: workflow_panes, executable: File.expand_path("../bin/workspace", __dir__),
       log_path: ->(workspace) { config.agent_log_path(workspace) }, holder_alive: round_holder.method(:alive?), downtime: workflow_downtime, logger: logger, error_output: error_output)
     kill_command = Commands::Kill.new(git: git, pr_status: PullRequestStatus.new, project_config: project_config, project_settings: project_settings, stop_command: stop_command, window_positions: window_positions, notes: notes_command, project_detector: project_detector, task_store: task_store, event_log: event_log, workflow_runs: workflow_engine, dev: dev_command, tmux: tmux, locks: name_migration, output: output, input: input)
@@ -1310,17 +1323,23 @@ module Workspace
 
     agent_recovery_config = AgentRecoveryConfig.new(config_resolver: config_resolver, project_config: project_config,
       lineage: lineage, error_output: error_output)
-    ask_command = Commands::Ask.new(config: config, project_detector: project_detector, alert_config: alert_config,
-      pane_sender: send_command, event_log: event_log, output: output, error_output: error_output)
+    build_ask_command = lambda do |output:, error_output:|
+      Commands::Ask.new(config: config, project_detector: project_detector, alert_config: alert_config,
+        pane_sender: send_command, event_log: event_log, output: output, error_output: error_output)
+    end
+    ask_command = build_ask_command.call(output: output, error_output: error_output)
     inbox_store_factory = ->(path:, scope:, error_output:) { InboxStore.new(path: path, scope: scope, error_output: error_output) }
     inbox_derived = InboxDerived.new(snapshot_client: agent_snapshot_client, tmux: tmux,
       ask_store_for: ->(workspace, sink) { AskStore.new(path: config.ask_state_path(workspace), error_output: sink) }, plan: plan_command,
       plan_state: plan_state, plan_config: plan_config, workflow_status: workflow_status, needs_me: workflow_needs_me, lock_namespace: lock_namespace,
       lock_store_for: ->(dir) { LockStore.new(dir: dir, liveness: lock_holder) }, lock_config: lock_config)
     inbox_acks = InboxAcks.new(path: config.inbox_acks_path)
-    inbox_command = Commands::Inbox.new(config: config, project_detector: project_detector, project_catalog: project_catalog,
-      session_ledger: session_ledger, run_store: workflow_store, store_factory: inbox_store_factory, env: env, input: input, event_log: event_log, derived: inbox_derived, acks: inbox_acks,
-      output: output, error_output: error_output, notes: notes_command)
+    build_inbox_command = lambda do |output:, error_output:|
+      Commands::Inbox.new(config: config, project_detector: project_detector, project_catalog: project_catalog,
+        session_ledger: session_ledger, run_store: workflow_store, store_factory: inbox_store_factory, env: env, input: input, event_log: event_log, derived: inbox_derived, acks: inbox_acks,
+        output: output, error_output: error_output, notes: notes_command)
+    end
+    inbox_command = build_inbox_command.call(output: output, error_output: error_output)
 
     # Nil with recovery off or for a workspace whose agent isn't Claude Code, so the daemon builds no desk.
     agent_recovery_desk_factory = AgentRecoveryDeskFactory.new(tmux: tmux, config: config, recovery_config: agent_recovery_config,
@@ -1483,14 +1502,50 @@ module Workspace
         ask_store_factory: ->(path) { AskStore.new(path: path, error_output: error_output) },
         queue_store_factory: work_queue_store_for, **pane_parts)
     end
-    digest_command = Commands::DigestCommand.new(
-      store: DigestStore.new(path: File.join(config.digest_dir, "situations.json")),
-      stream_factory: -> { EventStream.new(lifecycle_path: config.event_log_file, hook_dir: config.hook_events_dir) },
-      fold: DigestFold.new,
-      reads: digest_reads_for.call(snapshot_client: agent_snapshot_client,
-        pane_workspaces: -> { project_config.available_projects.select { |name| config.agent_running?(name) } }),
-      local_reads: digest_reads_for.call, output: output
-    )
+    # The cockpit builds its own digest commands (one-shot read and follow thread) from this same factory.
+    digest_factory = lambda do |output:, **wait|
+      Commands::DigestCommand.new(
+        store: DigestStore.new(path: File.join(config.digest_dir, "situations.json")),
+        stream_factory: -> { EventStream.new(lifecycle_path: config.event_log_file, hook_dir: config.hook_events_dir) },
+        fold: DigestFold.new,
+        reads: digest_reads_for.call(snapshot_client: agent_snapshot_client,
+          pane_workspaces: -> { project_config.available_projects.select { |name| config.agent_running?(name) } }),
+        local_reads: digest_reads_for.call, output: output, **wait
+      )
+    end
+    digest_command = digest_factory.call(output: output)
+    # The cockpit gets its own Focus, Workflow, Inbox and Ask with captured output, built through the same
+    # build_*_command lambdas as the shared ones, and only when `cockpit` runs.
+    cockpit_command = Deferred.new do
+      cockpit_focus_output = StringIO.new
+      cockpit_workflow_output = StringIO.new
+      cockpit_workflow_error_output = StringIO.new
+      cockpit_inbox_output = StringIO.new
+      cockpit_inbox_error_output = StringIO.new
+      cockpit_ask_output = StringIO.new
+      cockpit_ask_error_output = StringIO.new
+      Commands::Cockpit.new(
+        digest_factory: digest_factory,
+        view: CockpitView.new,
+        terminal_factory: -> { CockpitTerminal.new(input: terminal_input, output: output) },
+        output: output,
+        focus: build_focus_command.call(output: cockpit_focus_output, error_output: cockpit_focus_output),
+        focus_output: cockpit_focus_output,
+        tmux: tmux,
+        workflow: build_workflow_command.call(output: cockpit_workflow_output, error_output: cockpit_workflow_error_output),
+        workflow_output: cockpit_workflow_output,
+        workflow_error_output: cockpit_workflow_error_output,
+        inbox: build_inbox_command.call(output: cockpit_inbox_output, error_output: cockpit_inbox_error_output),
+        inbox_output: cockpit_inbox_output,
+        inbox_error_output: cockpit_inbox_error_output,
+        ask: build_ask_command.call(output: cockpit_ask_output, error_output: cockpit_ask_error_output),
+        ask_output: cockpit_ask_output,
+        ask_error_output: cockpit_ask_error_output,
+        workspace_root: ->(name) { project_config.project_root_for(name) },
+        project_detector: project_detector,
+        env: env
+      )
+    end
 
     CLI.new(
       common: common,
@@ -1560,6 +1615,7 @@ module Workspace
       snapshot_command: snapshot_command,
       events_command: events_command,
       digest_command: digest_command,
+      cockpit_command: cockpit_command,
       project_actions_command: project_actions_command,
       groups_command: groups_command,
       session_event_command: session_event_command,
