@@ -12,7 +12,7 @@ Start a workflow with one argument. `go` reads the argument, picks the workflow,
 ## Usage
 
 ```sh
-workspace go [REF | "TEXT"] [--workflow ID | --file PATH] [--input KEY=VALUE]... [--here] [--text] [--base REF] [--dry-run] [--json]
+workspace go [REF | "TEXT"] [--workflow ID | --file PATH] [--input KEY=VALUE]... [--project NAME] [--here] [--text] [--base REF] [--dry-run] [--json]
 ```
 
 ## Options
@@ -23,6 +23,7 @@ workspace go [REF | "TEXT"] [--workflow ID | --file PATH] [--input KEY=VALUE]...
 | `--file PATH` | Run the workflow definition in this YAML file instead of an installed one. The file must name itself (an `id:` key or an id-shaped file name). Not with `--workflow`. Only you can give it: `go` never reads a path out of a ref, ticket or pull request. See [Running a definition file](README.workflow.md#running-a-definition-file) |
 | `--input KEY=VALUE` | Set a workflow input; repeatable. Needed only for an input nothing else fills: see [Free text and `task`](#free-text-and-task) |
 | `--here` | Run free text in this worktree workspace instead of making a new one. If a run is already going here, add the text to its plan as a task instead: see [Adding to a run already going](#adding-to-a-run-already-going). Refused with `go_here_unavailable` where `go` can't run here, and as a usage error with a ref for another branch |
+| `--project NAME` | Start a new worktree workspace in this project from any directory, using its main checkout in place of the current one. NAME is read as `workspace projects show` reads it: a project name, a member workspace name or a path. Needs a ref or free text. A usage error with `--here`. See [Another project](#another-project) |
 | `--text` | Read the quoted sentence as plain text: no pull request, issue or ticket is taken out of it, and it is free text as it was before `go` read sentences. A usage error with no argument or one with no whitespace. See [A ticket, pull request or issue in a sentence](#a-ticket-pull-request-or-issue-in-a-sentence) |
 | `--base REF` | Start the new branch from this branch, tag or commit instead of the default branch. Useful when the local default branch may be behind origin (`--base origin/main`). Values such as `HEAD` or `HEAD~1` are read in the checkout you run `go` in, not the main checkout. A usage error where `go` runs here, since the checkout starts from where it is. A value git can't find, or one starting with `-`, is refused as `unknown_base` before anything is made, `--dry-run` included. For a branch that already exists the real run ignores the value and adds a warning to `warnings`; `--dry-run` does not show that warning. A foreign branch gets no fork check here, as with `workflow start --base` |
 | `--dry-run` | Check everything and create nothing |
@@ -144,6 +145,31 @@ A plan marked `status: paused` still takes the task, with a warning (printed, an
 
 A task added while an `rpiv-auto-approve` run is in `plan_review` changes the plan's revision. The approval the reviewers write is bound to the revision they read, so the step's check fails with the code `stale_plan_revision`, which its `on_fail` does not loop on: the run stops (`failed_check`) with the plan file untouched — the check never writes to it — and the concurrent edit keeps exactly the wording you gave it. Recover with `workflow resume --from review_supportive`, which starts the three reviewers again together on a fresh review of the plan as it stands now (the reviewers' verdict files and the tally's summary are written again, because a produced file left over from the earlier round does not count), or `workflow cancel`. Add the task before `plan_review` starts, or after the plan is approved, and no round is spent on it.
 
+### Another project
+
+`go --project NAME` runs from any directory, such as one outside every checkout. It looks NAME up the way `workspace projects show` does (a project name, a member workspace name or a path) and runs `go` in that project's main checkout, as if you stood there. The result is always a new or reused worktree workspace, never a run in place, and the new branch starts from that project's default branch.
+
+It needs a ref or free text: bare `go --project NAME` is a usage error, since there is no checkout to run in. `--workflow`, `--input`, `--text`, `--dry-run` and `--json` work as they do elsewhere.
+
+Refusals, each leaving nothing behind:
+
+- `unknown_project`: no project, workspace or path matches NAME. `details.name` is the value. `workspace projects` lists the projects workspace knows.
+- A name that fits more than one project is a usage error that lists the candidates. Use a fuller name or a path.
+- A project that is not a git checkout is refused with a plain error.
+- `--project` with `--here` is a usage error, since `--here` means the checkout you stand in.
+
+```sh
+cd /tmp
+workspace go --project myapp PROJ-123 --json
+workspace go --project nosuch PROJ-123 --json
+```
+
+The first prints the same `workflow start` row and `decision` a `go` run from inside that project prints. The second fails:
+
+```json
+{"schema_version":1,"ok":false,"error":"Unknown project 'nosuch'. `workspace projects` lists the projects workspace knows.","code":"unknown_project","details":{"name":"nosuch"}}
+```
+
 ### Pull requests from forks
 
 A pull request from another repository is refused with `fork_pull_request`: its code would run in an agent that loads its `CLAUDE.md` and hooks. Nothing is made. The error carries the command to use if you trust the code: `workspace start '#N'`, then `workspace workflow run ID` in the workspace it makes.
@@ -168,6 +194,7 @@ Each leaves nothing behind, `--dry-run` included.
 - `branch_exists`: free text makes the name of a branch that already exists, or differs from one only in letter case. Reword the text, or run the `workspace go BRANCH` command the message gives. For a ref, the existing checkout for it holds another branch or none: switch it back or name another ref. `details.held` is the branch it holds, or null.
 - `unknown_base`: `--base` is not a branch, tag or commit of this repository, or starts with `-`. Nothing is made, `--dry-run` included. For a branch that is only on origin, run `git fetch` or give `origin/NAME`. `details.base` is the value.
 - `unknown_ref`: no branch, ticket or pull request has that name. For a branch that is only on origin, run `git fetch` and retry. If the name differs from a local branch only in letter case, or is origin's name for it (`origin/fix`), use the real name in `details.did_you_mean`; `--workflow` does not change that.
+- `unknown_project`: `--project NAME` names no project, workspace or path workspace knows. `details.name` is the value. See [Another project](#another-project).
 - `workflow_needs_claude`: the workspace's agent is not Claude Code, and the steps need a Claude Code pane. Nothing is made. Use `workspace workflow start ID REF --agent-kind claude`, or `workspace workflow run ID` in a workspace that runs Claude Code.
 
 Three codes come from `workflow start` and reach `go` as they are:
@@ -210,4 +237,7 @@ workspace go fix-login --workflow investigate --dry-run
 
 # Scripted
 workspace go "try the thing" --json
+
+# From any directory: a new workspace in another project
+workspace go --project myapp PROJ-123
 ```
