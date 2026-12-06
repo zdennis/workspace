@@ -295,6 +295,18 @@ RSpec.describe Workspace::Commands::Capabilities do
       expect(document["features"]).to include("step_check_ids" => 1)
     end
 
+    it "reports capture_json 1" do
+      command.call(json: true)
+
+      expect(document["features"]).to include("capture_json" => 1)
+    end
+
+    it "reports capture_follow 1" do
+      command.call(json: true)
+
+      expect(document["features"]).to include("capture_follow" => 1)
+    end
+
     it "reports launch_prompt_status 1 once the closing line tells a lost prompt" do
       command.call(json: true)
 

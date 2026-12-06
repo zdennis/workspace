@@ -30,7 +30,7 @@ If a row matches, load that skill now, before running anything.
 | Which workspace holds this path or branch? | `workspace lookup PATH_OR_BRANCH` | Exits 1 with "No workspace project found" when there is none. That is an answer, not a fault. |
 | What workspaces are running? | `workspace list --json` | Prints a bare array, not the envelope. |
 | What are the agents doing? | `workspace sessions WS --json` | Working, idle, waiting on a person, done. |
-| Read what a pane printed | `workspace capture WS` | Text only. `capture` and `current` refuse `--json` (`usage` error). |
+| Read what a pane printed | `workspace capture WS` | Text. For a program, `capture WS --pane %ID --json` (`features.capture_json`) prints `lines` and a `cursor`; `--follow --json [--since CURSOR]` (`features.capture_follow`) streams JSONL where `reset: true` replaces the view and `reset: false` appends. A stream with no closing "follow_ended" record died. `current` refuses `--json`. |
 | Where do the notes go? | `workspace notes dir --name WS` | Prints the path alone. |
 | What does this CLI support? | `workspace capabilities --json` | Read `features.NAME`. 0 or missing means absent. Never compare `version`. |
 

@@ -220,6 +220,54 @@ RSpec.describe Workspace::TmuxPane do
     end
   end
 
+  describe "#detail" do
+    let(:window0) { [{id: "%1", window: 0, index: 0, title: "a"}, {id: "%2", window: 0, index: 1, title: "b"}] }
+    let(:window1) { [{id: "%7", window: 1, index: 0}, {id: "%8", window: 1, index: 1}, {id: "%9", window: 1, index: 2}] }
+
+    it "returns a pane-id spec's row from a non-default window" do
+      allow(tmux).to receive(:pane_details).with(session_name, window: nil).and_return(window0 + window1)
+      expect(described_class.new("%7", tmux: tmux).detail(session_name)).to include(id: "%7", window: 1, index: 0)
+    end
+
+    it "raises for a pane id that is not in the session" do
+      allow(tmux).to receive(:pane_details).with(session_name, window: nil).and_return(window0)
+      expect { described_class.new("%9", tmux: tmux).detail(session_name) }
+        .to raise_error(Workspace::Error, "No pane with id %9 in session '#{session_name}'")
+    end
+
+    it "takes the window from a window.pane spec" do
+      allow(tmux).to receive(:panes).with(session_name, window: "1").and_return([0, 1, 2])
+      allow(tmux).to receive(:pane_details).with(session_name, window: "1").and_return(window1)
+      expect(described_class.new("1.2", tmux: tmux).detail(session_name)).to include(id: "%9", window: 1, index: 2)
+    end
+
+    it "returns an index spec's row in window 0" do
+      allow(tmux).to receive(:panes).with(session_name, window: "0").and_return([0, 1])
+      allow(tmux).to receive(:pane_details).with(session_name, window: "0").and_return(window0)
+      expect(described_class.new(1, tmux: tmux).detail(session_name)[:id]).to eq("%2")
+    end
+
+    it "returns the last pane's row for bottom" do
+      allow(tmux).to receive(:panes).with(session_name, window: "0").and_return([0, 1])
+      allow(tmux).to receive(:pane_details).with(session_name, window: "0").and_return(window0)
+      expect(described_class.new(:bottom, tmux: tmux).detail(session_name)[:id]).to eq("%2")
+    end
+
+    it "returns a title match's row" do
+      allow(tmux).to receive(:panes).with(session_name, window: "0").and_return([0, 1])
+      allow(tmux).to receive(:find_pane_by_title).with(session_name, "b", window: "0").and_return(1)
+      allow(tmux).to receive(:pane_details).with(session_name, window: "0").and_return(window0)
+      expect(described_class.new("b", tmux: tmux).detail(session_name)[:id]).to eq("%2")
+    end
+
+    it "raises when the resolved index has no detail row" do
+      allow(tmux).to receive(:panes).with(session_name, window: "0").and_return([0, 1])
+      allow(tmux).to receive(:pane_details).with(session_name, window: "0").and_return([])
+      expect { described_class.new(1, tmux: tmux).detail(session_name) }
+        .to raise_error(Workspace::Error, /No pane with index 1 in window 0/)
+    end
+  end
+
   describe "#target" do
     it "returns window.pane using the default window" do
       allow(tmux).to receive(:panes).with(session_name, window: "0").and_return([0, 1])

@@ -51,7 +51,7 @@ module Workspace
       return resolve_pane_id(spec, session_name)[:index] if spec.is_a?(String) && spec.match?(PANE_ID)
 
       pane_list = @tmux.panes(session_name, window: window)
-      raise Workspace::Error, "No panes found for session '#{session_name}'" if pane_list.empty?
+      raise Workspace::Error.new("No panes found for session '#{session_name}'", code: "no_such_pane", details: {"pane" => @spec.to_s}) if pane_list.empty?
 
       case spec
       when nil, :bottom, "bottom"
@@ -67,9 +67,11 @@ module Workspace
         index = @tmux.find_pane_by_title(session_name, spec.to_s, window: window) ||
           find_by_agent_label(session_name, spec.to_s, window)
         unless index
-          raise Workspace::Error,
+          raise Workspace::Error.new(
             "No pane matching #{spec.inspect} found in session '#{session_name}' " \
-            "(searched pane titles and agent labels; see `workspace sessions`)"
+            "(searched pane titles and agent labels; see `workspace sessions`)",
+            code: "no_such_pane", details: {"pane" => @spec.to_s}
+          )
         end
         index
       end
@@ -88,13 +90,30 @@ module Workspace
       window, spec = split_window_pane(window)
       return spec if spec.is_a?(String) && spec.match?(PANE_ID)
 
+      detail(session_name, window: window)[:id]
+    end
+
+    # Resolves the spec to the pane's details row (:id, :window, :index, ...),
+    # for every spec form: a pane id is looked up across the session, any
+    # other form in its window ("window.pane" names its own).
+    #
+    # @param session_name [String] tmux session name
+    # @param window [String] window index (default "0")
+    # @return [Hash] the row {Tmux#pane_details} gives for the pane
+    # @raise [Workspace::Error] if pane cannot be found or is out of range
+    def detail(session_name, window: "0")
+      window, spec = split_window_pane(window)
+      return resolve_pane_id(spec, session_name) if spec.is_a?(String) && spec.match?(PANE_ID)
+
       index = resolve(session_name, window: window)
-      detail = @tmux.pane_details(session_name, window: window).find { |d| d[:index] == index }
-      unless detail
-        raise Workspace::Error,
-          "No pane with index #{index} in window #{window} of session '#{session_name}'"
+      row = @tmux.pane_details(session_name, window: window).find { |d| d[:index] == index }
+      unless row
+        raise Workspace::Error.new(
+          "No pane with index #{index} in window #{window} of session '#{session_name}'",
+          code: "no_such_pane", details: {"pane" => @spec.to_s}
+        )
       end
-      detail[:id]
+      row
     end
 
     # Returns a qualified tmux pane target string (e.g. "0.1").
@@ -123,7 +142,7 @@ module Workspace
     def resolve_pane_id(spec, session_name)
       detail = @tmux.pane_details(session_name, window: nil).find { |d| d[:id] == spec }
       unless detail
-        raise Workspace::Error, "No pane with id #{spec} in session '#{session_name}'"
+        raise Workspace::Error.new("No pane with id #{spec} in session '#{session_name}'", code: "no_such_pane", details: {"pane" => @spec.to_s})
       end
       detail
     end
@@ -156,9 +175,11 @@ module Workspace
 
     def validate_index!(index, pane_list, session_name)
       return if pane_list.include?(index)
-      raise Workspace::Error,
+      raise Workspace::Error.new(
         "Pane #{index} does not exist for '#{session_name}' " \
-        "(available: #{pane_list.join(", ")})"
+        "(available: #{pane_list.join(", ")})",
+        code: "no_such_pane", details: {"pane" => @spec.to_s}
+      )
     end
   end
 end

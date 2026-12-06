@@ -1629,6 +1629,10 @@ module Workspace
       lines_opt = 100
       all = false
       name_opt = nil
+      json = false
+      follow = false
+      since = nil
+      interval_text = nil
 
       parser = OptionParser.new do |opts|
         opts.banner = "Usage: workspace capture [project] [options]"
@@ -1643,11 +1647,23 @@ module Workspace
           pane_opt = n
         end
         opts.on("--lines N", Integer,
-          "Number of lines from the bottom to capture (default: 100)") do |n|
+          "Number of lines from the bottom to capture (default: 100; at most 2000 with --json)") do |n|
           lines_opt = n
         end
         opts.on("--all", "Capture full pane history up to tmux history-limit") do
           all = true
+        end
+        opts.on("--json", "Print one JSON line: the pane's id, window, index, agent kind and state, its lines (at most 2000 and 256 KB, with truncated set when cut) and a cursor") do
+          json = true
+        end
+        opts.on("--follow", "With --json, keep reading the pane and print one JSON line per change: {type: \"lines\", pane, seq, text, reset, truncated, cursor}; reset true means replace the view. Ends with a {type: \"follow_ended\", reason} line (pane_gone, session_gone, interrupted)") do
+          follow = true
+        end
+        opts.on("--since CURSOR", String, "With --follow, the cursor of an earlier capture of this pane: when the screen still matches it, nothing is repeated") do |v|
+          since = v
+        end
+        opts.on("--interval SECONDS", String, "With --follow, seconds between reads (default: 1; below 0.25 is raised to 0.25)") do |v|
+          interval_text = v
         end
         opts.separator ""
         opts.separator "Examples:"
@@ -1656,6 +1672,8 @@ module Workspace
         opts.separator "  workspace capture --name scooter    # the same project, named with --name"
         opts.separator "  workspace capture scooter --all    # full pane history"
         opts.separator "  workspace capture scooter --pane 1    # specific pane by index"
+        opts.separator "  workspace capture scooter --json    # one bounded JSON document for a program"
+        opts.separator "  workspace capture scooter --follow --json --since CURSOR    # JSON lines as the pane changes"
         opts.separator "  workspace capture scooter | grep ERROR    # composable — pipe to other tools"
       end
       parser.parse!(args)
@@ -1668,12 +1686,35 @@ module Workspace
         raise UsageError, "--all and --lines are mutually exclusive.\n\n#{parser.help}"
       end
 
+      if json && lines_opt > CaptureText::MAX_LINES
+        raise UsageError, "--lines with --json is at most #{CaptureText::MAX_LINES}.\n\n#{parser.help}"
+      end
+
+      raise UsageError, "--follow needs --json.\n\n#{parser.help}" if follow && !json
+      raise UsageError, "--follow and --all are mutually exclusive.\n\n#{parser.help}" if follow && all
+      raise UsageError, "--since needs --follow.\n\n#{parser.help}" if since && !follow
+      raise UsageError, "--interval needs --follow.\n\n#{parser.help}" if interval_text && !follow
+      interval = follow ? capture_interval(interval_text, parser) : nil
+      CaptureText.decode(since) if since
+
       project = pick_workspace_name(name_opt, args.first) || @project_detector.detect(@working_dir)
       raise UsageError, parser.help unless project
 
       pane = pane_opt || :bottom
 
-      @capture_command.call(project, pane: pane, lines: lines_opt, all: all)
+      @capture_command.call(project, pane: pane, lines: lines_opt, all: all, json: json, follow: follow, since: since, interval: interval)
+    rescue OptionParser::ParseError, Workspace::Error => e
+      raise unless json_requested?(json, args)
+      emit_json_error(Commands::Capture::JSON_SCHEMA_VERSION, e, message: e.message.lines.first.strip)
+    end
+
+    def capture_interval(text, parser)
+      return CaptureFollow::DEFAULT_INTERVAL if text.nil?
+      value = Float(text, exception: false)
+      unless value&.finite? && value.positive?
+        raise UsageError, "--interval must be a positive number of seconds.\n\n#{parser.help}"
+      end
+      [value, CaptureFollow::MIN_INTERVAL].max
     end
 
     def cmd_wait_until_content(args)

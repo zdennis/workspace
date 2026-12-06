@@ -13,11 +13,12 @@ Written against workspace 0.75.0. Source: `docs/README.json.md`, `lib/workspace/
 7. Resending after `not_submitted`, `clear_unconfirmed` or `maybe_delivered: true`. That types the prompt twice. Look at the pane first.
 8. Retrying `push_timeout`, or any error with `permanent: false` and no `retry`. Forcing a push by hand after `push_rejected`.
 9. Comparing `version` instead of reading `features.NAME`.
-10. Putting `--json` after a bare `--` (it goes to the child command), or adding it to `current`, `capture`, `dir`, `lookup`, `whereis`, `shell-init`, `version`. Check `--help`.
+10. Putting `--json` after a bare `--` (it goes to the child command), or adding it to `current`, `dir`, `lookup`, `whereis`, `shell-init`, `version`. Check `--help`.
 11. Matching on `error` text. Match on `code`, and read `details`.
 12. Running `kill` from inside the session it kills. The session ends last, so the document may never print.
 13. Approving a workflow gate from the pane the run is bound to (`bound_pane`), or running `details.recover` from `move_incomplete`.
-14. Writing to `spine` or plan tasks without `--if-revision`, then overwriting someone else's edit.
+14. Re-reading a whole pane on every poll. `capture --json` gives a `cursor`; `capture --follow --json --since CURSOR` streams changes (`features.capture_json`, `features.capture_follow`). Replace the view on `reset: true`, append on `reset: false`, and treat a stream that ends with no closing "follow_ended" record as ended.
+15. Writing to `spine` or plan tasks without `--if-revision`, then overwriting someone else's edit.
 
 ## No confirmation under the safe-looking pattern
 
