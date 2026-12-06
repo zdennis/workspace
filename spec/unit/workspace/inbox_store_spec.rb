@@ -78,12 +78,12 @@ RSpec.describe Workspace::InboxStore do
 
     it "reopens a resolved item with the new fields when asked" do
       id = store.upsert(keyed).record["id"]
-      store.transition(id, to: "done", by: {"kind" => "user"})
+      store.transition(id, to: "done", by: {"kind" => "user"}, done_reason: "run_ended")
 
       result = store.upsert(keyed.merge("title" => "Newer"), reopen: true)
 
       expect(result.outcome).to eq("reopened")
-      expect(result.record).to include("id" => id, "state" => "open", "title" => "Newer", "resolved_at" => nil, "resolved_by" => nil)
+      expect(result.record).to include("id" => id, "state" => "open", "title" => "Newer", "resolved_at" => nil, "resolved_by" => nil, "done_reason" => nil)
     end
 
     it "treats an expired item as resolved" do
@@ -246,6 +246,47 @@ RSpec.describe Workspace::InboxStore do
     end
   end
 
+  describe "#resolve_all" do
+    it "resolves only the live items the block accepts, skipping done, dismissed and expired ones" do
+      open_item = store.add(fields.merge("title" => "a"))
+      snoozed = store.add(fields.merge("title" => "b"))
+      store.transition(snoozed["id"], to: "snoozed", snooze_until: "2026-10-17T00:00:00Z")
+      skipped = store.add(fields.merge("title" => "c"))
+      done = store.add(fields.merge("title" => "a"))
+      store.transition(done["id"], to: "done", by: {"kind" => "user"})
+      dismissed = store.add(fields.merge("title" => "a"))
+      store.transition(dismissed["id"], to: "dismissed")
+      expiring = store.add(fields.merge("title" => "a", "expires_at" => "2026-10-16T12:30:00Z"))
+      later = described_class.new(path: path, clock: -> { Time.utc(2026, 10, 16, 13, 0, 0) })
+
+      changed = later.resolve_all(by: {"kind" => "run"}, done_reason: "run_ended") { |r| r["title"] != "c" }
+
+      expect(changed.map { |r| r["id"] }).to contain_exactly(open_item["id"], snoozed["id"])
+      expect(changed).to all(include("state" => "done", "done_reason" => "run_ended", "resolved_by" => {"kind" => "run"}))
+      expect(later.find(skipped["id"])["state"]).to eq("open")
+      expect(later.find(done["id"])["done_reason"]).to be_nil
+      expect(later.find(dismissed["id"])["state"]).to eq("dismissed")
+      expect(later.find(expiring["id"])).to include("state" => "dismissed", "resolved_by" => {"kind" => "expiry"}, "done_reason" => nil)
+    end
+
+    it "does not write when nothing matches" do
+      store.add(fields)
+      before = File.read(path)
+      File.utime(Time.at(0), Time.at(0), path)
+
+      changed = store.resolve_all(by: nil, done_reason: "x") { |_| false }
+
+      expect(changed).to eq([])
+      expect(File.read(path)).to eq(before)
+      expect(File.mtime(path)).to eq(Time.at(0))
+    end
+
+    it "does not create the store when it has no items" do
+      expect(store.resolve_all(by: nil, done_reason: "x") { |_| true }).to eq([])
+      expect(File.exist?(path)).to be(false)
+    end
+  end
+
   describe "#transition" do
     let!(:item) { store.add(fields) }
 
@@ -274,6 +315,32 @@ RSpec.describe Workspace::InboxStore do
       result = store.transition(item["id"], to: "open")
 
       expect(result.record).to include("state" => "open", "resolved_at" => nil, "resolved_by" => nil)
+    end
+
+    it "records a done_reason on done, and clears it on reopen, snooze and dismiss" do
+      expect(item["done_reason"]).to be_nil
+
+      done = store.transition(item["id"], to: "done", done_reason: "run_ended")
+      expect(done.record["done_reason"]).to eq("run_ended")
+
+      reopened = store.transition(item["id"], to: "open")
+      expect(reopened.record["done_reason"]).to be_nil
+
+      store.transition(item["id"], to: "done", done_reason: "run_ended")
+      store.transition(item["id"], to: "open")
+      snoozed = store.transition(item["id"], to: "snoozed", snooze_until: "2026-10-17T00:00:00Z")
+      expect(snoozed.record["done_reason"]).to be_nil
+
+      dismissed = store.transition(item["id"], to: "dismissed", done_reason: "ignored")
+      expect(dismissed.record["done_reason"]).to be_nil
+    end
+
+    it "passes done_reason through transition_by_key" do
+      store.upsert(fields.merge("dedupe_key" => "k"))
+
+      result = store.transition_by_key("k", to: "done", done_reason: "why")
+
+      expect(result.record["done_reason"]).to eq("why")
     end
 
     it "snoozes an item until the given time, and refuses to snooze without one" do
