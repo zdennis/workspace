@@ -133,8 +133,9 @@ RSpec.describe Workspace::Commands::DigestCommand do
       expect(document["cursor"]).to eq("d1.1")
     end
 
-    it "resumes from the stored cursor and does not reconcile" do
+    it "resumes from the stored cursor and does not reconcile while the last full read is recent" do
       store.state["events_cursor"] = "1.stored"
+      store.state["last_reconciled_at"] = "2026-12-05T11:58:00.000Z"
 
       command.call(json: true)
 
@@ -192,6 +193,59 @@ RSpec.describe Workspace::Commands::DigestCommand do
       3.times { command.call(json: true) }
 
       expect(full_calls).to eq([:daemon, :daemon])
+    end
+
+    describe "periodic full re-read" do
+      before do
+        store.state["events_cursor"] = "1.stored"
+        stream.queue = [[], [], []]
+      end
+
+      it "reconciles when last_reconciled_at is missing, and stamps it" do
+        command.call(json: true)
+
+        expect(full_calls).to eq([:daemon])
+        expect(store.state["last_reconciled_at"]).to eq("2026-12-05T12:00:00.000Z")
+      end
+
+      it "does not reconcile while the last full read is recent" do
+        store.state["last_reconciled_at"] = "2026-12-05T11:55:00.000Z"
+
+        command.call(json: true)
+
+        expect(full_calls).to be_empty
+        expect(store.state["last_reconciled_at"]).to eq("2026-12-05T11:55:00.000Z")
+      end
+
+      it "reconciles once the last full read is more than ten minutes old" do
+        store.state["last_reconciled_at"] = "2026-12-05T11:49:00.000Z"
+
+        command.call(json: true)
+
+        expect(full_calls).to eq([:daemon])
+        expect(store.state["last_reconciled_at"]).to eq("2026-12-05T12:00:00.000Z")
+      end
+
+      it "treats an unreadable stamp as missing" do
+        store.state["last_reconciled_at"] = "soon"
+
+        command.call(json: true)
+
+        expect(full_calls).to eq([:daemon])
+      end
+
+      it "never reconciles for age in --strip" do
+        command.call(strip: true)
+
+        expect(full_calls).to be_empty
+        expect(store.state["last_reconciled_at"]).to be_nil
+      end
+
+      it "reconciles for age in a follow batch" do
+        command.call(follow: true, json: true, max_polls: 1)
+
+        expect(full_calls).to eq([:daemon])
+      end
     end
 
     it "starts over and reconciles when the stored cursor can't be read" do

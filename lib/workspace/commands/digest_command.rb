@@ -19,6 +19,9 @@ module Workspace
       # Seconds between batches while following.
       POLL_INTERVAL = 0.25
 
+      # Seconds after which a one-shot or follow batch runs a full re-read again, whatever the events said.
+      RECONCILE_INTERVAL = 10 * 60
+
       # Line type printed for each kind of change while following.
       CHANGE_TYPES = {opened: "situation_opened", updated: "situation_updated", resolved: "situation_resolved"}.freeze
 
@@ -64,7 +67,7 @@ module Workspace
       private
 
       def print_strip
-        outcome = @store.try_transaction(now: @clock.now) { |state| [state, fold_pass(state, @local_reads)] }
+        outcome = @store.try_transaction(now: @clock.now) { |state| [state, fold_pass(state, @local_reads, strip: true)] }
         state = outcome ? outcome.first : @store.read
         @output.puts DigestDocument.new(state).strip
       end
@@ -122,7 +125,7 @@ module Workspace
       # when something was read, and a missing cursor or a gap asks for one full reconcile. A gap found on open
       # that leaves nothing to read keeps the cursor where it was, so the stored cursor is remembered as reconciled
       # and the same gap does not reconcile again.
-      def fold_pass(state, reads)
+      def fold_pass(state, reads, strip: false)
         reads.begin_batch
         stream = @stream_factory.call
         cursor = state["events_cursor"]
@@ -131,10 +134,24 @@ module Workspace
         now = @clock.now
         changes = @fold.fold_batch(state, lines, now: now) { |line| reads.for_line(line) }
         reconcile = cursor.nil? || lines.any? { |line| line["type"] == "gap" } || (gaps.any? && state["gap_reconciled"] != cursor)
-        changes.concat(@fold.reconcile(state, reads.full, now: now)) if reconcile
+        reconcile ||= reconcile_due?(state, now) unless strip
+        if reconcile
+          changes.concat(@fold.reconcile(state, reads.full, now: now))
+          state["last_reconciled_at"] = now.utc.iso8601(3) unless strip
+        end
         state["gap_reconciled"] = gaps.any? ? cursor : nil
         state["events_cursor"] = stream.cursor_string if cursor.nil? || gaps.any? || lines.any?
         changes
+      end
+
+      # Whether the last full re-read is missing (an older file) or older than {RECONCILE_INTERVAL}.
+      def reconcile_due?(state, now)
+        last = begin
+          Time.iso8601(state["last_reconciled_at"].to_s)
+        rescue ArgumentError
+          nil
+        end
+        last.nil? || now - last > RECONCILE_INTERVAL
       end
 
       # A stored cursor that can't be read is dropped (the block says so) and the stream starts over.

@@ -55,6 +55,14 @@ RSpec.describe Workspace::DigestStore do
       expect(state["situations"].keys).to eq(["perm:%1:1"])
     end
 
+    it "keeps last_reconciled_at, and reads an older file without it as nil" do
+      expect(store.read["last_reconciled_at"]).to be_nil
+      store.transaction(now: now) { |state| state["last_reconciled_at"] = "2026-12-05T11:00:00.000Z" }
+      expect(described_class.new(path: path).read["last_reconciled_at"]).to eq("2026-12-05T11:00:00.000Z")
+      File.write(path, JSON.generate("revision" => 1, "situations" => {}))
+      expect(store.read["last_reconciled_at"]).to be_nil
+    end
+
     it "returns the block's result" do
       expect(store.transaction(now: now) { :done }).to eq(:done)
     end

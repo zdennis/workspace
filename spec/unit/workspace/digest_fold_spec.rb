@@ -32,8 +32,9 @@ RSpec.describe Workspace::DigestFold do
       expect(state["situations"]).to be_empty
     end
 
-    it "allows the 24 listed types plus gap and the three lock wait ends" do
-      expect(described_class::ALLOWED_TYPES.size).to eq(28)
+    it "allows the 24 listed types plus gap, the three lock wait ends and the stop, kill and prune lifecycle types" do
+      expect(described_class::ALLOWED_TYPES.size).to eq(31)
+      expect(described_class::ALLOWED_TYPES).to include("stopped", "killed", "pruned", "worktree_finished")
       expect(described_class::ALLOWED_TYPES).to include("lock_released", "gap", "lock_wait_gave_up", "lock_wait_cleared", "lock_wait_abandoned")
     end
 
@@ -259,6 +260,42 @@ RSpec.describe Workspace::DigestFold do
       expect(keys("progress")).to eq(["progress:ws"])
       fold.fold(state, life("work_queue_item_finished", id: "i1"), now: now)
       expect(keys("progress")).to be_empty
+    end
+  end
+
+  describe "a workspace that ended" do
+    def open_everything
+      fold.fold(state, hook("permission_requested", tool: "Bash"), now: now)
+      fold.fold(state, hook("notification", pane_id: "%2", notification_type: "elicitation_dialog"), now: now)
+      fold.fold(state, life("ask_created", id: "a1"), now: now)
+      fold.fold(state, life("work_queue_item_held", id: "i1", reason: "gate"), now: now)
+      inbox = {"scope" => "workspace:ws", "workspace" => "ws", "items" => [{"id" => "n1", "type" => "alert", "title" => "Boom", "state" => "open"}]}
+      fold.fold(state, life("inbox_changed", scope: "workspace"), facts: {"inbox" => inbox}, now: now)
+      fold.fold(state, hook("permission_requested", workspace: "other", pane_id: "%9", tool: "Bash"), now: now)
+    end
+
+    %w[stopped killed pruned worktree_finished].each do |type|
+      it "resolves that workspace's permissions, waits, asks, queue holds and inbox groups on #{type}" do
+        open_everything
+        expect(keys.size).to eq(6)
+
+        changes = fold.fold(state, life(type), now: now)
+
+        expect(changes.map { |change| change[:kind] }.uniq).to eq([:resolved]) if type != "worktree_finished"
+        expect(keys - ["done:ws"]).to eq(["perm:%9:1"])
+      end
+    end
+
+    it "still opens done for worktree_finished" do
+      fold.fold(state, life("worktree_finished", outcome: "merged"), now: now)
+      expect(keys("done")).to eq(["done:ws"])
+    end
+
+    it "reads the workspace from the lifecycle project when the data has none" do
+      open_everything
+      line = life("killed").tap { |l| l.delete("workspace") }
+      fold.fold(state, line, now: now)
+      expect(keys).to eq(["perm:%9:1"])
     end
   end
 
