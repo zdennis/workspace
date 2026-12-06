@@ -161,6 +161,10 @@ The same pane list carries `waits` per pane: every open wait as `agent_id`, `too
 
 `work --json` prints `{"schema_version":1,"ok":true,"items":[...],"dormant":N,"digest":{"cursor","counts"},"warnings":[...],"complete":true}`. Each item is `{id,kind,project,workspace,title,state,reason,run,tmux,holds,blocked_by,actions}`; `actions` entries are `{label,argv,needs}`. A bad `--since` is a `usage` error. See [README.work.md](README.work.md).
 
+## Capture
+
+`capture --json` (needs `capture_json`) prints `{"schema_version":1,"ok":true,"workspace","pane":{"id","window","index","kind","state"},"lines","truncated","cursor"}`. `lines` holds at most 2000 lines and 256 KB; `truncated` is true when any were dropped or cut. `kind` and `state` are null when the agent daemon does not answer. `capture --follow --json --since CURSOR` (needs `capture_follow`) prints one `{"type":"lines","pane","seq","text","reset","truncated","cursor"}` line per change, then `{"type":"follow_ended","pane","reason":"pane_gone"|"session_gone"|"interrupted","cursor"}`. On `reset: true` replace the view with `text`; on `reset: false` append and trim to `--lines`. An unexpected error mid-stream is a last `ok: false` error line with no `follow_ended`; treat it as the end. Errors: `no_session` (`details.workspace`), `no_such_pane` (`details.pane`), `pane_gone`, and `usage` for bad flag combinations or a bad `--since`. See [README.capture.md](README.capture.md).
+
 ## Work queue
 
 `work-queue` (alias `wq`) action verbs (`add`, `rm`, `move`, `cancel`, `enable`, `disable`, `resume`, `skip`, `advance`, `history clear`) print an [action document](#actions) with two more top-level keys, `queue` (the workspace) and `revision` (the queue file's revision, which `move --if-revision` takes). Each row is `{"workspace","outcome","id","position","kind"}`; `id`, `position` and `kind` are null where no item applies (`enable`, `resume`, `history clear`, an `advance` refusal). There is no `message` key. Rows add keys where they apply:
