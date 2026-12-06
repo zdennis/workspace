@@ -5781,7 +5781,7 @@ module Workspace
 
     def go_parser(options)
       OptionParser.new do |opts|
-        opts.banner = "Usage: workspace go [REF | \"TEXT\"] [--workflow ID | --file PATH] [--input KEY=VALUE]... [--here] [--text] [--base REF] [--dry-run] [--json]"
+        opts.banner = "Usage: workspace go [REF | \"TEXT\"] [--workflow ID | --file PATH] [--input KEY=VALUE]... [--project NAME] [--here] [--text] [--base REF] [--dry-run] [--json]"
         opts.separator ""
         opts.separator "Start a workflow with one argument. A ticket, pull request, issue or branch is the ref; text with a space"
         opts.separator "is free text that names a new branch, unless it holds one pull request, issue or ticket (see below)."
@@ -5797,6 +5797,7 @@ module Workspace
         opts.on("--file PATH", "Run the workflow definition in this YAML file instead of an installed one (needs an `id:` key or an ID.yml name); not with --workflow") { |v| options[:file] = v }
         opts.on("--input KEY=VALUE", "Set a workflow input; repeatable") { |v| options[:inputs] << v }
         opts.on("--here", "Run free text in this worktree workspace instead of making a new one; refused where go can't run in place") { options[:here] = true }
+        opts.on("--project NAME", "Start a new worktree workspace in this project, from any directory (a project name, member workspace name or path; see `workspace projects`); needs a REF or TEXT; not with --here") { |v| options[:project] = v }
         opts.on("--text", "Treat the quoted sentence as plain text; find no ticket, pull request or issue in it") { options[:text] = true }
         opts.on("--base REF", "Start a new branch from this branch, tag or commit instead of the default branch; refused when go runs in place") { |v| options[:base] = v }
         opts.on("--dry-run", "Check everything and create nothing") { options[:dry_run] = true }
@@ -5809,6 +5810,7 @@ module Workspace
         opts.separator "  workspace go --text \"fix the login timeout from PROJ-123\"    # plain text: a new branch named from it, nothing read as a ticket"
         opts.separator "  workspace go --here \"try the thing\"    # in a worktree workspace off the default branch: run the workflow here, with the text as the task"
         opts.separator "  workspace go    # in a worktree workspace off the default branch: run the workflow here"
+        opts.separator "  workspace go --project api PROJ-123    # from any directory: a new worktree workspace in the api project for PROJ-123"
         opts.separator "  workspace go \"try the thing\" --base origin/main    # start the new branch from origin's main, when the local default branch may be behind"
         opts.separator "  workspace go fix-login --workflow investigate --dry-run    # check a branch with a named workflow, create nothing"
         opts.separator "  workspace go \"try the thing\" --input task=\"Try the thing\" --json    # scripted, with a workflow input"
@@ -5828,12 +5830,13 @@ module Workspace
       end
       raise UsageError, "--file and --workflow both pick the workflow: use one." if options[:file] && options[:workflow]
       raise UsageError, "--file needs a PATH." if options[:file]&.strip&.empty?
+      raise UsageError, "--project starts a new worktree workspace in that project; drop --here." if options[:project] && options[:here]
       raise Error, "go is not available: no go command was wired" unless @go_command
 
       inputs = workflow_inputs(options[:inputs])
       workflow_action("go", options) do
         @go_command.call(argument: args.first, workflow: options[:workflow], inputs: inputs, headless: @launch_mode.resolve(nil).headless?,
-          dry_run: options[:dry_run], caller_pane: ENV["TMUX_PANE"], here: options.fetch(:here, false), base: options[:base], text: options.fetch(:text, false), file: options[:file])
+          dry_run: options[:dry_run], caller_pane: ENV["TMUX_PANE"], here: options.fetch(:here, false), base: options[:base], text: options.fetch(:text, false), file: options[:file], project: options[:project])
       end
     rescue OptionParser::ParseError, UsageError => e
       raise unless json_requested?(options[:json], given)
