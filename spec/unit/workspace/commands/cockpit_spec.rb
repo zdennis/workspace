@@ -366,6 +366,194 @@ RSpec.describe Workspace::Commands::Cockpit do
     end
   end
 
+  describe "resume, approve and inbox done" do
+    let(:workflow_output) { StringIO.new }
+    let(:workflow_error_output) { StringIO.new }
+    let(:inbox_output) { StringIO.new }
+    let(:inbox_error_output) { StringIO.new }
+    let(:calls) { [] }
+    let(:resume_row) { {"outcome" => "resumed"} }
+    let(:workflow_double) do
+      recorded = calls
+      out = workflow_output
+      err = workflow_error_output
+      row = resume_row
+      Class.new do
+        define_method(:resume) do |run:, caller_pane: nil|
+          recorded << [:resume, run, caller_pane]
+          out.puts "Run #{run} resumed"
+          err.puts "Warn: restart hint" if row["hint"]
+          row
+        end
+
+        define_method(:approve) do |run:, step: nil, caller_pane: nil|
+          recorded << [:approve, run, step, caller_pane]
+          out.puts "Approved #{step}"
+          {"outcome" => "approved"}
+        end
+      end.new
+    end
+    let(:inbox_result) { {exit_code: 0, results: [{"id" => "i1", "outcome" => "resolved"}, {"id" => "i2", "outcome" => "resolved"}]} }
+    let(:inbox_double) do
+      recorded = calls
+      result = inbox_result
+      Class.new do
+        define_method(:done) do |ids, target: {}|
+          recorded << [:done, ids, target]
+          result
+        end
+      end.new
+    end
+    let(:lock_wait) { situation("lock-wait:wr_3:x", klass: "stuck", workspace: "alpha", refs: {"run" => "wr_3"}) }
+    let(:inbox_group) { situation("inbox-group:ws", workspace: nil, refs: {"inbox" => %w[i1 i2]}) }
+    let(:selection) { [stuck, gate] }
+    let(:document) { {"schema_version" => 1, "ok" => true, "cursor" => "d1.5", "situations" => selection, "counts" => {}} }
+    let(:command) do
+      described_class.new(digest_factory: digest_factory, view: view, terminal_factory: terminal_factory,
+        output: output, clock: clock, workflow: workflow_double, workflow_output: workflow_output,
+        workflow_error_output: workflow_error_output, inbox: inbox_double, inbox_output: inbox_output,
+        inbox_error_output: inbox_error_output, env: {"TMUX_PANE" => "%1"})
+    end
+
+    def wait_for(text, key)
+      {until: -> { last_frame.include?(text) }, key: key}
+    end
+
+    it "r asks first naming the run, and runs only after y, passing the caller pane" do
+      keys.replace(["r", wait_for("Resume run wr_1? (y/N)", "y"), wait_for("Run wr_1 resumed", "q")])
+
+      run_cockpit
+
+      expect(calls).to eq([[:resume, "wr_1", "%1"]])
+      expect(output.string).to be_empty
+    end
+
+    it "runs nothing for n, Esc or any other key, and says it was cancelled" do
+      keys.replace(["r", wait_for("(y/N)", "n"), wait_for("Cancelled: Resume run wr_1", "r"),
+        wait_for("(y/N)", :escape), wait_for("Cancelled", "r"), wait_for("(y/N)", "Y"), wait_for("Cancelled", "q")])
+
+      run_cockpit
+
+      expect(calls).to be_empty
+    end
+
+    it "shows the returned hint on the status line, and a hint written to error_output never reaches the terminal" do
+      resume_row["hint"] = "Step restarts from scratch"
+      keys.replace(["r", wait_for("(y/N)", "y"), wait_for("Step restarts from scratch", "q")])
+
+      run_cockpit
+
+      expect(last_frame).to include("Step restarts from scratch")
+      expect(output.string).to be_empty
+      expect(terminal.frames.join).not_to include("Warn:")
+    end
+
+    context "with a stuck lock-wait" do
+      let(:selection) { [lock_wait] }
+
+      it "does not offer r" do
+        keys.replace(["r", wait_for("not available here", "q")])
+
+        run_cockpit
+
+        expect(calls).to be_empty
+        expect(last_frame).not_to include("(y/N)")
+      end
+    end
+
+    it "a approves the gate's step from its key after y" do
+      keys.replace(["j", "a", wait_for("Approve step plan of run wr_2? (y/N)", "y"), wait_for("Approved plan", "q")])
+
+      run_cockpit
+
+      expect(calls).to eq([[:approve, "wr_2", "plan", "%1"]])
+    end
+
+    it "shows an approve error such as bound_pane, with its hint, and keeps going" do
+      allow(workflow_double).to receive(:approve).and_raise(Workspace::Error.new("A gate is passed by a person: this pane is bound.\nRun it from another terminal.", code: "bound_pane"))
+      keys.replace(["j", "a", wait_for("(y/N)", "y"), wait_for("Run it from another terminal.", "k"), wait_for("> alpha", "q")])
+
+      run_cockpit
+
+      expect(terminal.frames.map { |f| plain(f) }.find { |f| f.include?("bound") }).to include(" — Run it from another terminal.")
+    end
+
+    it "never says Resumed for a failed or unchanged outcome, and shows the outcome and message" do
+      resume_row.replace("outcome" => "unchanged", "message" => "Nothing was done: already running.")
+      keys.replace(["r", wait_for("(y/N)", "y"), wait_for("Resume unchanged: Nothing was done: already running.", "q")])
+
+      run_cockpit
+
+      expect(terminal.frames.map { |f| plain(f) }.join).not_to include("Resumed wr_1")
+    end
+
+    it "shows the message of an error that is not a Workspace::Error and keeps the loop going" do
+      allow(workflow_double).to receive(:resume).and_raise(Errno::ENOENT, "run file")
+      keys.replace(["r", wait_for("(y/N)", "y"), wait_for("No such file", "j"), wait_for("> beta", "q")])
+
+      run_cockpit
+
+      expect(last_frame).to match(/^> beta/)
+    end
+
+    it "shows a resume error on the status line" do
+      allow(workflow_double).to receive(:resume).and_raise(Workspace::Error, "run is not active")
+      keys.replace(["r", wait_for("(y/N)", "y"), wait_for("run is not active", "q")])
+
+      run_cockpit
+
+      expect(last_frame).to include("run is not active")
+    end
+
+    context "with an inbox group" do
+      let(:selection) { [inbox_group] }
+
+      it "d asks with the item count and calls done with all ids and target {} though the workspace is nil" do
+        keys.replace(["d", wait_for("Mark 2 inbox items done? (y/N)", "y"), wait_for("Marked 2 inbox items done", "q")])
+
+        run_cockpit
+
+        expect(calls).to eq([[:done, %w[i1 i2], {}]])
+      end
+
+      it "reports a partial outcome" do
+        inbox_result.replace(exit_code: 3, results: [{"id" => "i1", "outcome" => "resolved"}, {"id" => "i2", "outcome" => "failed", "error" => "no such item"}])
+        keys.replace(["d", wait_for("(y/N)", "y"), wait_for("1 of 2", "q")])
+
+        run_cockpit
+
+        expect(last_frame).to include("Marked 1 of 2 inbox items done; 1 failed: no such item")
+      end
+
+      it "reports a failure" do
+        inbox_result.replace(exit_code: 1, results: [{"id" => "i1", "outcome" => "failed", "error" => "store unreadable"}, {"id" => "i2", "outcome" => "failed", "error" => "x"}])
+        keys.replace(["d", wait_for("(y/N)", "y"), wait_for("Could not mark done", "q")])
+
+        run_cockpit
+
+        expect(last_frame).to include("Could not mark done: store unreadable")
+      end
+
+      it "makes no call when cancelled" do
+        keys.replace(["d", wait_for("(y/N)", "n"), wait_for("Cancelled", "q")])
+
+        run_cockpit
+
+        expect(calls).to be_empty
+      end
+    end
+
+    it "says not available here when the workflow or inbox was not injected" do
+      bare = described_class.new(digest_factory: digest_factory, view: view, terminal_factory: terminal_factory,
+        output: output, clock: clock)
+      keys.replace(["r", wait_for("not available here", "q")])
+      runner = Thread.new { bare.call(tty: true) }
+      expect(runner.join(3)).not_to be_nil
+
+      expect(last_frame).to include("not available here")
+    end
+  end
+
   context "when the digest prints a change" do
     let(:opened) { situation("waiting:%9", workspace: "gamma", reason: "agent waits", refs: {"pane" => "%9"}) }
     let(:follow) do

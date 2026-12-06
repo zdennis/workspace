@@ -83,7 +83,17 @@ module Workspace
       #   its `output:`, so what it prints never reaches the terminal
       # @param focus_output [StringIO, nil] the buffer +focus+ prints into; its last line goes to the status line
       # @param tmux [Workspace::Tmux, nil] reads a pane's text for peek
-      def initialize(digest_factory:, view:, terminal_factory:, output: $stdout, clock: Time, focus: nil, focus_output: nil, tmux: nil)
+      # @param workflow [Workspace::Commands::Workflow, nil] the cockpit's own instance for resume and approve,
+      #   built with +workflow_output+ and +workflow_error_output+
+      # @param workflow_output [StringIO, nil] what +workflow+ prints
+      # @param workflow_error_output [StringIO, nil] what +workflow+ warns, such as a resume's hint
+      # @param inbox [Workspace::Commands::Inbox, nil] the cockpit's own instance for done, built with
+      #   +inbox_output+ and +inbox_error_output+
+      # @param inbox_output [StringIO, nil] what +inbox+ prints
+      # @param inbox_error_output [StringIO, nil] what +inbox+ warns
+      # @param env [Hash{String=>String}] the environment the cockpit reads (`TMUX_PANE`), never `ENV`
+      def initialize(digest_factory:, view:, terminal_factory:, output: $stdout, clock: Time, focus: nil, focus_output: nil, tmux: nil,
+        workflow: nil, workflow_output: nil, workflow_error_output: nil, inbox: nil, inbox_output: nil, inbox_error_output: nil, env: {})
         @digest_factory = digest_factory
         @view = view
         @terminal_factory = terminal_factory
@@ -92,6 +102,13 @@ module Workspace
         @focus = focus
         @focus_output = focus_output
         @tmux = tmux
+        @workflow = workflow
+        @workflow_output = workflow_output
+        @workflow_error_output = workflow_error_output
+        @inbox = inbox
+        @inbox_output = inbox_output
+        @inbox_error_output = inbox_error_output
+        @env = env
       end
 
       # @param once [Boolean] print one frame to the output and return, without a terminal
@@ -125,6 +142,7 @@ module Workspace
         @status = nil
         @feed_error = nil
         @overlay = nil
+        @redraw = false
         @detail = true
         model = CockpitModel.new(read_document(only))
         feed = Queue.new
@@ -134,7 +152,8 @@ module Workspace
         loop do
           drain(feed, model, only)
           frame = render(model, terminal, width, height, color)
-          terminal.draw(frame) unless frame == drawn
+          terminal.draw(frame) unless frame == drawn && !@redraw
+          @redraw = false
           drawn = frame
           break if key(terminal.read_key(timeout: KEY_TIMEOUT), model, terminal) == :quit
         end
@@ -172,7 +191,18 @@ module Workspace
 
       def overlay_key(key)
         return :quit if key == :interrupt
-        @overlay = nil if key == :escape
+        if @overlay[:type] == :confirm
+          confirmed = @overlay
+          @overlay = nil
+          if key == "y"
+            perform(confirmed.fetch(:key), confirmed.fetch(:situation))
+            @redraw = true
+          else
+            @status = "Cancelled: #{confirmed.fetch(:label)}"
+          end
+        elsif key == :escape
+          @overlay = nil
+        end
         nil
       end
 
@@ -188,13 +218,98 @@ module Workspace
         case key
         when "f" then focus(situation)
         when "p" then peek(situation)
+        when "r", "a", "d" then confirm(key, situation)
         end
+      rescue => e
+        @status = e.message.to_s.lines.first.to_s.strip
+      end
+
+      # Opens the y/N overlay for an act that changes something; only `y` runs it, in {#perform}.
+      def confirm(key, situation)
+        run = situation.dig("refs", "run")
+        label = case key
+        when "r" then "Resume run #{run}"
+        when "a" then "Approve step #{gate_step(situation)} of run #{run}"
+        else
+          count = inbox_ids(situation).size
+          "Mark #{count} inbox #{(count == 1) ? "item" : "items"} done"
+        end
+        @overlay = {type: :confirm, text: "#{label}? (y/N)", label: label, key: key, situation: situation}
+      end
+
+      def perform(key, situation)
+        case key
+        when "r" then resume(situation)
+        when "a" then approve(situation)
+        when "d" then inbox_done(situation)
+        end
+      rescue => e
+        @status = e.message.to_s.lines.first.to_s.strip
+      end
+
+      def resume(situation)
+        run = situation.dig("refs", "run")
+        clear(@workflow_output, @workflow_error_output)
+        result = @workflow.resume(run: run, caller_pane: @env["TMUX_PANE"])
+        row = result.is_a?(Hash) ? result : {}
+        captured = last_line(@workflow_output.string) || last_line(@workflow_error_output.string)
+        @status = if row["outcome"] == "resumed"
+          row["hint"] || captured || "Resumed #{run}"
+        else
+          "Resume #{row["outcome"] || "gave no result"}: #{row["message"] || captured || run}"
+        end
+      rescue Workspace::Error => e
+        @status = cause_and_hint(e.message) || "Could not resume #{run}"
+      end
+
+      def approve(situation)
+        run = situation.dig("refs", "run")
+        clear(@workflow_output, @workflow_error_output)
+        @workflow.approve(run: run, step: gate_step(situation), caller_pane: @env["TMUX_PANE"])
+        @status = last_line(@workflow_output.string) || "Approved #{gate_step(situation)} of #{run}"
+      rescue Workspace::Error => e
+        @status = cause_and_hint(e.message) || "Could not approve #{run}"
+      end
+
+      def inbox_done(situation)
+        ids = inbox_ids(situation)
+        clear(@inbox_output, @inbox_error_output)
+        rows = @inbox.done(ids, target: {}).fetch(:results)
+        failed = rows.select { |row| row["outcome"] == "failed" }
+        done = rows.size - failed.size
+        @status = if failed.empty?
+          "Marked #{done} inbox #{(done == 1) ? "item" : "items"} done"
+        elsif done.zero?
+          "Could not mark done: #{failed.first["error"] || last_line(@inbox_error_output.string)}"
+        else
+          "Marked #{done} of #{rows.size} inbox items done; #{failed.size} failed: #{failed.first["error"]}"
+        end
+      rescue Workspace::Error => e
+        @status = cause_and_hint(e.message) || "Could not mark inbox items done"
+      end
+
+      def clear(*buffers)
+        buffers.each do |buffer|
+          buffer.truncate(0)
+          buffer.rewind
+        end
+      end
+
+      def inbox_ids(situation)
+        Array(situation.dig("refs", "inbox"))
+      end
+
+      # The step of a `gate:<run>:<step>` key.
+      def gate_step(situation)
+        situation["key"].to_s.split(":", 3)[2]
       end
 
       def available?(key)
         case key
         when "f" then !(@focus.nil? || @focus_output.nil?)
         when "p" then !@tmux.nil?
+        when "r", "a" then !(@workflow.nil? || @workflow_output.nil? || @workflow_error_output.nil?)
+        when "d" then !(@inbox.nil? || @inbox_output.nil? || @inbox_error_output.nil?)
         else false
         end
       end
