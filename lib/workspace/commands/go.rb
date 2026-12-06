@@ -1,3 +1,5 @@
+require "shellwords"
+
 module Workspace
   module Commands
     # `go`: the shortest way to start a workflow. Reads the argument, picks the workflow, says
@@ -177,7 +179,7 @@ module Workspace
         elsif in_place
           run_here(reading.text, definition, checkout, project_workspace, root, **shared)
         else
-          start_from_text(reading.text, project_ref, definition, headless: headless, derived_branch: derived_branch, root: root, **shared)
+          start_from_text(reading.text, project_ref, definition, headless: headless, derived_branch: derived_branch, root: root, project_name: project, **shared)
         end
         decision = {"workflow" => id, "source" => source, "kind" => reading.kind, "route" => route, "reason" => reason, "extracted" => reading.extracted}
         row.merge("decision" => decision, "warnings" => Array(row["warnings"]) + warnings + pick_warnings)
@@ -540,31 +542,32 @@ module Workspace
         @workflow.run(**(file ? {definition: definition} : {id: id}), workspace: here.workspace, worktree: here.path, inputs: inputs, dry_run: dry_run, caller_pane: here.caller_pane, note: note, project: @workflow_start.catalog_project(root))
       end
 
-      def start_from_text(text, project, definition, derived_branch: nil, **options)
+      def start_from_text(text, project, definition, derived_branch: nil, project_name: nil, **options)
         @workflow_start.call(prompt: text, derived_branch: derived_branch, **options)
       rescue Workspace::Error => e
         raise unless e.code == "branch_exists"
 
-        raise Workspace::Error.new(existing_message(e.details, project, options[:id], definition, options[:file]), code: e.code, details: e.details, retry_with: e.retry)
+        raise Workspace::Error.new(existing_message(e.details, project, options[:id], definition, options[:file], project_name), code: e.code, details: e.details, retry_with: e.retry)
       end
 
       # `go BRANCH` only helps when that command would work: not when the checkout for it holds
       # another branch, and not when no branch has that name, where it would be `unknown_ref`.
-      def existing_message(details, project, id, definition, file = nil)
+      def existing_message(details, project, id, definition, file = nil, project_name = nil)
         name, path = details.values_at("branch", "path")
         if (other = other_checkout(name, project))
           "The text makes the branch name #{name}, but the checkout at #{other[0]} holds #{other[1] || "no branch"}. Reword the text."
         elsif @git.branch_names(project.root).include?(name)
-          "The text makes the branch name #{name}, which already exists. To work on it, run `#{go_command(name, id, definition, file)}`; for a new branch, reword the text."
+          "The text makes the branch name #{name}, which already exists. To work on it, run `#{go_command(name, id, definition, file, project_name)}`; for a new branch, reword the text."
         else
           "The text makes the branch name #{name}, but #{path} is already there with no such branch. Reword the text, or move that path."
         end
       end
 
-      def go_command(name, id, definition, file = nil)
+      def go_command(name, id, definition, file = nil, project_name = nil)
         parts = ["workspace go", name]
         parts.push(*(file ? ["--file", file] : ["--workflow", id]))
         parts.push("--input", "task=TEXT") if declares_task?(definition)
+        parts.push("--project", Shellwords.escape(project_name)) if project_name
         parts.join(" ")
       end
     end

@@ -1758,6 +1758,28 @@ RSpec.describe Workspace::Commands::Go do
       expect(row["decision"]["route"]).to eq("start")
     end
 
+    it "classifies a ref against the named project's root" do
+      allow(git).to receive(:local_branch_names).with(other_root).and_return(%w[main])
+      allow(git).to receive(:branch_names).with(other_root).and_return(%w[Proj-1 main])
+
+      row = command.call(argument: "PROJ-1", project: "other")
+
+      expect(row["decision"]).to include("kind" => "jira", "route" => "start")
+      expect(start_ref.call("PROJ-1", root: other_root).branch).to eq("Proj-1")
+      expect(workflow_start).to have_received(:call).with(hash_including(ref: "PROJ-1", root: other_root))
+    end
+
+    it "carries --project, escaped, in the command it suggests for an existing branch" do
+      allow(project_catalog).to receive(:find).with("my app").and_return(found)
+      allow(git).to receive(:branch_names).with(other_root).and_return(%w[main other])
+      allow(git).to receive(:local_branch_names).with(other_root).and_return(%w[main other])
+      allow(workflow_start).to receive(:call).and_raise(Workspace::Error.new("Pass --branch.", code: "branch_exists", details: {"branch" => "other", "path" => "/src/other/.worktrees/other", "worktree" => false}))
+
+      error = refusal(argument: "other !", project: "my app")
+
+      expect(error.message).to include("`workspace go other --workflow rpiv --input task=TEXT --project #{"my app".shellescape}`")
+    end
+
     it "refuses an unknown name as unknown_project with the name" do
       allow(project_catalog).to receive(:find).with("nope").and_raise(Workspace::Error.new("Unknown project or workspace 'nope'", code: "unknown_workspace", details: {"name" => "nope"}))
 
@@ -1785,14 +1807,20 @@ RSpec.describe Workspace::Commands::Go do
     end
 
     it "refuses --here" do
-      expect(refusal(argument: "fix the bug", project: "other", here: true)).to be_a(Workspace::UsageError)
+      error = refusal(argument: "fix the bug", project: "other", here: true)
+
+      expect(error).to be_a(Workspace::UsageError)
+      expect(error.message).to include("drop --here")
       expect_nothing_ran
     end
 
     it "refuses a given checkout" do
       given = Workspace::Commands::WorkflowStart::Here.new(workspace: "w", path: checkout, caller_pane: nil)
 
-      expect(refusal(argument: "fix the bug", project: "other", checkout: given)).to be_a(Workspace::UsageError)
+      error = refusal(argument: "fix the bug", project: "other", checkout: given)
+
+      expect(error).to be_a(Workspace::UsageError)
+      expect(error.message).to include("can't be given a checkout")
       expect_nothing_ran
     end
 
