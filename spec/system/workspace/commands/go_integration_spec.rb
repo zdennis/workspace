@@ -18,6 +18,7 @@ RSpec.describe Workspace::Commands::Go, "with a real WorkflowStart and Git" do
   let(:catalog) { instance_double(Workspace::WorkflowCatalog, find: definition, known?: false, known_ids: %w[rpiv pr-feedback]) }
   let(:workflow_defaults) { instance_double(Workspace::WorkflowDefaults, lookup: nil, id_for: nil) }
   let(:ticket_source) { instance_double(Workspace::TicketSource) }
+  let(:project_catalog) { instance_double(Workspace::ProjectCatalog) }
   let(:engine) { instance_double(Workspace::WorkflowEngine) }
   let(:start) { instance_double(Workspace::Commands::Start) }
   let(:workflow) { instance_double(Workspace::Commands::Workflow, run: {"outcome" => "started"}) }
@@ -76,7 +77,7 @@ RSpec.describe Workspace::Commands::Go, "with a real WorkflowStart and Git" do
     command = described_class.new(workflow_start: workflow_start, workflow: workflow, workflow_defaults: workflow_defaults, catalog: catalog,
       start_ref: start_ref, git: git, project_detector: Workspace::ProjectDetector.new(state: state, project_config: project_config),
       project_config: project_config, go_task: instance_double(Workspace::Commands::GoTask, run_for: nil), ticket_source: instance_double(Workspace::TicketSource),
-      protected_branch: Workspace::ProtectedBranch.new(git: git), branch_name_picker: instance_double(Workspace::BranchNamePicker,
+      protected_branch: Workspace::ProtectedBranch.new(git: git), project_catalog: project_catalog, branch_name_picker: instance_double(Workspace::BranchNamePicker,
         call: Workspace::BranchNamePicker::Result.new(reason: :disabled)), output: StringIO.new, working_dir: from)
     command.call(**args)
   end
@@ -148,6 +149,21 @@ RSpec.describe Workspace::Commands::Go, "with a real WorkflowStart and Git" do
         expect { go(own, argument: "alias", dry_run: dry_run) }.to raise_error(Workspace::Error) { |e| expect(e.code).to eq("branch_exists") }
       end
       expect_nothing_started
+    end
+  end
+
+  describe "project: naming another repository" do
+    it "puts the worktree workspace under the named project, not the working directory's" do
+      other = File.join(@dir, "other")
+      FileUtils.mkdir_p(other)
+      sh(other, "init", "-q", "-b", "main")
+      QuietGit.configure(other)
+      sh(other, "commit", "-q", "--allow-empty", "-m", "init")
+      allow(project_catalog).to receive(:find).with("other").and_return(Workspace::ProjectCatalog::Project.new(name: "other", id: "other", path: other, vcs: "git", members: []))
+
+      row = go(@repo, argument: "try the thing", project: "other", dry_run: true)
+
+      expect(row).to include("project" => "other", "path" => File.join(other, ".worktrees", "try-the-thing"))
     end
   end
 end
