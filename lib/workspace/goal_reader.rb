@@ -22,7 +22,7 @@ module Workspace
     end
 
     # The keys of {#read}'s Hash.
-    KEYS = %w[state waiting_on step next_event reason_code].freeze
+    KEYS = %w[state waiting_on step next_event reason_code title].freeze
 
     # @param workspace [String]
     # @param monitor [#snapshot] the daemon's session monitor
@@ -32,7 +32,8 @@ module Workspace
     # @param spine [#read] gives the workspace's {Workspace::SpineTree}
     # @param ask_store [#list] the workspace's {Workspace::AskStore}
     # @param workflow_status [Workspace::WorkflowStatus] built over a {MonitorClient}
-    # @param delivery [#call] given the checkout path and the branch, gives {Workspace::DeliveryFacts#read}'s Hash
+    # @param delivery [#call, nil] given the checkout path and the branch, gives {Workspace::DeliveryFacts#read}'s Hash;
+    #   nil does not judge delivery (no git is run, and a finished plan or spine reads as done)
     # @param checkout [String, #call, nil] the checkout path
     # @param branch [String, #call, nil] the branch whose delivery is judged
     # @param clock [#call] returns the current Time
@@ -56,29 +57,37 @@ module Workspace
       @delivery_facts = nil
     end
 
-    # @return [Hash{String=>String, nil}] frozen; `state`, `waiting_on`, `step`, `next_event`, `reason_code`
+    # @param runs [Array<Hash>, nil] the workspace's run rows as {WorkflowStatus#runs} gives them, when the caller has
+    #   read them already; nil reads them
+    # @return [Hash{String=>String, nil}] frozen; `state`, `waiting_on`, `step`, `next_event`, `reason_code` and
+    #   `title` (the plan's frontmatter title, else its current task's; nil with no plan)
     # @raise [Workspace::Error, SystemCallError] when a source can't be read; the caller skips the pass. A bug raises as itself.
-    def read
+    def read(runs: nil)
       panes = Array(@monitor.snapshot["panes"])
       plan = PlanFile.read(@plan.path_for(@workspace))
       questions = @ask_store.list(open_only: true).map { |record| {"id" => record["id"]} }
       member = {"running" => true, "daemon" => {"up" => true}, "panes" => panes, "questions" => questions,
                 "plan" => plan_block(plan, panes, questions.size), "spine" => spine_block}
-      run = runs.first
+      run = ordered(runs).first
       stage = GoalLevels.stage_of(member)
       pane = GoalLevels.pane_for(run, stage, plan || :missing, panes)
       status = GoalState.new(name: @workspace, member: member, run: run, turn: GoalLevels.turn_of(pane), pane: pane,
-        plan_present: !plan.nil?, delivery: -> { delivery })
+        plan_present: !plan.nil?, delivery: @delivery && -> { delivery })
       step = run ? status.step_id : plan && GoalLevels.current_task(plan)&.id
       {"state" => status.state, "waiting_on" => status.waiting_on, "step" => step,
-       "next_event" => status.next_step&.dig("event"), "reason_code" => status.reason_code}.freeze
+       "next_event" => status.next_step&.dig("event"), "reason_code" => status.reason_code, "title" => title_of(plan)}.freeze
     end
 
     private
 
     # The runs of the workspace, newest first, as `goal show` sorts them.
-    def runs
-      @workflow_status.runs(workspace: @workspace)["runs"].map { |each| WorkflowStatus::Row.from_h(each) }.sort_by { |run| run.created_at.to_s }.reverse
+    def ordered(rows)
+      (rows || @workflow_status.runs(workspace: @workspace)["runs"]).map { |each| WorkflowStatus::Row.from_h(each) }.sort_by { |run| run.created_at.to_s }.reverse
+    end
+
+    def title_of(plan)
+      return nil unless plan
+      plan.frontmatter["title"] || GoalLevels.current_task(plan)&.title
     end
 
     def plan_block(plan, panes, open_asks)
