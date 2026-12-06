@@ -538,6 +538,7 @@ New per-file detail goes there, never here.
 - `lib/workspace/commands/cockpit.rb` — `Commands::Cockpit`, `workspace cockpit`: one frame with `once:`, else the key loop over the digest document and an in-process follow thread stopped through its sleeper.
 - `lib/workspace/work_items.rb` — Builds one workspace's work items (goal, runs, queue items) with a state, reason and actions as argv, from existing outputs only.
 - `lib/workspace/work_reader.rb` — Reads one workspace's runs, goal, queue and tmux block, skipping any source that fails, and builds its work items; holds the CLI's daemon-snapshot adapter.
+- `lib/workspace/commands/work.rb` — `workspace work`: lists every work item over all workspaces or one project, counts dormant ones, and adds the digest counts.
 
 ## Key Details
 

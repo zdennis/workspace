@@ -164,6 +164,23 @@ RSpec.describe Workspace::WorkItems do
     expect(described_class.actions([nil, {"args" => []}, {"action" => "launch", "args" => ["a"]}]).map { |a| a["argv"] }).to eq([%w[workspace launch a]])
   end
 
+  describe "action needs" do
+    it "keeps the needs entries as {name, flag}" do
+      need = {"name" => "note", "flag" => "--note"}
+      expect(described_class.actions([{"action" => "workflow reject", "args" => ["wr_1"], "needs" => [need]}]).first["needs"]).to eq([need])
+    end
+  end
+
+  describe "invalid UTF-8" do
+    it "is scrubbed from the title and the reason text" do
+      bad = (+"bad \xFF text").force_encoding("UTF-8")
+      queue = {"id" => "ab12", "kind" => "workflow", "spec" => {}, "state" => "queued", "reason" => bad, "added_at" => "2026-12-06T08:00:00Z", "result" => {}}
+      items = build(queue_items: [queue]) + build(runs: [run("wr_1").merge("title" => bad)])
+      expect(items.map { |i| [i["title"], i["reason"]["text"]] }.flatten).to all(be_valid_encoding)
+      expect(JSON.generate(items)).to be_a(String)
+    end
+  end
+
   describe "a queue item whose run is going" do
     it "suppresses a starting item whose run is among the runs" do
       starting = active.merge("state" => "starting")

@@ -68,7 +68,9 @@ module Workspace
 
     # @param actions [Array<Hash>] {NextAction} entries
     # @return [Array<Hash>] `{label, argv, needs}` each; `argv` is `workspace` and the words of the command
-    #   then its arguments, and when `needs` is not empty the caller appends each value as {WorkflowStatus} says
+    #   then its arguments. `needs` is an array of `{name, flag}` entries (as {NextAction.need} builds, with
+    #   maybe extra keys such as `min`): when it is not empty the caller appends each value after `argv`,
+    #   after `flag` unless `flag` is nil, as {WorkflowStatus} documents.
     def self.actions(actions)
       Array(actions).select { |entry| entry.is_a?(Hash) && entry["action"] }.map do |entry|
         {"label" => entry["why"] || entry["action"], "argv" => ["workspace", *entry["action"].split(" "), *Array(entry["args"]).map(&:to_s)],
@@ -144,6 +146,8 @@ module Workspace
     end
 
     def item(id, kind, workspace, project, title, state, reason, tmux, run: nil, blocked_by: [], actions: [])
+      title = title.to_s.scrub unless title.nil?
+      reason = reason.merge("text" => reason["text"].to_s.scrub) unless reason["text"].nil?
       {"id" => id, "kind" => kind, "project" => project, "workspace" => workspace, "title" => title, "state" => state,
        "reason" => reason, "run" => run, "tmux" => tmux, "holds" => [], "blocked_by" => blocked_by, "actions" => actions}
     end
