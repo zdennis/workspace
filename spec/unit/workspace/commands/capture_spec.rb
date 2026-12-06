@@ -2,6 +2,7 @@ RSpec.describe Workspace::Commands::Capture do
   let(:output) { StringIO.new }
   let(:error_output) { StringIO.new }
   let(:tmux) { double("tmux") }
+  let(:window_zero) { [{id: "%10", window: 0, index: 0}, {id: "%11", window: 0, index: 1}, {id: "%12", window: 0, index: 2}] }
 
   subject(:command) do
     described_class.new(tmux: tmux, output: output, error_output: error_output)
@@ -11,7 +12,8 @@ RSpec.describe Workspace::Commands::Capture do
     allow(tmux).to receive(:session_name_for).with("myproject").and_return("myproject")
     allow(tmux).to receive(:sessions).and_return(["myproject"])
     allow(tmux).to receive(:panes).with("myproject", window: "0").and_return([0, 1, 2])
-    allow(tmux).to receive(:capture_pane).and_return("some output\n")
+    allow(tmux).to receive(:pane_details).with("myproject", window: "0").and_return(window_zero)
+    allow(tmux).to receive(:capture_pane_by_id).and_return("some output\n")
   end
 
   describe "#call" do
@@ -28,7 +30,7 @@ RSpec.describe Workspace::Commands::Capture do
     context "with default options (bottommost pane, 100 lines)" do
       it "captures the last pane index" do
         command.call("myproject")
-        expect(tmux).to have_received(:capture_pane).with("myproject", 2, lines: 100, all: false)
+        expect(tmux).to have_received(:capture_pane_by_id).with("%12", lines: 100, all: false)
       end
 
       it "prints the captured output to @output" do
@@ -40,7 +42,8 @@ RSpec.describe Workspace::Commands::Capture do
         allow(tmux).to receive(:session_name_for).with("myproject").and_return("my-tmux-session")
         allow(tmux).to receive(:sessions).and_return(["my-tmux-session"])
         allow(tmux).to receive(:panes).with("my-tmux-session", window: "0").and_return([0, 1])
-        allow(tmux).to receive(:capture_pane).with("my-tmux-session", 1, lines: 100, all: false).and_return("text\n")
+        allow(tmux).to receive(:pane_details).with("my-tmux-session", window: "0").and_return(window_zero.first(2))
+        allow(tmux).to receive(:capture_pane_by_id).with("%11", lines: 100, all: false).and_return("text\n")
 
         command.call("myproject")
 
@@ -51,28 +54,28 @@ RSpec.describe Workspace::Commands::Capture do
     context "with pane: :bottom (explicit symbol)" do
       it "targets the last pane" do
         command.call("myproject", pane: :bottom)
-        expect(tmux).to have_received(:capture_pane).with("myproject", 2, lines: 100, all: false)
+        expect(tmux).to have_received(:capture_pane_by_id).with("%12", lines: 100, all: false)
       end
     end
 
     context "with pane: \"bottom\" (string)" do
       it "targets the last pane" do
         command.call("myproject", pane: "bottom")
-        expect(tmux).to have_received(:capture_pane).with("myproject", 2, lines: 100, all: false)
+        expect(tmux).to have_received(:capture_pane_by_id).with("%12", lines: 100, all: false)
       end
     end
 
     context "with pane: 0" do
       it "targets pane 0" do
         command.call("myproject", pane: 0)
-        expect(tmux).to have_received(:capture_pane).with("myproject", 0, lines: 100, all: false)
+        expect(tmux).to have_received(:capture_pane_by_id).with("%10", lines: 100, all: false)
       end
     end
 
     context "with pane: 1" do
       it "targets pane 1" do
         command.call("myproject", pane: 1)
-        expect(tmux).to have_received(:capture_pane).with("myproject", 1, lines: 100, all: false)
+        expect(tmux).to have_received(:capture_pane_by_id).with("%11", lines: 100, all: false)
       end
     end
 
@@ -95,22 +98,22 @@ RSpec.describe Workspace::Commands::Capture do
     end
 
     context "with lines: 200" do
-      it "passes lines: 200 to capture_pane" do
+      it "passes lines: 200 to capture_pane_by_id" do
         command.call("myproject", lines: 200)
-        expect(tmux).to have_received(:capture_pane).with("myproject", 2, lines: 200, all: false)
+        expect(tmux).to have_received(:capture_pane_by_id).with("%12", lines: 200, all: false)
       end
     end
 
     context "with all: true" do
-      it "passes all: true to capture_pane" do
+      it "passes all: true to capture_pane_by_id" do
         command.call("myproject", all: true)
-        expect(tmux).to have_received(:capture_pane).with("myproject", 2, lines: 100, all: true)
+        expect(tmux).to have_received(:capture_pane_by_id).with("%12", lines: 100, all: true)
       end
     end
 
-    context "when capture_pane returns nil (tmux failure)" do
+    context "when capture_pane_by_id returns nil (tmux failure)" do
       it "raises Workspace::Error" do
-        allow(tmux).to receive(:capture_pane).and_return(nil)
+        allow(tmux).to receive(:capture_pane_by_id).and_return(nil)
 
         expect { command.call("myproject") }.to raise_error(
           Workspace::Error, /Failed to capture pane/
@@ -118,9 +121,9 @@ RSpec.describe Workspace::Commands::Capture do
       end
     end
 
-    context "when capture_pane returns empty string (valid empty buffer)" do
+    context "when capture_pane_by_id returns empty string (valid empty buffer)" do
       it "prints nothing and does not raise" do
-        allow(tmux).to receive(:capture_pane).and_return("")
+        allow(tmux).to receive(:capture_pane_by_id).and_return("")
 
         expect { command.call("myproject") }.not_to raise_error
         expect(output.string).to eq("")
@@ -149,18 +152,42 @@ RSpec.describe Workspace::Commands::Capture do
       allow(tmux).to receive(:panes).with("myproject", window: "0").and_return([0, 1, 2])
       allow(tmux).to receive(:find_pane_by_title).and_return(nil)
       allow(tmux).to receive(:pane_details).with("myproject", window: "0").and_return(label_details)
-      allow(tmux).to receive(:capture_pane).and_return("text\n")
+      allow(tmux).to receive(:capture_pane_by_id).and_return("text\n")
     end
 
     it "is captured through the configured detector" do
       described_class.new(tmux: tmux, agent_labels: labels, agent_commands: configured, output: output).call("myproject", pane: "Claude Code")
 
-      expect(tmux).to have_received(:capture_pane).with("myproject", 1, lines: 100, all: false)
+      expect(tmux).to have_received(:capture_pane_by_id).with("%11", lines: 100, all: false)
     end
 
     it "is not found without the configuration" do
       expect { described_class.new(tmux: tmux, agent_labels: labels, output: output).call("myproject", pane: "Claude Code") }
         .to raise_error(Workspace::Error, /No pane matching/)
+    end
+  end
+
+  describe "a pane in another window" do
+    let(:rows) do
+      [{id: "%1", window: 0, index: 0}, {id: "%7", window: 1, index: 0}, {id: "%9", window: 1, index: 2}]
+    end
+
+    before do
+      allow(tmux).to receive(:pane_details).with("myproject", window: nil).and_return(rows)
+      allow(tmux).to receive(:pane_details).with("myproject", window: "1").and_return(rows.select { |r| r[:window] == 1 })
+      allow(tmux).to receive(:panes).with("myproject", window: "1").and_return([0, 1, 2])
+      allow(tmux).to receive(:capture_pane_by_id).with("%7", lines: 100, all: false).and_return("window one\n")
+      allow(tmux).to receive(:capture_pane_by_id).with("%9", lines: 100, all: false).and_return("pane nine\n")
+    end
+
+    it "reads a pane id's own window, not window 0" do
+      command.call("myproject", pane: "%7")
+      expect(output.string).to eq("window one\n")
+    end
+
+    it "reads a window.pane spec's own window, not window 0" do
+      command.call("myproject", pane: "1.2")
+      expect(output.string).to eq("pane nine\n")
     end
   end
 end

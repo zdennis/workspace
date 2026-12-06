@@ -33,11 +33,11 @@ module Workspace
             "No active tmux session for '#{project}'.\nRun 'workspace launch #{project}' to start it."
         end
 
-        pane_index = TmuxPane.new(pane, tmux: @tmux, agent_labels: @agent_labels, detector: @agent_commands&.detector(project)).resolve(session_name)
-        result = @tmux.capture_pane(session_name, pane_index, lines: lines, all: all)
+        detail = TmuxPane.new(pane, tmux: @tmux, agent_labels: @agent_labels, detector: @agent_commands&.detector(project)).detail(session_name)
+        result = @tmux.capture_pane_by_id(detail[:id], lines: lines, all: all)
 
         unless result
-          raise Workspace::Error, "Failed to capture pane #{pane_index} of '#{project}'"
+          raise Workspace::Error, "Failed to capture pane #{detail[:index]} of '#{project}'"
         end
 
         @output.print result
