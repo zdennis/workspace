@@ -1515,7 +1515,7 @@ module Workspace
         shown = rows.reject { |each| each["outcome"] == "nothing" && QUIET_SWEEP_REASONS.include?(each["reason"]) }
         shown.each do |each|
           label = (each["outcome"] == "nothing") ? "left alone (#{each["reason"]})" : each["outcome"].tr("_", " ")
-          @output.puts "#{each["run_id"]}  #{each["workspace"]}  step #{each["step"]}  #{label}#{": #{TerminalText.escape(each["message"])}" if each["message"]}"
+          @output.puts "#{each["run_id"]}  #{each["workspace"]}  #{"step #{each["step"]}  " unless each["step"].to_s.empty?}#{label}#{": #{TerminalText.escape(each["message"])}" if each["message"]}"
         end
         return unless summary
         @output.puts "#{budget_only ? "Budget-only pass: looked" : "Looked"} at #{rows.size} run#{"s" unless rows.size == 1}; #{shown.empty? ? "nothing to report" : "#{shown.size} reported above"}."

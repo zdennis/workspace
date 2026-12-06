@@ -44,6 +44,30 @@ RSpec.describe Workspace::Commands::Workflow, "#sweep next_actions" do
     end
   end
 
+  describe "human output" do
+    let(:output) { StringIO.new }
+
+    def print_rows(rows)
+      command = described_class.new(lint: nil, catalog: nil, engine: nil, status: nil, store: nil, panes: nil, files: nil, run_files: nil,
+        process_tree: nil, lock_holder: nil, sweep: double("sweep", call: rows), sweep_actions: sweep_actions, output: output)
+      command.sweep(name: "app")
+      output.string
+    end
+
+    it "leaves out the step segment of a row with no step" do
+      text = print_rows([{"outcome" => "inbox_resolved", "run_id" => "r1", "workspace" => "app", "step" => nil, "message" => "resolved inbox item i1"}])
+
+      expect(text).to include("r1  app  inbox resolved: resolved inbox item i1")
+      expect(text).not_to include("step")
+    end
+
+    it "keeps the step segment of a row with a step" do
+      text = print_rows([{"outcome" => "recorded", "run_id" => "r1", "workspace" => "app", "step" => "plan"}])
+
+      expect(text).to include("r1  app  step plan  recorded")
+    end
+  end
+
   describe "budget_only" do
     let(:output) { StringIO.new }
     let(:command) do

@@ -157,10 +157,15 @@ module Workspace
     # @param permission_wait_limit [#call] returns `workflows.permission_wait_limit`, the seconds a running step may wait at a
     #   permission dialog before it is failed and the run stopped ({WorkflowConfig#permission_wait_limit}), or nil for no
     #   limit; called once for each full pass. The default is no limit
+    # @param run_inbox [Workspace::WorkflowRunInbox, nil] resolves the review requests and alerts of ended runs, once, on the
+    #   first full pass (no run, workspace or `budget_only`) that finds no `inbox_backfill_at` in `sweep-last.json` (nil: none)
+    # @param error_output [IO] where a failed inbox backfill is reported
     # @param clock [#call] returns the current Time
     def initialize(store:, engine:, panes:, interrupter:, reviews:, default_stall: -> {}, turn_failed_after: -> {},
       recovery_entry: ->(*) {}, clock: -> { Time.now }, downtime: nil, live_usage: nil, infra_retry_max: -> { 0 },
-      permission_wait_limit: -> {}, log_path: nil, last_path: nil, alerts: nil, log_limit: 1024 * 1024, log_keep: 256 * 1024)
+      permission_wait_limit: -> {}, run_inbox: nil, error_output: $stderr, log_path: nil, last_path: nil, alerts: nil, log_limit: 1024 * 1024, log_keep: 256 * 1024)
+      @run_inbox = run_inbox
+      @error_output = error_output
       @infra_retry_max = infra_retry_max
       @permission_wait_limit = permission_wait_limit
       @live_usage = live_usage
@@ -190,7 +195,8 @@ module Workspace
     #   that can't be read when no run or workspace is named, and one row for each review window it closes:
     #   "workspace", "outcome" (`nothing`, `recorded`,
     #   `evaluated`, `interrupted`, `timed_out`, `respawned`, `redelivered`, `retried`, `stopped` (a review round stopped
-    #   for a person), `closed` (an orphan review window), `failed`, `dry_run`), "reason" (for a retry also `backoff`, `pane_busy`,
+    #   for a person), `closed` (an orphan review window), `inbox_resolved` (an ended run's inbox item, resolved by the one-time
+    #   backfill), `failed`, `dry_run`), "reason" (for a retry also `backoff`, `pane_busy`,
     #   `not_delivered`, `waiting_lock`), "message", "run_id",
     #   "step", "attempt", "cause", "action" (for a recorded stall `record`, `infra_retry_scheduled` or `infra_retries_exhausted`)
     #   A dry run still trims the log, like the heartbeat; a pass that raises records nothing, so a reader sees it as stale.
@@ -216,7 +222,9 @@ module Workspace
       rows += unreadable_rows unless run || workspace || budget_only
       # Every session of the default tmux server unless a workspace or a run narrows the pass.
       rows += @reviews.orphan_rows(run, workspace || (run && runs.first&.workspace), pass) unless budget_only
-      record_pass(rows, run, workspace) unless dry_run || budget_only
+      backfill = backfill_inbox(run, workspace, dry_run, budget_only)
+      rows += backfill[:rows]
+      record_pass(rows, run, workspace, backfilled: backfill[:done]) unless dry_run || budget_only
       rows
     end
 
@@ -264,7 +272,7 @@ module Workspace
       {}
     end
 
-    def record_pass(rows, run, workspace)
+    def record_pass(rows, run, workspace, backfilled: false)
       return unless @last_path
       scope = if run
         {"run" => run}
@@ -282,10 +290,50 @@ module Workspace
       LockedJsonFile.new(@last_path, parse: parse).exclusive do |data|
         data["last"] = entry
         data["last_full"] = entry if scope == "all"
+        data["inbox_backfill_at"] = entry["at"] if backfilled
         data["unreadable_notified"] = alert_unreadable(data["unreadable_notified"]) if scope == "all" && @alerts
       end
     rescue
       nil
+    end
+
+    # Once, on a full pass, resolves the inbox items of every ended run ({WorkflowRunInbox#backfill}); later ended runs are
+    # resolved by the engine as they end. A dry run reports the matches and marks nothing.
+    # @return [Hash] `:rows` and `:done` (true when it ran without raising and is to be marked)
+    def backfill_inbox(run, workspace, dry_run, budget_only)
+      none = {rows: [], done: false}
+      return none if run || workspace || budget_only || @run_inbox.nil? || @last_path.nil?
+      return none if backfilled?
+      seen = {}
+      ended = ->(id) { seen.fetch(id) { seen[id] = run_ended?(id) } }
+      found = @run_inbox.backfill(ended: ended, dry_run: dry_run)
+      rows = found.map { |each| inbox_row(each[:record], each[:scope_label], dry_run) }
+      {rows: rows, done: !dry_run}
+    rescue => e
+      @error_output.puts "workspace: could not resolve the inbox items of ended runs (#{e.class})"
+      none
+    end
+
+    def backfilled?
+      !!parse_record(File.read(@last_path))["inbox_backfill_at"]
+    rescue SystemCallError
+      false
+    end
+
+    def run_ended?(id)
+      RunLiveness::TERMINAL_STATES.include?(@store.run(id).state)
+    rescue Workspace::Error => e
+      e.code == "unknown_run"
+    end
+
+    def inbox_row(record, label, dry_run)
+      links = record["links"].is_a?(Hash) ? record["links"] : {}
+      scope = record["scope"].is_a?(Hash) ? record["scope"] : {}
+      verb = dry_run ? "would resolve" : "resolved"
+      {"workspace" => scope["name"] || label, "outcome" => dry_run ? "dry_run" : "inbox_resolved", "reason" => "inbox_resolved",
+       "message" => "#{verb} inbox item #{record["id"]} (#{record["type"]}): run #{links["run_id"]} has ended",
+       "run_id" => links["run_id"], "step" => nil, "attempt" => nil, "cause" => nil, "action" => nil,
+       "item_id" => record["id"], "item_type" => record["type"], "scope" => label}
     end
 
     # The live readings' caches of runs that are no longer going; a pass naming one run lists no others, so it prunes none.
