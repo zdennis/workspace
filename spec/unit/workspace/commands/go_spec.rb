@@ -1765,7 +1765,8 @@ RSpec.describe Workspace::Commands::Go do
       row = command.call(argument: "PROJ-1", project: "other")
 
       expect(row["decision"]).to include("kind" => "jira", "route" => "start")
-      expect(start_ref.call("PROJ-1", root: other_root).branch).to eq("Proj-1")
+      expect(git).to have_received(:branch_names).with(other_root).at_least(:once)
+      expect(git).to have_received(:local_branch_names).with(other_root).at_least(:once)
       expect(workflow_start).to have_received(:call).with(hash_including(ref: "PROJ-1", root: other_root))
     end
 

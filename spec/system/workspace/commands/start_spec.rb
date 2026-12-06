@@ -50,6 +50,18 @@ RSpec.describe Workspace::Commands::Start do
         allow(launch_command).to receive(:call)
       end
 
+      it "asks about a stale pr branch in the root it was given, not git's own" do
+        other_root = Dir.mktmpdir
+        stub_pr({type: :pr_url, value: "https://github.com/org/repo/pull/123", repo: "org/repo", number: "123"})
+        allow(git).to receive(:root).and_return(nil)
+
+        command.call("https://github.com/org/repo/pull/123", root: other_root)
+
+        expect(git).to have_received(:local_branch_exists?).with("pr-123", repo: other_root)
+      ensure
+        FileUtils.remove_entry(other_root)
+      end
+
       it "checks the PR out into a worktree with gh and launches it" do
         stub_pr({type: :pr_url, value: "https://github.com/org/repo/pull/123", repo: "org/repo", number: "123"})
 
@@ -1289,6 +1301,36 @@ RSpec.describe Workspace::Commands::Start do
         marker = File.join(worktree_path, ".workspace-project")
         expect(File.exist?(marker)).to be true
         expect(File.read(marker)).to eq("myproject.worktree-proj-456")
+      end
+    end
+
+    context "with a root other than git's own" do
+      let(:other_root) { Dir.mktmpdir }
+
+      after { FileUtils.remove_entry(other_root) }
+
+      it "reads and creates the branch in that root" do
+        allow(git).to receive(:root).and_return(nil)
+        allow(git).to receive(:parse_start_input).with("feature-x").and_return({type: :branch, value: "feature-x"})
+        allow(git).to receive(:sanitize_for_filesystem).with("feature-x").and_return("feature-x")
+        allow(git).to receive(:worktree_exists?).and_return(false)
+        allow(git).to receive(:find_worktree_by_branch).and_return(nil)
+        allow(git).to receive(:branch_exists?).and_return(false)
+        allow(git).to receive(:find_matching_branches).and_return([])
+        allow(git).to receive(:default_branch).and_return("main")
+        allow(git).to receive(:create_worktree)
+        allow(project_config).to receive(:create_worktree).and_return("other.worktree-feature-x")
+        allow(launch_command).to receive(:call)
+
+        command.call("feature-x", yes: true, root: other_root)
+
+        expect(git).to have_received(:branch_exists?).with("feature-x", repo: other_root)
+        expect(git).to have_received(:find_matching_branches).with("feature-x", repo: other_root)
+        expect(git).to have_received(:default_branch).with(repo: other_root)
+        expect(git).to have_received(:find_worktree_by_branch).with("feature-x", repo: other_root)
+        expect(git).to have_received(:create_worktree).with(
+          File.join(other_root, ".worktrees", "feature-x"), "feature-x", base: "main", quiet: false, repo: other_root
+        )
       end
     end
 
