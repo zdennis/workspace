@@ -156,8 +156,8 @@ RSpec.describe Workspace::Commands::Events do
       expect(pages(3, name: "beta").flat_map { |d| d["events"] }).to eq(beta)
     end
 
-    it "says more: false with a cursor over every line read when a filter drops the rest of the page" do
-      document = page(limit: 8, types: ["tool_started"])
+    it "says more: false with a cursor over every line read when a filter drops the lines after a full page" do
+      document = page(limit: 6, types: ["tool_started"])
 
       expect(document["events"].size).to eq(6)
       expect(document["more"]).to be(false)
