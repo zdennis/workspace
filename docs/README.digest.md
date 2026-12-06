@@ -2,6 +2,8 @@
 
 Show what needs a person, by cause. The event log and every agent daemon's hook events are folded into situations, each with a class and a key, and `digest` prints them as readable lines, a one-line strip, one JSON document, or a stream of changes.
 
+To watch the situations in a pane and act on them, use [`cockpit`](README.cockpit.md).
+
 ## Usage
 
 ```sh
