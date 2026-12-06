@@ -133,6 +133,10 @@ Pending requests are kept in memory, one per `pane_id` and `agent_id`; pair a `p
 
 **Files and rotation.** Each daemon writes only its own file, so one busy workspace never pushes another's lines out, and none of these lines reach the event log: its rotation and [`event-log compact`](README.event-log.md) never see them. When a file passes 5MB (the default; set [`events.rotate_size`](README.config.md) to change it, read when the daemon starts) it is renamed to `<workspace>.jsonl.1`, replacing the one before, so about twice that size is kept per workspace. `kill` and `finish` leave the file in place.
 
+### Workflow alert lines
+
+A `workflow_alert` line in the event log marks one alert episode of a workflow run: a gate that starts waiting, a failure, a stall (one line for each new cause), a finish, or a run file that can't be read. It is written whether or not `alerts.notify` or `alerts.workflow` is set, so the episode is findable without the notify command. Its `data` has `kind`, `run`, `workspace`, `step`, `reason`, `attempt`, `max`, `since`, `detected_at` and `dedupe_key`; `dedupe_key` groups the lines of one situation. It leaves out the attempt, so a later episode of the same step and reason (another attempt, a gate asked for again) carries the same key, and a client should update what it shows for that key rather than drop the line. `step`, `reason`, `attempt`, `max` and `since` may be null (a `gate` or `finished` line usually has no `reason`; `max` is null when the step has no attempt cap). Read them with `workspace events --types workflow_alert`. See [`alerts.workflow`](README.workflow.md) for what counts as an episode.
+
 ### Stream lines
 
 | `type` | When | Fields |
