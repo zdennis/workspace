@@ -170,6 +170,29 @@ RSpec.describe Workspace::Commands::DigestCommand do
       expect(store.state["events_cursor"]).to eq("1.cursor1")
     end
 
+    it "reconciles once for a gap that leaves nothing to read, however many runs follow it" do
+      store.state["events_cursor"] = "1.stored"
+      gaps << {"type" => "gap", "cursor" => "1.stored"}
+      allow(stream).to receive(:cursor_string).and_return("1.stored")
+      stream.queue = [[], [], []]
+
+      3.times { command.call(json: true) }
+
+      expect(full_calls).to eq([:daemon])
+      expect(store.state["events_cursor"]).to eq("1.stored")
+    end
+
+    it "reconciles again for a later gap once the cursor has moved" do
+      store.state["events_cursor"] = "1.stored"
+      gaps << {"type" => "gap", "cursor" => "1.stored"}
+      allow(stream).to receive(:cursor_string).and_return("1.stored", "1.moved", "1.moved")
+      stream.queue = [[], [], []]
+
+      3.times { command.call(json: true) }
+
+      expect(full_calls).to eq([:daemon, :daemon])
+    end
+
     it "starts over and reconciles when the stored cursor can't be read" do
       store.state["events_cursor"] = "junk"
       calls = []

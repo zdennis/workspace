@@ -93,6 +93,20 @@ RSpec.describe Workspace::Commands::DigestCommand do
     expect(full_calls.size).to eq(1)
   end
 
+  it "reconciles once for a gap with nothing new to read, however many runs follow" do
+    hook("permission_requested", 1, tool: "Bash")
+    run_json
+    full_calls.clear
+
+    cursor = Workspace::EventStream.decode_cursor(store.read["events_cursor"])
+    cursor["h"]["api"]["i"] += 1_000_000
+    store.transaction { |saved| saved["events_cursor"] = Workspace::EventStream.encode_cursor(cursor) }
+
+    3.times { run_json }
+
+    expect(full_calls.size).to eq(1)
+  end
+
   it "follows a permission pair as opened then resolved" do
     hook("tool_started", 1)
     writes << -> { hook("permission_requested", 2, tool: "Bash") }

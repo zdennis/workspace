@@ -27,7 +27,7 @@ module Workspace
     # and the file is written only when something changed.
     #
     # @param now [Time] the time pruning counts from
-    # @yieldparam state [Hash] `"revision"`, `"events_cursor"`, `"saved_at"` and `"situations"` (key to situation hash)
+    # @yieldparam state [Hash] `"revision"`, `"events_cursor"`, `"gap_reconciled"` (the stored cursor a gap was last reconciled for), `"saved_at"` and `"situations"` (key to situation hash)
     # @return [Object] the block's result
     def transaction(now: Time.now, &block)
       @file.exclusive(write: :if_changed) { |state| run(state, now, &block) }
@@ -81,6 +81,7 @@ module Workspace
       state["revision"] = parsed["revision"] if parsed["revision"].is_a?(Integer)
       state["events_cursor"] = parsed["events_cursor"] if parsed["events_cursor"].is_a?(String)
       state["saved_at"] = parsed["saved_at"] if parsed["saved_at"].is_a?(String)
+      state["gap_reconciled"] = parsed["gap_reconciled"] if parsed["gap_reconciled"].is_a?(String)
       state["situations"] = parsed["situations"]
       state
     rescue JSON::ParserError
@@ -94,7 +95,7 @@ module Workspace
     end
 
     def empty_state
-      {"version" => 1, "revision" => 0, "events_cursor" => nil, "saved_at" => nil, "situations" => {}}
+      {"version" => 1, "revision" => 0, "events_cursor" => nil, "gap_reconciled" => nil, "saved_at" => nil, "situations" => {}}
     end
   end
 end

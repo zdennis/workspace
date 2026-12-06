@@ -105,7 +105,9 @@ module Workspace
       end
 
       # Reads what the stream holds past the stored cursor and folds it into +state+. The cursor moves on only
-      # when something was read, and a missing cursor or a gap asks for one full reconcile.
+      # when something was read, and a missing cursor or a gap asks for one full reconcile. A gap found on open
+      # that leaves nothing to read keeps the cursor where it was, so the stored cursor is remembered as reconciled
+      # and the same gap does not reconcile again.
       def fold_pass(state, reads)
         stream = @stream_factory.call
         cursor = state["events_cursor"]
@@ -113,7 +115,9 @@ module Workspace
         lines = read_all(stream)
         now = @clock.now
         changes = @fold.fold_batch(state, lines, now: now) { |line| reads.for_line(line) }
-        changes.concat(@fold.reconcile(state, reads.full, now: now)) if cursor.nil? || (gaps + lines).any? { |line| line["type"] == "gap" }
+        reconcile = cursor.nil? || lines.any? { |line| line["type"] == "gap" } || (gaps.any? && state["gap_reconciled"] != cursor)
+        changes.concat(@fold.reconcile(state, reads.full, now: now)) if reconcile
+        state["gap_reconciled"] = gaps.any? ? cursor : nil
         state["events_cursor"] = stream.cursor_string if cursor.nil? || gaps.any? || lines.any?
         changes
       end
