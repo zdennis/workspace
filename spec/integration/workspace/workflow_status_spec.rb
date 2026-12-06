@@ -835,6 +835,14 @@ RSpec.describe Workspace::WorkflowStatus do
         expect(ids_of(since: Time.utc(2026, 10, 1))).to eq(%w[wr_1 wr_2 wr_3])
         expect(presented).not_to include("wr_4")
       end
+
+      it "drops a finished run with neither ended_at nor created_at, without presenting it" do
+        create(pane: "%9")
+        finish("wr_4", "ended_at" => nil, "created_at" => nil)
+
+        expect(ids_of(since: Time.utc(2026, 10, 1))).to eq(%w[wr_1 wr_2 wr_3])
+        expect(presented).not_to include("wr_4")
+      end
     end
   end
 
