@@ -465,4 +465,27 @@ RSpec.describe Workspace::EventStream do
       expect(later.read).to eq([])
     end
   end
+
+  describe "read with a block" do
+    it "yields each line as it is merged, the same lines an array read returns, and returns nil" do
+      life(1)
+      hook("alpha", 2, 1)
+      hook("beta", 3, 1, "tool_finished")
+      life(4)
+
+      all = stream.tap { |s| s.open(at: :start) }.read
+      s = stream
+      s.open(at: :start)
+      yielded = []
+      at_yield = []
+      result = s.read(select: ->(line) { line["source"] == "hook" || line["at"] == at(4) }) do |line|
+        yielded << line
+        at_yield << s.cursor_string
+      end
+
+      expect(result).to be_nil
+      expect(yielded).to eq(all.values_at(1, 2, 3))
+      expect(at_yield).to eq(yielded.map { |line| line["cursor"] })
+    end
+  end
 end

@@ -132,7 +132,7 @@ module Workspace
       def each_line(stream, gaps, filter)
         gaps.each { |line| yield line, false }
         loop do
-          stream.read(discover: false, select: filter.selector).each { |line| yield line, true }
+          stream.read(discover: false, select: filter.selector) { |line| yield line, true }
           break unless stream.more?
         end
       end
@@ -170,7 +170,12 @@ module Workspace
         polls = 0
         loop do
           polls += 1
-          emit(stream.read(discover: (polls % DISCOVER_EVERY).zero?, select: filter.selector), json)
+          printed = false
+          stream.read(discover: (polls % DISCOVER_EVERY).zero?, select: filter.selector) do |line|
+            @output.puts(json ? JSON.generate(line) : format(line))
+            printed = true
+          end
+          @output.flush if printed
           break if max_polls && polls >= max_polls
           @sleeper.call(POLL_INTERVAL) unless stream.more?
         end

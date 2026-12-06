@@ -96,8 +96,11 @@ module Workspace
     # @param select [#call, nil] given each line (without its cursor); a line
     #   it answers false for is read past but not returned, and gets no cursor
     #   built. nil returns every line
-    # @return [Array<Hash>] the lines, each with `source` and `cursor` added
-    def read(discover: true, select: nil)
+    # @yieldparam line [Hash] with a block, each line as it is merged, so a
+    #   caller that writes it at once never holds the read's lines together
+    # @return [Array<Hash>, nil] the lines, each with `source` and `cursor`
+    #   added; nil when given a block
+    def read(discover: true, select: nil, &block)
       if discover
         (hook_names - @sources.keys.filter_map { |key| key.delete_prefix("hook:") if key.start_with?("hook:") }).each do |name|
           source = hook_source(name)
@@ -106,7 +109,7 @@ module Workspace
         end
       end
       pending = @sources.to_h { |key, source| [key, source.read_lines] }
-      lines = merge(pending, select)
+      lines = merge(pending, select, &block)
       @sources.reject! { |_, source| source.gone? }
       lines
     end
@@ -186,7 +189,7 @@ module Workspace
       queues = pending.values
       keys = pending.keys
       queues.each_with_index { |lines, order| heap.push([lines.first[:time].to_s, order]) unless lines.empty? }
-      out = []
+      out = block_given? ? nil : []
       while (head = heap.pop)
         order = head[1]
         lines = queues[order]
@@ -194,7 +197,8 @@ module Workspace
         heap.push([lines.first[:time].to_s, order]) unless lines.empty?
         @sources[keys[order]].commit(entry[:position])
         next if select && !select.call(entry[:line])
-        out << entry[:line].merge("cursor" => cursor_string)
+        line = entry[:line].merge("cursor" => cursor_string)
+        out ? out << line : yield(line)
       end
       out
     end
