@@ -43,7 +43,9 @@ module Workspace
     # @param socket_block [#for] {TmuxSocketBlock}
     # @param project_of [#call, nil] given the workspace, gives its project's name (or nil); nil names no project
     # @param items [#items] {WorkItems}
-    def initialize(status:, goal_reader_for:, queue_store_for:, run_store:, socket_block:, project_of: nil, items: WorkItems.new)
+    # @param marks [Boolean] when false, no run marks (dots, loops) are built and the going runs are not read for
+    #   them; the daemon's `work_changed` watch compares only state and reason code
+    def initialize(status:, goal_reader_for:, queue_store_for:, run_store:, socket_block:, project_of: nil, items: WorkItems.new, marks: true)
       @status = status
       @goal_reader_for = goal_reader_for
       @queue_store_for = queue_store_for
@@ -51,6 +53,7 @@ module Workspace
       @socket_block = socket_block
       @project_of = project_of
       @items = items
+      @marks = marks
     end
 
     # Reads one workspace, reading only its runs.
@@ -59,7 +62,7 @@ module Workspace
     # @return [Result]
     def items(workspace)
       rows = guarded("runs") { Array(@status.runs(workspace: workspace)["runs"]) }
-      stored = guarded("marks") { @run_store.going.select { |run| run.workspace == workspace } }
+      stored = stored_runs { @run_store.going.select { |run| run.workspace == workspace } }
       read(workspace, rows, stored)
     end
 
@@ -69,7 +72,7 @@ module Workspace
     # @return [Hash{String=>Result}] one result per workspace
     def items_for(workspaces)
       rows = guarded("runs") { Array(@status.runs["runs"]).group_by { |row| row["workspace"] } }
-      stored = guarded("marks") { @run_store.going.group_by(&:workspace) }
+      stored = stored_runs { @run_store.going.group_by(&:workspace) }
       workspaces.to_h do |workspace|
         [workspace, read(workspace, grouped(rows, workspace), grouped(stored, workspace))]
       end
@@ -84,6 +87,10 @@ module Workspace
       Read.new(yield, nil)
     rescue Workspace::Error, SystemCallError, JSON::ParserError
       Read.new(nil, name)
+    end
+
+    def stored_runs(&block)
+      @marks ? guarded("marks", &block) : Read.new({}, nil)
     end
 
     def grouped(read, workspace)

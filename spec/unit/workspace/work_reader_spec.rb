@@ -74,6 +74,36 @@ RSpec.describe Workspace::WorkReader do
     expect(reader.items("alpha").items.first["run"]["loops"]).to eq({})
   end
 
+  describe "with marks: false" do
+    def unmarked
+      described_class.new(status: status, goal_reader_for: ->(_) { goal_reader }, queue_store_for: ->(_) { queue_store },
+        run_store: run_store, socket_block: socket_block, project_of: project_of, marks: false)
+    end
+
+    before do
+      run_rows << run_row
+      allow(run_store).to receive(:going).and_raise(Errno::EACCES)
+    end
+
+    it "does not read the going runs for one workspace and gives no dots or loops" do
+      result = unmarked.items("alpha")
+
+      expect(run_store).not_to have_received(:going)
+      expect(result.items.first["run"]["dots"]).to be_nil
+      expect(result.items.first["run"]["loops"]).to eq({})
+      expect(result.skipped).to eq([])
+    end
+
+    it "does not read the going runs for many workspaces and gives no dots or loops" do
+      results = unmarked.items_for(%w[alpha beta])
+
+      expect(run_store).not_to have_received(:going)
+      expect(results["alpha"].items.first["run"]["dots"]).to be_nil
+      expect(results["alpha"].items.first["run"]["loops"]).to eq({})
+      expect(results.values.flat_map(&:skipped)).to eq([])
+    end
+  end
+
   it "gives a goal item with no run, and queue items alone" do
     expect(ids(reader.items("alpha"))).to eq(["goal:alpha"])
 

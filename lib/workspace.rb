@@ -1408,7 +1408,7 @@ module Workspace
       WorkQueueStore.new(path: config.work_queue_path(workspace), history: work_queue_history_for.call(workspace), workspace: workspace, event_log: event_log)
     end
     # The one WorkReader build, for `work` and the daemon's watch; both judge no delivery, so no git runs.
-    work_reader_over = lambda do |status:, monitor_for:, project_of: nil|
+    work_reader_over = lambda do |status:, monitor_for:, project_of: nil, marks: true|
       goal_reader_for = lambda do |workspace|
         monitor = monitor_for.call(workspace)
         GoalReader.new(workspace: workspace, monitor: monitor, plan: plan_command, plan_state: plan_state, plan_config: plan_config,
@@ -1416,7 +1416,7 @@ module Workspace
           delivery: nil, checkout: nil, branch: nil)
       end
       WorkReader.new(status: status, goal_reader_for: goal_reader_for, queue_store_for: work_queue_store_for,
-        run_store: workflow_store, socket_block: TmuxSocketBlock.new(tmux: tmux), project_of: project_of)
+        run_store: workflow_store, socket_block: TmuxSocketBlock.new(tmux: tmux), project_of: project_of, marks: marks)
     end
     # The branch is the active task's, as `goal show` reads it, else the checkout's.
     goal_watch_factory = lambda do |workspace:, monitor:|
@@ -1429,7 +1429,7 @@ module Workspace
       GoalWatch.new(workspace: workspace, reader: reader, event_log: event_log, logger: logger)
     end
     work_watch_factory = lambda do |workspace:, monitor:|
-      reader = work_reader_over.call(status: status_over.call(monitor), monitor_for: ->(_workspace) { monitor })
+      reader = work_reader_over.call(status: status_over.call(monitor), monitor_for: ->(_workspace) { monitor }, marks: false)
       WorkWatch.new(workspace: workspace, reader: reader, event_log: event_log, logger: logger)
     end
     agentd_parts = build_agentd_parts(

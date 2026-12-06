@@ -24,7 +24,7 @@ module Workspace
     end
 
     # The keys of {#read}'s Hash.
-    KEYS = %w[state waiting_on step next_event reason_code title].freeze
+    KEYS = %w[state waiting_on step next_event reason_code title since].freeze
 
     # @param workspace [String]
     # @param monitor [#snapshot] the daemon's session monitor
