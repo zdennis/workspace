@@ -194,6 +194,35 @@ RSpec.describe Workspace::CLI::Workflow do
       expect(status_scope.calls).to eq([[:resolve_needs_me, {name: nil, project: nil, all: false, working_dir: "/src/app"}]])
     end
 
+    it "passes status --going and a --since duration in seconds to the command" do
+      run("status", "--going")
+      run("status", "--all", "--since", "2d")
+
+      expect(workflow_command.calls.map { |call| call.last.slice(:going, :since) }).to eq([{going: true, since: nil}, {going: false, since: 172_800}])
+    end
+
+    it "refuses a status --since that is not a duration, as usage" do
+      expect { run("status", "--since", "soon") }.to raise_error(Workspace::UsageError, /--since needs a duration like 2d, 12h or 90m, got "soon"/)
+      expect { run("status", "--since", "0d") }.to raise_error(Workspace::UsageError, /--since must be greater than 0/)
+    end
+
+    it "refuses --going and --since with a RUN, with each other and with --needs-me" do
+      expect { run("status", "wr_1", "--going") }.to raise_error(Workspace::UsageError, /take no RUN/)
+      expect { run("status", "wr_1", "--since", "2d") }.to raise_error(Workspace::UsageError, /take no RUN/)
+      expect { run("status", "--going", "--since", "2d") }.to raise_error(Workspace::UsageError, /do not go together/)
+      expect { run("status", "--needs-me", "--going") }.to raise_error(Workspace::UsageError, /takes no --going or --since/)
+      expect { run("status", "--needs-me", "--since", "2d") }.to raise_error(Workspace::UsageError, /takes no --going or --since/)
+      expect { run("events", "wr_1", "--going") }.to raise_error(Workspace::UsageError, /--going is for `workflow status`/)
+      expect { run("stats", "rpiv", "--since", "2d") }.to raise_error(Workspace::UsageError, /--since is for `workflow events RUN` and `workflow status`/)
+    end
+
+    it "keeps events --since an integer and refuses a duration there as before" do
+      run("events", "wr_1", "--since", "5")
+
+      expect(workflow_command.calls.last.last).to include(since: 5)
+      expect { run("events", "wr_1", "--since", "2d") }.to raise_error(Workspace::UsageError, /--since needs a whole number of 0 or more, got "2d"/)
+    end
+
     it "parses events --types (repeatable, comma-separated) and --timeout" do
       run("events", "wr_1", "--follow", "--types", "step_done, run_finished", "--types", "gap", "--timeout", "5m")
 
