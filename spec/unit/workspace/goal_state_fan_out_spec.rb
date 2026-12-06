@@ -28,6 +28,12 @@ RSpec.describe Workspace::GoalState, "with a fan_out group" do
     expect(goal(run(sibling_reason: gate), step: "test").state).to eq("waiting")
   end
 
+  it "names the waiting sibling and its reason code when the cursor waits on nobody, and the named step over it" do
+    expect(goal(run(sibling_reason: gate))).to have_attributes(step_id: "test", reason_code: "waiting_you")
+    expect(goal(run(sibling_reason: gate), step: "lint")).to have_attributes(step_id: "lint", reason_code: nil)
+    expect(goal(run)).to have_attributes(step_id: "lint", reason_code: nil)
+  end
+
   it "reads the cursor when no sibling waits, or when the cursor's step waits too" do
     expect(goal(run).state).to eq("working")
     failed = {"code" => "failed_check"}

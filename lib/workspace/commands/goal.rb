@@ -185,9 +185,9 @@ module Workspace
         name = member["workspace"]
         plan = read_plan(name, warnings)
         run = runs.first
-        stage = stage_of(member)
-        pane = pane_for(run, stage, plan, member["panes"])
-        turn = turn_of(pane)
+        stage = GoalLevels.stage_of(member)
+        pane = GoalLevels.pane_for(run, stage, plan, member["panes"])
+        turn = GoalLevels.turn_of(pane)
         warn_turn_gone(name, member, run, turn, warnings)
         status = GoalState.new(name: name, member: member, run: run, turn: turn, pane: pane, plan_present: !(plan.nil? || plan == :missing),
           delivery: -> { @delivery.read(member["path"], task_branch(member)) })
@@ -196,7 +196,7 @@ module Workspace
         goal = {
           "workspace" => name, "project" => project["name"], "title" => task["title"] || name, "ref" => task["ref"],
           "branch" => task["branch"] || member.dig("git", "branch"), "task_id" => task["id"],
-          "state" => status.state, "waiting_on" => status.waiting_on, "next" => status.next_step, "stage" => stage, "step" => step_of(run, plan),
+          "state" => status.state, "waiting_on" => status.waiting_on, "next" => status.next_step, "stage" => stage, "step" => GoalLevels.step_of(run, plan),
           "runs" => runs.map { |each| {"id" => each.id, "workflow" => each.workflow, "step" => each.current&.dig("step"), "state" => each.state} },
           "turn" => turn
         }
@@ -225,54 +225,6 @@ module Workspace
       rescue Workspace::Error, SystemCallError => e
         warnings << {"code" => "plan_unavailable", "workspace" => name, "message" => e.message.lines.first.to_s.strip}
         nil
-      end
-
-      # The spine's current stage, else the one the snapshot inferred from the plan, runs and panes.
-      def stage_of(member)
-        spine = member["spine"]
-        return nil unless spine
-        return spine["inferred"] unless spine["exists"]
-        return nil unless spine["current"]
-        {"path" => spine["current"], "title" => spine["title"], "status" => spine["status"], "owner" => spine["owner"], "source" => "spine"}
-      end
-
-      def step_of(run, plan)
-        if run
-          current = run.current
-          return {"source" => "workflow", "run" => run.id, "workflow" => run.workflow, "step" => current["step"], "attempt" => current["attempt"],
-                  "state" => current["state"], "reason" => current["reason"], "flags" => current["flags"]}
-        end
-        task = plan && plan != :missing && current_task(plan)
-        return nil unless task
-        {"source" => "plan", "task" => {"id" => task.id, "title" => task.title, "state" => task.state, "owner" => task.owner}}
-      end
-
-      def current_task(plan)
-        plan.tasks.find { |task| task.state == "in_progress" } || plan.tasks.find { |task| task.state == "todo" }
-      end
-
-      # The run's pane, else the stage's owner, else the plan's owner, else the main agent pane.
-      def pane_for(run, stage, plan, panes)
-        return nil unless panes
-        candidates = [run&.pane, stage && stage["owner"], plan_owner(plan)].compact
-        found = candidates.filter_map { |id| panes.find { |pane| pane["pane_id"] == id } }.first
-        found || main_pane(panes)
-      end
-
-      def plan_owner(plan)
-        return nil if plan.nil? || plan == :missing
-        current_task(plan)&.owner || plan.owner_pane
-      end
-
-      def main_pane(panes)
-        panes.reject { |pane| %w[shell unknown].include?(pane["kind"]) || pane["review"] }.min_by { |pane| [pane["window"].to_i, pane["index"].to_i] }
-      end
-
-      def turn_of(pane)
-        return nil unless pane
-        {"pane" => pane["pane_id"], "kind" => pane["kind"], "state" => pane["state"], "state_since" => pane["state_since"],
-         "waiting_message" => pane["waiting_message"], "context_pct" => pane["context_pct"],
-         "subagents" => Array(pane["agents"]).select { |agent| agent["state"] == "running" }.map { |agent| agent["name"] }}
       end
 
       # The tool call needs the daemon's own pane row; the snapshot document leaves it out.
