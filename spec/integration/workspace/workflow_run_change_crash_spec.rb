@@ -585,7 +585,8 @@ RSpec.describe Workspace::WorkflowRunChange, "when the engine dies mid-change" d
     final = final_state(result[:store])
     expect(final["run"].slice("state", "current", "reason")).to eq("state" => "waiting", "current" => "plan", "reason" => "turn_ended_incomplete")
     expect(final["steps"].find { |each| each["id"] == "plan" }["attempts"].map { |each| each["n"] }).to eq([1, 2])
-    expect(alerts_sent).to eq([%w[stalled plan]])
+    # turn_ended_incomplete counts as `failed` (WorkflowAlerts::FAILED_CODES), so the run left waiting on it alerts too.
+    expect(alerts_sent).to eq([%w[failed plan], %w[stalled plan]])
     expect(inbox.items).to eq({})
     result
   end

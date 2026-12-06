@@ -123,6 +123,7 @@ RSpec.describe Workspace::WorkflowAlerts do
       expect(sent).to be_empty
     end
   end
+
   describe "the workflow_alert event line" do
     let(:lines) { [] }
     let(:event_log) { double("event_log").tap { |log| allow(log).to receive(:record) { |**line| lines << line } } }
