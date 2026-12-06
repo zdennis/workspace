@@ -37,6 +37,7 @@ module Workspace
     # @raise [Workspace::CaptureText::BadCursor] when +since+ cannot be read
     # @raise [Workspace::UsageError] when +since+ names another pane
     def call(session_name:, pane:, lines:, interval: DEFAULT_INTERVAL, since: nil, max_polls: nil)
+      state = nil
       since_hash = since_digest(since, pane[:id])
       interval = [interval, MIN_INTERVAL].max
       state = {pane: pane, lines: lines, prev: nil, full: false, seq: 0, cursor: nil, since: since, since_hash: since_hash}
@@ -49,7 +50,7 @@ module Workspace
         @sleeper.call(interval)
       end
     rescue SignalException # Interrupt (INT) included
-      finish(state, "interrupted") if state
+      finish(state || {pane: pane, cursor: since}, "interrupted")
     rescue Errno::EPIPE
       nil
     end
@@ -78,7 +79,12 @@ module Workspace
     end
 
     def gone_reason(session_name, pane_id)
-      return "session_gone" unless @tmux.sessions.include?(session_name)
+      # A failed list-sessions raises in strict mode; that is a failed read, not a gone session.
+      begin
+        return "session_gone" unless @tmux.sessions(strict: true).include?(session_name)
+      rescue Workspace::Error
+        return nil
+      end
       listed = @tmux.pane_details(session_name, window: nil)
       # A live session always has a pane, so an empty listing is a failed read, not a gone pane.
       return nil if listed.empty?
@@ -97,9 +103,10 @@ module Workspace
     def change(state, screen, truncated)
       result = CaptureText.diff(state[:prev], screen, full: state[:full])
       return unless result
-      # An append is a tail of the capped screen, so it is within the caps. Output that
-      # pushes the screen past the byte cap drops its head, and the diff sees a reset.
-      if result[:append]
+      # An append is sent only when the client's rule (previous screen plus the append,
+      # cut to --lines) gives exactly this screen. The byte cap can drop head lines the
+      # client would keep, so then the client view would differ from the hashed screen.
+      if result[:append] && (state[:prev] + result[:append]).last(state[:lines]) == screen
         emit(state, screen, truncated, text: result[:append], reset: false, truncated_flag: false)
       else
         emit_reset(state, screen, truncated)

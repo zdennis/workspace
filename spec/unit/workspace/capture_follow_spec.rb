@@ -121,6 +121,16 @@ RSpec.describe Workspace::CaptureFollow do
       expect(result.last.values_at("text", "reset", "truncated")).to eq([[big], true, true])
     end
 
+    it "sends a reset when the byte cap drops head lines from a screen shorter than --lines" do
+      big = ->(c) { c * 50_000 }
+      first = %w[a b c d e].map(&big)
+      result = follow([screen(*first), screen(*first, big.call("f"))], lines: 100)
+
+      expect(result.last["reset"]).to eq(true)
+      client = result.last["text"]
+      expect(Workspace::CaptureText.digest(client)).to eq(Workspace::CaptureText.decode(result.last["cursor"])[:hash])
+    end
+
     it "keeps every message within the line and byte caps" do
       big = "y" * 100_000
       result = follow([screen(*Array.new(8) { |n| "#{big}#{n}" }), screen(*Array.new(9) { |n| "#{big}#{n}" })], lines: 10)
@@ -163,6 +173,28 @@ RSpec.describe Workspace::CaptureFollow do
       result = follow([], tmux: tmux, polls: nil, sleeper: ->(_) { sessions.clear })
 
       expect(result.last.values_at("type", "reason", "cursor")).to eq(["follow_ended", "session_gone", cursor(["a"])])
+    end
+
+    it "asks for sessions strictly and does not end session_gone when listing them fails" do
+      tmux = FakeTmux.new(sessions: sessions, sessions_error: Workspace::Error.new("tmux list-sessions failed"), details: details, captures: [screen("a"), nil, nil])
+      result = follow([], tmux: tmux, polls: 3)
+
+      expect(result.map { |r| r["type"] }).to eq(["lines"])
+      expect(tmux.sessions_strict_args).to eq([true, true])
+    end
+
+    it "ends with interrupted and a null cursor on Interrupt before the --since cursor is read" do
+      allow(Workspace::CaptureText).to receive(:decode).and_raise(Interrupt)
+      result = follow([screen("a")], since: "x")
+
+      expect(result).to eq([{"type" => "follow_ended", "pane" => JSON.parse(JSON.generate(pane)), "reason" => "interrupted", "cursor" => "x"}])
+    end
+
+    it "ends with interrupted and a null cursor on Interrupt before any state exists and no --since" do
+      allow(Workspace::CaptureText).to receive(:cap).and_raise(Interrupt)
+      result = follow([screen("a")])
+
+      expect(result.last.values_at("reason", "cursor")).to eq(["interrupted", nil])
     end
 
     it "ends with interrupted and the last cursor on Interrupt" do
