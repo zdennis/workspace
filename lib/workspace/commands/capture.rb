@@ -22,22 +22,24 @@ module Workspace
       # @param lines [Integer] number of lines from the bottom (default 100, ignored when all: true)
       # @param all [Boolean] capture full history up to tmux history-limit
       # @return [void]
-      # @raise [Workspace::Error] if no active tmux session exists for the project
+      # @raise [Workspace::Error] if no active tmux session exists for the project (code `no_session`)
       # @raise [Workspace::Error] if the session's window has no panes
-      # @raise [Workspace::Error] if pane cannot be found
-      # @raise [Workspace::Error] if tmux capture-pane fails
+      # @raise [Workspace::Error] if pane cannot be found (code `no_such_pane`)
+      # @raise [Workspace::Error] if tmux capture-pane fails (code `pane_gone`)
       def call(project, pane: :bottom, lines: 100, all: false)
         session_name = @tmux.session_name_for(project)
         unless @tmux.sessions.include?(session_name)
-          raise Workspace::Error,
-            "No active tmux session for '#{project}'.\nRun 'workspace launch #{project}' to start it."
+          raise Workspace::Error.new(
+            "No active tmux session for '#{project}'.\nRun 'workspace launch #{project}' to start it.",
+            code: "no_session"
+          )
         end
 
         detail = TmuxPane.new(pane, tmux: @tmux, agent_labels: @agent_labels, detector: @agent_commands&.detector(project)).detail(session_name)
         result = @tmux.capture_pane_by_id(detail[:id], lines: lines, all: all)
 
         unless result
-          raise Workspace::Error, "Failed to capture pane #{detail[:index]} of '#{project}'"
+          raise Workspace::Error.new("Failed to capture pane #{detail[:index]} of '#{project}'", code: "pane_gone")
         end
 
         @output.print result

@@ -167,6 +167,43 @@ RSpec.describe Workspace::Commands::Capture do
     end
   end
 
+  describe "error codes" do
+    def code_of(&block)
+      block.call
+    rescue Workspace::Error => e
+      e.code
+    end
+
+    it "codes a missing session no_session" do
+      allow(tmux).to receive(:sessions).and_return([])
+      expect(code_of { command.call("myproject") }).to eq("no_session")
+    end
+
+    it "codes an out-of-range index no_such_pane" do
+      expect(code_of { command.call("myproject", pane: 99) }).to eq("no_such_pane")
+    end
+
+    it "codes a window with no panes no_such_pane" do
+      allow(tmux).to receive(:panes).with("myproject", window: "0").and_return([])
+      expect(code_of { command.call("myproject") }).to eq("no_such_pane")
+    end
+
+    it "codes an unknown pane id no_such_pane" do
+      allow(tmux).to receive(:pane_details).with("myproject", window: nil).and_return(window_zero)
+      expect(code_of { command.call("myproject", pane: "%99") }).to eq("no_such_pane")
+    end
+
+    it "codes an unmatched title no_such_pane" do
+      allow(tmux).to receive(:find_pane_by_title).and_return(nil)
+      expect(code_of { command.call("myproject", pane: "nothing here") }).to eq("no_such_pane")
+    end
+
+    it "codes a failed read pane_gone" do
+      allow(tmux).to receive(:capture_pane_by_id).and_return(nil)
+      expect(code_of { command.call("myproject") }).to eq("pane_gone")
+    end
+  end
+
   describe "a pane in another window" do
     let(:rows) do
       [{id: "%1", window: 0, index: 0}, {id: "%7", window: 1, index: 0}, {id: "%9", window: 1, index: 2}]
