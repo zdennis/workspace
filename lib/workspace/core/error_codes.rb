@@ -370,7 +370,8 @@ module Workspace
       "project_defaults_not_found" => "The repository has no project defaults file at `<project.defaults_dir>/<owner>/<repo>/project.yml`. details.path.",
       "project_defaults_invalid" => "A project defaults file is not a YAML mapping, or a key in it is unknown, not settable, global-only or has a bad value; nothing is written. details.problems (a list of `{key, message}`), details.path when read from a file.",
       "project_settings_exist" => "project defaults install: the project already has a settings file; nothing is written. Pass `--force` to replace its settable keys after a backup. details.path.",
-      "project_defaults_exist" => "project defaults export: the repository already has a defaults file; nothing is written. Pass `--force` to replace it. details.path."
+      "project_defaults_exist" => "project defaults export: the repository already has a defaults file; nothing is written. Pass `--force` to replace it. details.path.",
+      "project_settings_not_found" => "project defaults export: the project has no settings file to export from. details.project."
     }.freeze
 
     # @param code [String]

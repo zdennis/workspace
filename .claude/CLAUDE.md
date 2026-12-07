@@ -529,6 +529,7 @@ New per-file detail goes there, never here.
 - `lib/workspace/events_config.rb` — Reads the global `events:` block, as written by `workspace config set`.
 - `lib/workspace/project_defaults_config.rb` — Reads the global `project.defaults_dir` key, as written by `workspace config set`.
 - `lib/workspace/project_defaults.rb` — Finds a repository's project defaults file, checks it against the config schema, compares it with a project's settings and installs it into a project that has none.
+- `lib/workspace/commands/project_defaults.rb` — `project defaults show|install|export`: a repository's defaults file against the settings of one workspace's project.
 - `lib/workspace/commands/events.rb` — `workspace events`: the lifecycle event log and every agent daemon's hook event file, read as one stream (see {Workspace::EventStream}).
 - `lib/workspace/commands/digest_command.rb` — `Commands::DigestCommand`, `workspace digest`: folds the event streams past a stored cursor into the digest store, then prints the situations, the strip line, or follows each change.
 - `lib/workspace/hook_runner.rb` — Executes hook scripts defined in project configuration.
