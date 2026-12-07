@@ -97,6 +97,22 @@ module Workspace
       end
     end
 
+    # Closes every open question in one locked write, as {#withdraw} does for
+    # one. Answered and withdrawn records stay as they are. Never creates the
+    # store, and writes nothing when no question is open.
+    #
+    # @return [Array<Hash>] the records changed, oldest first
+    # @raise [Workspace::Error] when the file can't be read; it is left unchanged
+    def withdraw_all
+      return [] unless File.exist?(@path)
+      @writer.exclusive(write: :if_changed) do |data|
+        records_in(data).select { |r| r["status"] == "open" }.each do |record|
+          record["status"] = "withdrawn"
+          record["withdrawn_at"] = now_iso
+        end
+      end
+    end
+
     private
 
     # @param readonly [Boolean] a read warns and reads as empty. A write raises

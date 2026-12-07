@@ -173,4 +173,48 @@ RSpec.describe Workspace::AskStore do
       expect(File.read(path)).to eq("not json")
     end
   end
+
+  describe "#withdraw_all" do
+    it "withdraws only open questions, oldest first, keeping answers" do
+      first = store.add(question: "q1", default: "d1")
+      answered = store.add(question: "q2", default: "d2")
+      store.answer(answered["id"], "a")
+      gone = store.add(question: "q3", default: "d3")
+      store.withdraw(gone["id"])
+      last = store.add(question: "q4", default: "d4")
+
+      changed = store.withdraw_all
+
+      expect(changed.map { |r| r["id"] }).to eq([first["id"], last["id"]])
+      expect(changed).to all(include("status" => "withdrawn", "answer" => nil))
+      expect(changed.map { |r| r["withdrawn_at"] }).to all(be_a(String))
+      records = store.list
+      expect(records.map { |r| r["status"] }).to eq(%w[withdrawn answered withdrawn withdrawn])
+      expect(records[1]["answer"]).to eq("a")
+      expect(store.list(open_only: true)).to eq([])
+    end
+
+    it "returns [] and creates nothing when there is no file" do
+      expect(store.withdraw_all).to eq([])
+      expect(File.exist?(path)).to be(false)
+    end
+
+    it "writes nothing when no question is open" do
+      record = store.add(question: "q1", default: "d1")
+      store.answer(record["id"], "a")
+      File.utime(Time.at(1_000_000), Time.at(1_000_000), path)
+      bytes = File.read(path)
+
+      expect(store.withdraw_all).to eq([])
+      expect(File.read(path)).to eq(bytes)
+      expect(File.mtime(path)).to eq(Time.at(1_000_000))
+    end
+
+    it "refuses an unparseable file, leaving it unchanged" do
+      File.write(path, "not json")
+
+      expect { store.withdraw_all }.to raise_error(Workspace::Error, /left unchanged/)
+      expect(File.read(path)).to eq("not json")
+    end
+  end
 end
