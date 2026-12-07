@@ -1277,10 +1277,12 @@ module Workspace
     plan_command = Commands::Plan.new(notes: notes_command, access: plan_access, dispatch: plan_dispatch_command, catalog: project_catalog, groups: project_groups,
       plan_state: plan_state, plan_config: plan_config, snapshot_client: agent_snapshot_client, ask_store_for: ask_store_for, task_store: task_store, binder: binding_command, output: output)
     agent_hook_setup = AgentHookSetup.new(hook_installer: hook_installer, hooks_config: hooks_config, agent_commands: agent_commands, project_settings: project_settings)
-    start_command = Commands::Start.new(git: git, project_config: project_config, project_settings: project_settings, launch_command: launch_command, lineage: lineage, agent_hook_setup: agent_hook_setup, task_store: task_store, event_log: event_log, library: library, library_installer: library_installer, notes_setup: notes_setup, start_file_copies: start_file_copies, instruction_composer: instruction_composer, start_ref: start_ref, main_agent: main_agent, agent_commands: agent_commands, ticket_source: ticket_source, spine_init: spine_init_command, spine_config: spine_config, plan_command: plan_command, excluder: bookkeeping_exclude, output: output, input: input)
-    workflow_defaults = WorkflowDefaults.new(config_resolver: config_resolver)
     ssh_host_resolver = SshHostResolver.new
     repo_remote = RepoRemote.new(ssh_hosts: ssh_host_resolver)
+    project_defaults_config = ProjectDefaultsConfig.new(config_resolver: config_resolver, error_output: error_output)
+    project_defaults = ProjectDefaults.new(config: project_defaults_config, git: git, repo_remote: repo_remote, project_settings: project_settings)
+    start_command = Commands::Start.new(git: git, project_config: project_config, project_settings: project_settings, launch_command: launch_command, lineage: lineage, agent_hook_setup: agent_hook_setup, task_store: task_store, event_log: event_log, library: library, library_installer: library_installer, notes_setup: notes_setup, start_file_copies: start_file_copies, instruction_composer: instruction_composer, start_ref: start_ref, main_agent: main_agent, agent_commands: agent_commands, ticket_source: ticket_source, spine_init: spine_init_command, spine_config: spine_config, plan_command: plan_command, excluder: bookkeeping_exclude, project_defaults: project_defaults, output: output, input: input)
+    workflow_defaults = WorkflowDefaults.new(config_resolver: config_resolver)
     workflow_start_command = Commands::WorkflowStart.new(
       catalog: workflow_catalog, workflow_defaults: workflow_defaults, engine: workflow_engine, start_ref: start_ref, ticket_source: ticket_source, git: git,
       project_config: project_config, workflow_project: workflow_project, start: start_command, workflow: workflow_command, readiness: agent_readiness, tmux: tmux, agent_commands: agent_commands,
@@ -1557,8 +1559,6 @@ module Workspace
       selection: template_selection, locks: name_migration, project_config: project_config, writer: tmuxinator_config_writer,
       retention: TmuxinatorBackupConfig.new(config_resolver: config_resolver, error_output: error_output), library: library, template_in_use: template_in_use, output: output)
     template_family = CLI::Template.new(template_command: template_command, backups_command: template_backups_command, relauncher: relauncher, common: common, names: names, working_dir: working_dir)
-    project_defaults_config = ProjectDefaultsConfig.new(config_resolver: config_resolver, error_output: error_output)
-    project_defaults = ProjectDefaults.new(config: project_defaults_config, git: git, repo_remote: repo_remote, project_settings: project_settings)
     project_defaults_command = Commands::ProjectDefaults.new(project_defaults: project_defaults, project_settings: project_settings,
       workspace_checkout: workspace_checkout, file_backup: file_backup, output: output, error_output: error_output)
     project_family = CLI::Project.new(project_defaults_command: project_defaults_command, common: common, working_dir: working_dir)

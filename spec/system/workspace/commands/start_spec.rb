@@ -2836,4 +2836,104 @@ RSpec.describe Workspace::Commands::Start do
       allow(settings).to receive(:load) { |name| (name == project_name) ? data : {} }
     end
   end
+  describe "project defaults" do
+    let(:worktree_path) { File.join(tmpdir, ".worktrees", "feature") }
+    let(:calls) { [] }
+    let(:outcome) { nil }
+    let(:project_defaults) do
+      double("project_defaults").tap do |pd|
+        allow(pd).to receive(:install_if_absent) { |name, path|
+          calls << [:install, name, path]
+          outcome
+        }
+      end
+    end
+    let(:settings) do
+      CLITestHelpers::FakeProjectSettings.new.tap do |s|
+        allow(s).to receive(:ensure_exists) { |name| calls << [:ensure_exists, name] }
+      end
+    end
+
+    subject(:command) do
+      described_class.new(lineage: LineageSupport.lineage, git: git, project_config: project_config, project_settings: settings,
+        launch_command: launch_command, project_defaults: project_defaults,
+        output: output, error_output: error_output, input: input)
+    end
+
+    before do
+      FileUtils.mkdir_p(worktree_path)
+      allow(git).to receive(:root).and_return(tmpdir)
+      allow(git).to receive(:parse_start_input).and_return({type: :branch, value: "feature"})
+      allow(git).to receive(:sanitize_for_filesystem).with("feature").and_return("feature")
+      allow(git).to receive(:worktree_exists?).and_return(false)
+      allow(git).to receive(:find_worktree_by_branch).and_return(nil)
+      allow(git).to receive(:branch_exists?).with("feature", repo: anything).and_return(true)
+      allow(git).to receive(:create_worktree)
+      allow(project_config).to receive(:settle_worktree_name).and_return("app.worktree-feature")
+      allow(project_config).to receive(:create_worktree).and_return("app.worktree-feature")
+      allow(launch_command).to receive(:call)
+    end
+
+    it "installs before the project's settings file is created, from the main checkout" do
+      command.call("feature", yes: true)
+
+      expect(calls.first).to eq([:install, File.basename(tmpdir), tmpdir])
+      expect(calls.index { |c| c.first == :install }).to be < calls.index { |c| c.first == :ensure_exists }
+    end
+
+    it "installs before the workspace's config is created, so its settings can shape it" do
+      allow(project_config).to receive(:create_worktree) do |*|
+        calls << [:create_worktree]
+        "app.worktree-feature"
+      end
+
+      command.call("feature", yes: true)
+
+      expect(calls.index { |c| c.first == :install }).to be < calls.index { |c| c.first == :create_worktree }
+    end
+
+    context "when defaults were installed" do
+      let(:outcome) { Workspace::ProjectDefaults::Outcome.new(:note, "Installed project defaults from /d/app.yml") }
+
+      it "prints the note on stdout" do
+        command.call("feature", yes: true)
+
+        expect(output.string).to include("Installed project defaults from /d/app.yml")
+        expect(error_output.string).not_to include("Installed project defaults")
+      end
+
+      it "carries the note in the --json warnings" do
+        command.call("feature", yes: true, json: true)
+
+        expect(JSON.parse(output.string)["warnings"]).to include("Installed project defaults from /d/app.yml")
+        expect(error_output.string).to eq("")
+      end
+    end
+
+    context "when the defaults file is unusable" do
+      let(:outcome) { Workspace::ProjectDefaults::Outcome.new(:warning, "Skipped project defaults: bad") }
+
+      it "carries the warning in the --json warnings, not on stderr" do
+        command.call("feature", yes: true, json: true)
+
+        expect(JSON.parse(output.string)["warnings"]).to include("Skipped project defaults: bad")
+        expect(error_output.string).to eq("")
+      end
+
+      it "warns on stderr and still starts" do
+        command.call("feature", yes: true)
+
+        expect(error_output.string).to include("Skipped project defaults: bad")
+        expect(launch_command).to have_received(:call)
+      end
+    end
+
+    context "when no defaults apply" do
+      it "prints nothing about defaults" do
+        command.call("feature", yes: true)
+
+        expect(output.string + error_output.string).not_to include("project defaults")
+      end
+    end
+  end
 end

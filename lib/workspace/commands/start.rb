@@ -44,9 +44,10 @@ module Workspace
       # @param ticket_source [Workspace::TicketSource, nil] reads the ticket's title for +title_from_ticket+ and +slug+; nil reads none
       # @param plan_command [Workspace::Commands::Plan, nil] writes the new plan for `--plan` (`plan init`); nil refuses `--plan`
       # @param excluder [Workspace::BookkeepingExclude, nil] lists the `.workspace-project` marker in `info/exclude`; nil lists nothing
+      # @param project_defaults [Workspace::ProjectDefaults, nil] installs the repository's project defaults when the parent project has no settings; nil installs none
       def initialize(git:, project_config:, project_settings:, launch_command:, lineage:,
         agent_hook_setup: nil, which: nil, task_store: nil, event_log: nil, library: nil, library_installer: nil,
-        notes_setup: nil, start_file_copies: nil, instruction_composer: nil, start_ref: nil, main_agent: nil, agent_commands: nil, ticket_source: nil, spine_init: nil, spine_config: nil, plan_command: nil, excluder: nil, output: $stdout, input: $stdin, error_output: $stderr)
+        notes_setup: nil, start_file_copies: nil, instruction_composer: nil, start_ref: nil, main_agent: nil, agent_commands: nil, ticket_source: nil, spine_init: nil, spine_config: nil, plan_command: nil, excluder: nil, project_defaults: nil, output: $stdout, input: $stdin, error_output: $stderr)
         @git = git
         @project_config = project_config
         @project_settings = project_settings
@@ -68,6 +69,7 @@ module Workspace
         @spine_init = spine_init
         @spine_config = spine_config
         @plan_command = plan_command
+        @project_defaults = project_defaults
         @excluder = excluder
         @output = output
         @input = input
@@ -303,6 +305,7 @@ module Workspace
         log(quiet, "Worktree already exists at: #{worktree_path}") if already_exists
         log(quiet, "Adopting existing worktree at: #{worktree_path}") if adopted
 
+        install_project_defaults(project_name, root || worktree_path, quiet: quiet)
         task = start_task(project_name, worktree_dir_name, worktree_path, branch_name)
         worktree_options = {quiet: quiet}
         worktree_options[:task_id] = task["id"] if task
@@ -666,6 +669,21 @@ module Workspace
 
       def log(quiet, message)
         @output.puts message unless quiet
+      end
+
+      # Installs the repository's project defaults for the parent project when it has no settings yet.
+      # A note goes to stdout and a warning to stderr; under --json both go into `warnings`.
+      def install_project_defaults(project_name, checkout_path, quiet:)
+        outcome = @project_defaults&.install_if_absent(project_name, checkout_path)
+        return unless outcome
+
+        if quiet
+          @warnings << outcome.message
+        elsif outcome.kind == :warning
+          @error_output.puts outcome.message
+        else
+          @output.puts outcome.message
+        end
       end
 
       # Records the workspace's task (or finds the one it already has) before
