@@ -6573,6 +6573,26 @@ RSpec.describe Workspace::CLI do
       expect(go_command.calls.last).to include(headless: true)
     end
 
+    it "passes --headless to go while the launch mode says not headless" do
+      cli.run(["go", "PROJ-1", "--headless"])
+
+      expect(go_command.calls.last).to include(argument: "PROJ-1", headless: true)
+    end
+
+    it "passes --no-headless to go while the launch mode says headless" do
+      headless_cli, = build_test_cli(output: output, go_command: go_command, launch_mode: CLITestHelpers.launch_mode(headless: true))
+
+      headless_cli.run(["go", "PROJ-1", "--no-headless"])
+
+      expect(go_command.calls.last).to include(argument: "PROJ-1", headless: false)
+    end
+
+    it "leaves headless to the launch mode default when no flag is given" do
+      cli.run(["go", "PROJ-1"])
+
+      expect(go_command.calls.last).to include(headless: false)
+    end
+
     it "passes no argument for bare go" do
       stub_env("TMUX_PANE" => nil)
 

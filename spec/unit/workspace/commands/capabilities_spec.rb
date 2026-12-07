@@ -179,7 +179,7 @@ RSpec.describe Workspace::Commands::Capabilities do
     it "reports go 5 once go takes --project" do
       command.call(json: true)
 
-      expect(document["features"]).to include("go" => 5)
+      expect(document["features"]).to include("go" => 6)
     end
 
     it "reports template 1 once template list, show and path exist" do
