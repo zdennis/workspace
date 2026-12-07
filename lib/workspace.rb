@@ -415,6 +415,7 @@ require_relative "workspace/commands/send"
 require_relative "workspace/commands/prompt_queue"
 require_relative "workspace/commands/work_queue"
 require_relative "workspace/commands/capture"
+require_relative "workspace/commands/fan_out"
 require_relative "workspace/commands/lock"
 require_relative "workspace/commands/dev"
 require_relative "workspace/commands/capabilities"
@@ -1081,6 +1082,9 @@ module Workspace
     # author pane is split through it.
     pane_dispatch = PaneDispatch.new(snapshot_client: agent_snapshot_client, sender: send_command, binder: binding_command, library: library,
       runner: run_command, readiness: agent_readiness, main_agent: main_agent, tmux: tmux, project_config: project_config, agent_commands: agent_commands)
+    # The sender prints into a discarded buffer: `fan-out` owns all printing, from the rows the command returns.
+    fan_out_command = Commands::FanOut.new(project_config: project_config, liveness: Liveness.new(tmux: tmux), panes: pane_dispatch, binder: binding_command,
+      sender: Commands::Send.new(locator: pane_locator, tmux: tmux, client: agent_snapshot_client, output: StringIO.new))
     agentd_config = AgentdConfig.new(config_resolver: config_resolver, project_config: project_config,
       lineage: lineage, error_output: error_output)
     # The goal watch builds its own over the daemon's monitor; only the snapshot client differs.
@@ -1694,6 +1698,7 @@ module Workspace
       events_command: events_command,
       digest_command: digest_command,
       work_command: work_command,
+      fan_out_command: fan_out_command,
       cockpit_command: cockpit_command,
       project_actions_command: project_actions_command,
       groups_command: groups_command,

@@ -1,0 +1,82 @@
+### workspace fan-out --help
+--- exit 0
+--- stdout
+Usage: workspace fan-out [--name-matches TEXT]... [--body TEXT | TEXT... | -] [--dry-run] [--include-runs] [--json]
+
+Send one message to the main agent pane of every running workspace whose name contains TEXT
+(case-insensitive; with no --name-matches, every running workspace). The message goes through each
+workspace's agent daemon and waits for an idle pane, so a busy agent gets it when its turn ends.
+Your own pane and panes a going workflow run owns are skipped. One workspace failing does not
+stop the others. Exits 0 when at least one pane got (or would get) the message and none failed,
+3 when some failed, 1 when all failed, every row was skipped or nothing matched.
+
+With no --name-matches the message goes to every running workspace, so run with --dry-run first.
+A bare - as the message reads it from stdin. -- ends the options, so a message may start with -.
+
+Options:
+        --name-matches TEXT          Pick workspaces whose name contains TEXT, ignoring case (repeatable; any one match picks it)
+        --body TEXT                  The message (or - to read it from stdin); else give it as words after the options
+        --dry-run                    List the panes the message would go to and send nothing
+        --include-runs               Also send to a pane a going workflow run owns (default: skip it)
+        --json                       Print one action document with a row per workspace
+    -h, --help                       Show this help
+
+Examples:
+  workspace fan-out --name-matches myapp --dry-run    # which agents would hear it, nothing sent
+  workspace fan-out --name-matches myapp Please rebase onto main    # words after the options are the message
+  workspace fan-out --name-matches myapp --name-matches docs --body "Stop and commit"    # two filters
+  workspace fan-out --name-matches myapp -    # read the message from stdin, for a long or piped one
+  workspace fan-out --name-matches myapp --json Status please    # one row per workspace, for a program
+--- stderr
+--- end
+### workspace fan-out --help --json
+--- exit 0
+--- stdout
+{"usage":["workspace fan-out [--name-matches TEXT]... [--body TEXT | TEXT... | -] [--dry-run] [--include-runs] [--json]"],"description":"Send one message to the main agent pane of every running workspace whose name contains TEXT\n(case-insensitive; with no --name-matches, every running workspace). The message goes through each\nworkspace's agent daemon and waits for an idle pane, so a busy agent gets it when its turn ends.\nYour own pane and panes a going workflow run owns are skipped. One workspace failing does not\nstop the others. Exits 0 when at least one pane got (or would get) the message and none failed,\n3 when some failed, 1 when all failed, every row was skipped or nothing matched.\n\nWith no --name-matches the message goes to every running workspace, so run with --dry-run first.\nA bare - as the message reads it from stdin. -- ends the options, so a message may start with -.","options":[{"flags":"--name-matches TEXT","description":"Pick workspaces whose name contains TEXT, ignoring case (repeatable; any one match picks it)"},{"flags":"--body TEXT","description":"The message (or - to read it from stdin); else give it as words after the options"},{"flags":"--dry-run","description":"List the panes the message would go to and send nothing"},{"flags":"--include-runs","description":"Also send to a pane a going workflow run owns (default: skip it)"},{"flags":"--json","description":"Print one action document with a row per workspace"},{"flags":"-h, --help","description":"Show this help"}],"examples":[{"command":"workspace fan-out --name-matches myapp --dry-run","scenario":"which agents would hear it, nothing sent"},{"command":"workspace fan-out --name-matches myapp Please rebase onto main","scenario":"words after the options are the message"},{"command":"workspace fan-out --name-matches myapp --name-matches docs --body \"Stop and commit\"","scenario":"two filters"},{"command":"workspace fan-out --name-matches myapp -","scenario":"read the message from stdin, for a long or piped one"},{"command":"workspace fan-out --name-matches myapp --json Status please","scenario":"one row per workspace, for a program"}]}
+--- stderr
+--- end
+### workspace fan-out --bogus
+--- exit 1
+--- stdout
+--- stderr
+invalid option: --bogus
+--- end
+### workspace fan-out --bogus --json
+--- exit 1
+--- stdout
+{"schema_version":1,"ok":false,"error":"invalid option: --bogus","code":"usage"}
+--- stderr
+--- end
+### workspace fan-out
+--- exit 1
+--- stdout
+--- stderr
+fan-out needs a message: words after the options, --body TEXT, or - for stdin.
+
+Usage: workspace fan-out [--name-matches TEXT]... [--body TEXT | TEXT... | -] [--dry-run] [--include-runs] [--json]
+
+Send one message to the main agent pane of every running workspace whose name contains TEXT
+(case-insensitive; with no --name-matches, every running workspace). The message goes through each
+workspace's agent daemon and waits for an idle pane, so a busy agent gets it when its turn ends.
+Your own pane and panes a going workflow run owns are skipped. One workspace failing does not
+stop the others. Exits 0 when at least one pane got (or would get) the message and none failed,
+3 when some failed, 1 when all failed, every row was skipped or nothing matched.
+
+With no --name-matches the message goes to every running workspace, so run with --dry-run first.
+A bare - as the message reads it from stdin. -- ends the options, so a message may start with -.
+
+Options:
+        --name-matches TEXT          Pick workspaces whose name contains TEXT, ignoring case (repeatable; any one match picks it)
+        --body TEXT                  The message (or - to read it from stdin); else give it as words after the options
+        --dry-run                    List the panes the message would go to and send nothing
+        --include-runs               Also send to a pane a going workflow run owns (default: skip it)
+        --json                       Print one action document with a row per workspace
+    -h, --help                       Show this help
+
+Examples:
+  workspace fan-out --name-matches myapp --dry-run    # which agents would hear it, nothing sent
+  workspace fan-out --name-matches myapp Please rebase onto main    # words after the options are the message
+  workspace fan-out --name-matches myapp --name-matches docs --body "Stop and commit"    # two filters
+  workspace fan-out --name-matches myapp -    # read the message from stdin, for a long or piped one
+  workspace fan-out --name-matches myapp --json Status please    # one row per workspace, for a program
+--- end
