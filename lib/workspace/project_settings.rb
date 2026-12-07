@@ -80,9 +80,16 @@ module Workspace
     # @param project_name [String] project name
     # @return [void]
     def ensure_exists(project_name)
-      return if File.exist?(project_config_path(project_name))
-      return if existing_names.any? { |other| WorkspaceName.same?(other, project_name) }
+      return if existing_name(project_name)
       save(WorkspaceName.normalize(project_name), {"hooks" => {}, "layouts" => {}})
+    end
+
+    # @param project_name [String] project name
+    # @return [String, nil] the name of the existing settings file that +project_name+ matches
+    #   (the exact spelling first, else ignoring case), nil when none does
+    def existing_name(project_name)
+      return project_name if File.exist?(project_config_path(project_name))
+      existing_names.find { |other| WorkspaceName.same?(other, project_name) }
     end
 
     # @param project_name [String] project name

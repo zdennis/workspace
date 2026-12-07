@@ -290,6 +290,20 @@ module Workspace
     end
     private_constant :USER_INSTALL_DIR
 
+    # `project.defaults_dir`: the directory of per-repository project defaults, absolute or under `~/`.
+    PROJECT_DEFAULTS_DIR = lambda do |value|
+      path = value.to_s
+      raise ArgumentError, "must not be blank" if path.strip.empty?
+      raise ArgumentError, "has leading or trailing whitespace; remove it" unless path == path.strip
+      raise ArgumentError, "must not contain a newline or other control character" if path.match?(/[[:cntrl:]]/)
+      raise ArgumentError, "must be absolute or start with \"~/\"; \"~user\" and relative paths are not expanded" unless path.start_with?("/", "~/")
+      raise ArgumentError, "must not contain \"..\"" if path.split("/").include?("..")
+      parts = path.split("/").reject { |part| part.empty? || part == "." }
+      raise ArgumentError, "must name a directory, not the home directory or \"/\"" if parts.empty? || parts == ["~"]
+      (path.start_with?("/") ? "/" : "") + parts.join("/")
+    end
+    private_constant :PROJECT_DEFAULTS_DIR
+
     # Smallest `events.rotate_size`, in bytes: below it a daemon would rotate away lines a follower has yet to read.
     MIN_EVENTS_ROTATE_SIZE = 64 * 1024
 
@@ -627,6 +641,8 @@ module Workspace
         doc: "Directory, absolute or under `~/`, where `library install --user` copies a library skill (default `~/.claude/skills`)"),
       Key.new(name: "library.install.user_agents_dir", scope: :global, type: :path, settable: true, default: "~/.claude/agents", examples: ["~/.claude/agents"], parser: USER_INSTALL_DIR,
         doc: "Directory, absolute or under `~/`, where `library install --user` copies a library agent (default `~/.claude/agents`)"),
+      Key.new(name: "project.defaults_dir", scope: :global, type: :path, settable: true, examples: ["~/project-defaults"], parser: PROJECT_DEFAULTS_DIR,
+        doc: "Directory, absolute or under `~/`, that holds one project-defaults file per repository, at `OWNER/REPO/project.yml` (unset: no project defaults are read)"),
       # notes.instructions and plan.stall_seconds are preferences.
       Key.new(name: "notes.instructions", scope: :project, resolve: :layered, overridable_in: [:global, :project, :worktree], type: :boolean, settable: true, default: true, parser: BOOLEAN,
         doc: "`true` or `false`: whether `start` and `launch` send the agent the built-in `notes` pack (where working notes go) with its first prompt (default `true`); `--no-packs` skips it for one run"),

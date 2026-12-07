@@ -237,6 +237,7 @@ New per-file detail goes there, never here.
 - `lib/workspace/cli/agent.rb` — `CLI::Agent`, the `agent`, `agentd`, `daemon`, `sessions` and `review` verb family parser.
 - `lib/workspace/cli/agent_run.rb` — `CLI::AgentRun`, the `agent-run` and `handoff` verb family parser.
 - `lib/workspace/cli/ai.rb` — `CLI::Ai`, the `ai` verb family parser.
+- `lib/workspace/cli/project.rb` — `CLI::Project`, the `project` verb family parser: `project defaults [install|export]` and the flags each takes.
 - `lib/workspace/commands/ai.rb` — The `ai` verbs: `list`/`status` rows over the daemon's snapshot (raw-tmux agents included, not restartable) and `restart` through the daemon.
 - `lib/workspace/commands/ai_monitor.rb` — `ai monitor`: binds the calling pane to the `ai-monitor` pack and execs the default agent on it.
 - `lib/workspace/cli/session_event_wiring.rb` — `CLI::SessionEventWiring.build`, the one construction of `Commands::SessionEvent` and its guards, which takes the objects `build_cli` shares and builds the rest, without needing `lib/workspace.rb`.
@@ -433,6 +434,7 @@ New per-file detail goes there, never here.
 - `lib/workspace/commands/go_task.rb` — The task path of `go --here "TEXT"`: adds a task to the running plan.
 - `lib/workspace/protected_branch.rb` — Says whether a branch is the default or main checkout's, which `go` must not use.
 - `lib/workspace/ssh_host_resolver.rb` — Resolves an ssh remote's host alias with `ssh -G`.
+- `lib/workspace/repo_remote.rb` — Reads a remote URL into `[owner, repo]` or a `host/owner/repo` id.
 - `lib/workspace/commands/ticket.rb` — `ticket show`: looks up a ticket and its existing workspace.
 - `lib/workspace/timed_process.rb` — Runs one command with a time limit and no prompt.
 - `lib/workspace/tty_processes.rb` — Lists the command names of the processes on one `/dev/ttysN` terminal, through `ps`.
@@ -526,6 +528,9 @@ New per-file detail goes there, never here.
 - `lib/workspace/event_log.rb` — Append-only JSONL event log of workspace state and agent activity; the state file is replayed from it.
 - `lib/workspace/event_stream.rb` — Reads the lifecycle event log and every agent daemon's hook event file as one stream, and keeps the cursor that resumes it.
 - `lib/workspace/events_config.rb` — Reads the global `events:` block, as written by `workspace config set`.
+- `lib/workspace/project_defaults_config.rb` — Reads the global `project.defaults_dir` key, as written by `workspace config set`.
+- `lib/workspace/project_defaults.rb` — Finds a repository's project defaults file, checks it against the config schema, compares it with a project's settings and installs it into a project that has none.
+- `lib/workspace/commands/project_defaults.rb` — `project defaults show|install|export`: a repository's defaults file against the settings of one workspace's project.
 - `lib/workspace/commands/events.rb` — `workspace events`: the lifecycle event log and every agent daemon's hook event file, read as one stream (see {Workspace::EventStream}).
 - `lib/workspace/commands/digest_command.rb` — `Commands::DigestCommand`, `workspace digest`: folds the event streams past a stored cursor into the digest store, then prints the situations, the strip line, or follows each change.
 - `lib/workspace/hook_runner.rb` — Executes hook scripts defined in project configuration.
@@ -557,7 +562,7 @@ New per-file detail goes there, never here.
 
 ## Subcommands
 
-init, doctor, launch, start, add, stop, kill, finish, relaunch, restore, focus, list, status, whereis, shell-init, agent, daemon, pipeline, sessions, review, snapshot, session-event, lock, dev, parent, notes, plan, ticket, skills, spine, pr, rebase, push, promote, go, projects, ask, inbox, capabilities, ui, binding, library, instructions, workflow, step, rename, template, fan-out
+init, doctor, launch, start, add, stop, kill, finish, relaunch, restore, focus, list, status, whereis, shell-init, agent, daemon, pipeline, sessions, review, snapshot, session-event, lock, dev, parent, notes, plan, ticket, skills, spine, pr, rebase, push, promote, go, projects, project, ask, inbox, capabilities, ui, binding, library, instructions, workflow, step, rename, template, fan-out
 
 ## Adding a Subcommand
 

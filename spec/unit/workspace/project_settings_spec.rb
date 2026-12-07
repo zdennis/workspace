@@ -234,6 +234,27 @@ RSpec.describe Workspace::ProjectSettings do
     end
   end
 
+  describe "#existing_name" do
+    let(:projects_dir) { File.join(tmpdir, "projects") }
+
+    before do
+      FileUtils.mkdir_p(projects_dir)
+      File.write(File.join(projects_dir, "Existing.yml"), YAML.dump({}))
+    end
+
+    it "answers the exact name" do
+      expect(settings.existing_name("Existing")).to eq("Existing")
+    end
+
+    it "answers a name that differs only in case" do
+      expect(Workspace::WorkspaceName.same?(settings.existing_name("existing"), "Existing")).to be(true)
+    end
+
+    it "is nil when no file matches" do
+      expect(settings.existing_name("other")).to be_nil
+    end
+  end
+
   describe "#layouts_for" do
     it "returns empty hash when no layouts exist" do
       expect(settings.layouts_for("myproject")).to eq({})

@@ -49,6 +49,8 @@ These create or bring back work. Do them when the task calls for it and say what
 - `--agent-kind claude|codex|opencode|pi`, `--title`, `--slug`, `--spine`, `--plan`, `--headless`.
 - `--json` for one action document; progress goes to stderr.
 
+A repository can keep project defaults: one file at `<project.defaults_dir>/<owner>/<repo>/project.yml`, found from the `origin` remote. `add` and `start` copy it into a project that has no settings yet (the note is in `warnings` under `--json`; an invalid file is skipped, never a failure). `workspace project defaults [--name WS]` shows it against the project's settings; `project defaults install [--force] [--dry-run]` copies it in (`--force` replaces the settable keys after a backup and keeps the hooks, layouts and worktree hooks; ask first); `project defaults export [--stdout] [--force]` writes the settings out as the file. Without `project.defaults_dir` set they exit 1 with `project_defaults_dir_unset`. See `docs/README.project.md`.
+
 `start` has no `--dry-run`. An unknown play, pack, agent, skill or recipe fails before anything is created.
 
 To start a run with `go` or `/workspace-go`, use skill workspace-go; to start one with `workflow start` or `workflow run`, use skill workspace-workflow.

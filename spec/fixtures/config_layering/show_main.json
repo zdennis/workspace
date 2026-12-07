@@ -1062,6 +1062,34 @@
       "problems": []
     },
     {
+      "key": "project.defaults_dir",
+      "scope": "global",
+      "type": "path",
+      "value": null,
+      "masked": false,
+      "default": null,
+      "effective": null,
+      "source": "default",
+      "source_file": null,
+      "line": null,
+      "column": null,
+      "resolve": "global",
+      "target_layer": "global",
+      "affects": [
+        "main",
+        "main.worktree-a"
+      ],
+      "applies": "next_call",
+      "settable": true,
+      "sensitive": false,
+      "overridable_in": [
+        "global"
+      ],
+      "layers": [],
+      "doc": "Directory, absolute or under `~/`, that holds one project-defaults file per repository, at `OWNER/REPO/project.yml` (unset: no project defaults are read)",
+      "problems": []
+    },
+    {
       "key": "notes.instructions",
       "scope": "project",
       "type": "boolean",

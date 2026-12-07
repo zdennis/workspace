@@ -109,6 +109,7 @@ RSpec.describe Workspace::CLI do
       notes_command: overrides[:notes_command],
       notes_setup: overrides[:notes_setup],
       claude_trust: overrides[:claude_trust],
+      project_defaults: overrides[:project_defaults],
       agent_hook_setup: overrides[:agent_hook_setup],
       plan_command: overrides[:plan_command],
       plan_dispatch_command: overrides[:plan_dispatch_command],
@@ -1187,6 +1188,97 @@ RSpec.describe Workspace::CLI do
         expect(doc["results"].map { |r| [r["outcome"], r["reason"]] }).to eq([["failed", "workspace_name_case_conflict"], ["created", nil]])
       ensure
         FileUtils.remove_entry(other)
+      end
+    end
+
+    describe "with project_defaults" do
+      let(:note) { Workspace::ProjectDefaults::Outcome.new(:note, "Installed project defaults from /d/acme/app/project.yml") }
+      let(:warning) { Workspace::ProjectDefaults::Outcome.new(:warning, "Skipped project defaults: bad") }
+
+      def defaults_returning(outcome)
+        instance_double(Workspace::ProjectDefaults, install_if_absent: outcome)
+      end
+
+      it "prints the note to stdout" do
+        defaults = defaults_returning(note)
+        cli, output, error_output = build_test_cli(project_config: project_config, notes_setup: notes_setup, project_defaults: defaults)
+
+        cli.run(["add", root])
+
+        expect(defaults).to have_received(:install_if_absent).with("plain", File.expand_path(root))
+        expect(output.string).to include("Installed project defaults from /d/acme/app/project.yml")
+        expect(error_output.string).to be_empty
+      end
+
+      it "prints a warning to stderr" do
+        cli, output, error_output = build_test_cli(project_config: project_config, notes_setup: notes_setup, project_defaults: defaults_returning(warning))
+
+        cli.run(["add", root])
+
+        expect(error_output.string).to include("Skipped project defaults: bad")
+        expect(output.string).not_to include("Skipped project defaults")
+      end
+
+      it "prints nothing extra when there is no outcome" do
+        cli, output, error_output = build_test_cli(project_config: project_config, notes_setup: notes_setup, project_defaults: defaults_returning(nil))
+
+        cli.run(["add", root])
+
+        expect(output.string).to eq("Project name: plain\n")
+        expect(error_output.string).to be_empty
+      end
+
+      it "puts the note in warnings under --json and keeps stdout to one document" do
+        cli, output, error_output = build_test_cli(project_config: project_config, notes_setup: notes_setup, project_defaults: defaults_returning(note))
+
+        cli.run(["add", "--json", root])
+
+        expect(output.string.lines.size).to eq(1)
+        expect(JSON.parse(output.string)["warnings"]).to eq([note.message])
+        expect(error_output.string).to be_empty
+      end
+
+      it "puts a warning in warnings under --json" do
+        cli, output, = build_test_cli(project_config: project_config, notes_setup: notes_setup, project_defaults: defaults_returning(warning))
+
+        cli.run(["add", "--json", root])
+
+        expect(JSON.parse(output.string)["warnings"]).to eq([warning.message])
+      end
+    end
+
+    describe "with real project defaults and settings" do
+      let(:cfg_dir) { Dir.mktmpdir }
+      let(:defaults_dir) { File.join(cfg_dir, "defaults") }
+      let(:settings) { Workspace::ProjectSettings.new(config: instance_double(Workspace::Config, workspace_config_dir: File.join(cfg_dir, "cfg"))) }
+      let(:real_defaults) do
+        Workspace::ProjectDefaults.new(
+          config: instance_double(Workspace::ProjectDefaultsConfig, dir: defaults_dir),
+          git: FakeGit.new(remote_url: "git@github.com:acme/plain.git"),
+          repo_remote: Workspace::RepoRemote.new(ssh_hosts: instance_double(Workspace::SshHostResolver, hostname: nil)),
+          project_settings: settings
+        )
+      end
+
+      before do
+        FileUtils.mkdir_p(File.join(defaults_dir, "acme", "plain"))
+        File.write(File.join(defaults_dir, "acme", "plain", "project.yml"), "notes:\n  instructions: true\n")
+      end
+
+      after { FileUtils.remove_entry(cfg_dir) }
+
+      it "installs the defaults before an empty settings file is made, and a second add leaves them alone" do
+        cli, output, = build_test_cli(project_config: project_config, notes_setup: notes_setup, project_defaults: real_defaults, project_settings: settings)
+
+        cli.run(["add", root])
+        expect(output.string).to match(/\AProject name: plain\nInstalled project defaults from /)
+        expect(settings.load("plain")).to eq("notes" => {"instructions" => true})
+
+        File.write(settings.project_config_path("plain"), "hooks:\n  post_launch: x\n")
+        cli2, output2, = build_test_cli(project_config: project_config, notes_setup: notes_setup, project_defaults: real_defaults, project_settings: settings)
+        cli2.run(["add", root])
+        expect(output2.string).not_to include("Installed project defaults")
+        expect(settings.load("plain")).to eq("hooks" => {"post_launch" => "x"})
       end
     end
 

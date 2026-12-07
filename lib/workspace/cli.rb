@@ -15,7 +15,7 @@ module Workspace
     # hint).
     SUBCOMMANDS = %w[
       init doctor launch start stop add add-project kill rename finish relaunch restore
-      focus deactivate reactivate tile resize capture fan-out agent agentd lock dev parent notes plan ticket skills spine journey goal pr rebase push promote projects go
+      focus deactivate reactivate tile resize capture fan-out agent agentd lock dev parent notes plan ticket skills spine journey goal pr rebase push promote projects project go
       template capabilities daemon sessions review snapshot ask inbox hooks session-event agent-run handoff pipeline run library lib instructions workflow step work-queue wq
       ai
       run-and-report report-run-status layout config tmux statusline current
@@ -25,7 +25,7 @@ module Workspace
 
     # The verbs a family parser takes, each to the key of its object in +families:+. {#run} hands
     # such a verb, its arguments and the run's {Invocation} to that family before its own case.
-    ROUTES = {"workflow" => :workflow, "step" => :workflow, "agent" => :agent, "agentd" => :agent, "daemon" => :agent, "sessions" => :agent, "review" => :agent, "agent-run" => :agent_run, "handoff" => :agent_run, "ai" => :ai, "pipeline" => :pipeline, "plan" => :plan_spine, "spine" => :plan_spine, "journey" => :plan_spine, "goal" => :plan_spine, "template" => :template, "work-queue" => :work_queue, "wq" => :work_queue}.freeze
+    ROUTES = {"workflow" => :workflow, "step" => :workflow, "agent" => :agent, "agentd" => :agent, "daemon" => :agent, "sessions" => :agent, "review" => :agent, "agent-run" => :agent_run, "handoff" => :agent_run, "ai" => :ai, "pipeline" => :pipeline, "plan" => :plan_spine, "spine" => :plan_spine, "journey" => :plan_spine, "goal" => :plan_spine, "template" => :template, "project" => :project, "work-queue" => :work_queue, "wq" => :work_queue}.freeze
 
     # @param workspace_name [Workspace::WorkspaceName, nil] settles a given workspace name to its on-disk spelling (nil leaves names as given)
     # @param config [Workspace::Config] configuration for path lookups
@@ -67,6 +67,7 @@ module Workspace
     # @param notes_setup [Workspace::NotesSetup, nil] fixes the notes directory of a worktree config `add` creates; nil skips it
     # @param claude_trust [Workspace::ClaudeTrust, nil] marks a checkout `add` registers trusted for Claude Code when
     #   `agent.claude.trust_checkout` is on; nil trusts nothing
+    # @param project_defaults [Workspace::ProjectDefaults, nil] installs a repository's project defaults for a project `add` registers without settings; nil installs none
     # @param ticket_command [Workspace::Commands::Ticket, nil] pre-built ticket command
     # @param skills_command [Workspace::Commands::Skills, nil] pre-built `skills install`/`uninstall` command
     # @param pull_request_command [Workspace::Commands::PullRequest, nil] pre-built pr command
@@ -108,7 +109,7 @@ module Workspace
     # @param launcher [CLI::Launcher] what every launching verb shares
     # @param relauncher [CLI::Relauncher] stops and relaunches workspaces for `relaunch`
     # @param families [Hash{Symbol=>#call}] the family parser of each {ROUTES} key, called with the verb, its arguments and the {Invocation}
-    def initialize(config:, state:, project_config:, git:, window_manager:, doctor:, project_settings:, hook_runner:, project_detector:, launch_command:, kill_command:, finish_command:, start_command:, stop_command:, focus_command:, tile_command:, layout_command:, resize_command:, init_command:, repair_command:, cleanup_command:, prune_command:, claude_command:, lookup_command:, update_pane_command:, run_command:, run_result_store:, run_and_report_command:, capture_command:, wait_until_content_command:, lock_command:, dev_command:, parent_command:, session_event_command:, config_command:, statusline_command:, ask_command:, common:, names:, launcher:, relauncher:, families:, hooks_command: nil, agent_hook_setup: nil, name_migration: nil, notes_command: nil, notes_setup: nil, claude_trust: nil, ticket_command: nil, skills_command: nil, pull_request_command: nil, rebase_command: nil, push_command: nil, pr_feedback_command: nil, promote_command: nil, rename_command: nil, projects_command: nil, groups_command: nil, capabilities_command: nil, ui_command: nil, binding_command: nil, library_command: nil, library: nil, instructions_command: nil, instruction_composer: nil, workflow_start_command: nil, go_command: nil, restore_command: nil, snapshot_command: nil, events_command: nil, digest_command: nil, work_command: nil, fan_out_command: nil, cockpit_command: nil, project_actions_command: nil, remove_command: nil, inbox_command: nil, config_report: nil, tmuxinator_report: nil, exit_handler: Kernel, logger: Workspace::Logger.new, output: $stdout, error_output: $stderr, input: $stdin, working_dir: Dir.pwd, launch_mode: nil, liveness: nil, window_liveness: nil, env: ENV, workspace_name: nil)
+    def initialize(config:, state:, project_config:, git:, window_manager:, doctor:, project_settings:, hook_runner:, project_detector:, launch_command:, kill_command:, finish_command:, start_command:, stop_command:, focus_command:, tile_command:, layout_command:, resize_command:, init_command:, repair_command:, cleanup_command:, prune_command:, claude_command:, lookup_command:, update_pane_command:, run_command:, run_result_store:, run_and_report_command:, capture_command:, wait_until_content_command:, lock_command:, dev_command:, parent_command:, session_event_command:, config_command:, statusline_command:, ask_command:, common:, names:, launcher:, relauncher:, families:, hooks_command: nil, agent_hook_setup: nil, name_migration: nil, notes_command: nil, notes_setup: nil, claude_trust: nil, project_defaults: nil, ticket_command: nil, skills_command: nil, pull_request_command: nil, rebase_command: nil, push_command: nil, pr_feedback_command: nil, promote_command: nil, rename_command: nil, projects_command: nil, groups_command: nil, capabilities_command: nil, ui_command: nil, binding_command: nil, library_command: nil, library: nil, instructions_command: nil, instruction_composer: nil, workflow_start_command: nil, go_command: nil, restore_command: nil, snapshot_command: nil, events_command: nil, digest_command: nil, work_command: nil, fan_out_command: nil, cockpit_command: nil, project_actions_command: nil, remove_command: nil, inbox_command: nil, config_report: nil, tmuxinator_report: nil, exit_handler: Kernel, logger: Workspace::Logger.new, output: $stdout, error_output: $stderr, input: $stdin, working_dir: Dir.pwd, launch_mode: nil, liveness: nil, window_liveness: nil, env: ENV, workspace_name: nil)
       @config = config
       @state = state
       @project_config = project_config
@@ -158,6 +159,7 @@ module Workspace
       @promote_command = promote_command
       @notes_setup = notes_setup
       @claude_trust = claude_trust
+      @project_defaults = project_defaults
       @config_command = config_command
       @statusline_command = statusline_command
       @ask_command = ask_command
@@ -591,6 +593,7 @@ module Workspace
           plan            Show and run a workspace's plan (IMPLEMENTATION_PLAN.md): status, path, show, init, start, pause, delete
           pipeline        Deprecated (use workflow): inspect and drive a project's agent pipeline
           pr              Open a pull request for a workspace's branch without finishing it (create) and read its review feedback (feedback)
+          project         A repository's project defaults file: show, install, export (not `projects`)
           projects        Group workspaces by repository (main checkout + worktrees); name several repositories as a group
           promote         Move the work in a main checkout (changes and branch commits) into a new worktree workspace
           prune           Remove worktree projects whose PR is closed or merged
@@ -3911,8 +3914,10 @@ module Workspace
     def add_one_project(name, root, json:, warnings:)
       created = @project_config.existing_name(name).nil?
       name = @project_config.create(name, root) || name
+      defaults_outcome = @project_defaults&.install_if_absent(name, root)
       @project_settings.ensure_exists(name)
       @output.puts "Project name: #{name}" unless json
+      default_texts = report_project_defaults(defaults_outcome, json: json)
       worktree = created && File.basename(File.dirname(root)) == ".worktrees"
       notes = worktree ? setup_notes_for_added_worktree(name, json: json) : nil
       trusted = trust_added_checkout(name, root, json: json)
@@ -3921,6 +3926,7 @@ module Workspace
       return unless json
 
       warnings.concat(hook_texts)
+      warnings.concat(default_texts)
 
       warnings.concat(notes["warnings"]) if notes
       action_row(name, created ? "created" : "exists", root: root,
@@ -3929,6 +3935,19 @@ module Workspace
       raise unless e.code == "workspace_name_case_conflict"
 
       refuse_add(name, root, e, json: json)
+    end
+
+    # Reports what installing the repository's project defaults did. Without `--json` the note goes
+    # to stdout and a warning to stderr.
+    #
+    # @param outcome [Workspace::ProjectDefaults::Outcome, nil]
+    # @return [Array<String>] the texts for the action document's `warnings`; empty without `--json`
+    def report_project_defaults(outcome, json:)
+      return [] unless outcome
+      return [outcome.message] if json
+
+      ((outcome.kind == :warning) ? @error_output : @output).puts outcome.message
+      []
     end
 
     # A path `add` skips: an error line on stderr and a `failed` row (reason is

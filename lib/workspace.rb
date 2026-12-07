@@ -129,6 +129,7 @@ require_relative "workspace/start_ref"
 require_relative "workspace/timed_process"
 require_relative "workspace/branch_name_picker"
 require_relative "workspace/ssh_host_resolver"
+require_relative "workspace/repo_remote"
 require_relative "workspace/tty_processes"
 require_relative "workspace/gateway_window_match"
 require_relative "workspace/gateway_window_closer"
@@ -157,6 +158,8 @@ require_relative "workspace/note_path"
 require_relative "workspace/shell_safe_path"
 require_relative "workspace/byte_size"
 require_relative "workspace/events_config"
+require_relative "workspace/project_defaults_config"
+require_relative "workspace/project_defaults"
 require_relative "workspace/dev_config"
 require_relative "workspace/lock_namespace"
 require_relative "workspace/bound_run"
@@ -441,6 +444,7 @@ require_relative "workspace/commands/spine_init"
 require_relative "workspace/commands/spine_start"
 require_relative "workspace/commands/projects"
 require_relative "workspace/commands/groups"
+require_relative "workspace/commands/project_defaults"
 require_relative "workspace/commands/review"
 require_relative "workspace/agent_resume_command"
 require_relative "workspace/commands/restore"
@@ -501,6 +505,7 @@ require_relative "workspace/cli/pipeline"
 require_relative "workspace/cli/plan_spine"
 require_relative "workspace/cli/work_queue"
 require_relative "workspace/cli/template"
+require_relative "workspace/cli/project"
 require_relative "workspace/cli/session_event_wiring"
 require_relative "workspace/cli/session_event_entry"
 require_relative "workspace/cli"
@@ -1272,12 +1277,16 @@ module Workspace
     plan_command = Commands::Plan.new(notes: notes_command, access: plan_access, dispatch: plan_dispatch_command, catalog: project_catalog, groups: project_groups,
       plan_state: plan_state, plan_config: plan_config, snapshot_client: agent_snapshot_client, ask_store_for: ask_store_for, task_store: task_store, binder: binding_command, output: output)
     agent_hook_setup = AgentHookSetup.new(hook_installer: hook_installer, hooks_config: hooks_config, agent_commands: agent_commands, project_settings: project_settings)
-    start_command = Commands::Start.new(git: git, project_config: project_config, project_settings: project_settings, launch_command: launch_command, lineage: lineage, agent_hook_setup: agent_hook_setup, task_store: task_store, event_log: event_log, library: library, library_installer: library_installer, notes_setup: notes_setup, start_file_copies: start_file_copies, instruction_composer: instruction_composer, start_ref: start_ref, main_agent: main_agent, agent_commands: agent_commands, ticket_source: ticket_source, spine_init: spine_init_command, spine_config: spine_config, plan_command: plan_command, excluder: bookkeeping_exclude, output: output, input: input)
+    ssh_host_resolver = SshHostResolver.new
+    repo_remote = RepoRemote.new(ssh_hosts: ssh_host_resolver)
+    project_defaults_config = ProjectDefaultsConfig.new(config_resolver: config_resolver, error_output: error_output)
+    project_defaults = ProjectDefaults.new(config: project_defaults_config, git: git, repo_remote: repo_remote, project_settings: project_settings)
+    start_command = Commands::Start.new(git: git, project_config: project_config, project_settings: project_settings, launch_command: launch_command, lineage: lineage, agent_hook_setup: agent_hook_setup, task_store: task_store, event_log: event_log, library: library, library_installer: library_installer, notes_setup: notes_setup, start_file_copies: start_file_copies, instruction_composer: instruction_composer, start_ref: start_ref, main_agent: main_agent, agent_commands: agent_commands, ticket_source: ticket_source, spine_init: spine_init_command, spine_config: spine_config, plan_command: plan_command, excluder: bookkeeping_exclude, project_defaults: project_defaults, output: output, input: input)
     workflow_defaults = WorkflowDefaults.new(config_resolver: config_resolver)
     workflow_start_command = Commands::WorkflowStart.new(
       catalog: workflow_catalog, workflow_defaults: workflow_defaults, engine: workflow_engine, start_ref: start_ref, ticket_source: ticket_source, git: git,
       project_config: project_config, workflow_project: workflow_project, start: start_command, workflow: workflow_command, readiness: agent_readiness, tmux: tmux, agent_commands: agent_commands,
-      excludes: GitExclude.new(git: git), ssh_hosts: SshHostResolver.new, router: WorkflowRouter.new(catalog: workflow_catalog, workflow_defaults: workflow_defaults), output: output
+      excludes: GitExclude.new(git: git), repo_remote: repo_remote, ssh_hosts: ssh_host_resolver, router: WorkflowRouter.new(catalog: workflow_catalog, workflow_defaults: workflow_defaults), output: output
     )
     workspace_at = lambda do |path|
       real = CheckoutMove.real_path(path)
@@ -1550,6 +1559,9 @@ module Workspace
       selection: template_selection, locks: name_migration, project_config: project_config, writer: tmuxinator_config_writer,
       retention: TmuxinatorBackupConfig.new(config_resolver: config_resolver, error_output: error_output), library: library, template_in_use: template_in_use, output: output)
     template_family = CLI::Template.new(template_command: template_command, backups_command: template_backups_command, relauncher: relauncher, common: common, names: names, working_dir: working_dir)
+    project_defaults_command = Commands::ProjectDefaults.new(project_defaults: project_defaults, project_settings: project_settings,
+      workspace_checkout: workspace_checkout, file_backup: file_backup, output: output, error_output: error_output)
+    project_family = CLI::Project.new(project_defaults_command: project_defaults_command, common: common, working_dir: working_dir)
     plan_spine_family = CLI::PlanSpine.new(plan_command: plan_command, plan_dispatch_command: plan_dispatch_command, plan_task_command: plan_task_command,
       spine_command: spine_command, spine_init_command: spine_init_command, spine_start_command: spine_start_command, goal_command: goal_command,
       status_scope: status_scope, project_detector: project_detector, launcher: launcher, common: common, names: names, working_dir: working_dir)
@@ -1638,7 +1650,7 @@ module Workspace
       launcher: launcher,
       relauncher: relauncher,
       agent_hook_setup: agent_hook_setup,
-      families: {workflow: workflow_family, agent: agent_family, agent_run: agent_run_family, ai: ai_family, pipeline: pipeline_family, plan_spine: plan_spine_family, template: template_family, work_queue: work_queue_family},
+      families: {workflow: workflow_family, agent: agent_family, agent_run: agent_run_family, ai: ai_family, pipeline: pipeline_family, plan_spine: plan_spine_family, template: template_family, project: project_family, work_queue: work_queue_family},
       working_dir: working_dir,
       config: config,
       state: state,
@@ -1679,6 +1691,7 @@ module Workspace
       notes_command: notes_command,
       notes_setup: notes_setup,
       claude_trust: claude_trust,
+      project_defaults: project_defaults,
       ticket_command: ticket_command,
       skills_command: skills_command,
       pull_request_command: pull_request_command,
