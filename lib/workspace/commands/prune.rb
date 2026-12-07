@@ -19,10 +19,12 @@ module Workspace
       # @param locks [Workspace::NameMigration, nil] the config is deleted inside the workspace's startup lock
       #   ({NameMigration#hold_if_possible}), so `template apply` never writes it back; nil deletes without it
       # @param daemon_stopper [#call, nil] `(name:)` stops the workspace's agent daemon, in state or not; nil skips
+      # @param leftovers [#clear, nil] a {Workspace::WorkspaceLeftovers}: closes a removed project's open inbox items
+      #   and questions; nil leaves both stores alone
       # @param output [IO] output stream for user-facing messages
       # @param error_output [IO] where a daemon that could not be stopped is warned about
       # @param input [IO] input stream for interactive prompts
-      def initialize(state:, project_config:, project_settings:, git:, stop_command:, event_log: nil, tmux: nil, pull_requests: GhPullRequests.new(git: git), locks: nil, daemon_stopper: nil, output: $stdout, error_output: $stderr, input: $stdin)
+      def initialize(state:, project_config:, project_settings:, git:, stop_command:, event_log: nil, tmux: nil, pull_requests: GhPullRequests.new(git: git), locks: nil, daemon_stopper: nil, leftovers: nil, output: $stdout, error_output: $stderr, input: $stdin)
         @pull_requests = pull_requests
         @tmux = tmux
         @locks = locks
@@ -33,6 +35,7 @@ module Workspace
         @stop_command = stop_command
         @event_log = event_log
         @daemon_stopper = daemon_stopper
+        @leftovers = leftovers
         @output = output
         @error_output = error_output
         @input = input
@@ -327,6 +330,7 @@ module Workspace
         @project_settings.remove(project)
         # EventLog#record never raises.
         @event_log&.record(type: "worktree_finished", project: project, data: {"workspace" => project, "outcome" => "pruned"})
+        clear_leftovers(project)
         in_state = @state[project]
         @stop_command.call([project], session_names: {project => session_name}.compact, socket_arguments: {project => socket}.compact) if in_state
         # Stop stops the daemon of a project it ran for; one that was not in state gets it here.
@@ -334,6 +338,18 @@ module Workspace
         # Stop already removed a live entry; deleting again would log a second state_removed.
         @state.delete(project) if @state[project]
         {outcome: "removed"}
+      end
+
+      # The collaborator never raises. Lines go through the output, which `--json` diverts to stderr.
+      def clear_leftovers(project)
+        return unless @leftovers
+        result = @leftovers.clear(project, reason: "workspace_pruned")
+        inbox = result[:inbox].to_i
+        asks = result[:asks].to_i
+        item_word = (inbox == 1) ? "item" : "items"
+        question_word = (asks == 1) ? "question" : "questions"
+        @output.puts "  Closed #{inbox} inbox #{item_word} and #{asks} #{question_word}." if inbox > 0 || asks > 0
+        Array(result[:warnings]).each { |warning| @output.puts "  Warning: #{warning}" }
       end
 
       # Stops the workspace's agent daemon from its name, so it goes whether or not the workspace was in state.

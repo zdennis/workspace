@@ -175,6 +175,7 @@ require_relative "workspace/notifier"
 require_relative "workspace/alert_config"
 require_relative "workspace/workflow_alerts"
 require_relative "workspace/workflow_run_inbox"
+require_relative "workspace/workspace_leftovers"
 require_relative "workspace/agent_recovery_config"
 require_relative "workspace/claude_trust_config"
 require_relative "workspace/agentd_config"
@@ -975,7 +976,11 @@ module Workspace
       agent_commands: agent_commands, library: library, output: output, error_output: error_output, input: input)
     repair_command = Commands::Repair.new(state: state, iterm: iterm, window_manager: window_manager, output: output)
     cleanup_command = Commands::Cleanup.new(state: state, window_liveness: WindowLiveness.new(window_manager: window_manager), tmux: tmux, output: output, input: input)
-    prune_command = Commands::Prune.new(state: state, project_config: project_config, project_settings: project_settings, git: git, stop_command: stop_command, daemon_stopper: agent_daemon_stopper, event_log: event_log, tmux: tmux, pull_requests: GhPullRequests.new(git: git), locks: name_migration, output: output, error_output: error_output, input: input)
+    ask_store_for = ->(workspace) { AskStore.new(path: config.ask_state_path(workspace), error_output: error_output) }
+    # Taken under a run's lock, so the inbox's flock is inside it. Nothing takes them the other way round.
+    workflow_inbox_for = ->(workspace) { InboxStore.new(path: config.inbox_path("workspace", workspace), scope: "workspace:#{workspace}", error_output: error_output) }
+    workspace_leftovers = WorkspaceLeftovers.new(inbox_for: workflow_inbox_for, ask_store_for: ask_store_for, event_log: event_log, error_output: error_output)
+    prune_command = Commands::Prune.new(state: state, project_config: project_config, project_settings: project_settings, git: git, stop_command: stop_command, daemon_stopper: agent_daemon_stopper, event_log: event_log, tmux: tmux, pull_requests: GhPullRequests.new(git: git), locks: name_migration, leftovers: workspace_leftovers, output: output, error_output: error_output, input: input)
     remove_command = Commands::Remove.new(project_config: project_config, project_settings: project_settings, state: state, tmux: tmux, git: git, file_backup: file_backup, locks: name_migration, output: output, input: input)
     claude_command = Commands::Claude.new(state: state, tmux: tmux, agent_labels: agent_labels, agent_commands: agent_commands, output: output, error_output: error_output)
     lookup_command = Commands::Lookup.new(project_config: project_config, output: output)
@@ -1066,7 +1071,6 @@ module Workspace
     library_command = Commands::Library.new(library: library, output: output, input: input, event_log: event_log,
       installer: library_installer, checkout: workspace_checkout, template_validator: template_validator, template_in_use: template_in_use)
     instructions_command = Commands::Instructions.new(composer: instruction_composer, bindings: binding_command, output: output)
-    ask_store_for = ->(workspace) { AskStore.new(path: config.ask_state_path(workspace), error_output: error_output) }
     workflow_run_loader = WorkflowRunLoader.new(store: workflow_store)
     workflow_stats = WorkflowStats.new(store: workflow_store, loader: workflow_run_loader)
     workflow_compare = WorkflowCompare.new(loader: workflow_run_loader)
@@ -1091,8 +1095,6 @@ module Workspace
     workflow_checker = WorkflowCheck.new
     alert_config = AlertConfig.new(config_resolver: config_resolver, project_config: project_config,
       lineage: lineage, error_output: error_output)
-    # Taken under a run's lock, so the inbox's flock is inside it. Nothing takes them the other way round.
-    workflow_inbox_for = ->(workspace) { InboxStore.new(path: config.inbox_path("workspace", workspace), scope: "workspace:#{workspace}", error_output: error_output) }
     workflow_review_tally = WorkflowReviewTally.new(proof: ReviewVerdictProof.new(hook_dir: config.hook_events_dir))
     workflow_review_revision = WorkflowReviewRevision.new(guard: workflow_guard, checker: workflow_checker, notes_dir: ->(ws) { notes_command.info(name: ws)["dir"] })
     # The process running the change delivers the round it starts, once the lock is given up.
@@ -1239,7 +1241,7 @@ module Workspace
     workflow_command = build_workflow_command.call(output: output, error_output: error_output)
     workflow_nudger = WorkflowNudger.new(store: workflow_store, panes: workflow_panes, executable: File.expand_path("../bin/workspace", __dir__),
       log_path: ->(workspace) { config.agent_log_path(workspace) }, holder_alive: round_holder.method(:alive?), downtime: workflow_downtime, logger: logger, error_output: error_output)
-    kill_command = Commands::Kill.new(git: git, pr_status: PullRequestStatus.new, project_config: project_config, project_settings: project_settings, stop_command: stop_command, window_positions: window_positions, notes: notes_command, project_detector: project_detector, task_store: task_store, event_log: event_log, workflow_runs: workflow_engine, dev: dev_command, tmux: tmux, locks: name_migration, output: output, input: input)
+    kill_command = Commands::Kill.new(git: git, pr_status: PullRequestStatus.new, project_config: project_config, project_settings: project_settings, stop_command: stop_command, window_positions: window_positions, notes: notes_command, project_detector: project_detector, task_store: task_store, event_log: event_log, workflow_runs: workflow_engine, dev: dev_command, tmux: tmux, locks: name_migration, leftovers: workspace_leftovers, output: output, input: input)
     pull_request_command = Commands::PullRequest.new(git: git, project_config: project_config, project_detector: project_detector, output: output)
     rebase_command = Commands::Rebase.new(git: git, checkout: workspace_checkout, output: output)
     push_command = Commands::Push.new(git: git, checkout: workspace_checkout, pr_status: PullRequestStatus.new, output: output)

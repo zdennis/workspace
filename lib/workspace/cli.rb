@@ -1098,6 +1098,9 @@ module Workspace
         elsif killed
           extra = @kill_command.dev_stopped ? {dev_stopped: true} : {}
           extra[:branch] = @kill_command.branch_result
+          cleared = @kill_command.leftovers_result || {}
+          extra[:inbox_resolved] = cleared[:inbox] if cleared[:inbox].to_i > 0
+          extra[:asks_withdrawn] = cleared[:asks] if cleared[:asks].to_i > 0
           remote_branch = @kill_command.remote_branch_result
           extra[:remote_branch] = remote_branch if remote_branch
           held = @kill_command.notes_inside_worktree

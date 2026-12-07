@@ -285,6 +285,11 @@ RSpec.describe Workspace::InboxStore do
       expect(store.resolve_all(by: nil, done_reason: "x") { |_| true }).to eq([])
       expect(File.exist?(path)).to be(false)
     end
+
+    it "creates no directory and no lock file when the file is missing" do
+      expect(store.resolve_all(by: nil, done_reason: "x") { |_| true }).to eq([])
+      expect(Dir.children(tmpdir)).to be_empty
+    end
   end
 
   describe "#transition" do

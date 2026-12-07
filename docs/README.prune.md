@@ -32,6 +32,7 @@ On confirmation, for each eligible project, in this order:
 - Removes the tmuxinator config (`~/.config/tmuxinator/workspace.<name>.yml`)
 - Removes the project settings file (`~/.config/workspace/projects/<name>.yml`)
 - Writes `worktree_finished` with outcome `pruned` to the [event log](README.event-log.md#state-and-lifecycle-events)
+- Resolves the workspace's own [inbox](README.inbox.md) items (`done_reason` `workspace_pruned`) and withdraws its open [questions](README.ask.md), so nothing is left waiting on a person who is gone; prints `Closed N inbox items and M questions.` when either count is above zero. Project and global inbox items are not touched, answered questions stay as they are, and a store that can't be written is a `Warning:`, never a failed prune
 - Removes the state entry and kills any live tmux session, last
 - Stops the workspace's agent daemon whether or not it was in state, printing `Stopped agent daemon for NAME (pid N)`; one that can't be stopped is a `Warning:` on stderr naming `workspace daemon status NAME`, and the prune still succeeds
 

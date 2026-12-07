@@ -1344,3 +1344,92 @@ RSpec.describe Workspace::Commands::Kill, "stopping the agent daemon" do
     expect(described_class.instance_method(:initialize).parameters.map(&:last)).not_to include(:daemon_stopper)
   end
 end
+
+RSpec.describe Workspace::Commands::Kill, "clearing leftovers" do
+  let(:tmpdir) { Dir.mktmpdir }
+  let(:project_config) { double("project_config", remove: nil) }
+  let(:git) { double("git", worktree_exists?: true, unsaved_work: nil, remove_worktree: nil) }
+  let(:stop_command) { double("stop_command", call: []) }
+  let(:name) { "myproject.worktree-PROJ-123" }
+  let(:config_path) { File.join(tmpdir, "workspace.#{name}.yml") }
+  let(:leftovers) { double("leftovers", clear: {inbox: 0, asks: 0, warnings: []}) }
+  let(:runs) { double("workflow_runs", workspace_killed: {"cancelled" => [], "failed" => []}) }
+  let(:out) { StringIO.new }
+
+  def build(input: StringIO.new, leftovers: self.leftovers)
+    described_class.new(git: git, project_config: project_config, project_settings: double("settings", remove: nil),
+      stop_command: stop_command, project_detector: double("detector"), workflow_runs: runs, leftovers: leftovers,
+      output: out, input: input)
+  end
+
+  before do
+    File.write(config_path, YAML.dump("root" => "/path/to/worktree"))
+    allow(project_config).to receive(:config_path_for).with(name).and_return(config_path)
+  end
+
+  after { FileUtils.remove_entry(tmpdir) }
+
+  it "clears the project's leftovers with the workspace_killed reason, after its runs end" do
+    order = []
+    allow(runs).to receive(:workspace_killed) {
+      order << :runs
+      {"cancelled" => [], "failed" => []}
+    }
+    allow(leftovers).to receive(:clear) { |*args, **opts|
+      order << [:clear, args, opts]
+      {inbox: 0, asks: 0, warnings: []}
+    }
+
+    command = build
+    command.call(name, confirm: false)
+
+    expect(order).to eq([:runs, [:clear, [name], {reason: "workspace_killed"}]])
+    expect(command.leftovers_result).to eq(inbox: 0, asks: 0, warnings: [])
+  end
+
+  it "says what it closed only when something was closed" do
+    allow(leftovers).to receive(:clear).and_return({inbox: 2, asks: 1, warnings: []})
+    build.call(name, confirm: false)
+    expect(out.string).to include("Closed 2 inbox items and 1 question.\n")
+
+    out.truncate(0)
+    out.rewind
+    allow(leftovers).to receive(:clear).and_return({inbox: 0, asks: 0, warnings: []})
+    build.call(name, confirm: false)
+    expect(out.string).not_to include("Closed")
+  end
+
+  it "prints each warning and still returns the project" do
+    allow(leftovers).to receive(:clear).and_return({inbox: 0, asks: 0, warnings: ["Could not resolve the inbox items of x: boom"]})
+
+    expect(build.call(name, confirm: false)).to eq(name)
+
+    expect(out.string).to include("Warning: Could not resolve the inbox items of x: boom\n")
+    expect(stop_command).to have_received(:call)
+  end
+
+  it "keeps its lines off the caller's stream when quiet" do
+    allow(leftovers).to receive(:clear).and_return({inbox: 1, asks: 1, warnings: ["w"]})
+
+    build.call(name, confirm: false, quiet: true)
+
+    expect(out.string).to eq("")
+  end
+
+  it "clears nothing when the prompt is declined" do
+    command = build(input: StringIO.new("n\n"))
+
+    command.call(name)
+
+    expect(leftovers).not_to have_received(:clear)
+    expect(command.leftovers_result).to be_nil
+  end
+
+  it "leaves the stores alone without a leftovers collaborator" do
+    command = build(leftovers: nil)
+
+    expect(command.call(name, confirm: false)).to eq(name)
+    expect(command.leftovers_result).to be_nil
+    expect(out.string).not_to include("Closed")
+  end
+end

@@ -1,0 +1,68 @@
+module Workspace
+  # Closes what a gone workspace left behind for a person: its open and snoozed
+  # inbox items (resolved with the caller's reason) and its open questions
+  # (withdrawn). Each half is logged as one event per record, ids only for
+  # questions, never their text. A broken store is a warning sentence, never an
+  # error, and does not stop the other half.
+  class WorkspaceLeftovers
+    # @param inbox_for [#call] given a workspace name, returns its {InboxStore}
+    # @param ask_store_for [#call] given a workspace name, returns its {AskStore}
+    # @param event_log [#record, nil] where `inbox_changed` and `ask_withdrawn` events are written
+    # @param error_output [#puts] where a line goes when an event cannot be written
+    def initialize(inbox_for:, ask_store_for:, event_log: nil, error_output: $stderr)
+      @inbox_for = inbox_for
+      @ask_store_for = ask_store_for
+      @event_log = event_log
+      @error_output = error_output
+    end
+
+    # @param name [String] the workspace that is gone
+    # @param reason [String] the `resolved_by` kind and `done_reason` the inbox items carry
+    # @return [Hash] `:inbox` and `:asks`, the counts closed, and `:warnings`, one sentence per store that failed
+    def clear(name, reason:)
+      warnings = []
+      inbox = guarded(warnings, "Could not resolve the inbox items of #{name}") { clear_inbox(name, reason) }
+      asks = guarded(warnings, "Could not withdraw questions for #{name}") { clear_asks(name) }
+      {inbox: inbox, asks: asks, warnings: warnings}
+    end
+
+    private
+
+    def guarded(warnings, prefix)
+      yield
+    rescue Workspace::Error, SystemCallError => e
+      warnings << "#{prefix}: #{e.message}"
+      0
+    end
+
+    def clear_inbox(name, reason)
+      changed = @inbox_for.call(name).resolve_all(by: {"kind" => reason}, done_reason: reason) { true }
+      changed.each { |record| log_inbox(record, reason) }
+      changed.size
+    end
+
+    def clear_asks(name)
+      withdrawn = @ask_store_for.call(name).withdraw_all
+      withdrawn.each do |record|
+        @event_log&.record(type: "ask_withdrawn", project: name,
+          data: {"id" => record["id"], "workspace" => name, "pane_id" => record["pane"]})
+      rescue => e
+        @error_output.puts "workspace: could not log the withdrawal of a question of #{name} (#{e.class})"
+      end
+      withdrawn.size
+    end
+
+    def log_inbox(record, reason)
+      scope = record["scope"].is_a?(Hash) ? record["scope"] : {}
+      @event_log&.record(type: "inbox_changed", project: scope["name"] || "",
+        data: {"id" => record["id"], "scope" => scope["kind"], "scope_key" => scope["key"],
+               "state" => record["state"], "change" => "resolved", "done_reason" => reason})
+    rescue => e
+      @error_output.puts "workspace: could not log the resolution of an inbox item of #{scope_name(record)} (#{e.class})"
+    end
+
+    def scope_name(record)
+      record["scope"].is_a?(Hash) ? record["scope"]["name"] : nil
+    end
+  end
+end

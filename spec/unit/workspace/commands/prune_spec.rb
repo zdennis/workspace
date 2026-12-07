@@ -28,6 +28,7 @@ RSpec.describe Workspace::Commands::Prune do
   let(:gh_usable) { true }
   let(:pr_table) { {} }
   let(:locks) { nil }
+  let(:leftovers) { nil }
 
   subject(:command) do
     described_class.new(
@@ -39,6 +40,7 @@ RSpec.describe Workspace::Commands::Prune do
       event_log: state.event_log,
       pull_requests: fake_pull_requests_class.new(-> { gh_usable }, pr_table),
       locks: locks,
+      leftovers: leftovers,
       output: output,
       input: input
     )
@@ -827,6 +829,91 @@ RSpec.describe Workspace::Commands::Prune do
     it "skips the daemon when no stopper is given" do
       expect { command.call_structured(names: ["wt-daemon"]) }.not_to raise_error
       expect(calls).to eq([])
+    end
+  end
+
+  describe "clearing the inbox items and questions of a pruned workspace" do
+    let(:clean_root) { File.join(tmpdir, "wt-clean") }
+    let(:dirty_root) { File.join(tmpdir, "wt-dirty") }
+    let(:calls) { [] }
+    let(:result) { {inbox: 2, asks: 1, warnings: []} }
+    let(:fake_leftovers_class) do
+      Struct.new(:calls, :answer) do
+        def clear(name, reason:)
+          calls << [name, reason]
+          answer.call
+        end
+      end
+    end
+    let(:leftovers) { fake_leftovers_class.new(calls, -> { result }) }
+
+    before do
+      make_worktree_dir(clean_root)
+      make_worktree_dir(dirty_root)
+      allow(project_config).to receive(:available_projects).and_return(%w[wt-clean wt-dirty])
+      allow(project_config).to receive(:project_root_for).with("wt-clean").and_return(clean_root)
+      allow(project_config).to receive(:project_root_for).with("wt-dirty").and_return(dirty_root)
+      allow(git).to receive(:linked_worktree?).and_return(true)
+      allow(git).to receive(:worktree_branch).with(clean_root).and_return("clean")
+      allow(git).to receive(:worktree_branch).with(dirty_root).and_return("dirty")
+      pr_table[["clean", clean_root]] = {number: 1, url: "u1", state: "MERGED"}
+      pr_table[["dirty", dirty_root]] = {number: 2, url: "u2", state: "CLOSED"}
+      allow(git).to receive(:worktree_exists?).and_return(true)
+      allow(git).to receive(:remove_worktree)
+      allow(project_config).to receive(:remove)
+      allow(project_settings).to receive(:remove)
+    end
+
+    it "clears a removed candidate with workspace_pruned and reports the counts" do
+      command.call(force: true, names: ["wt-clean"])
+
+      expect(calls).to eq([["wt-clean", "workspace_pruned"]])
+      expect(output.string).to include("Closed 2 inbox items and 1 question.")
+    end
+
+    it "prints warnings and no count line when nothing was closed" do
+      allow(self).to receive(:result).and_return({inbox: 0, asks: 0, warnings: ["Could not resolve the inbox items of wt-clean: boom"]})
+
+      command.call(force: true, names: ["wt-clean"])
+
+      expect(output.string).to include("Warning: Could not resolve the inbox items of wt-clean: boom")
+      expect(output.string).not_to include("Closed ")
+    end
+
+    it "does not clear a candidate skipped for unsaved work or one whose removal failed" do
+      unsaved = {changed_files: 1, unpushed_commits: 0, branch: "clean"}
+      allow(git).to receive(:remove_worktree).with(clean_root, force: false).and_raise(Workspace::UnsavedWorkError.new("unsaved", unsaved: unsaved))
+      allow(git).to receive(:remove_worktree).with(dirty_root, force: false).and_raise(Workspace::Error, "locked")
+
+      rows = command.call_structured
+
+      expect(rows.map { |r| r["outcome"] }).to eq(%w[skipped_unsaved failed])
+      expect(calls).to eq([])
+      expect(output.string).not_to include("Closed ")
+    end
+
+    it "clears each removed candidate in call_structured and leaves the rows unchanged" do
+      rows = command.call_structured
+
+      expect(calls).to eq([["wt-clean", "workspace_pruned"], ["wt-dirty", "workspace_pruned"]])
+      expect(rows.map { |r| r["outcome"] }).to eq(%w[removed removed])
+      expect(rows.first.keys).to eq(%w[name branch reason outcome error message pr_number pr_url])
+    end
+
+    it "never clears anything on a dry run" do
+      command.call(dry_run: true, force: true)
+      command.call_structured(dry_run: true, force: true)
+
+      expect(calls).to eq([])
+    end
+
+    context "without leftovers" do
+      let(:leftovers) { nil }
+
+      it "removes as before" do
+        expect(command.call(force: true, names: ["wt-clean"])).to eq(["wt-clean"])
+        expect(output.string).not_to include("Closed ")
+      end
     end
   end
 end

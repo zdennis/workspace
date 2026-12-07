@@ -1375,7 +1375,7 @@ RSpec.describe Workspace::CLI do
     it "puts the branch result in the JSON row, and the remote branch only with --delete-remote" do
       branch = {"name" => "x", "deleted" => true, "kept_reason" => nil}
       remote = {"name" => "x", "remote" => "origin", "deleted" => true, "kept_reason" => nil}
-      kill_command = instance_double(Workspace::Commands::Kill, dev_stopped: false, notes_inside_worktree: nil, branch_result: branch)
+      kill_command = instance_double(Workspace::Commands::Kill, dev_stopped: false, notes_inside_worktree: nil, branch_result: branch, leftovers_result: nil)
       allow(kill_command).to receive(:call).and_return("myproject.worktree-x")
       allow(kill_command).to receive(:remote_branch_result).and_return(nil)
       raw = StringIO.new
@@ -9615,6 +9615,7 @@ RSpec.describe Workspace::CLI do
         allow(kill).to receive(:notes_inside_worktree).and_return(nil)
         allow(kill).to receive(:branch_result).and_return({"name" => "x", "deleted" => true, "kept_reason" => nil})
         allow(kill).to receive(:remote_branch_result).and_return(nil)
+        allow(kill).to receive(:leftovers_result).and_return(nil)
         allow(kill).to receive(:dev_stopped).and_return(false)
         cli, raw, = action_cli(kill_command: kill)
 
@@ -9632,12 +9633,47 @@ RSpec.describe Workspace::CLI do
         allow(kill).to receive(:notes_inside_worktree).and_return(nil)
         allow(kill).to receive(:branch_result).and_return({"name" => "x", "deleted" => true, "kept_reason" => nil})
         allow(kill).to receive(:remote_branch_result).and_return(nil)
+        allow(kill).to receive(:leftovers_result).and_return(nil)
         allow(kill).to receive(:dev_stopped).and_return(true)
         cli, raw, = action_cli(kill_command: kill)
 
         cli.run(["kill", "myproj.worktree-x", "--json"])
 
         expect(parse_one(raw)["results"].first).to include("workspace" => "myproj.worktree-x", "outcome" => "killed", "dev_stopped" => true)
+      end
+
+      it "reports the inbox items and questions it closed on the row, and omits a zero count" do
+        kill = double("kill")
+        allow(kill).to receive(:call).and_return("myproj.worktree-x")
+        allow(kill).to receive(:notes_inside_worktree).and_return(nil)
+        allow(kill).to receive(:branch_result).and_return({"name" => "x", "deleted" => true, "kept_reason" => nil})
+        allow(kill).to receive(:remote_branch_result).and_return(nil)
+        allow(kill).to receive(:dev_stopped).and_return(false)
+        allow(kill).to receive(:leftovers_result).and_return({inbox: 2, asks: 0, warnings: []})
+        cli, raw, = action_cli(kill_command: kill)
+
+        cli.run(["kill", "myproj.worktree-x", "--json"])
+
+        row = parse_one(raw)["results"].first
+        expect(row).to include("outcome" => "killed", "inbox_resolved" => 2)
+        expect(row).not_to have_key("asks_withdrawn")
+      end
+
+      it "reports withdrawn questions on the row and omits a zero inbox count" do
+        kill = double("kill")
+        allow(kill).to receive(:call).and_return("myproj.worktree-x")
+        allow(kill).to receive(:notes_inside_worktree).and_return(nil)
+        allow(kill).to receive(:branch_result).and_return({"name" => "x", "deleted" => true, "kept_reason" => nil})
+        allow(kill).to receive(:remote_branch_result).and_return(nil)
+        allow(kill).to receive(:dev_stopped).and_return(false)
+        allow(kill).to receive(:leftovers_result).and_return({inbox: 0, asks: 3, warnings: []})
+        cli, raw, = action_cli(kill_command: kill)
+
+        cli.run(["kill", "myproj.worktree-x", "--json"])
+
+        row = parse_one(raw)["results"].first
+        expect(row).to include("asks_withdrawn" => 3)
+        expect(row).not_to have_key("inbox_resolved")
       end
 
       it "reports notes that were inside the removed worktree on the row, and in warnings" do
@@ -9647,6 +9683,7 @@ RSpec.describe Workspace::CLI do
         allow(kill).to receive(:notes_inside_worktree).and_return(held)
         allow(kill).to receive(:branch_result).and_return({"name" => "x", "deleted" => true, "kept_reason" => nil})
         allow(kill).to receive(:remote_branch_result).and_return(nil)
+        allow(kill).to receive(:leftovers_result).and_return(nil)
         allow(kill).to receive(:dev_stopped).and_return(false)
         cli, raw, = action_cli(kill_command: kill)
 
