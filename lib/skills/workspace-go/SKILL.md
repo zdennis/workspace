@@ -1,6 +1,6 @@
 ---
 name: workspace-go
-description: "Start a `workspace go` run from a ref, PR, ticket or text: `/workspace-go REF`, `/workspace-go \"TEXT\"`, or 'workspace go this', 'kick off a go run for PROJ-101'. Asks which workflow when none is named, dry-runs, then starts. Not following a run already going, `workflow start` or `workflow run`: use workspace-workflow."
+description: "Start a `workspace go` run from a ref, PR, ticket or text: `/workspace-go REF`, `/workspace-go \"TEXT\"`, or 'workspace go this', 'kick off a go run for PROJ-101', 'run rpiv on this', 'investigate PROJ-101'. Asks which workflow when none is named, dry-runs, then starts. Not following a run already going, `workflow start` or `workflow run`: use workspace-workflow."
 argument-hint: '[REF | "TEXT"] [--workflow ID] [--input KEY=VALUE]... [--here] [--project NAME] [--text] [--base REF] [--file PATH] [--dry-run]'
 ---
 

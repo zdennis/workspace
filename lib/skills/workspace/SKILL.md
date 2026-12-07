@@ -17,7 +17,8 @@ If a row matches, load that skill now, before running anything.
 |---|---|
 | Message, queue for, or ask another agent in a pane; type a command into a pane and wait (`run`); hand off when context is full; bind a pane | skill `workspace-agent-run` |
 | Leave something for the person; record a question when running unattended | skill `workspace-inbox` |
-| Start a workflow (`go`, a preset, `workflow start`, `workflow run`), read `workflow status`, any other `workflow` verb; gates stay under Safety | skill `workspace-workflow` |
+| Start a run with `go` or `/workspace-go` from a ref, PR, ticket or text ("workspace go this") | skill `workspace-go` |
+| Start a workflow with `workflow start` or `workflow run`, read `workflow status`, any other `workflow` verb; gates stay under Safety | skill `workspace-workflow` |
 | Start, launch (open a project's panes in iTerm), promote, restore, stop, finish, kill, prune, remove, clean up | skill `workspace-lifecycle` |
 | Choose, check or apply tmuxinator template sets (`template list`, `use`, `status`, `apply`, `restore`, `adopt`) | skill `workspace-template` |
 | Anything else | `Everything else`, below |
