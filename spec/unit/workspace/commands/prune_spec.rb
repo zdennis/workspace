@@ -900,6 +900,13 @@ RSpec.describe Workspace::Commands::Prune do
       expect(rows.first.keys).to eq(%w[name branch reason outcome error message pr_number pr_url])
     end
 
+    it "never clears anything on a dry run" do
+      command.call(dry_run: true, force: true)
+      command.call_structured(dry_run: true, force: true)
+
+      expect(calls).to eq([])
+    end
+
     context "without leftovers" do
       let(:leftovers) { nil }
 

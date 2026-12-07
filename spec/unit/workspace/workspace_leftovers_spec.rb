@@ -123,6 +123,27 @@ RSpec.describe Workspace::WorkspaceLeftovers do
       expect(File.binread(project_file)).to eq(before)
     end
 
+    it "records the reason as the resolver's kind and as done_reason" do
+      item = add_item("open")
+
+      leftovers.clear("gone", reason: "workspace_pruned")
+
+      record = inbox_for.call("gone").list.find { |r| r["id"] == item["id"] }
+      expect(record).to include("done_reason" => "workspace_pruned", "resolved_by" => {"kind" => "workspace_pruned"})
+    end
+
+    it "turns a system call error into a warning and still runs the other half" do
+      ask_store_for.call("gone").add(question: "q", default: "d")
+      denied = ->(_name) { raise Errno::EACCES, "inbox.json" }
+      leftovers = described_class.new(inbox_for: denied, ask_store_for: ask_store_for, event_log: event_log)
+
+      result = leftovers.clear("gone", reason: "workspace_killed")
+
+      expect(result[:asks]).to eq(1)
+      expect(result[:inbox]).to eq(0)
+      expect(result[:warnings]).to eq(["Could not resolve the inbox items of gone: #{Errno::EACCES.new("inbox.json").message}"])
+    end
+
     it "works without an event log" do
       add_item("open")
 

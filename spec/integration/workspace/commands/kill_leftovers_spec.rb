@@ -39,4 +39,16 @@ RSpec.describe Workspace::Commands::Kill, "clearing a killed workspace's inbox a
     expect(inbox_for.call("other").list.map { |r| r["state"] }).to eq(["open"])
     expect(ask_store_for.call("other").list(open_only: true).size).to eq(1)
   end
+
+  it "is reached by finish, which hands the kill workspace_killed" do
+    finish_git = double("finish_git", worktree_exists?: true, changed_files_count: 0, worktree_branch: "fix",
+      upstream_branch: "origin/fix", commits_ahead_of_upstream: 0, merged_into_base?: false, unsaved_work: nil, remove_worktree: nil)
+    finish = Workspace::Commands::Finish.new(git: finish_git, project_config: project_config, kill_command: command,
+      project_detector: double("detector"), output: out, error_output: StringIO.new, input: StringIO.new)
+    item = inbox_for.call(name).add({"type" => "note", "title" => "look", "scope" => {"kind" => "workspace", "key" => name, "name" => name}})
+
+    finish.call(name, force: true, working_dir: tmpdir)
+
+    expect(inbox_for.call(name).list.find { |r| r["id"] == item["id"] }).to include("state" => "done", "done_reason" => "workspace_killed")
+  end
 end
