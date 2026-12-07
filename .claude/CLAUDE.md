@@ -119,6 +119,7 @@ New per-file detail goes there, never here.
 - `lib/workspace/workflow_run_files.rb` — Lists the files a workflow run keeps, from the run's own JSON: each attempt's prompt and check and proof logs (when recorded) and each step's `produces` entries.
 - `lib/workspace/workflow_source.rb` — The semantic parse of one `workflows.sources` entry.
 - `lib/workspace/workflow_source_dirs.rb` — Answers the directories the catalog reads workflow sources from: one slot per entry of the global `workflows.sources`, in list order.
+- `lib/workspace/library_source_dirs.rb` — Answers the directories the library reads library sources from: one slot per entry of the global `library.sources`, in list order.
 - `lib/workspace/workflow_source_fetcher.rb` — Gets the files of one `workflows.sources` entry.
 - `lib/workspace/workflow_source_installer.rb` — Installs the `workflows.sources` entries: fetches each one into a staging directory (a local one is read in place), checks every `.yml` file in it through {WorkflowDefinition.parse} against a staged {WorkflowCatalog} whose layers are in the order a.
 
