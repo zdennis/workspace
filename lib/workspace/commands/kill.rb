@@ -29,10 +29,14 @@ module Workspace
       #   is removed, so stop can still kill a session whose name differs from the config name; nil uses the config name
       # @param locks [Workspace::NameMigration, nil] the config is deleted inside the workspace's startup lock
       #   ({NameMigration#hold_if_possible}), so `template apply` never writes it back; nil deletes without it
+      # @param leftovers [#clear, nil] a {Workspace::WorkspaceLeftovers}: closes the project's open inbox items and
+      #   questions once its runs are ended; nil leaves both stores alone
       # @param input [IO] input stream for interactive prompts
-      def initialize(git:, project_config:, project_settings:, stop_command:, project_detector:, pr_status: nil, window_positions: nil, task_store: nil, event_log: nil, workflow_runs: nil, notes: nil, dev: nil, tmux: nil, locks: nil, output: $stdout, input: $stdin)
+      def initialize(git:, project_config:, project_settings:, stop_command:, project_detector:, pr_status: nil, window_positions: nil, task_store: nil, event_log: nil, workflow_runs: nil, notes: nil, dev: nil, tmux: nil, locks: nil, leftovers: nil, output: $stdout, input: $stdin)
         @tmux = tmux
         @locks = locks
+        @leftovers = leftovers
+        @leftovers_result = nil
         @dev = dev
         @pr_status = pr_status
         @dev_stopped = false
@@ -74,6 +78,13 @@ module Workspace
       #   `kept_reason` is `existed_before_start`, `not_merged`, `detached_head`, `checkout_missing` or
       #   `error`; nil when no deletion was asked for
       attr_reader :branch_result
+
+      # What the last {#call} closed for the project in the inbox and question stores. Reset at the start of
+      # every call.
+      #
+      # @return [Hash, nil] `{inbox:, asks:, warnings:}` from the leftovers collaborator; nil when none was given
+      #   or the call did not get that far
+      attr_reader :leftovers_result
 
       # What the last {#call} did with the branch's remote copy when asked to delete it. Reset at the start
       # of every call.
@@ -145,6 +156,7 @@ module Workspace
         @dev_stopped = false
         @branch_result = nil
         @remote_branch_result = nil
+        @leftovers_result = nil
         project ||= @project_detector.detect(working_dir)
         unless project
           raise Workspace::Error.new("No workspace found for #{working_dir}. Run from inside a worktree workspace or name one (--name WS).",
@@ -206,6 +218,7 @@ module Workspace
         socket = @tmux&.socket_arguments(project)
         end_workflow_runs(project, out)
         archive_task(project, outcome, out)
+        clear_leftovers(project, out)
         yield project if block_given?
         remove_config(project, quiet: quiet)
         @project_settings.remove(project)
@@ -406,6 +419,18 @@ module Workspace
         @task_store&.archive(project, outcome: outcome)
       rescue Workspace::Error => e
         out.puts "Warning: could not archive the task for #{project}: #{e.message}"
+      end
+
+      # After the runs end, so a cancelled run's items keep their `run_ended` reason. The collaborator never raises.
+      def clear_leftovers(project, out)
+        return unless @leftovers
+        @leftovers_result = result = @leftovers.clear(project, reason: "workspace_killed")
+        inbox = result[:inbox].to_i
+        asks = result[:asks].to_i
+        item_word = (inbox == 1) ? "item" : "items"
+        question_word = (asks == 1) ? "question" : "questions"
+        out.puts "Closed #{inbox} inbox #{item_word} and #{asks} #{question_word}." if inbox > 0 || asks > 0
+        Array(result[:warnings]).each { |warning| out.puts "Warning: #{warning}" }
       end
 
       def raise_unsaved_work!(project, worktree_path, unsaved)
