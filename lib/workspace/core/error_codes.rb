@@ -364,7 +364,13 @@ module Workspace
       "review_custom_socket" => "A step review round was not delivered because the workspace runs on its own tmux socket (its tmuxinator config sets socket_name), which review windows do not support. Stored as the round's failure.code (delivery: failed); not retryable as the workspace is (the next tick or sweep stops the round review_incomplete): remove socket_name from the config, or the review: from the step, then workflow resume.",
       "delivery_interrupted" => "A step review round's delivery was stopped by a signal before it finished. Stored as the round's failure.code (delivery: failed); the agent daemon's timer or workflow sweep delivers the round again after a backoff, counted against redeliver, and workflow resume delivers it again at once.",
       "gate_note_unreadable" => "workflow approve: the gate's note (named by `note: FILE` on the first line of the gated step's first file) is not a readable regular file in the notes directory, or --note-sha256 was given and the gate names no note. details.run_id, details.step, details.attempt, details.name, details.path.",
-      "step_not_running" => "step done was run while the run's step isn't being worked on."
+      "step_not_running" => "step done was run while the run's step isn't being worked on.",
+      "project_defaults_dir_unset" => "A project-defaults command needs `project.defaults_dir`, and it is not set. Set it with `workspace config set project.defaults_dir DIR`.",
+      "repository_unknown" => "A project-defaults command could not tell which repository a checkout is: it has no `origin` remote, or the URL names no `owner/repo`. details.remote (the URL, or null).",
+      "project_defaults_not_found" => "The repository has no project defaults file at `<project.defaults_dir>/<owner>/<repo>/project.yml`. details.path.",
+      "project_defaults_invalid" => "A project defaults file is not a YAML mapping, or a key in it is unknown, not settable, global-only or has a bad value; nothing is written. details.problems (a list of `{key, message}`), details.path when read from a file.",
+      "project_settings_exist" => "project defaults install: the project already has a settings file; nothing is written. Pass `--force` to replace its settable keys after a backup. details.path.",
+      "project_defaults_exist" => "project defaults export: the repository already has a defaults file; nothing is written. Pass `--force` to replace it. details.path."
     }.freeze
 
     # @param code [String]

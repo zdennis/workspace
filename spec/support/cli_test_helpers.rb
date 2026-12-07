@@ -422,6 +422,7 @@ module CLITestHelpers
     def save(_project_name, _data) = nil
     def load_global = @global
     def ensure_exists(_project_name) = nil
+    def existing_name(_project_name) = nil
     def hook_for(_project_name, _event) = nil
     def layouts_for(_project_name) = {}
     def remove(_project_name) = nil
