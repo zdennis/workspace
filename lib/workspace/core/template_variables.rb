@@ -46,6 +46,9 @@ module Workspace
         description: "The agent pane's command: for Claude Code the flagged `--continue ||` line with the configured program, for another kind the bare configured command.",
         source: "`agent.kind` and `agent.commands.<kind>`",
         sample: "claude --dangerously-skip-permissions --continue || claude --dangerously-skip-permissions"),
+      Row.new(name: "MONITOR_COMMAND", kinds: BOTH, required: NEVER, input: :monitor_command,
+        description: "The monitor pane's command: the fixed line `workspace ai monitor`, which runs the default agent kind as a monitor of the main agent pane. Put it after the agent pane's line.",
+        source: "fixed", sample: "workspace ai monitor"),
       Row.new(name: "PRE_WINDOW", kinds: %i[worktree], required: NEVER, input: :task_id, fill: :line,
         description: "A whole line: `pre_window: export WORKSPACE_TASK=ID` with a task id, dropped without one.",
         source: "the workspace's task", sample: "t_abc123")

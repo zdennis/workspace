@@ -83,6 +83,7 @@ Problems with a file go to stderr, and the exit status is 1 when one is an error
 | `{{WORKTREE_PATH}}` | worktree | worktree | The worktree's directory. | the worktree | `/Users/me/src/myapp/.worktrees/proj-123` |
 | `{{WORKTREE_BRANCH}}` | worktree | worktree | The worktree's git branch. | the worktree | `proj-123` |
 | `{{AGENT_COMMAND}}` | project, worktree | no | The agent pane's command: for Claude Code the flagged `--continue \|\|` line with the configured program, for another kind the bare configured command. | `agent.kind` and `agent.commands.<kind>` | `claude --dangerously-skip-permissions --continue \|\| claude --dangerously-skip-permissions` |
+| `{{MONITOR_COMMAND}}` | project, worktree | no | The monitor pane's command: the fixed line `workspace ai monitor`, which runs the default agent kind as a monitor of the main agent pane. Put it after the agent pane's line. | fixed | `workspace ai monitor` |
 | `{{PRE_WINDOW}}` | worktree | no | A whole line: `pre_window: export WORKSPACE_TASK=ID` with a task id, dropped without one. | the workspace's task | `t_abc123` |
 <!-- END GENERATED: placeholders -->
 

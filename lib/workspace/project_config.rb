@@ -6,6 +6,8 @@ require_relative "tmuxinator_config_names"
 module Workspace
   # Manages tmuxinator config file generation for projects and worktrees.
   class ProjectConfig
+    # The line `{{MONITOR_COMMAND}}` renders to: the verb that starts a monitor agent in its own pane.
+    MONITOR_COMMAND = "workspace ai monitor".freeze
     # The Claude Code pane line a new config runs: what the shipped templates held before they took
     # `{{AGENT_COMMAND}}`, and the base {#agent_pane_value} swaps the configured program into.
     DEFAULT_CLAUDE_PANE = "claude --dangerously-skip-permissions --continue || claude --dangerously-skip-permissions".freeze
@@ -82,6 +84,7 @@ module Workspace
       content = template_text.dup
       has_agent_placeholder = content.include?("{{AGENT_COMMAND}}")
       inputs = with_agent_command(kind, inputs) if has_agent_placeholder
+      inputs = with_monitor_command(inputs) if content.include?("{{MONITOR_COMMAND}}")
       TemplateVariables::ROWS.each do |row|
         next unless row.fill == :value
         value = inputs[row.input]
@@ -456,6 +459,12 @@ module Workspace
       AgentProvider.all.flat_map do |provider|
         (workspace && @agent_commands) ? @agent_commands.names_for(workspace, provider.key) : [provider.executable]
       end.uniq
+    end
+
+    # +inputs+ with `monitor_command` filled for the template's `{{MONITOR_COMMAND}}` (one a caller gave stays).
+    def with_monitor_command(inputs)
+      return inputs if inputs[:monitor_command]
+      inputs.merge(monitor_command: MONITOR_COMMAND)
     end
 
     # +inputs+ with `agent_command` filled for the template's `{{AGENT_COMMAND}}` (one a caller gave stays);

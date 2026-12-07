@@ -57,6 +57,12 @@ RSpec.describe Workspace::TemplateValidator do
     expect(result.errors.first.message).to include("WORKTREE_PATH")
   end
 
+  it "passes a template that holds {{MONITOR_COMMAND}} after the agent pane" do
+    text = project_text { |t| t.sub("        - {{AGENT_COMMAND}}\n", "        - {{AGENT_COMMAND}}\n        - {{MONITOR_COMMAND}}\n") }
+
+    expect(codes(check(:project, text))).to eq([[], []])
+  end
+
   it "requires {{PRE_WINDOW}} alone on its line" do
     expect(codes(check(:worktree, worktree_text { |t| t.sub("{{PRE_WINDOW}}", "  {{PRE_WINDOW}}") }))[0]).to eq(["pre_window_not_alone"])
     expect(codes(check(:worktree, worktree_text { |t| t.sub("{{PRE_WINDOW}}", "x: {{PRE_WINDOW}}") }))[0]).to eq(["pre_window_not_alone"])
