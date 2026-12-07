@@ -84,6 +84,14 @@ RSpec.describe Workspace::Commands::ProjectDefaults do
       expect(result).to include("replaced" => false, "backup" => nil, "dry_run" => false)
     end
 
+    it "treats the empty hooks and layouts stub as no settings, without force" do
+      settings.ensure_exists("app")
+      result = command.install(nil, working_dir: "/w")
+      expect(settings.load("app")).to eq("commands" => {"test" => "rake"}, "hooks" => {}, "layouts" => {})
+      expect(result).to include("replaced" => true)
+      expect(result["backup"]).to include("app.yml.workspace-backup")
+    end
+
     it "refuses with project_settings_exist unless forced, writing nothing" do
       settings.save("app", {"commands" => {"test" => "old"}})
       expect(error_of { command.install(nil, working_dir: "/w") }.code).to eq("project_settings_exist")
@@ -122,7 +130,7 @@ RSpec.describe Workspace::Commands::ProjectDefaults do
     it "writes only the project-scope keys, making the directories" do
       result = command.export(nil, working_dir: "/w")
       expect(YAML.safe_load_file(defaults_path)).to eq("commands" => {"test" => "rake"})
-      expect(result).to include("written" => true, "path" => defaults_path)
+      expect(result).to include("written" => true, "path" => defaults_path, "warning_entries" => [])
     end
 
     it "raises project_defaults_exist unless forced, leaving the file" do
@@ -144,6 +152,19 @@ RSpec.describe Workspace::Commands::ProjectDefaults do
       settings.save("app", {"notes" => {"dir" => "/n"}})
       command.export(nil, working_dir: "/w", stdout: true)
       expect(error_of_warning).to include("notes.dir")
+    end
+
+    it "returns the notes.dir warning as a code and message" do
+      settings.save("app", {"notes" => {"dir" => "/n"}})
+      result = command.export(nil, working_dir: "/w", stdout: true)
+      expect(result["warning_entries"]).to eq([{"code" => "notes_dir_checkout_path", "message" => "notes.dir is one checkout's own path; review it before sharing the file."}])
+    end
+
+    it "does not warn when the export is refused because the file exists" do
+      settings.save("app", {"notes" => {"dir" => "/n"}})
+      write_defaults("commands:\n  test: keep\n")
+      expect(error_of { command.export(nil, working_dir: "/w") }.code).to eq("project_defaults_exist")
+      expect(error_of_warning).to eq("")
     end
 
     it "raises when the project has no settings" do

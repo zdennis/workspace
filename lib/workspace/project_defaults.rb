@@ -58,6 +58,8 @@ module Workspace
     rescue Psych::Exception => e
       line = e.respond_to?(:line) ? e.line : nil
       raise_invalid(path, [{"key" => nil, "line" => line, "message" => e.message.sub(/\A\(.*?\): /, "")}.compact])
+    rescue SystemCallError => e
+      raise_invalid(path, [{"key" => nil, "message" => e.message}])
     end
 
     # Checks every leaf of the mapping and writes nothing.
@@ -91,27 +93,40 @@ module Workspace
     # @return [Symbol] `:absent` when the project has no settings file, `:matches` when its project
     #   keys equal the defaults, else `:differs`
     def compare(name, hash)
-      existing = @project_settings.existing_name(WorkspaceName.project_of(name))
+      existing = settings_name(WorkspaceName.project_of(name))
       return :absent unless existing
       (project_keys(@project_settings.load(existing)) == hash) ? :matches : :differs
     end
 
+    # @param project [String] a project name
+    # @return [String, nil] the name of the project's settings file, nil when there is none or it
+    #   holds nothing but the empty `hooks` and `layouts` that `ProjectSettings#ensure_exists` writes
+    def settings_name(project)
+      existing = @project_settings.existing_name(project)
+      return nil unless existing
+      content = @project_settings.load(existing)
+      stub = content.nil? || content.all? { |key, value| %w[hooks layouts].include?(key) && (value.nil? || value == {}) }
+      stub ? nil : existing
+    rescue ConfigParseError
+      existing
+    end
+
     # Installs the defaults of the checkout's repository as the project's settings, when the
-    # project has none. Never raises for a missing key, origin or file.
+    # project has none (or only the empty stub). Never raises for a missing key, origin or file.
     #
     # @param name [String] a workspace name
     # @param checkout_path [String] its checkout
     # @return [Outcome, nil] a `:note` after an install, a `:warning` when the file is invalid, else nil
     def install_if_absent(name, checkout_path)
       project = WorkspaceName.project_of(name)
-      return nil if @project_settings.existing_name(project)
+      return nil if settings_name(project)
 
       path = locate(checkout_path)[:path]
       return nil unless File.file?(path)
 
       hash = validate(load(path))
       return nil if hash.empty?
-      @project_settings.save(WorkspaceName.normalize(project), hash)
+      @project_settings.save(@project_settings.existing_name(project) || WorkspaceName.normalize(project), hash)
       Outcome.new(:note, "Installed project defaults from #{path}")
     rescue Error => e
       case e.code
@@ -120,7 +135,7 @@ module Workspace
       else raise
       end
     rescue SystemCallError, IOError => e
-      Outcome.new(:warning, "Skipped project defaults: #{e.message}; fix the file, then run `workspace project defaults install`")
+      Outcome.new(:warning, "Skipped project defaults: #{e.message}; run `workspace project defaults install` once it is fixed")
     end
 
     # @param settings_hash [Hash] a project's settings

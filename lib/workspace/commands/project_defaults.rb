@@ -52,7 +52,7 @@ module Workspace
         project = WorkspaceName.project_of(workspace)
         existing = @project_settings.existing_name(project)
         settings_path = @project_settings.project_config_path(existing || WorkspaceName.normalize(project))
-        if existing && !force
+        if @project_defaults.settings_name(project) && !force
           raise Error.new("#{project} already has settings at #{settings_path}. Pass --force to replace its settable keys.",
             code: "project_settings_exist", details: {"path" => settings_path})
         end
@@ -76,7 +76,8 @@ module Workspace
       # @param working_dir [String]
       # @param force [Boolean] replace a defaults file that exists
       # @param stdout [Boolean] print the YAML and write nothing
-      # @return [Hash] `{"path", "values", "written"}`
+      # @return [Hash] `{"path", "values", "written", "warning_entries"}`, where `warning_entries` are
+      #   `{"code", "message"}` hashes the CLI moves into the action's `warnings`
       # @raise [Workspace::Error] `project_defaults_exist` unless +force+ or +stdout+; `project_settings_not_found` when the project has no settings
       def export(name, working_dir:, force: false, stdout: false)
         workspace, found = locate(name, working_dir)
@@ -85,18 +86,20 @@ module Workspace
         raise Error.new("#{project} has no settings file to export.", code: "project_settings_not_found", details: {"project" => project}) unless existing
 
         values = @project_defaults.project_keys(@project_settings.load(existing))
-        @error_output.puts "Warning: notes.dir is one checkout's own path; review it before sharing the file." if values.dig("notes", "dir")
+        warnings = values.dig("notes", "dir") ? [{"code" => "notes_dir_checkout_path", "message" => "notes.dir is one checkout's own path; review it before sharing the file."}] : []
         yaml = YAML.dump(values)
         if stdout
+          warnings.each { |warning| @error_output.puts "Warning: #{warning["message"]}" }
           @output.print yaml
-          return {"path" => found[:path], "values" => values, "written" => false}
+          return {"path" => found[:path], "values" => values, "written" => false, "warning_entries" => warnings}
         end
 
         path = found[:path]
         raise Error.new("#{path} already exists. Pass --force to replace it.", code: "project_defaults_exist", details: {"path" => path}) if File.exist?(path) && !force
+        warnings.each { |warning| @error_output.puts "Warning: #{warning["message"]}" }
         FileUtils.mkdir_p(File.dirname(path))
         AtomicFile.write(path, yaml, perm: nil, fsync: false, temp_name: ->(target) { "#{target}.tmp#{Process.pid}" })
-        {"path" => path, "values" => values, "written" => true}
+        {"path" => path, "values" => values, "written" => true, "warning_entries" => warnings}
       end
 
       private

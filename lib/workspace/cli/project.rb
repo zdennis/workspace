@@ -91,11 +91,12 @@ module Workspace
       end
 
       def export(options, invocation, json)
-        @common.run_row_action(invocation, "project defaults export", json: json) do
+        @common.run_action(invocation, "project defaults export", json: json) do
           row = @command.export(options[:name], working_dir: @working_dir, force: options[:force] || false, stdout: options[:stdout] || false)
-          row = row.merge("outcome" => row["written"] ? "written" : "printed")
+          warnings = row["warning_entries"] || []
+          row = row.except("warning_entries").merge("outcome" => row["written"] ? "written" : "printed")
           invocation.output.puts "Wrote #{TerminalText.escape(row["path"])}" if row["written"] && !json
-          row
+          {exit_code: 0, results: [row], warnings: warnings}
         end
       end
 

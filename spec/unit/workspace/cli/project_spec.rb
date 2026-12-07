@@ -71,6 +71,16 @@ RSpec.describe Workspace::CLI::Project do
     expect(JSON.parse(out.string.lines.last)["results"].first).to include("outcome" => "printed")
   end
 
+  it "puts the export warning in the envelope warnings, not in the row" do
+    warning = {"code" => "notes_dir_checkout_path", "message" => "notes.dir is one checkout's own path; review it before sharing the file."}
+    allow(command).to receive(:export).and_return(export_row.merge("warning_entries" => [warning]))
+    run("defaults", "export", "--json")
+
+    document = JSON.parse(out.string)
+    expect(document["warnings"]).to eq([warning])
+    expect(document["results"].first.keys).not_to include("warnings", "warning_entries")
+  end
+
   it "refuses a flag the verb does not take" do
     expect { run("defaults", "install", "--stdout") }.to raise_error(Workspace::UsageError, /--stdout does not apply to 'project defaults install'/)
     expect { run("defaults", "--dry-run") }.to raise_error(Workspace::UsageError, /--dry-run does not apply to 'project defaults'/)

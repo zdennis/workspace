@@ -145,6 +145,43 @@ RSpec.describe Workspace::ProjectDefaults do
       settings.save("App", hash)
       expect(defaults.compare("app", hash)).to eq(:matches)
     end
+
+    it "is absent for the empty hooks and layouts stub" do
+      settings.ensure_exists("app")
+      expect(defaults.compare("app", hash)).to eq(:absent)
+    end
+  end
+
+  describe "#settings_name" do
+    it "is nil without a file, for the stub and for an empty file" do
+      expect(defaults.settings_name("app")).to be_nil
+      settings.ensure_exists("app")
+      expect(defaults.settings_name("app")).to be_nil
+      File.write(settings.project_config_path("app"), "")
+      expect(defaults.settings_name("app")).to be_nil
+    end
+
+    it "is the existing name when the file holds more, even with hooks filled in" do
+      settings.save("App", {"hooks" => {"post_launch" => "x"}, "layouts" => {}})
+      expect(defaults.settings_name("app")&.downcase).to eq("app")
+    end
+  end
+
+  describe "#settings_name with a corrupt file" do
+    it "returns the existing name instead of raising" do
+      FileUtils.mkdir_p(File.dirname(settings.project_config_path("app")))
+      File.write(settings.project_config_path("app"), "- not\n- a mapping\n")
+      expect(defaults.settings_name("app")).to eq("app")
+    end
+  end
+
+  describe "#load" do
+    it "raises project_defaults_invalid for an unreadable file" do
+      path = write_defaults("acme", "app", "a: 1\n")
+      allow(YAML).to receive(:safe_load_file).with(path).and_raise(Errno::EACCES)
+      problems = problems_of { defaults.load(path) }
+      expect(problems).to eq([{"key" => nil, "message" => Errno::EACCES.new.message}])
+    end
   end
 
   describe "#install_if_absent" do
@@ -156,6 +193,21 @@ RSpec.describe Workspace::ProjectDefaults do
       expect(outcome.message).to include(path)
       expect(Dir.children(File.join(settings_dir, "projects"))).to eq(["app.yml"])
       expect(settings.load("app")).to eq("notes" => {"instructions" => true})
+    end
+
+    it "installs over the empty stub, under its existing name" do
+      settings.save("App", {"hooks" => {}, "layouts" => {}})
+      outcome = defaults.install_if_absent("app", "/co")
+      expect(outcome.kind).to eq(:note)
+      expect(Dir.children(File.join(settings_dir, "projects")).map(&:downcase)).to eq(["app.yml"])
+      expect(settings.load("App")).to eq("notes" => {"instructions" => true})
+    end
+
+    it "leaves a corrupt settings file alone and returns nil" do
+      FileUtils.mkdir_p(File.dirname(settings.project_config_path("app")))
+      File.write(settings.project_config_path("app"), "- not\n- a mapping\n")
+      expect(defaults.install_if_absent("app", "/co")).to be_nil
+      expect(File.read(settings.project_config_path("app"))).to eq("- not\n- a mapping\n")
     end
 
     it "does nothing when the key is unset" do
@@ -177,9 +229,9 @@ RSpec.describe Workspace::ProjectDefaults do
     end
 
     it "does nothing when settings already exist, whatever the case of the name" do
-      settings.save("App", {"hooks" => {}})
+      settings.save("App", {"hooks" => {"post_launch" => "x"}})
       expect(defaults.install_if_absent("app", "/co")).to be_nil
-      expect(settings.load("App")).to eq("hooks" => {})
+      expect(settings.load("App")).to eq("hooks" => {"post_launch" => "x"})
       expect(Dir.children(File.join(settings_dir, "projects"))).to eq(["App.yml"])
     end
 

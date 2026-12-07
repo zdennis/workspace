@@ -1274,11 +1274,11 @@ RSpec.describe Workspace::CLI do
         expect(output.string).to match(/\AProject name: plain\nInstalled project defaults from /)
         expect(settings.load("plain")).to eq("notes" => {"instructions" => true})
 
-        File.write(settings.project_config_path("plain"), "hooks: {}\n")
+        File.write(settings.project_config_path("plain"), "hooks:\n  post_launch: x\n")
         cli2, output2, = build_test_cli(project_config: project_config, notes_setup: notes_setup, project_defaults: real_defaults, project_settings: settings)
         cli2.run(["add", root])
         expect(output2.string).not_to include("Installed project defaults")
-        expect(settings.load("plain")).to eq("hooks" => {})
+        expect(settings.load("plain")).to eq("hooks" => {"post_launch" => "x"})
       end
     end
 

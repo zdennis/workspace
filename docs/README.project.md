@@ -48,7 +48,7 @@ Prints the file's path, its `owner/repo` key, whether the project's settings are
 
 ### defaults install
 
-Writes the file's values as the project's settings. When the project already has a settings file, it refuses with `project_settings_exist` and `details.path`, unless you pass `--force`.
+Writes the file's values as the project's settings. When the project already has a settings file with more in it than the empty `hooks` and `layouts` that `add` writes, it refuses with `project_settings_exist` and `details.path`, unless you pass `--force`.
 
 `--force` replaces the project's settings with the file's values after copying the old settings aside to a backup; the row's `backup` has its path. The `hooks`, `layouts` and `worktree_hooks` keys of the old settings stay, because the defaults file cannot hold them. Every other key in the old settings is gone.
 
@@ -60,13 +60,13 @@ The row has `path`, `settings_path`, `values`, `replaced`, `backup`, `dry_run` a
 
 Writes the project's default-able settings to the repository's file, creating its directories. Keys that cannot be defaults, such as `hooks` and `layouts`, are left out. A project with no settings file exits 1 with `project_settings_not_found`. A file that exists is refused with `project_defaults_exist` unless you pass `--force`.
 
-`--stdout` prints the YAML and writes nothing, so `--force` is not needed. Whenever `notes.dir` is set, written or printed, a warning on stderr says it is one checkout's own path; review it before sharing the file. The row has `path`, `values`, `written` and `outcome` (`written` or `printed`).
+`--stdout` prints the YAML and writes nothing, so `--force` is not needed. When `notes.dir` is set and the file is written or printed, a warning on stderr says it is one checkout's own path; review it before sharing the file. The row has `path`, `values`, `written` and `outcome` (`written` or `printed`). With `--json` the same warning is in the document's `warnings` as `{"code": "notes_dir_checkout_path", "message": "..."}`.
 
 ### Installing on add and start
 
-`workspace add` installs the file when the project has no settings, and `start` does the same for the parent project before it makes the worktree's config, so the first start reads the defaults. A project that already has settings is left alone.
+`workspace add` installs the file when the project has no settings (or only the empty `hooks` and `layouts` stub), and `start` does the same for the parent project before it makes the worktree's config, so the first start reads the defaults. A project that already has settings is left alone.
 
-Without `--json`, the note `Installed project defaults from PATH` goes to stdout and a skip warning to stderr. With `--json`, both go into the action document's `warnings`. An invalid or unreadable file never fails `add` or `start`: it is skipped with `Skipped project defaults: ...`. Fix the file, then run `project defaults install`. A missing directory key, origin or file is skipped silently, and so is an empty file.
+Without `--json`, the note `Installed project defaults from PATH` goes to stdout and a skip warning to stderr. With `--json`, both go into the action document's `warnings`. An invalid or unreadable file never fails `add` or `start`: it is skipped with `Skipped project defaults: ...`. Once the file is fixed, run `project defaults install`. A missing directory key, origin or file is skipped silently, and so is an empty file.
 
 ### Errors
 
