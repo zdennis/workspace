@@ -359,6 +359,7 @@ New per-file detail goes there, never here.
 - `lib/workspace/statusline_renderer.rb` — Builds Claude Code's status line: model, directory, git branch, a context usage bar, session cost, and turn duration.
 - `lib/workspace/commands/restore.rb` — Brings back the coding-agent panes a reboot or a tmux restart took: reads the session ledger, recreates each recorded agent pane that is gone (however it was made, including one split by hand), and types the resume line into it from the session's directory.
 - `lib/workspace/commands/send.rb` — Types into one named pane of a workspace's tmux session, straight through tmux (no agent daemon needed): either literal text, or tmux key names such as `Escape` or `C-c`.
+- `lib/workspace/commands/fan_out.rb` — Sends one message to the main agent pane of every running workspace that matches.
 - `lib/workspace/commands/run.rb` — Sends a shell command to a specific pane in a running project's tmux session.
 
 ### Other (`docs/architecture/other.md`)
@@ -555,7 +556,7 @@ New per-file detail goes there, never here.
 
 ## Subcommands
 
-init, doctor, launch, start, add, stop, kill, finish, relaunch, restore, focus, list, status, whereis, shell-init, agent, daemon, pipeline, sessions, review, snapshot, session-event, lock, dev, parent, notes, plan, ticket, skills, spine, pr, rebase, push, promote, go, projects, ask, inbox, capabilities, ui, binding, library, instructions, workflow, step, rename, template
+init, doctor, launch, start, add, stop, kill, finish, relaunch, restore, focus, list, status, whereis, shell-init, agent, daemon, pipeline, sessions, review, snapshot, session-event, lock, dev, parent, notes, plan, ticket, skills, spine, pr, rebase, push, promote, go, projects, ask, inbox, capabilities, ui, binding, library, instructions, workflow, step, rename, template, fan-out
 
 ## Adding a Subcommand
 
