@@ -551,7 +551,7 @@ module Workspace
           agent           Drive a workspace agent: agent run "prompt", agent status request|post
           agentd          Run the long-lived workspace agent daemon for a project, or replace it (agentd restart)
           agent-run       Send a message to a running agent, or type into a pane (command, inject, restart, send, queue)
-          ai              Show a workspace's AI panes, or restart one by stopping the agent and resuming its conversation (list, status, restart)
+          ai              Show a workspace's AI panes, or restart one by stopping the agent and resuming its conversation (list, status, restart), or start a monitor (monitor)
           alfred          Manage the Alfred workflow for workspace focus
           ask             Record a question an unattended agent hit, with its default (this workspace's, or ask [WS])
           binding         Bind a pane to a workflow run, a PR review or a play, so it survives /clear and compaction
@@ -578,7 +578,7 @@ module Workspace
           help            Show this help message
           init            Create the config directories and the global config
           inbox           Keep a durable list of things that need a person: add, list, show, edit, done, dismiss, reopen
-          instructions    Print the instructions built from library packs (binding, orchestrator, commits, review, notes, handoff, dev, implementation-plan, research, report, plan-review, spine, promote)
+          instructions    Print the instructions built from library packs (binding, orchestrator, commits, review, notes, handoff, dev, implementation-plan, research, report, plan-review, spine, promote, ai-monitor)
           kill            Kill a worktree project, remove its worktree and the branch start made (default: the current one)
           launch          Launch tmuxinator projects in iTerm windows, or headless in plain tmux; installs missing agent hooks
           layout          Save/restore tmux pane layouts (auto-saved before resize)

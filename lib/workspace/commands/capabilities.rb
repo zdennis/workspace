@@ -108,6 +108,7 @@ module Workspace
         "agent_queue" => 2,
         "agent_recovery" => 1,
         "ai_restart" => 1,
+        "ai_monitor" => 1,
         "agent_send_interrupt" => 1,
         "plan_tasks" => 3,
         "agent_hooks" => 1,

@@ -301,6 +301,12 @@ RSpec.describe Workspace::Commands::Capabilities do
       expect(document["features"]).to include("capture_json" => 1)
     end
 
+    it "reports ai_monitor 1" do
+      command.call(json: true)
+
+      expect(document["features"]).to include("ai_monitor" => 1)
+    end
+
     it "reports capture_follow 1" do
       command.call(json: true)
 

@@ -454,6 +454,7 @@ require_relative "workspace/commands/statusline"
 require_relative "workspace/commands/restart_agent"
 require_relative "workspace/unmanaged_agents"
 require_relative "workspace/commands/ai"
+require_relative "workspace/commands/ai_monitor"
 require_relative "workspace/commands/agent_status"
 require_relative "workspace/commands/agent_executables"
 require_relative "workspace/commands/ensure_agent"
@@ -1524,7 +1525,9 @@ module Workspace
         pane_details: ->(session) { tmux.pane_details(session, window: nil) }, session_workspace: workspace_for_session,
         detector: AgentDetector.new, process_tree: process_tree, resume_command: agent_resume_command),
       output: output)
-    ai_family = CLI::Ai.new(ai_command: ai_command, project_detector: project_detector, common: common, names: names,
+    ai_monitor = Commands::AiMonitor.new(agent_commands: agent_commands, library: library, binder: binding_command,
+      output: output, error_output: error_output)
+    ai_family = CLI::Ai.new(ai_command: ai_command, ai_monitor: ai_monitor, project_detector: project_detector, common: common, names: names,
       working_dir: working_dir)
     agent_run_family = CLI::AgentRun.new(config: config, agent_client: agent_client, restart_agent_command: restart_agent_command,
       send_command: send_command, prompt_queue_command: prompt_queue_command, handoff_command: handoff_command,

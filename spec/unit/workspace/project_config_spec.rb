@@ -1210,6 +1210,48 @@ RSpec.describe Workspace::ProjectConfig do
         expect { pc.render(:project, inputs, project_text) }.to raise_error(Workspace::Error, /no value for PROJECT_ROOT/)
       end
 
+      describe "{{MONITOR_COMMAND}}" do
+        let(:project_inputs) do
+          {project_name: "myapp", workspace_name: "myapp", project_root: "/src/myapp", display_name: "myapp",
+           config_path: "/x.yml", agent_kind: "claude"}
+        end
+        let(:with_monitor) { project_text.sub("        - {{AGENT_COMMAND}}\n", "        - {{AGENT_COMMAND}}\n        - {{MONITOR_COMMAND}}\n") }
+
+        it "renders the fixed monitor line after the agent pane" do
+          lines = pc.render(:project, project_inputs, with_monitor).lines.map(&:strip)
+
+          expect(lines).to include("- workspace ai monitor")
+          expect(lines.index("- workspace ai monitor")).to eq(lines.index { |l| l.start_with?("- claude ") } + 1)
+        end
+
+        it "renders a template without it as before" do
+          expect(pc.render(:project, project_inputs, project_text)).not_to include("workspace ai monitor")
+        end
+
+        it "keeps a monitor command a caller gave" do
+          expect(pc.render(:project, project_inputs.merge(monitor_command: "custom"), with_monitor)).to include("- custom\n")
+        end
+
+        it "does not take the monitor line for the agent pane when a codex kind is swapped in" do
+          text = pc.render(:project, project_inputs.merge(agent_kind: "codex"), with_monitor)
+
+          expect(text.scan("workspace ai monitor").size).to eq(1)
+          expect(text).to include("- codex")
+        end
+
+        it "renders in a worktree template too" do
+          text = worktree_text.sub("        - {{AGENT_COMMAND}}\n", "        - {{AGENT_COMMAND}}\n        - {{MONITOR_COMMAND}}\n")
+
+          expect(pc.render(:worktree, worktree_inputs, text)).to include("        - workspace ai monitor\n")
+        end
+
+        it "is not taken as the agent pane by rewrite_agent_pane" do
+          rendered = pc.render(:project, project_inputs, with_monitor)
+
+          expect(pc.rewrite_agent_pane(rendered, "claude", "myapp").scan("workspace ai monitor").size).to eq(1)
+        end
+      end
+
       it "leaves an optional nil input alone" do
         expect(pc.render(:worktree, worktree_inputs.merge(task_id: nil), worktree_text)).to eq(fixture("worktree.yml"))
       end

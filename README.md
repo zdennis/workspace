@@ -90,7 +90,7 @@ workspace <subcommand> [options]
 | agent | [README](docs/README.agent.md) | Umbrella for driving a workspace agent: `agent run "prompt"`, `agent status request\|post`, `agent executables` (the agent programs on PATH by family) |
 | agentd | [README](docs/README.agentd.md) | Run the long-lived workspace agent daemon for a project, or replace it (`agentd restart`) |
 | agent-run | [README](docs/README.agent-run.md) | Send a message to a running agent, or type into a pane (command, inject, restart, send, queue) |
-| ai | [README](docs/README.ai.md) | Show a workspace's AI panes and restart one by stopping the agent and resuming its conversation (list, status, restart) |
+| ai | [README](docs/README.ai.md) | Show a workspace's AI panes and restart one by stopping the agent and resuming its conversation (list, status, restart), or start a monitor agent that keeps the main agent pane moving (monitor) |
 | alfred | [README](docs/README.alfred.md) | Manage the Alfred workflow for workspace focus |
 | ask | [README](docs/README.ask.md) | Record a question an unattended agent hit, with its default; list/answer/withdraw them |
 | binding | [README](docs/README.binding.md) | Bind a pane to a workflow run, PR review or play, so it, and the packs it was sent, survive `/clear` and compaction |
@@ -116,7 +116,7 @@ workspace <subcommand> [options]
 | handoff | [README](docs/README.handoff.md) | Check context usage and hand off to a fresh conversation |
 | init | [README](docs/README.init.md) | Create the workspace config directories and offer agent hooks |
 | inbox | [README](docs/README.inbox.md) | A durable list of things that need a person, per workspace, project or globally: `add` (also `--from-json`, `--dedupe-key`, `--note REL` to point at a note in the notes dir that workspace-ui can open), `list`, `show`, `edit`, `done`, `dismiss`, `reopen`, `snooze`, `ack` (derived rows), `list --include-derived` |
-| instructions | [README](docs/README.instructions.md) | Print the instructions built from library packs (`binding`, `orchestrator`, `commits`, `review`, `notes`, `handoff`, `dev`, `implementation-plan`, `research`, `report`, `plan-review`, `spine`, `promote`); the `research` pack ends with an inbox item pointing at the note and a link from `ui open notes --path` |
+| instructions | [README](docs/README.instructions.md) | Print the instructions built from library packs (`binding`, `orchestrator`, `commits`, `review`, `notes`, `handoff`, `dev`, `implementation-plan`, `research`, `report`, `plan-review`, `spine`, `promote`, `ai-monitor`); the `research` pack ends with an inbox item pointing at the note and a link from `ui open notes --path` |
 | kill | [README](docs/README.kill.md) | Kill a worktree project and remove its worktree (default: the one you are in) |
 | launch | [README](docs/README.launch.md) | Launch tmuxinator projects in iTerm2 windows, or headless in plain tmux |
 | layout | [README](docs/README.layout.md) | Save/restore tmux pane layouts (auto-saved before resize) |

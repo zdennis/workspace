@@ -12,6 +12,7 @@ Verbs:
   list     Show every AI pane of a workspace, and the command that would restart each
   status   What each AI pane of a workspace is doing, and how it would restart
   restart  Stop a pane's coding agent and relaunch it so the conversation resumes where it left off
+  monitor  Run in a second pane: start a monitor agent that keeps the main agent pane moving
 
 Run `workspace ai VERB --help` for a verb's options.
 
@@ -20,12 +21,13 @@ Examples:
   workspace ai list --pane %19    # one pane: its kind, state and the exact resume line
   workspace ai restart    # stop the first restartable pane's agent and relaunch it where it left off
   workspace ai restart --pane %19 --wait    # restart one pane and wait for the outcome
+  workspace ai monitor    # in a second pane: start a monitor agent that keeps the main agent pane moving
 --- stderr
 --- end
 ### workspace ai --help --json
 --- exit 0
 --- stdout
-{"usage":["workspace ai <verb> [options]"],"description":"","options":[],"examples":[{"command":"workspace ai list","scenario":"every pane of the current directory's workspace that runs an agent"},{"command":"workspace ai list --pane %19","scenario":"one pane: its kind, state and the exact resume line"},{"command":"workspace ai restart","scenario":"stop the first restartable pane's agent and relaunch it where it left off"},{"command":"workspace ai restart --pane %19 --wait","scenario":"restart one pane and wait for the outcome"}],"sections":[{"heading":"What each pane's coding agent is, and the managed way to restart one","text":"`ai restart` stops the agent and types its resume line, so the\nconversation picks up where it left off; `agent-run restart` is the\nfresh-conversation variant (/clear plus a prompt)."},{"heading":"Verbs","text":"list     Show every AI pane of a workspace, and the command that would restart each\n  status   What each AI pane of a workspace is doing, and how it would restart\n  restart  Stop a pane's coding agent and relaunch it so the conversation resumes where it left off\n\nRun `workspace ai VERB --help` for a verb's options."}]}
+{"usage":["workspace ai <verb> [options]"],"description":"","options":[],"examples":[{"command":"workspace ai list","scenario":"every pane of the current directory's workspace that runs an agent"},{"command":"workspace ai list --pane %19","scenario":"one pane: its kind, state and the exact resume line"},{"command":"workspace ai restart","scenario":"stop the first restartable pane's agent and relaunch it where it left off"},{"command":"workspace ai restart --pane %19 --wait","scenario":"restart one pane and wait for the outcome"},{"command":"workspace ai monitor","scenario":"in a second pane: start a monitor agent that keeps the main agent pane moving"}],"sections":[{"heading":"What each pane's coding agent is, and the managed way to restart one","text":"`ai restart` stops the agent and types its resume line, so the\nconversation picks up where it left off; `agent-run restart` is the\nfresh-conversation variant (/clear plus a prompt)."},{"heading":"Verbs","text":"list     Show every AI pane of a workspace, and the command that would restart each\n  status   What each AI pane of a workspace is doing, and how it would restart\n  restart  Stop a pane's coding agent and relaunch it so the conversation resumes where it left off\n  monitor  Run in a second pane: start a monitor agent that keeps the main agent pane moving\n\nRun `workspace ai VERB --help` for a verb's options."}]}
 --- stderr
 --- end
 ### workspace ai list --help
@@ -137,6 +139,48 @@ Examples:
 {"usage":["workspace ai restart [--pane PANE] [--name NAME] [--force] [--resume ID] [--wait] [--timeout DURATION] [--json]"],"description":"Stop a pane's coding agent and relaunch it so the conversation resumes where it left off.\n\nThe managed, monitored restart: the agent daemon checks the pane, stops the agent (SIGINT, only when a\nshell wrapper above it makes the stop safe), waits for the shell, then types the kind's resume line —\nclaude: `--resume <session-id>` from the daemon's snapshot, else `--continue`; codex: `resume <session-id>`,\nelse `resume --last` — and waits for the new agent to be ready and its SessionStart hook to arrive. No\nprompt is typed; the conversation picks up where it left off.\n\nThe fresh-conversation variant is `agent-run restart`, which types /clear and a prompt instead; each verb's\nhelp names the other.\n\nRefusals, before anything is stopped: the pane waits on a person (pane_waiting, never overridden), holds an\nunsubmitted draft (pane_has_draft) or is mid-turn (pane_busy) — the last two yield to --force. Codex has no\ndraft check (unsupported_agent on the row, a warning: the restart goes on). If the stop succeeded but the\nrelaunch did not take (relaunch_failed), the message shows the line to type by hand.\n\nWithout --pane the first restartable pane in the snapshot's own order is taken. Without --wait a failure\nshows only in the daemon's log. A claude pane's carried flags (e.g. --dangerously-skip-permissions) are read\nfrom its process; codex carries none in this version.","options":[{"flags":"--name NAME","description":"The workspace (default: the current directory's)"},{"flags":"--pane PANE","description":"Pane to restart: a pane id (%12) or window.pane (0.1) (default: the first restartable pane)"},{"flags":"--force","description":"Discard an unsubmitted draft or stop a mid-turn agent"},{"flags":"--resume ID","description":"Resume this session id instead of the snapshot's"},{"flags":"--wait","description":"Wait for the restart to finish and report how it went"},{"flags":"--timeout DURATION","description":"Longest wait for the relaunched agent (e.g. \"45s\", or seconds); default 60s, at most 600s"},{"flags":"--json","description":"Print the result as an action document; errors as {\"schema_version\":1,\"ok\":false,\"error\":...}"},{"flags":"-h, --help","description":"Show this help"}],"examples":[{"command":"workspace ai restart","scenario":"restart the first restartable pane of the current directory's workspace, resuming its conversation"},{"command":"workspace ai restart --pane %19 --wait","scenario":"restart one pane and wait for the outcome"},{"command":"workspace ai restart --force","scenario":"stop the agent even though it is mid-turn or holds a draft"},{"command":"workspace ai restart --resume 123e4567-… --json","scenario":"resume a named session, for a script"}]}
 --- stderr
 --- end
+### workspace ai monitor --help
+--- exit 0
+--- stdout
+Usage: workspace ai monitor [--name NAME] [--main-pane PANE] [--dry-run] [--force]
+
+Run in a second pane: start a monitor agent that keeps the main agent pane moving.
+
+Run this inside a tmux pane (it reads $TMUX_PANE). It binds that pane to the built-in `ai-monitor` pack, so
+a restart or /clear hands the pack back, then replaces itself with the workspace's default coding agent,
+started on the pack. On Claude Code the start prompt begins `/loop 5m`, so the monitor wakes every five
+minutes, reads the main pane and nudges it when it has sat idle or finished a turn. It never types into a pane bound to a
+workflow run.
+
+A template opts in with `{{MONITOR_COMMAND}}` (it renders `workspace ai monitor`). The monitor pane must come
+after the main agent pane (`{{AGENT_COMMAND}}`) in the template, since the first agent pane is taken as the
+main one; it may sit in the same window or a second window.
+
+Errors: monitor_no_pane ($TMUX_PANE is not set; nothing was started), monitor_no_scheduler (the default
+kind has no scheduler, so the monitor would tick once; --force starts it anyway) and pane_bound_to_run (a going
+workflow run owns this pane; nothing was bound or started). If the binding fails the
+monitor still starts, with a warning. There is no --json: a successful run replaces the process.
+
+Options:
+    --name NAME                  The workspace (default: the current directory's)
+    --main-pane PANE             The main agent pane (%12), named in the start prompt (default: the monitor finds it each tick)
+    --dry-run                    Print the agent command line and exit; binds nothing and starts nothing
+    --force                      Start even when the agent kind has no scheduler (the monitor ticks once)
+    -h, --help                   Show this help
+
+Examples:
+  workspace ai monitor    # bind this pane and start the monitor agent here
+  workspace ai monitor --dry-run    # print the command that would start, without binding or starting
+  workspace ai monitor --main-pane %12    # pin the main pane instead of letting the monitor find it
+  workspace ai monitor --force    # start a monitor for an agent kind with no scheduler
+--- stderr
+--- end
+### workspace ai monitor --help --json
+--- exit 0
+--- stdout
+{"usage":["workspace ai monitor [--name NAME] [--main-pane PANE] [--dry-run] [--force]"],"description":"Run in a second pane: start a monitor agent that keeps the main agent pane moving.\n\nRun this inside a tmux pane (it reads $TMUX_PANE). It binds that pane to the built-in `ai-monitor` pack, so\na restart or /clear hands the pack back, then replaces itself with the workspace's default coding agent,\nstarted on the pack. On Claude Code the start prompt begins `/loop 5m`, so the monitor wakes every five\nminutes, reads the main pane and nudges it when it has sat idle or finished a turn. It never types into a pane bound to a\nworkflow run.\n\nA template opts in with `{{MONITOR_COMMAND}}` (it renders `workspace ai monitor`). The monitor pane must come\nafter the main agent pane (`{{AGENT_COMMAND}}`) in the template, since the first agent pane is taken as the\nmain one; it may sit in the same window or a second window.\n\nErrors: monitor_no_pane ($TMUX_PANE is not set; nothing was started), monitor_no_scheduler (the default\nkind has no scheduler, so the monitor would tick once; --force starts it anyway) and pane_bound_to_run (a going\nworkflow run owns this pane; nothing was bound or started). If the binding fails the\nmonitor still starts, with a warning. There is no --json: a successful run replaces the process.","options":[{"flags":"--name NAME","description":"The workspace (default: the current directory's)"},{"flags":"--main-pane PANE","description":"The main agent pane (%12), named in the start prompt (default: the monitor finds it each tick)"},{"flags":"--dry-run","description":"Print the agent command line and exit; binds nothing and starts nothing"},{"flags":"--force","description":"Start even when the agent kind has no scheduler (the monitor ticks once)"},{"flags":"-h, --help","description":"Show this help"}],"examples":[{"command":"workspace ai monitor","scenario":"bind this pane and start the monitor agent here"},{"command":"workspace ai monitor --dry-run","scenario":"print the command that would start, without binding or starting"},{"command":"workspace ai monitor --main-pane %12","scenario":"pin the main pane instead of letting the monitor find it"},{"command":"workspace ai monitor --force","scenario":"start a monitor for an agent kind with no scheduler"}]}
+--- stderr
+--- end
 ### workspace ai --bogus
 --- exit 1
 --- stdout
@@ -152,6 +196,7 @@ Verbs:
   list     Show every AI pane of a workspace, and the command that would restart each
   status   What each AI pane of a workspace is doing, and how it would restart
   restart  Stop a pane's coding agent and relaunch it so the conversation resumes where it left off
+  monitor  Run in a second pane: start a monitor agent that keeps the main agent pane moving
 
 Run `workspace ai VERB --help` for a verb's options.
 
@@ -160,6 +205,7 @@ Examples:
   workspace ai list --pane %19    # one pane: its kind, state and the exact resume line
   workspace ai restart    # stop the first restartable pane's agent and relaunch it where it left off
   workspace ai restart --pane %19 --wait    # restart one pane and wait for the outcome
+  workspace ai monitor    # in a second pane: start a monitor agent that keeps the main agent pane moving
 --- end
 ### workspace ai --bogus --json
 --- exit 1
@@ -182,6 +228,7 @@ Verbs:
   list     Show every AI pane of a workspace, and the command that would restart each
   status   What each AI pane of a workspace is doing, and how it would restart
   restart  Stop a pane's coding agent and relaunch it so the conversation resumes where it left off
+  monitor  Run in a second pane: start a monitor agent that keeps the main agent pane moving
 
 Run `workspace ai VERB --help` for a verb's options.
 
@@ -190,4 +237,5 @@ Examples:
   workspace ai list --pane %19    # one pane: its kind, state and the exact resume line
   workspace ai restart    # stop the first restartable pane's agent and relaunch it where it left off
   workspace ai restart --pane %19 --wait    # restart one pane and wait for the outcome
+  workspace ai monitor    # in a second pane: start a monitor agent that keeps the main agent pane moving
 --- end

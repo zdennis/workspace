@@ -9,8 +9,8 @@ RSpec.describe Workspace::TemplateVariables do
     expect(placeholders - described_class::ROWS.map(&:name)).to eq([])
   end
 
-  it "has no row the shipped templates never use" do
-    expect(described_class::ROWS.map(&:name) - placeholders).to eq([])
+  it "has no row the shipped templates never use, except the opt-in MONITOR_COMMAND" do
+    expect(described_class::ROWS.map(&:name) - placeholders).to eq(["MONITOR_COMMAND"])
   end
 
   it "has rows with unique names, frozen, with a required flag for each kind" do
@@ -31,6 +31,12 @@ RSpec.describe Workspace::TemplateVariables do
     template = value_rows.map { |r| "{{#{r.name}}}" }.join("\n") + "\n{{NO_SUCH_ROW}}\n"
     out = pc.render(:project, inputs.merge(agent_kind: nil), template)
     expect(out).to eq(value_rows.map { |r| "<#{r.name}>" }.join("\n") + "\n{{NO_SUCH_ROW}}\n")
+  end
+
+  it "has an optional MONITOR_COMMAND row for both kinds" do
+    row = described_class.find("MONITOR_COMMAND")
+
+    expect([row.input, row.kinds, row.required.values.uniq, row.sample]).to eq([:monitor_command, %i[project worktree], [false], "workspace ai monitor"])
   end
 
   it "has a sample and description for every row" do

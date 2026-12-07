@@ -48,6 +48,21 @@ workspace template apply --all
 
 A running session keeps its old layout until it is relaunched: `workspace template apply --all --relaunch` stops each running workspace whose config it rewrote and launches it again (never the one you run it from, which it names for you to relaunch by hand; nothing after `--rollback-all-on-error` rolled back), and `template restore ID --relaunch` does the same for the workspaces whose config it puts back. Every config `apply` writes is copied into a backup batch first, and `workspace template restore ID` puts the batch back.
 
+## Adding a monitor pane
+
+The `{{MONITOR_COMMAND}}` placeholder renders the line `workspace ai monitor`, which starts a second agent that watches the main agent pane. No shipped template uses it. To opt in, copy the default set, add `- {{MONITOR_COMMAND}}` right after `- {{AGENT_COMMAND}}` in each file's panes, then select and apply the copy:
+
+```sh
+workspace template new team --from default
+workspace template edit team          # add the line after the agent pane in project.yml and worktree.yml
+workspace template use team
+workspace template use team --kind worktree
+workspace template apply --all --dry-run --diff
+workspace template apply --all
+```
+
+The monitor must come after the agent pane: the first agent pane in the config is taken as the main one. A pane in between shifts the later pane indexes, so in both files change the second `resize-pane` target from `0.2` to `0.3` and `startup_pane` from `2` to `3`, or put the line in a second window instead. A running workspace gets the new pane when it is relaunched (`workspace template apply --relaunch`, or `workspace relaunch`). The built-in set's own [README](../lib/library/template/default/README.md) walks through it with an example.
+
 ## Sets and how one is chosen
 
 A set is a folder `template/NAME/` holding `project.yml` and `worktree.yml`, in one of three scopes: the project's own library, the global library, or the built-in `default` shipped with workspace. The built-in set is read-only (`template edit` refuses it with `template_builtin_readonly`); `template new NAME --from default` copies it.
@@ -83,6 +98,7 @@ Problems with a file go to stderr, and the exit status is 1 when one is an error
 | `{{WORKTREE_PATH}}` | worktree | worktree | The worktree's directory. | the worktree | `/Users/me/src/myapp/.worktrees/proj-123` |
 | `{{WORKTREE_BRANCH}}` | worktree | worktree | The worktree's git branch. | the worktree | `proj-123` |
 | `{{AGENT_COMMAND}}` | project, worktree | no | The agent pane's command: for Claude Code the flagged `--continue \|\|` line with the configured program, for another kind the bare configured command. | `agent.kind` and `agent.commands.<kind>` | `claude --dangerously-skip-permissions --continue \|\| claude --dangerously-skip-permissions` |
+| `{{MONITOR_COMMAND}}` | project, worktree | no | The monitor pane's command: the fixed line `workspace ai monitor`, which runs the default agent kind as a monitor of the main agent pane. Put it after the agent pane's line. | fixed | `workspace ai monitor` |
 | `{{PRE_WINDOW}}` | worktree | no | A whole line: `pre_window: export WORKSPACE_TASK=ID` with a task id, dropped without one. | the workspace's task | `t_abc123` |
 <!-- END GENERATED: placeholders -->
 
