@@ -33,12 +33,16 @@ module Workspace
       #   `"id"`, `"position"`), `would_send`, `skipped` (`"reason"`: `self`, `run_owned` with
       #   `"run"`, or `unknown_liveness`) or `failed` (`"code"`, `"message"`, `"details"`, and
       #   `"maybe_delivered"` when the text may already be in the pane)
-      # @raise [Workspace::UsageError] when the body is over the limit; nothing is sent
+      # @raise [Workspace::UsageError] when the body is over the limit or a pattern is blank; nothing is sent
       # @raise [Workspace::Error] code `no_matching_workspaces` when no running workspace matches
       def call(patterns:, body:, dry_run: false, include_runs: false, self_pane: nil)
         if body.bytesize > PromptQueueStore::MAX_BYTES
           raise Workspace::UsageError.new("The message is #{body.bytesize} bytes; fan-out takes at most #{PromptQueueStore::MAX_BYTES}.",
             details: {"limit" => PromptQueueStore::MAX_BYTES})
+        end
+
+        if patterns.any? { |pattern| pattern.strip.empty? }
+          raise Workspace::UsageError, "A pattern is blank, which would match every workspace; leave patterns out to pick them all."
         end
 
         skipped, targets = select(patterns)
@@ -88,7 +92,7 @@ module Workspace
 
       def failure(name, error)
         row = {"workspace" => name, "outcome" => "failed", "code" => error.code, "message" => error.message, "details" => error.details}
-        row["maybe_delivered"] = true if error.details["maybe_delivered"] || %w[not_submitted clear_unconfirmed].include?(error.code)
+        row["maybe_delivered"] = true if error.details["maybe_delivered"] || error.code == "not_submitted"
         row
       end
     end

@@ -55,11 +55,26 @@ RSpec.describe Workspace::Commands::FanOut do
       let(:alive) { names.to_h { |n| [n, (n == "web") ? nil : true] } }
 
       it "skips it without sending" do
-        sent = sent_to { command.call(patterns: [], body: "hi") }
-        result = command.call(patterns: [], body: "hi")
+        result = nil
+        sent = sent_to { result = command.call(patterns: [], body: "hi") }
         expect(result[:results]).to include({"workspace" => "web", "outcome" => "skipped", "reason" => "unknown_liveness"})
         expect(sent).not_to include("web")
       end
+    end
+
+    context "when every match has unknown liveness" do
+      let(:alive) { names.to_h { |n| [n, nil] } }
+
+      it "skips them all without raising no_matching_workspaces" do
+        result = command.call(patterns: [], body: "hi")
+        expect(result[:results].size).to eq(4)
+        expect(result[:results]).to all(include("outcome" => "skipped", "reason" => "unknown_liveness"))
+      end
+    end
+
+    it "refuses a blank pattern instead of matching every workspace" do
+      expect { command.call(patterns: ["web", "  "], body: "hi") }.to raise_error(Workspace::UsageError, /blank/)
+      expect(liveness).not_to have_received(:call)
     end
 
     it "raises no_matching_workspaces when nothing matches" do
