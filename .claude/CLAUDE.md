@@ -433,6 +433,7 @@ New per-file detail goes there, never here.
 - `lib/workspace/commands/go_task.rb` — The task path of `go --here "TEXT"`: adds a task to the running plan.
 - `lib/workspace/protected_branch.rb` — Says whether a branch is the default or main checkout's, which `go` must not use.
 - `lib/workspace/ssh_host_resolver.rb` — Resolves an ssh remote's host alias with `ssh -G`.
+- `lib/workspace/repo_remote.rb` — Reads a remote URL into `[owner, repo]` or a `host/owner/repo` id.
 - `lib/workspace/commands/ticket.rb` — `ticket show`: looks up a ticket and its existing workspace.
 - `lib/workspace/timed_process.rb` — Runs one command with a time limit and no prompt.
 - `lib/workspace/tty_processes.rb` — Lists the command names of the processes on one `/dev/ttysN` terminal, through `ps`.
