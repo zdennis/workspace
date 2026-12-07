@@ -176,7 +176,7 @@ RSpec.describe Workspace::Commands::Capabilities do
       expect(document["features"]["go"]).to be >= 3
     end
 
-    it "reports go 5 once go takes --project" do
+    it "reports go 6 once go takes --[no-]headless" do
       command.call(json: true)
 
       expect(document["features"]).to include("go" => 6)
