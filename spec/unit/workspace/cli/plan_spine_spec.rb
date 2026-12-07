@@ -60,8 +60,19 @@ RSpec.describe Workspace::CLI::PlanSpine do
       expect(run("plan", "start", "--json")).to be_nil
 
       expect(launcher).to have_received(:launch).with(invocation, ["app"], plays: [Workspace::Commands::PlanDispatch::PLAY],
-        prompt: Workspace::Commands::PlanDispatch::CONTINUE_PROMPT, with_packs: true)
+        prompt: Workspace::Commands::PlanDispatch::CONTINUE_PROMPT, with_packs: true, headless: nil)
       expect(JSON.parse(out.string)).to include("action" => "plan start", "results" => [hash_including("workspace" => "app", "outcome" => "started", "pane" => "%3")])
+    end
+
+    [["--headless", true], ["--no-headless", false]].each do |flag, value|
+      it "hands plan start #{flag} to the launcher as headless: #{value}" do
+        allow(plan_dispatch_command).to receive(:start) { |name:, launch:| launch.call(name).merge("outcome" => "started").transform_keys(&:to_s) }
+
+        run("plan", "start", flag, "--json")
+
+        expect(launcher).to have_received(:launch).with(invocation, ["app"], plays: [Workspace::Commands::PlanDispatch::PLAY],
+          prompt: Workspace::Commands::PlanDispatch::CONTINUE_PROMPT, with_packs: true, headless: value)
+      end
     end
 
     it "says why a plan verb failed on the invocation's error output and exits 1 through its exit handler" do
@@ -80,8 +91,43 @@ RSpec.describe Workspace::CLI::PlanSpine do
 
       expect(run("spine", "start", "verify", "--play", "research")).to eq(1)
 
-      expect(launcher).to have_received(:launch).with(invocation, ["app"], plays: ["research"], prompt: "brief", with_packs: true)
+      expect(launcher).to have_received(:launch).with(invocation, ["app"], plays: ["research"], prompt: "brief", with_packs: true, headless: nil)
       expect(err.string).to eq("Error: could not start stage verify of app: not submitted\n")
+    end
+
+    [["--headless", true], ["--no-headless", false]].each do |flag, value|
+      it "hands spine start #{flag} to the launcher as headless: #{value}" do
+        allow(spine_start_command).to receive(:start) { |name:, play:, launch:, **| launch.call(name, play, "brief").merge("ok" => true, "path" => "verify").transform_keys(&:to_s) }
+
+        run("spine", "start", "verify", flag)
+
+        expect(launcher).to have_received(:launch).with(invocation, ["app"], plays: [], prompt: "brief", with_packs: true, headless: value)
+      end
+    end
+
+    it "still finds the start verb when --headless comes before it" do
+      allow(spine_start_command).to receive(:start) { |name:, play:, launch:, **| launch.call(name, play, "brief") && {"ok" => true, "path" => "verify"} }
+
+      run("spine", "--headless", "start", "verify")
+
+      expect(launcher).to have_received(:launch).with(invocation, ["app"], plays: [], prompt: "brief", with_packs: true, headless: true)
+    end
+
+    ["--headless", "--no-headless"].each do |flag|
+      it "refuses spine start --fan-out #{flag}" do
+        expect { run("spine", "start", "verify", "--fan-out", flag) }.to raise_error(Workspace::UsageError, /do not apply to --fan-out/)
+      end
+    end
+
+    it "refuses --headless on spine show and --no-headless on spine verify" do
+      expect { run("spine", "show", "--headless") }.to raise_error(Workspace::UsageError, /are for 'spine start'/)
+      expect { run("spine", "verify", "verify", "--pass", "--note", "x", "--no-headless") }.to raise_error(Workspace::UsageError, /spine verify takes/)
+    end
+
+    it "refuses --no-headless on spine set, goal set and check" do
+      expect { run("spine", "set", "verify", "--status", "done", "--no-headless") }.to raise_error(Workspace::UsageError, /are for 'spine start'/)
+      expect { run("spine", "goal", "set", "ship it", "--no-headless") }.to raise_error(Workspace::UsageError, /spine goal set takes/)
+      expect { run("spine", "check", "verify", "--item", "1", "--done", "--no-headless") }.to raise_error(Workspace::UsageError, /spine check takes/)
     end
 
     it "answers journey as spine and hands goal list to the goal command" do

@@ -21,7 +21,7 @@ Usage: workspace spine show [WORKSPACE] [--name WORKSPACE] [--stage STAGE-PATH] 
        workspace spine check [WORKSPACE] STAGE-PATH --item N [--item N ...] (--done | --undone) [--if-revision REV] [--by LABEL] [--json]
        workspace spine verify [WORKSPACE] STAGE-PATH (--pass | --fail) --note TEXT [--by LABEL] [--if-revision REV] [--json]
        workspace spine goal set [WORKSPACE] TEXT [--if-revision REV] [--by LABEL] [--json]
-       workspace spine start [WORKSPACE] STAGE-PATH [--pane PANE | --spawn KIND] [--play REF] [--if-revision REV] [--json]
+       workspace spine start [WORKSPACE] STAGE-PATH [--pane PANE | --spawn KIND] [--play REF] [--headless | --no-headless] [--if-revision REV] [--json]
        workspace spine start [WORKSPACE] STAGE-PATH --fan-out [--spawn KIND] [--max N] [--json]
        workspace spine init [WORKSPACE] [--name WORKSPACE] [--template NAME] [--dry-run] [--json]
 
@@ -55,6 +55,7 @@ Run `workspace spine VERB --help` for a verb's options.
         --spawn KIND                 start: split a new pane and start that agent in it (claude, codex, opencode, pi)
         --fan-out                    start: start every startable sub-stage of STAGE-PATH, each in a new pane
         --max N                      start --fan-out: spawn at most N panes (default 3)
+        --[no-]headless              start: launch a stopped workspace in plain tmux, or not. Default as for workspace launch (launch.headless, else the platform rule). No effect when the workspace already has a running session; not with --fan-out
         --play REF                   start: the play to send (default: the stage's play:, else research, implementation-plan or review by its kind)
         --recursive                  set: also set every sub-stage that is not completed or skipped
         --by LABEL                   set: the updated_by label; verify: the checked_by label (default: the agent and pane id of $TMUX_PANE, else person)

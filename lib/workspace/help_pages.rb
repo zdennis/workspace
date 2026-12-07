@@ -103,7 +103,7 @@ module Workspace
         ]
       },
       "start" => {
-        usage: ["plan start [--name WORKSPACE] [--task ID [--pane PANE | --spawn KIND]] [--json]"],
+        usage: ["plan start [--name WORKSPACE] [--task ID [--pane PANE | --spawn KIND]] [--headless | --no-headless] [--json]"],
         summary: "Set status: active, then launch the workspace or send its agent the plan",
         about: [
           "Launches the workspace with the implementation-plan play, or sends the main agent pane the play",
@@ -119,8 +119,10 @@ module Workspace
           ["--task ID", "Send only this task (its id, such as T3)"],
           ["--pane PANE", "With --task: the pane to send it to, a pane id (%19) or window.pane (0.1)"],
           ["--spawn KIND", "With --task: start a new agent pane for it (#{AGENT_KINDS})"],
+          ["--[no-]headless", "Launch a stopped workspace in plain tmux, or not. Default as for `workspace launch` (launch.headless, else the platform rule). No effect when the workspace already has a running session"],
           JSON_OPT],
         examples: [
+          ["workspace plan start --headless", "launch a stopped workspace in plain tmux, with no iTerm2 window, then send it the plan"],
           ["workspace plan start", "set the plan active, then launch the workspace or type the play into its main agent pane"],
           ["workspace plan start --name api.worktree-x --json", "the same for one workspace by name, with a JSON action document"],
           ["workspace plan start --task T4", "type task T4 into the task's owner pane, else the main agent pane, and write the pane onto the task"],
@@ -1774,7 +1776,7 @@ module Workspace
         ]
       },
       "start" => {
-        usage: ["spine start [WORKSPACE] STAGE-PATH [--pane PANE | --spawn KIND] [--play REF] [--if-revision REV] [--json]",
+        usage: ["spine start [WORKSPACE] STAGE-PATH [--pane PANE | --spawn KIND] [--play REF] [--headless | --no-headless] [--if-revision REV] [--json]",
           "spine start [WORKSPACE] STAGE-PATH --fan-out [--spawn KIND] [--max N] [--json]"],
         summary: "Get an agent working on one stage",
         about: [
@@ -1795,10 +1797,12 @@ module Workspace
           ["--pane PANE", "The pane to send the stage to, a pane id (%21) or window.pane (0.1) of the workspace's session"],
           ["--spawn KIND", "Split a new pane and start that agent in it (#{AGENT_KINDS})"],
           ["--play REF", "The play to send (default: the stage's play:, else research, implementation-plan or review by its kind)"],
+          ["--[no-]headless", "Launch a workspace that has no session in plain tmux, or not. Default as for `workspace launch` (launch.headless, else the platform rule). No effect when the workspace already has a running session; not with --fan-out"],
           ["--fan-out", "Start every startable sub-stage of STAGE-PATH, each in a new pane"],
           ["--max N", "With --fan-out: spawn at most N panes (default 3)"],
           SPINE_IF_REVISION, JSON_OPT],
         examples: [
+          ["workspace spine start verify --headless", "launch a stopped workspace in plain tmux, with no iTerm2 window, then send it the stage's brief"],
           ["workspace spine start verify", "set the verify stage in_progress and type its brief into the stage's owner pane, else the main agent pane"],
           ["workspace spine start api.worktree-login implement/api --spawn codex", "split a new pane, start Codex in it and type the brief there"],
           ["workspace spine start research --pane %21 --play review", "type the brief into pane %21 with the review play instead of the research one"],

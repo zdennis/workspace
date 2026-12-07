@@ -234,7 +234,7 @@ When the file changed, one [`spine_changed`](README.event-log.md) line is record
 ## spine start
 
 ```sh
-workspace spine start [WORKSPACE] STAGE-PATH [--pane PANE | --spawn KIND] [--play REF] [--if-revision REV] [--json]
+workspace spine start [WORKSPACE] STAGE-PATH [--pane PANE | --spawn KIND] [--play REF] [--[no-]headless] [--if-revision REV] [--json]
 workspace spine start [WORKSPACE] STAGE-PATH --fan-out [--spawn KIND] [--max N] [--json]
 ```
 
@@ -245,6 +245,7 @@ Gets an agent working on one stage. `STAGE-PATH` is as for `set`: with two argum
 | `--pane PANE` | Send the stage to that pane: a pane id (`%21`) or `window.pane` (`0.1`) of the workspace's own session (`bad_pane`, `no_such_pane`, `wrong_session` otherwise) |
 | `--spawn KIND` | Split a new pane, start that agent in it (`claude`, `codex`, ..., as `plan start --spawn`), and wait until it is ready for text |
 | `--play REF` | The play to send. Default: the stage file's `play:`, else by `kind`: `research` gets `research`, `plan` and `implement` get `implementation-plan`, `review` gets `review`, the others none |
+| `--[no-]headless` | Launch a workspace that has no session in plain tmux (no iTerm2, AppleScript or window-tool), or not. Default: the `launch.headless` config key if set, else the rule in [`launch`](README.launch.md). No effect when the workspace already has a running session. Refused with `--fan-out` and by the other `spine` verbs |
 | `--if-revision REV` | Refuse with `stale_revision` unless the stage file's `revision` is `REV` |
 | `--json` | Print one JSON document |
 

@@ -5942,7 +5942,7 @@ module Workspace
 
     def go_parser(options)
       OptionParser.new do |opts|
-        opts.banner = "Usage: workspace go [REF | \"TEXT\"] [--workflow ID | --file PATH] [--input KEY=VALUE]... [--project NAME] [--here] [--text] [--base REF] [--dry-run] [--json]"
+        opts.banner = "Usage: workspace go [REF | \"TEXT\"] [--workflow ID | --file PATH] [--input KEY=VALUE]... [--project NAME] [--here] [--text] [--base REF] [--headless | --no-headless] [--dry-run] [--json]"
         opts.separator ""
         opts.separator "Start a workflow with one argument. A ticket, pull request, issue or branch is the ref; text with a space"
         opts.separator "is free text that names a new branch, unless it holds one pull request, issue or ticket (see below)."
@@ -5961,6 +5961,7 @@ module Workspace
         opts.on("--project NAME", "Start a new worktree workspace in this project, from any directory (a project name, member workspace name or path; see `workspace projects`); needs a REF or TEXT; not with --here") { |v| options[:project] = v }
         opts.on("--text", "Treat the quoted sentence as plain text; find no ticket, pull request or issue in it") { options[:text] = true }
         opts.on("--base REF", "Start a new branch from this branch, tag or commit instead of the default branch; refused when go runs in place") { |v| options[:base] = v }
+        opts.on("--[no-]headless", "Start a new or reused worktree workspace in plain tmux, or not. Default as for", "workspace launch (launch.headless, else the platform rule). No effect when go runs", "in place or the workspace already has a running session") { |v| options[:headless] = v }
         opts.on("--dry-run", "Check everything and create nothing") { options[:dry_run] = true }
         opts.on("--json", "Print one JSON document; other output goes to stderr") { options[:json] = true }
         opts.on("-h", "--help", "Show this help") { options[:help] = true }
@@ -5973,6 +5974,7 @@ module Workspace
         opts.separator "  workspace go    # in a worktree workspace off the default branch: run the workflow here"
         opts.separator "  workspace go --project api PROJ-123    # from any directory: a new worktree workspace in the api project for PROJ-123"
         opts.separator "  workspace go \"try the thing\" --base origin/main    # start the new branch from origin's main, when the local default branch may be behind"
+        opts.separator "  workspace go PROJ-123 --headless    # make or reuse its worktree workspace in plain tmux, with no iTerm2 window"
         opts.separator "  workspace go fix-login --workflow investigate --dry-run    # check a branch with a named workflow, create nothing"
         opts.separator "  workspace go \"try the thing\" --input task=\"Try the thing\" --json    # scripted, with a workflow input"
       end
@@ -5996,7 +5998,7 @@ module Workspace
 
       inputs = workflow_inputs(options[:inputs])
       workflow_action("go", options) do
-        @go_command.call(argument: args.first, workflow: options[:workflow], inputs: inputs, headless: @launch_mode.resolve(nil).headless?,
+        @go_command.call(argument: args.first, workflow: options[:workflow], inputs: inputs, headless: @launch_mode.resolve(options[:headless]).headless?,
           dry_run: options[:dry_run], caller_pane: ENV["TMUX_PANE"], here: options.fetch(:here, false), base: options[:base], text: options.fetch(:text, false), file: options[:file], project: options[:project])
       end
     rescue OptionParser::ParseError, UsageError => e

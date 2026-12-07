@@ -109,7 +109,7 @@ RSpec.describe Workspace::HelpPages do
 
     it "give each plan verb the flags PLAN_FLAGS and PLAN_TASK_FLAGS allow" do
       flags = lambda do |page|
-        page[:options].map { |label, _| label.split.first.delete_prefix("--").tr("-", "_").to_sym }
+        page[:options].map { |label, _| label.split.first.delete_prefix("--").delete_prefix("[no-]").tr("-", "_").to_sym }
       end
       pages["plan"].each do |key, page|
         verb = key.delete_prefix("task ")

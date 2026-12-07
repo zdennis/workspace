@@ -158,10 +158,10 @@ RSpec.describe Workspace::Commands::Capabilities do
       expect(document["features"]).to include("dev_down_holder" => 1)
     end
 
-    it "reports plan 7 once plan status gives next_actions and takes --summary" do
+    it "reports plan 8 once plan start takes --[no-]headless" do
       command.call(json: true)
 
-      expect(document["features"]).to include("plan" => 7)
+      expect(document["features"]).to include("plan" => 8)
     end
 
     it "reports ticket 2 once ticket list and start --slug exist" do
@@ -176,10 +176,10 @@ RSpec.describe Workspace::Commands::Capabilities do
       expect(document["features"]["go"]).to be >= 3
     end
 
-    it "reports go 5 once go takes --project" do
+    it "reports go 6 once go takes --[no-]headless" do
       command.call(json: true)
 
-      expect(document["features"]).to include("go" => 5)
+      expect(document["features"]).to include("go" => 6)
     end
 
     it "reports template 1 once template list, show and path exist" do
@@ -218,10 +218,10 @@ RSpec.describe Workspace::Commands::Capabilities do
       expect(document["features"]).to include("spine_set" => 3)
     end
 
-    it "reports spine_start 2 once spine start writes, delivers, binds and reopens a failed check" do
+    it "reports spine_start 3 once spine start takes --[no-]headless" do
       command.call(json: true)
 
-      expect(document["features"]).to include("spine_start" => 2)
+      expect(document["features"]).to include("spine_start" => 3)
     end
 
     it "reports spine_fanout 1 once spine start --fan-out starts the sub-stages of a stage" do

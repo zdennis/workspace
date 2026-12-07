@@ -6573,6 +6573,26 @@ RSpec.describe Workspace::CLI do
       expect(go_command.calls.last).to include(headless: true)
     end
 
+    it "passes --headless to go while the launch mode says not headless" do
+      cli.run(["go", "PROJ-1", "--headless"])
+
+      expect(go_command.calls.last).to include(argument: "PROJ-1", headless: true)
+    end
+
+    it "passes --no-headless to go while the launch mode says headless" do
+      headless_cli, = build_test_cli(output: output, go_command: go_command, launch_mode: CLITestHelpers.launch_mode(headless: true))
+
+      headless_cli.run(["go", "PROJ-1", "--no-headless"])
+
+      expect(go_command.calls.last).to include(argument: "PROJ-1", headless: false)
+    end
+
+    it "leaves headless to the launch mode default when no flag is given" do
+      cli.run(["go", "PROJ-1"])
+
+      expect(go_command.calls.last).to include(headless: false)
+    end
+
     it "passes no argument for bare go" do
       stub_env("TMUX_PANE" => nil)
 
@@ -8904,6 +8924,97 @@ RSpec.describe Workspace::CLI do
         expect(projects).to eq(["api"])
         expect(options[:prompts]).to eq("api" => "Read \"#{play}\" and follow it.\n\nContinue the plan.")
         expect(options[:bindings]).to eq("api" => {"kind" => "play", "id" => "play/implementation-plan", "instructions" => play, "plays" => [{"id" => "play/implementation-plan", "instructions" => play}]})
+      end
+
+      def launch_options_for(argv, headless_default: false)
+        allow(plan_dispatch_command).to receive(:start) do |name:, launch:|
+          launch.call(name)
+          row.merge("outcome" => "launched")
+        end
+        state = CLITestHelpers::FakeState.new
+        project_config = CLITestHelpers::FakeProjectConfig.new("api" => "/work/api")
+        library = Workspace::Library.new(
+          config: instance_double(Workspace::Config, library_dir: Dir.mktmpdir, builtin_library_dir: File.join(PROJECT_ROOT, "lib", "library")),
+          lineage: instance_double(Workspace::WorkspaceLineage, resolve: Workspace::WorkspaceLineage::Lineage.new(name: "api")), project_config: project_config
+        )
+        launch = nil
+        cli, = plan_cli(state: state, project_config: project_config, library: library, launch_mode: CLITestHelpers.launch_mode(headless: headless_default)) do |out|
+          launch = launch_class.new(state: state, output: out, result: {bound_panes: {"api" => "%5"}})
+          {launch_command: launch}
+        end
+        cli.run(argv)
+        launch.calls.first.last
+      end
+
+      it "launches plan start headless with --headless while the launch mode says not" do
+        expect(launch_options_for(["plan", "start", "--name", "api", "--headless"])).to include(headless: true)
+      end
+
+      it "launches plan start in a window with --no-headless while the launch mode says headless" do
+        expect(launch_options_for(["plan", "start", "--name", "api", "--no-headless"], headless_default: true)).not_to include(:headless)
+      end
+
+      it "leaves headless to the launch mode default for plan start with no flag" do
+        expect(launch_options_for(["plan", "start", "--name", "api"], headless_default: true)).to include(headless: true)
+        expect(launch_options_for(["plan", "start", "--name", "api"])).not_to include(:headless)
+      end
+
+      it "refuses --headless on a plan verb other than start" do
+        cli, = plan_cli
+
+        expect { cli.run(["plan", "status", "--headless"]) }.to raise_error(FakeSystemExit) { |e| expect(e.status).to eq(1) }
+      end
+
+      def spine_launch_options_for(argv, headless_default: false)
+        spine_start_command = instance_double(Workspace::Commands::SpineStart)
+        allow(spine_start_command).to receive(:start) { |name:, launch:, **|
+          launch.call(name, nil, "Brief.")
+          {"ok" => true, "path" => "1-a"}
+        }
+        state = CLITestHelpers::FakeState.new
+        project_config = CLITestHelpers::FakeProjectConfig.new("api" => "/work/api")
+        library = Workspace::Library.new(
+          config: instance_double(Workspace::Config, library_dir: Dir.mktmpdir, builtin_library_dir: File.join(PROJECT_ROOT, "lib", "library")),
+          lineage: instance_double(Workspace::WorkspaceLineage, resolve: Workspace::WorkspaceLineage::Lineage.new(name: "api")), project_config: project_config
+        )
+        launch = nil
+        cli, = plan_cli(state: state, project_config: project_config, library: library, spine_start_command: spine_start_command, launch_mode: CLITestHelpers.launch_mode(headless: headless_default)) do |out|
+          launch = launch_class.new(state: state, output: out)
+          {launch_command: launch}
+        end
+        cli.run(argv)
+        launch.calls.first.last
+      end
+
+      it "launches spine start headless with --headless while the launch mode says not" do
+        expect(spine_launch_options_for(["spine", "start", "--name", "api", "1-a", "--headless"])).to include(headless: true)
+      end
+
+      it "launches spine start in a window with --no-headless while the launch mode says headless" do
+        expect(spine_launch_options_for(["spine", "start", "--name", "api", "1-a", "--no-headless"], headless_default: true)).not_to include(:headless)
+      end
+
+      it "leaves headless to the launch mode default for spine start with no flag" do
+        expect(spine_launch_options_for(["spine", "start", "--name", "api", "1-a"], headless_default: true)).to include(headless: true)
+        expect(spine_launch_options_for(["spine", "start", "--name", "api", "1-a"])).not_to include(:headless)
+      end
+
+      it "still reaches spine start when --headless comes before the verb" do
+        expect(spine_launch_options_for(["spine", "--headless", "start", "--name", "api", "1-a"])).to include(headless: true)
+      end
+
+      it "refuses spine start --fan-out with --headless or --no-headless" do
+        ["--headless", "--no-headless"].each do |flag|
+          cli, = plan_cli
+          expect { cli.run(["spine", "start", "--name", "api", "1-a", "--fan-out", flag]) }.to raise_error(FakeSystemExit) { |e| expect(e.status).to eq(1) }
+        end
+      end
+
+      it "refuses --headless on spine show and --no-headless on spine verify" do
+        cli, = plan_cli
+        expect { cli.run(["spine", "show", "--headless"]) }.to raise_error(FakeSystemExit) { |e| expect(e.status).to eq(1) }
+        cli, = plan_cli
+        expect { cli.run(["spine", "verify", "1-a", "--pass", "--note", "x", "--no-headless"]) }.to raise_error(FakeSystemExit) { |e| expect(e.status).to eq(1) }
       end
 
       it "gives the promote and spine launchers a single play name, or none, as a list of plays" do

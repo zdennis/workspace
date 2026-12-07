@@ -12,7 +12,7 @@ Start a workflow with one argument. `go` reads the argument, picks the workflow,
 ## Usage
 
 ```sh
-workspace go [REF | "TEXT"] [--workflow ID | --file PATH] [--input KEY=VALUE]... [--project NAME] [--here] [--text] [--base REF] [--dry-run] [--json]
+workspace go [REF | "TEXT"] [--workflow ID | --file PATH] [--input KEY=VALUE]... [--project NAME] [--here] [--text] [--base REF] [--[no-]headless] [--dry-run] [--json]
 ```
 
 ## Options
@@ -26,6 +26,7 @@ workspace go [REF | "TEXT"] [--workflow ID | --file PATH] [--input KEY=VALUE]...
 | `--project NAME` | Start a new worktree workspace in this project from any directory, using its main checkout in place of the current one. NAME is read as `workspace projects show` reads it: a project name, a member workspace name or a path. Needs a ref or free text. A usage error with `--here`. See [Another project](#another-project) |
 | `--text` | Read the quoted sentence as plain text: no pull request, issue or ticket is taken out of it, and it is free text as it was before `go` read sentences. A usage error with no argument or one with no whitespace. See [A ticket, pull request or issue in a sentence](#a-ticket-pull-request-or-issue-in-a-sentence) |
 | `--base REF` | Start the new branch from this branch, tag or commit instead of the default branch. Useful when the local default branch may be behind origin (`--base origin/main`). Values such as `HEAD` or `HEAD~1` are read in the checkout you run `go` in, not the main checkout; with `--project` they are read in the named project's main checkout. A usage error where `go` runs here, since the checkout starts from where it is. A value git can't find, or one starting with `-`, is refused as `unknown_base` before anything is made, `--dry-run` included. For a branch that already exists the real run ignores the value and adds a warning to `warnings`; `--dry-run` does not show that warning. A foreign branch gets no fork check here, as with `workflow start --base` |
+| `--[no-]headless` | Start the worktree workspace `go` makes or reuses in plain tmux (no iTerm2, AppleScript or window-tool), or not. Default: the `launch.headless` config key if set, else the rule in [`launch`](README.launch.md). Has no effect when `go` runs in place (`--here`, bare `go`, the branch you are on), since nothing is launched, or when the workspace already has a running session |
 | `--dry-run` | Check everything and create nothing |
 | `--json` | Print one JSON document; other output goes to stderr |
 

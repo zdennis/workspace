@@ -16,7 +16,7 @@ module Workspace
         "path" => %i[name json],
         "show" => %i[name],
         "init" => %i[name title from force json],
-        "start" => %i[name task pane spawn json],
+        "start" => %i[name task pane spawn headless json],
         "pause" => %i[name interrupt json],
         "delete" => %i[name yes json],
         "task" => %i[name task id title state reason phase after before if_revision json]
@@ -111,6 +111,7 @@ module Workspace
           opts.on("--if-revision REV", "task: refuse with stale_revision unless the plan's revision is REV") { |v| take_plan_flag(options, :if_revision, v) }
           opts.on("--pane PANE", "start --task: the pane to send it to, a pane id (%19) or window.pane (0.1)") { |v| take_plan_flag(options, :pane, v) }
           opts.on("--spawn KIND", "start --task: start a new agent pane for it (#{Commands::PlanDispatch::AGENT_KINDS.join(", ")})") { |v| take_plan_flag(options, :spawn, v) }
+          opts.on("--[no-]headless", "start: launch a stopped workspace in plain tmux, or not. Default as for workspace launch (launch.headless, else the platform rule). No effect when the workspace already has a running session") { |v| take_plan_flag(options, :headless, v) }
           opts.on("--interrupt", "pause: interrupt the owner panes that are working") { take_plan_flag(options, :interrupt, true) }
           opts.on("--json", "Print one JSON document (see docs/README.plan.md)") { take_plan_flag(options, :json, true) }
           opts.on("-h", "--help", "Show this help") { options[:help] = true }
@@ -195,9 +196,9 @@ module Workspace
         when "start"
           @common.run_action(invocation, "plan start", json: options[:json]) do
             row = if options[:task]
-              @plan_dispatch_command.start_task(name: name, task_id: options[:task], pane: options[:pane], spawn: options[:spawn], launch: plan_launcher(invocation))
+              @plan_dispatch_command.start_task(name: name, task_id: options[:task], pane: options[:pane], spawn: options[:spawn], launch: plan_launcher(invocation, headless: options[:headless]))
             else
-              @plan_dispatch_command.start(name: name, launch: plan_launcher(invocation))
+              @plan_dispatch_command.start(name: name, launch: plan_launcher(invocation, headless: options[:headless]))
             end
             plan_verb_outcome(name, row, options[:json], invocation)
           end
@@ -260,9 +261,9 @@ module Workspace
 
       # What `plan start` uses to launch a workspace that has no session: `launch --play implementation-plan
       # --prompt "Continue the plan."` (or a task's prompt), with the packs a launch sends. Returns `{ok:, reason:, message:, pane:}`.
-      def plan_launcher(invocation)
+      def plan_launcher(invocation, headless: nil)
         lambda do |workspace, prompt = Commands::PlanDispatch::CONTINUE_PROMPT|
-          launched_pane(@launcher.launch(invocation, [workspace], plays: [Commands::PlanDispatch::PLAY], prompt: prompt, with_packs: true))
+          launched_pane(@launcher.launch(invocation, [workspace], plays: [Commands::PlanDispatch::PLAY], prompt: prompt, with_packs: true, headless: headless))
         end
       end
 
@@ -350,6 +351,7 @@ module Workspace
           opts.on("--spawn KIND", "start: split a new pane and start that agent in it (#{Commands::SpineStart::AGENT_KINDS.join(", ")})") { |v| options[:spawn] = v }
           opts.on("--fan-out", "start: start every startable sub-stage of STAGE-PATH, each in a new pane") { options[:fan_out] = true }
           opts.on("--max N", Integer, "start --fan-out: spawn at most N panes (default #{Commands::SpineStart::DEFAULT_FAN_OUT})") { |v| options[:max] = v }
+          opts.on("--[no-]headless", "start: launch a stopped workspace in plain tmux, or not. Default as for workspace launch (launch.headless, else the platform rule). No effect when the workspace already has a running session; not with --fan-out") { |v| options[:headless] = v }
           opts.on("--play REF", "start: the play to send (default: the stage's play:, else research, implementation-plan or review by its kind)") { |v| options[:play] = v }
           opts.on("--recursive", "set: also set every sub-stage that is not completed or skipped") { options[:recursive] = true }
           opts.on("--by LABEL", "set: the updated_by label; verify: the checked_by label (default: the agent and pane id of $TMUX_PANE, else person)") { |v| options[:by] = v }
@@ -457,8 +459,8 @@ module Workspace
           raise UsageError, "--item, --done and --undone are for 'spine check'. Run 'workspace spine --help'."
         end
         return spine_start(args, options, parser, invocation) if subcommand == "start"
-        if options[:pane] || options[:spawn] || options[:play] || options[:fan_out] || options[:max]
-          raise UsageError, "--pane, --spawn, --play, --fan-out and --max are for 'spine start'. Run 'workspace spine --help'."
+        if options[:pane] || options[:spawn] || options[:play] || options[:fan_out] || options[:max] || !options[:headless].nil?
+          raise UsageError, "--pane, --spawn, --play, --headless, --fan-out and --max are for 'spine start'. Run 'workspace spine --help'."
         end
         return spine_set(args, options, parser, invocation) if subcommand == "set"
 
@@ -492,7 +494,7 @@ module Workspace
       end
 
       def spine_verify(args, options, parser, invocation)
-        if options[:stage] || options[:body] || options[:evaluate] || options[:status] || options[:owner] || options[:recursive] || options[:pane] || options[:spawn] || options[:play] || options[:items] || options[:check_done] || options[:check_undone]
+        if options[:stage] || options[:body] || options[:evaluate] || options[:status] || options[:owner] || options[:recursive] || options[:pane] || options[:spawn] || options[:play] || options[:items] || options[:check_done] || options[:check_undone] || !options[:headless].nil?
           raise UsageError, "spine verify takes --pass, --fail, --note, --by, --if-revision, --name and --json; the other options are for show, set, check and start."
         end
         raise UsageError, "Give only one of --pass and --fail." if options[:pass] && options[:fail]
@@ -512,7 +514,7 @@ module Workspace
       end
 
       def spine_goal(args, options, parser, invocation)
-        if options[:stage] || options[:body] || options[:evaluate] || options[:status] || options[:note] || options[:owner] || options[:recursive] || options[:pane] || options[:spawn] || options[:play] || options[:items] || options[:check_done] || options[:check_undone]
+        if options[:stage] || options[:body] || options[:evaluate] || options[:status] || options[:note] || options[:owner] || options[:recursive] || options[:pane] || options[:spawn] || options[:play] || options[:items] || options[:check_done] || options[:check_undone] || !options[:headless].nil?
           raise UsageError, "spine goal set takes --if-revision, --by, --name and --json; the other options are for show, set, check and start."
         end
         verb = args.shift
@@ -531,7 +533,7 @@ module Workspace
       end
 
       def spine_check(args, options, parser, invocation)
-        if options[:stage] || options[:body] || options[:evaluate] || options[:status] || options[:note] || options[:owner] || options[:recursive] || options[:pane] || options[:spawn] || options[:play]
+        if options[:stage] || options[:body] || options[:evaluate] || options[:status] || options[:note] || options[:owner] || options[:recursive] || options[:pane] || options[:spawn] || options[:play] || !options[:headless].nil?
           raise UsageError, "spine check takes --item, --done, --undone, --if-revision, --by and --json; the other options are for show, set and start."
         end
         raise UsageError, "Give at least one --item N." if options[:items].to_a.empty?
@@ -553,7 +555,7 @@ module Workspace
 
       def spine_start(args, options, parser, invocation)
         if options[:stage] || options[:body] || options[:evaluate] || options[:status] || options[:note] || options[:owner] || options[:recursive] || options[:by]
-          raise UsageError, "spine start takes --pane, --spawn, --play, --if-revision and --json; the other options are for show and set."
+          raise UsageError, "spine start takes --pane, --spawn, --play, --headless, --if-revision and --json; the other options are for show and set."
         end
         raise UsageError, "Give only one of --pane and --spawn." if options[:pane] && options[:spawn]
         raise UsageError, "--max is for 'spine start --fan-out'." if options[:max] && !options[:fan_out]
@@ -561,6 +563,7 @@ module Workspace
           raise UsageError, "--fan-out starts new panes (--spawn); it cannot be combined with --pane." if options[:pane]
           raise UsageError, "--fan-out cannot be combined with --if-revision: it starts several stage files." if options[:if_revision]
           raise UsageError, "--play is not used by --fan-out: each sub-stage gets its own play." if options[:play]
+          raise UsageError, "--headless and --no-headless do not apply to --fan-out: it starts panes in a running session and launches nothing." unless options[:headless].nil?
           raise UsageError, "--max must be at least 1." if options[:max] && options[:max] < 1
         end
         if options[:spawn] && !Commands::SpineStart::AGENT_KINDS.include?(options[:spawn])
@@ -578,7 +581,7 @@ module Workspace
         start = -> {
           next @spine_start_command.fan_out(name: name, path: path, spawn: options[:spawn], max: options[:max] || Commands::SpineStart::DEFAULT_FAN_OUT) if options[:fan_out]
           @spine_start_command.start(name: name, path: path, pane: options[:pane], spawn: options[:spawn], play: options[:play],
-            if_revision: options[:if_revision], launch: spine_launcher(invocation))
+            if_revision: options[:if_revision], launch: spine_launcher(invocation, headless: options[:headless]))
         }
         doc = options[:json] ? @common.divert_output(invocation, &start) : start.call
         if options[:json]
@@ -593,9 +596,9 @@ module Workspace
 
       # What `spine start` uses to launch a workspace that has no session: `launch --play REF --prompt BRIEF`, with the
       # packs a launch sends (the spine pack among them). Returns `{ok:, reason:, message:, pane:}`.
-      def spine_launcher(invocation)
+      def spine_launcher(invocation, headless: nil)
         lambda do |workspace, play, prompt|
-          launched = @launcher.launch(invocation, [workspace], plays: Array(play), prompt: prompt, with_packs: true)
+          launched = @launcher.launch(invocation, [workspace], plays: Array(play), prompt: prompt, with_packs: true, headless: headless)
           launched_pane(launched)
         end
       end
