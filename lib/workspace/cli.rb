@@ -15,7 +15,7 @@ module Workspace
     # hint).
     SUBCOMMANDS = %w[
       init doctor launch start stop add add-project kill rename finish relaunch restore
-      focus deactivate reactivate tile resize capture agent agentd lock dev parent notes plan ticket skills spine journey goal pr rebase push promote projects go
+      focus deactivate reactivate tile resize capture fan-out agent agentd lock dev parent notes plan ticket skills spine journey goal pr rebase push promote projects go
       template capabilities daemon sessions review snapshot ask inbox hooks session-event agent-run handoff pipeline run library lib instructions workflow step work-queue wq
       ai
       run-and-report report-run-status layout config tmux statusline current
@@ -108,7 +108,7 @@ module Workspace
     # @param launcher [CLI::Launcher] what every launching verb shares
     # @param relauncher [CLI::Relauncher] stops and relaunches workspaces for `relaunch`
     # @param families [Hash{Symbol=>#call}] the family parser of each {ROUTES} key, called with the verb, its arguments and the {Invocation}
-    def initialize(config:, state:, project_config:, git:, window_manager:, doctor:, project_settings:, hook_runner:, project_detector:, launch_command:, kill_command:, finish_command:, start_command:, stop_command:, focus_command:, tile_command:, layout_command:, resize_command:, init_command:, repair_command:, cleanup_command:, prune_command:, claude_command:, lookup_command:, update_pane_command:, run_command:, run_result_store:, run_and_report_command:, capture_command:, wait_until_content_command:, lock_command:, dev_command:, parent_command:, session_event_command:, config_command:, statusline_command:, ask_command:, common:, names:, launcher:, relauncher:, families:, hooks_command: nil, agent_hook_setup: nil, name_migration: nil, notes_command: nil, notes_setup: nil, claude_trust: nil, ticket_command: nil, skills_command: nil, pull_request_command: nil, rebase_command: nil, push_command: nil, pr_feedback_command: nil, promote_command: nil, rename_command: nil, projects_command: nil, groups_command: nil, capabilities_command: nil, ui_command: nil, binding_command: nil, library_command: nil, library: nil, instructions_command: nil, instruction_composer: nil, workflow_start_command: nil, go_command: nil, restore_command: nil, snapshot_command: nil, events_command: nil, digest_command: nil, work_command: nil, cockpit_command: nil, project_actions_command: nil, remove_command: nil, inbox_command: nil, config_report: nil, tmuxinator_report: nil, exit_handler: Kernel, logger: Workspace::Logger.new, output: $stdout, error_output: $stderr, input: $stdin, working_dir: Dir.pwd, launch_mode: nil, liveness: nil, window_liveness: nil, env: ENV, workspace_name: nil)
+    def initialize(config:, state:, project_config:, git:, window_manager:, doctor:, project_settings:, hook_runner:, project_detector:, launch_command:, kill_command:, finish_command:, start_command:, stop_command:, focus_command:, tile_command:, layout_command:, resize_command:, init_command:, repair_command:, cleanup_command:, prune_command:, claude_command:, lookup_command:, update_pane_command:, run_command:, run_result_store:, run_and_report_command:, capture_command:, wait_until_content_command:, lock_command:, dev_command:, parent_command:, session_event_command:, config_command:, statusline_command:, ask_command:, common:, names:, launcher:, relauncher:, families:, hooks_command: nil, agent_hook_setup: nil, name_migration: nil, notes_command: nil, notes_setup: nil, claude_trust: nil, ticket_command: nil, skills_command: nil, pull_request_command: nil, rebase_command: nil, push_command: nil, pr_feedback_command: nil, promote_command: nil, rename_command: nil, projects_command: nil, groups_command: nil, capabilities_command: nil, ui_command: nil, binding_command: nil, library_command: nil, library: nil, instructions_command: nil, instruction_composer: nil, workflow_start_command: nil, go_command: nil, restore_command: nil, snapshot_command: nil, events_command: nil, digest_command: nil, work_command: nil, fan_out_command: nil, cockpit_command: nil, project_actions_command: nil, remove_command: nil, inbox_command: nil, config_report: nil, tmuxinator_report: nil, exit_handler: Kernel, logger: Workspace::Logger.new, output: $stdout, error_output: $stderr, input: $stdin, working_dir: Dir.pwd, launch_mode: nil, liveness: nil, window_liveness: nil, env: ENV, workspace_name: nil)
       @config = config
       @state = state
       @project_config = project_config
@@ -179,6 +179,7 @@ module Workspace
       @events_command = events_command
       @digest_command = digest_command
       @work_command = work_command
+      @fan_out_command = fan_out_command
       @cockpit_command = cockpit_command
       @config_report = config_report
       @tmuxinator_report = tmuxinator_report
@@ -255,6 +256,8 @@ module Workspace
         cmd_resize(args)
       when "capture"
         cmd_capture(args)
+      when "fan-out"
+        cmd_fan_out(args)
       when "wait-until-content"
         cmd_wait_until_content(args)
       when "lock"
@@ -567,6 +570,7 @@ module Workspace
           doctor          Check that all required dependencies are installed
           event-log       Show or compact the event log (state changes and agent activity)
           events          Read or follow the event log and every agent's hook events as one stream
+          fan-out         Send one message to the main agent pane of every running workspace whose name matches (queued when busy; --dry-run lists them)
           finish          Verify a worktree is clean and pushed, then remove it (default: the current one; optionally opens a PR; --force finishes anyway)
           focus           Bring a project's iTerm window to the front, centered and dimmed by focus.chain (not for headless projects)
           go              Start a workflow on a ticket, pull request, branch or free text; says which and why
@@ -4996,6 +5000,68 @@ module Workspace
       raise UsageError, "--follow needs --json" if options[:follow] && !options[:json]
 
       @digest_command.call(**options)
+    end
+
+    def cmd_fan_out(args)
+      patterns = []
+      body_opt = nil
+      json = false
+      options = {dry_run: false, include_runs: false}
+      help = false
+      parser = OptionParser.new do |opts|
+        opts.banner = "Usage: workspace fan-out [--name-matches TEXT]... [--body TEXT | TEXT... | -] [--dry-run] [--include-runs] [--json]"
+        opts.separator ""
+        opts.separator "Send one message to the main agent pane of every running workspace whose name contains TEXT"
+        opts.separator "(case-insensitive; with no --name-matches, every running workspace). The message goes through each"
+        opts.separator "workspace's agent daemon and waits for an idle pane, so a busy agent gets it when its turn ends."
+        opts.separator "Your own pane and panes a going workflow run owns are skipped. One workspace failing does not"
+        opts.separator "stop the others. Exits 0 when every row was sent, queued, skipped or listed, 3 when some failed, 1"
+        opts.separator "when all did or nothing matched."
+        opts.separator ""
+        opts.separator "Options:"
+        opts.on("--name-matches TEXT", "Pick workspaces whose name contains TEXT, ignoring case (repeatable; any one match picks it)") { |v| patterns << v }
+        opts.on("--body TEXT", "The message (or - to read it from stdin); else give it as words after the options") { |v| body_opt = v }
+        opts.on("--dry-run", "List the panes the message would go to and send nothing") { options[:dry_run] = true }
+        opts.on("--include-runs", "Also send to a pane a going workflow run owns (default: skip it)") { options[:include_runs] = true }
+        opts.on("--json", "Print one action document with a row per workspace") { json = true }
+        opts.on("-h", "--help", "Show this help") { help = true }
+        opts.separator ""
+        opts.separator "Examples:"
+        opts.separator "  workspace fan-out --name-matches myapp --dry-run    # which agents would hear it, nothing sent"
+        opts.separator "  workspace fan-out --name-matches myapp Please rebase onto main    # words after the options are the message"
+        opts.separator "  workspace fan-out --name-matches myapp --name-matches docs --body \"Stop and commit\"    # two filters"
+        opts.separator "  workspace fan-out --name-matches myapp -    # read the message from stdin, for a long or piped one"
+        opts.separator "  workspace fan-out --name-matches myapp --json Status please    # one row per workspace, for a program"
+      end
+      parser.parse!(args)
+      return @output.puts(parser.help) if help
+
+      raise UsageError, "Give the message with --body or as words, not both.\n\n#{parser.help}" if body_opt && args.any?
+
+      text = body_opt || args.join(" ")
+      text = @input.read.to_s if text == "-"
+      text = text.strip
+      raise UsageError, "fan-out needs a message: words after the options, --body TEXT, or - for stdin.\n\n#{parser.help}" if text.empty?
+
+      run_action("fan-out", json: json) do
+        outcome = @fan_out_command.call(patterns: patterns, body: text, self_pane: @invocation.env["TMUX_PANE"], **options)
+        unless json
+          results = outcome[:results]
+          sent = results.count { |row| %w[delivered queued would_send].include?(row["outcome"]) }
+          verb = options[:dry_run] ? "Would send to" : "Sent to"
+          skipped = results.count { |row| row["outcome"] == "skipped" }
+          failed = results.count { |row| row["outcome"] == "failed" }
+          line = "#{verb} #{sent} of #{results.size} workspaces"
+          line += "; #{skipped} skipped" if skipped.positive?
+          line += "; #{failed} failed" if failed.positive?
+          @output.puts line
+          results.reject { |row| %w[delivered would_send].include?(row["outcome"]) }.each do |row|
+            detail = row["reason"] || row["message"] || ((row["outcome"] == "queued") ? "queued at position #{row["position"]}" : nil)
+            @output.puts "  #{row["workspace"]}: #{row["outcome"]}#{" (#{detail})" if detail}"
+          end
+        end
+        outcome
+      end
     end
 
     def cmd_work(args)

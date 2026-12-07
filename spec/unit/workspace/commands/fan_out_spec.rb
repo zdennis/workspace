@@ -1,5 +1,3 @@
-require "workspace/commands/fan_out"
-
 RSpec.describe Workspace::Commands::FanOut do
   let(:names) { %w[myproject.worktree-a MyProject-b other web] }
   let(:alive) { names.to_h { |n| [n, true] } }

@@ -502,6 +502,20 @@ module CLITestHelpers
     end
   end
 
+  class FakeFanOutCommand
+    attr_reader :calls
+
+    def initialize(outcome: nil)
+      @calls = []
+      @outcome = outcome || {results: [], exit_code: 0, status: "ok"}
+    end
+
+    def call(patterns:, body:, dry_run: false, include_runs: false, self_pane: nil)
+      @calls << {patterns: patterns, body: body, dry_run: dry_run, include_runs: include_runs, self_pane: self_pane}
+      @outcome
+    end
+  end
+
   class FakeCaptureCommand
     CONTROL_METHODS = %i[calls].freeze
 

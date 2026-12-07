@@ -15,7 +15,7 @@ module HelpExamplesSpec
     "alfred", "alfred install", "alfred uninstall", "alfred info",
     "ask", "ask list", "ask answer", "ask deliver", "ask withdraw",
     "binding", "binding set", "binding show", "binding clear",
-    "capabilities", "capture", "cleanup", "current", "deactivate", "dir", "doctor",
+    "capabilities", "capture", "cleanup", "fan-out", "current", "deactivate", "dir", "doctor",
     "config", "config show", "config set", "config get", "config unset", "config edit", "config keys", "config validate",
     "daemon", "daemon status", "daemon restart", "daemon log", "daemon list", "daemon watch",
     "digest", "cockpit", "dev", "dev up", "dev down", "dev status", "dev wait", "dev leave", "dev __run",

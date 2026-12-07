@@ -145,6 +145,7 @@ RSpec.describe Workspace::CLI do
       events_command: overrides[:events_command],
       digest_command: overrides[:digest_command],
       work_command: overrides[:work_command],
+      fan_out_command: overrides[:fan_out_command],
       cockpit_command: overrides[:cockpit_command],
       project_actions_command: overrides[:project_actions_command],
       remove_command: overrides[:remove_command],
@@ -4140,6 +4141,103 @@ RSpec.describe Workspace::CLI do
       }.not_to raise_error
 
       expect(run_command.calls).not_to be_empty
+    end
+  end
+
+  describe "#run with fan-out" do
+    let(:fan_out_command) { CLITestHelpers::FakeFanOutCommand.new }
+
+    def run_fan_out(argv, command: fan_out_command, **overrides)
+      cli, output, error_output = build_test_cli(fan_out_command: command, **overrides)
+      [cli, output, error_output]
+    end
+
+    it "passes the filters, flags, joined words and the caller's pane" do
+      cli, output, = run_fan_out([], env: {"TMUX_PANE" => "%7"})
+      cli.run(["fan-out", "--name-matches", "app", "--name-matches", "docs", "--dry-run", "--include-runs", "please", "rebase"])
+
+      expect(fan_out_command.calls).to eq([{patterns: %w[app docs], body: "please rebase", dry_run: true, include_runs: true, self_pane: "%7"}])
+      expect(output.string).to include("Would send to 0 of 0 workspaces")
+    end
+
+    it "passes --name-matches values and the --name-matches=VALUE form as given" do
+      cli, = run_fan_out([])
+      cli.run(["fan-out", "--name-matches", "MyApp", "--name-matches=docs", "--body", "hi"])
+
+      expect(fan_out_command.calls.first[:patterns]).to eq(%w[MyApp docs])
+    end
+
+    it "takes the body from --body" do
+      cli, = run_fan_out([])
+      cli.run(["fan-out", "--body", "  stop and commit  "])
+
+      expect(fan_out_command.calls.first).to include(patterns: [], body: "stop and commit", dry_run: false)
+    end
+
+    it "reads the body from stdin for - and --body -" do
+      cli, = run_fan_out([], input: StringIO.new("from stdin\n"))
+      cli.run(["fan-out", "-"])
+      cli2, = run_fan_out([], input: StringIO.new("again\n"))
+      cli2.run(["fan-out", "--body", "-"])
+
+      expect(fan_out_command.calls.map { |c| c[:body] }).to eq(["from stdin", "again"])
+    end
+
+    it "refuses an empty message, and words together with --body" do
+      cli, = run_fan_out([])
+      expect { cli.run(["fan-out"]) }.to raise_error(FakeSystemExit) { |e| expect(e.status).to eq(1) }
+      expect { cli.run(["fan-out", "--body", "   "]) }.to raise_error(FakeSystemExit)
+      expect { cli.run(["fan-out", "--body", "a", "b"]) }.to raise_error(FakeSystemExit)
+      expect(fan_out_command.calls).to be_empty
+    end
+
+    it "prints a summary line then one line per undelivered row" do
+      results = [
+        {"workspace" => "a", "outcome" => "delivered", "pane" => "%1"},
+        {"workspace" => "b", "outcome" => "queued", "pane" => "%2", "position" => 2},
+        {"workspace" => "c", "outcome" => "skipped", "reason" => "self"}
+      ]
+      cli, output, = run_fan_out([], command: CLITestHelpers::FakeFanOutCommand.new(outcome: {results: results, exit_code: 0, status: "ok"}))
+      cli.run(["fan-out", "hi"])
+
+      expect(output.string.lines.map(&:chomp)).to eq(["Sent to 2 of 3 workspaces; 1 skipped", "  b: queued (queued at position 2)", "  c: skipped (self)"])
+    end
+
+    it "gives the action document with exit 0, 3 and 1" do
+      {"ok" => 0, "partial" => 3, "failed" => 1}.each do |status, code|
+        row = {"workspace" => "a", "outcome" => (status == "ok") ? "delivered" : "failed", "code" => "boom"}
+        rows = (status == "partial") ? [row, {"workspace" => "b", "outcome" => "delivered"}] : [row]
+        command = CLITestHelpers::FakeFanOutCommand.new(outcome: {results: rows, exit_code: code, status: status})
+        cli, output, = run_fan_out([], command: command)
+        if code.zero?
+          cli.run(["fan-out", "--json", "hi"])
+        else
+          expect { cli.run(["fan-out", "--json", "hi"]) }.to raise_error(FakeSystemExit) { |e| expect(e.status).to eq(code) }
+        end
+        doc = JSON.parse(output.string)
+        expect(doc).to include("action" => "fan-out", "status" => status)
+        expect(doc["results"].size).to eq(rows.size)
+      end
+    end
+
+    it "reports no_matching_workspaces as a JSON error" do
+      command = instance_double(Workspace::Commands::FanOut)
+      allow(command).to receive(:call).and_raise(Workspace::Error.new("none", code: "no_matching_workspaces", details: {"patterns" => ["x"]}))
+      cli, output, = run_fan_out([], command: command)
+
+      expect { cli.run(["fan-out", "--json", "--name-matches", "x", "hi"]) }.to raise_error(FakeSystemExit) { |e| expect(e.status).to eq(1) }
+      expect(JSON.parse(output.string)).to include("ok" => false, "code" => "no_matching_workspaces")
+    end
+
+    it "prints the help page, also as JSON" do
+      cli, output, = run_fan_out([])
+      cli.run(["fan-out", "--help"])
+      expect(output.string).to include("Usage: workspace fan-out", "Examples:")
+
+      cli2, output2, = run_fan_out([])
+      cli2.run(["fan-out", "--help", "--json"])
+      expect(JSON.parse(output2.string)).to include("usage", "examples")
+      expect(fan_out_command.calls).to be_empty
     end
   end
 
