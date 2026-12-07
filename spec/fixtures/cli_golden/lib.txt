@@ -13,6 +13,7 @@ invalid option: --bogus
 ### workspace lib
 --- exit 0
 --- stdout
+play      ai-monitor           builtin  Watch the main agent pane every five minutes, keep it moving and check its context
 play      binding              builtin  How to work in a pane that workspace has bound to a run, a review or a play
 play      commits              builtin  Cohesive commits, tests and lint first, no attribution, no push
 play      dev                  builtin  Queue for the project's shared dev environment before you implement, test or verify, and give it up when you are done

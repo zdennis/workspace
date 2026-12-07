@@ -635,12 +635,12 @@ RSpec.describe Workspace::InstructionComposer, "with the packs workspace ships" 
       pane_bindings: Workspace::PaneBindings.new(path: "/nonexistent/bindings.json"))
   end
 
-  it "ships exactly the thirteen packs, as plays, each readable with a description" do
+  it "ships exactly the fourteen packs, as plays, each readable with a description" do
     shipped = Workspace::LibraryStore.new(dir: builtin_dir, scope: "builtin")
 
     expect(Dir.children(builtin_dir).sort).to eq(%w[play spine template])
     plays = shipped.entries(kind: "play")
-    expect(plays.map { |e| e["ref"] }).to eq(%w[play/binding play/commits play/dev play/handoff play/implementation-plan play/notes play/orchestrator play/plan-review play/promote play/report play/research play/review play/spine])
+    expect(plays.map { |e| e["ref"] }).to eq(%w[play/ai-monitor play/binding play/commits play/dev play/handoff play/implementation-plan play/notes play/orchestrator play/plan-review play/promote play/report play/research play/review play/spine])
     expect(plays).to all(include("readable" => true, "link" => nil, "description" => a_string_matching(/\A\S.{10,}/)))
   end
 

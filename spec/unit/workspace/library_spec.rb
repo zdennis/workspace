@@ -146,6 +146,40 @@ RSpec.describe Workspace::Library do
     end
   end
 
+  describe "the shipped ai-monitor pack" do
+    let(:config) { instance_double(Workspace::Config, library_dir: File.join(@dir, "library"), builtin_library_dir: File.join(PROJECT_ROOT, "lib", "library")) }
+    let(:pack) { library.pack("ai-monitor", cwd: "/work/app") }
+    let(:text) { pack.last }
+
+    before { resolve_cwd_to("app") }
+
+    it "resolves to the built-in file with a description" do
+      expect(pack.first).to include("ref" => "play/ai-monitor", "scope" => "builtin")
+      expect(pack.first["path"]).to end_with("lib/library/play/ai-monitor.md")
+      expect(text).to match(/\A---\ndescription: \S/)
+    end
+
+    it "names the commands the monitor runs each tick" do
+      expect(text).to include("sessions --json", "handoff check --pane", "agent-run send", "--when-idle", "capture --pane")
+    end
+
+    it "starts with the rule that re-creates the schedule on every read" do
+      first = text.lines.find { |line| line.start_with?("- ") }
+
+      expect(first).to include("five minutes")
+      expect(first).to include("schedule")
+    end
+
+    it "never types into a pane bound to a workflow run" do
+      expect(text).to include("binding show --pane")
+      expect(text).to match(/never type into it/i)
+    end
+
+    it "keeps Bash calls to one plain command" do
+      expect(text).to match(/keep each Bash call to one plain command/i)
+    end
+  end
+
   describe "#play and #play_prompt" do
     let(:global) { library.global_store }
     let(:project) { library.project_store("app") }
