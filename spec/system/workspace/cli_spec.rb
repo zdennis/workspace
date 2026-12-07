@@ -4200,7 +4200,25 @@ RSpec.describe Workspace::CLI do
       cli, output, = run_fan_out([], command: CLITestHelpers::FakeFanOutCommand.new(outcome: {results: results, exit_code: 0, status: "ok"}))
       cli.run(["fan-out", "hi"])
 
-      expect(output.string.lines.map(&:chomp)).to eq(["Sent to 2 of 3 workspaces; 1 skipped", "  b: queued (queued at position 2)", "  c: skipped (self)"])
+      expect(output.string.lines.map(&:chomp)).to eq(["Sent to 2 of 3 workspaces (1 queued); 1 skipped", "  b: queued (queued at position 2)", "  c: skipped (self)"])
+    end
+
+    it "lists each would_send row when dry-running" do
+      results = [
+        {"workspace" => "a", "outcome" => "would_send", "pane" => "%1"},
+        {"workspace" => "c", "outcome" => "skipped", "reason" => "self"}
+      ]
+      cli, output, = run_fan_out([], command: CLITestHelpers::FakeFanOutCommand.new(outcome: {results: results, exit_code: 0, status: "ok"}))
+      cli.run(["fan-out", "--dry-run", "hi"])
+
+      expect(output.string.lines.map(&:chomp)).to eq(["Would send to 1 of 2 workspaces; 1 skipped", "  a: would_send", "  c: skipped (self)"])
+    end
+
+    it "takes a message that starts with - after --" do
+      cli, = run_fan_out([])
+      cli.run(["fan-out", "--", "-rf", "is", "bad"])
+
+      expect(fan_out_command.calls.first[:body]).to eq("-rf is bad")
     end
 
     it "gives the action document with exit 0, 3 and 1" do

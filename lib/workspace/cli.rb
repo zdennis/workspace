@@ -5018,6 +5018,9 @@ module Workspace
         opts.separator "stop the others. Exits 0 when every row was sent, queued, skipped or listed, 3 when some failed, 1"
         opts.separator "when all did or nothing matched."
         opts.separator ""
+        opts.separator "With no --name-matches the message goes to every running workspace, so run with --dry-run first."
+        opts.separator "A bare - as the message reads it from stdin. -- ends the options, so a message may start with -."
+        opts.separator ""
         opts.separator "Options:"
         opts.on("--name-matches TEXT", "Pick workspaces whose name contains TEXT, ignoring case (repeatable; any one match picks it)") { |v| patterns << v }
         opts.on("--body TEXT", "The message (or - to read it from stdin); else give it as words after the options") { |v| body_opt = v }
@@ -5051,11 +5054,14 @@ module Workspace
           verb = options[:dry_run] ? "Would send to" : "Sent to"
           skipped = results.count { |row| row["outcome"] == "skipped" }
           failed = results.count { |row| row["outcome"] == "failed" }
+          queued = results.count { |row| row["outcome"] == "queued" }
           line = "#{verb} #{sent} of #{results.size} workspaces"
+          line += " (#{queued} queued)" if queued.positive?
           line += "; #{skipped} skipped" if skipped.positive?
           line += "; #{failed} failed" if failed.positive?
           @output.puts line
-          results.reject { |row| %w[delivered would_send].include?(row["outcome"]) }.each do |row|
+          listed = options[:dry_run] ? %w[delivered] : %w[delivered would_send]
+          results.reject { |row| listed.include?(row["outcome"]) }.each do |row|
             detail = row["reason"] || row["message"] || ((row["outcome"] == "queued") ? "queued at position #{row["position"]}" : nil)
             @output.puts "  #{row["workspace"]}: #{row["outcome"]}#{" (#{detail})" if detail}"
           end
