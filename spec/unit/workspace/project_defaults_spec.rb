@@ -189,6 +189,16 @@ RSpec.describe Workspace::ProjectDefaults do
       expect(Dir.exist?(settings_dir)).to be(false)
     end
 
+    [Errno::EACCES.new("denied"), IOError.new("closed stream")].each do |error|
+      it "warns and writes nothing when reading the file raises #{error.class}" do
+        allow(YAML).to receive(:safe_load_file).and_raise(error)
+        outcome = defaults.install_if_absent("app", "/co")
+        expect(outcome.kind).to eq(:warning)
+        expect(outcome.message).to include("Skipped project defaults: ", error.message)
+        expect(Dir.exist?(settings_dir)).to be(false)
+      end
+    end
+
     it "warns and writes nothing for an invalid file" do
       File.write(path, "nope: 1\n")
       outcome = defaults.install_if_absent("app", "/co")

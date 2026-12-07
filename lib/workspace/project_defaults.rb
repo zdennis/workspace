@@ -119,6 +119,8 @@ module Workspace
       when "project_defaults_dir_unset", "repository_unknown", "project_defaults_not_found" then nil
       else raise
       end
+    rescue SystemCallError, IOError => e
+      Outcome.new(:warning, "Skipped project defaults: #{e.message}; fix the file, then run `workspace project defaults install`")
     end
 
     # @param settings_hash [Hash] a project's settings
