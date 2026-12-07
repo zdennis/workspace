@@ -1086,7 +1086,7 @@
         "global"
       ],
       "layers": [],
-      "doc": "Directory, absolute or under `~/`, that holds one project-defaults file per repository, at `OWNER/REPO.yml` (unset: no project defaults are read)",
+      "doc": "Directory, absolute or under `~/`, that holds one project-defaults file per repository, at `OWNER/REPO/project.yml` (unset: no project defaults are read)",
       "problems": []
     },
     {

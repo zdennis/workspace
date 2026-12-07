@@ -642,7 +642,7 @@ module Workspace
       Key.new(name: "library.install.user_agents_dir", scope: :global, type: :path, settable: true, default: "~/.claude/agents", examples: ["~/.claude/agents"], parser: USER_INSTALL_DIR,
         doc: "Directory, absolute or under `~/`, where `library install --user` copies a library agent (default `~/.claude/agents`)"),
       Key.new(name: "project.defaults_dir", scope: :global, type: :path, settable: true, examples: ["~/project-defaults"], parser: PROJECT_DEFAULTS_DIR,
-        doc: "Directory, absolute or under `~/`, that holds one project-defaults file per repository, at `OWNER/REPO.yml` (unset: no project defaults are read)"),
+        doc: "Directory, absolute or under `~/`, that holds one project-defaults file per repository, at `OWNER/REPO/project.yml` (unset: no project defaults are read)"),
       # notes.instructions and plan.stall_seconds are preferences.
       Key.new(name: "notes.instructions", scope: :project, resolve: :layered, overridable_in: [:global, :project, :worktree], type: :boolean, settable: true, default: true, parser: BOOLEAN,
         doc: "`true` or `false`: whether `start` and `launch` send the agent the built-in `notes` pack (where working notes go) with its first prompt (default `true`); `--no-packs` skips it for one run"),
