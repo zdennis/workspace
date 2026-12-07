@@ -71,8 +71,22 @@ RSpec.describe Workspace::WorkspaceLeftovers do
       result = leftovers.clear("gone", reason: "workspace_killed")
 
       expect(result).to eq(inbox: 0, asks: 0, warnings: [])
-      expect(Dir.children(tmpdir).grep_v(/\.lock\z/)).to be_empty
+      expect(Dir.children(tmpdir)).to be_empty
       expect(events).to be_empty
+    end
+
+    it "still returns the counts and prints a line when the event log raises" do
+      add_item("open")
+      ask_store_for.call("gone").add(question: "q", default: "d")
+      failing = double("event_log")
+      allow(failing).to receive(:record).and_raise(IOError, "disk full")
+      leftovers = described_class.new(inbox_for: inbox_for, ask_store_for: ask_store_for, event_log: failing, error_output: error_output)
+
+      result = leftovers.clear("gone", reason: "workspace_killed")
+
+      expect(result).to eq(inbox: 1, asks: 1, warnings: [])
+      expect(error_output.string).to include("could not log the resolution of an inbox item of gone (IOError)")
+      expect(error_output.string).to include("could not log the withdrawal of a question of gone (IOError)")
     end
 
     it "warns about a corrupt asks file and still clears the inbox" do

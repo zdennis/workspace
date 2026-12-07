@@ -186,7 +186,8 @@ module Workspace
 
     # Moves every live (`open` or `snoozed`) item the block accepts to `done`, under one
     # lock. Each item is settled first, so an expired one stays dismissed and is not
-    # offered to the block. Nothing accepted means no write.
+    # offered to the block. Nothing accepted means no write, and a missing file
+    # is left missing (no directory or lock file is created).
     #
     # @param by [Hash, nil] who resolved them
     # @param done_reason [String, nil] why they were marked `done`
@@ -194,6 +195,7 @@ module Workspace
     # @yieldreturn [Boolean] true to resolve it
     # @return [Array<Hash>] the records that changed, oldest first
     def resolve_all(by:, done_reason:)
+      return [] unless File.exist?(@path)
       modify(write: :if_changed) do |data|
         now = @clock.call
         records_in(data).select { |r| %w[open snoozed].include?(r["state"]) && yield(r) }.each do |record|
