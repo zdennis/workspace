@@ -57,7 +57,7 @@ RSpec.describe Workspace::ConfigReport, "golden documents" do
           tmuxinator.template tmuxinator.worktree_template tmuxinator.backups.keep tmuxinator.backups.max_age
           agent.kind agent.recovery.enabled agent.claude.trust_checkout agent.permissions.default agent.permissions.rules agent.permissions.hang_guard agent.permissions.hang_guard_max_denies agent.commands.claude agent.commands.codex agent.commands.opencode agent.commands.pi
           handoff.followup_interval handoff.followup_max handoff.followup_prompt focus.chain
-          workflows.default workflows.by_ref.jira workflows.by_ref.github_pr workflows.by_ref.github_issue workflows.by_ref.branch workflows.by_ref.prompt
+          library.sources workflows.default workflows.by_ref.jira workflows.by_ref.github_pr workflows.by_ref.github_issue workflows.by_ref.branch workflows.by_ref.prompt
           workflows.sources workflows.default_stall workflows.turn_failed_after workflows.permission_wait_limit workflows.downtime_after workflows.infra_retry.max workflows.recover.max_per_run
           go.branch_namer.enabled go.branch_namer.timeout go.branch_namer.command]
         now = now.merge("keys" => now["keys"].reject { |k| since_v1.include?(k["key"]) })
