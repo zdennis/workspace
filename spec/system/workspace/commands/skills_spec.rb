@@ -192,7 +192,7 @@ RSpec.describe Workspace::Commands::Skills do
       cmd.install(install_all: true, json: true)
 
       codex = document["harnesses"].find { |h| h["key"] == "codex" }
-      expect(codex["skills"].size).to eq(6)
+      expect(codex["skills"].size).to eq(7)
     end
 
     it "raises no_harness_found when none is there" do
@@ -278,7 +278,7 @@ RSpec.describe Workspace::Commands::Skills do
       expect(command.health.map { |entry| entry["status"] }).to eq(["missing"])
       expect(command.repair).to eq("fixed" => ["Claude Code"], "warnings" => [])
 
-      %w[workspace-template workspace-workflow].each do |name|
+      %w[workspace-lifecycle workspace-template workspace-workflow].each do |name|
         expect(File.readlink(File.join(dir, name))).to eq(File.join(root, name))
       end
       expect(before.keys.to_h { |name| [name, File.lstat(File.join(dir, name)).ino] }).to eq(before)
@@ -339,7 +339,7 @@ RSpec.describe Workspace::Commands::Skills do
       command.uninstall(dry_run: true)
 
       expect(linked?(skills_dir(".claude"))).to be(true)
-      expect(output.string).to include("Would remove 12")
+      expect(output.string).to include("Would remove 14")
     end
 
     it "prints one document with --json" do

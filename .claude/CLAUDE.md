@@ -414,7 +414,7 @@ New per-file detail goes there, never here.
 - `lib/workspace/skill_source.rb` — Where skill links point (Homebrew `opt` keg or the checkout), refusing linked worktrees.
 - `lib/workspace/skill_links.rb` — Inspects, plans and writes the links of one skills directory.
 - `lib/workspace/skills_state.rb` — `skills.json`, the record of declined harnesses.
-- `lib/skills/` — The six shipped skills that `skills install` links.
+- `lib/skills/` — The seven shipped skills that `skills install` links.
 - `script/check-skills` — Checks the skill files against the real CLI's commands, flags and error codes.
 - `lib/workspace/commands/rename.rb` — `rename`: renames a stopped worktree workspace's branch, directory, name and session.
 - `lib/workspace/rename_plan.rb` — The read-only half of `rename`: new names and every refusal.
