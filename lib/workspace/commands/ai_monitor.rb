@@ -13,7 +13,7 @@ module Workspace
 
       # @param agent_commands [Workspace::AgentCommands] the default kind and its configured command
       # @param library [Workspace::Library] finds the pack and builds its prompt and binding
-      # @param binder [Workspace::Commands::Binding] binds the pane (`#bind`)
+      # @param binder [Workspace::Commands::Binding] binds the pane (`#bind`) and names a run that owns it (`#owning_run`)
       # @param output [IO] receives the dry-run argv
       # @param error_output [IO] receives warnings
       # @param exec [#call] replaces the process with the argv; defaults to `Kernel.exec`
@@ -34,11 +34,15 @@ module Workspace
       # @param cwd [String] where the pack is looked up from
       # @return [Array<String>, nil] the argv on a dry run; nothing returns after a real exec
       # @raise [Workspace::Error] code `monitor_no_pane` without a pane, `monitor_no_scheduler` for a
-      #   kind with no scheduler and no `force`
+      #   kind with no scheduler and no `force`, `pane_bound_to_run` when a going workflow run owns the pane
       def call(workspace:, pane:, main_pane: nil, dry_run: false, force: false, cwd: Dir.pwd)
         if pane.to_s.empty?
-          raise Workspace::Error.new("`ai monitor` runs inside a tmux pane, and $TMUX_PANE is not set.",
+          raise Workspace::Error.new("`ai monitor` runs inside a tmux pane, and $TMUX_PANE is not set. Run it from a pane of the workspace's tmux session, or add a monitor pane to a template (see docs/README.template.md).",
             code: "monitor_no_pane", details: {"workspace" => workspace})
+        end
+        if (run = @binder.owning_run(pane: pane))
+          raise Workspace::Error.new("Pane #{pane} is bound to workflow run #{run}; `ai monitor` would replace that binding. Run it in another pane of this workspace.",
+            code: "pane_bound_to_run", details: {"workspace" => workspace, "pane" => pane, "run" => run})
         end
         kind = @agent_commands.kind(workspace)
         scheduler = SCHEDULER_KINDS.include?(kind)
@@ -65,7 +69,8 @@ module Workspace
       private
 
       # A configured `claude --continue || claude` resumes the last conversation in this directory,
-      # which is the main agent's; the monitor takes the last alternative, the fresh start.
+      # which is the main agent's; the monitor takes the last alternative, the fresh start. A `||` quoted
+      # inside an argument is split too: only the documented `cmd --continue || cmd` shape is handled.
       def fresh_start(command)
         command.split("||").last.to_s.strip
       end

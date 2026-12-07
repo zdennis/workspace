@@ -551,7 +551,7 @@ module Workspace
           agent           Drive a workspace agent: agent run "prompt", agent status request|post
           agentd          Run the long-lived workspace agent daemon for a project, or replace it (agentd restart)
           agent-run       Send a message to a running agent, or type into a pane (command, inject, restart, send, queue)
-          ai              Show a workspace's AI panes, or restart one by stopping the agent and resuming its conversation (list, status, restart)
+          ai              Show a workspace's AI panes, or restart one by stopping the agent and resuming its conversation (list, status, restart), or start a monitor (monitor)
           alfred          Manage the Alfred workflow for workspace focus
           ask             Record a question an unattended agent hit, with its default (this workspace's, or ask [WS])
           binding         Bind a pane to a workflow run, a PR review or a play, so it survives /clear and compaction

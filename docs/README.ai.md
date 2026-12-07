@@ -53,7 +53,7 @@ A configured agent command of the form `cmd --continue || cmd` is reduced to its
 
 Because the pane is bound to the pack, a restart, `ai restart`, `restore`, a recovery, `/clear` or `handoff new` hands the pack back through the SessionStart hook, and the pack re-creates the five-minute schedule if the restart dropped it. If the binding failed at start, the monitor still runs, with a warning, but it does not get its schedule back after a restart; run `ai monitor` again in that pane.
 
-Claude Code is the supported kind. For a kind with no scheduler (Codex today) the monitor would tick once, so `ai monitor` refuses with `monitor_no_scheduler` unless you pass `--force`. Without `$TMUX_PANE` it refuses with `monitor_no_pane` and starts nothing.
+Claude Code is the supported kind. For a kind with no scheduler (Codex today) the monitor would tick once, so `ai monitor` refuses with `monitor_no_scheduler` unless you pass `--force`. Without `$TMUX_PANE` it refuses with `monitor_no_pane` and starts nothing. In a pane a going workflow run owns it refuses with `pane_bound_to_run`, since binding the monitor there would take the pane from the run.
 
 No shipped template opens a monitor pane. Run `workspace ai monitor` by hand in a second pane (never the main agent's own), or have a template set open one with `{{MONITOR_COMMAND}}`, which renders `workspace ai monitor`, placed after the agent pane. See "Adding a monitor pane" in [the template docs](README.template.md).
 

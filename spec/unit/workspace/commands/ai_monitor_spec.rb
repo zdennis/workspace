@@ -19,7 +19,7 @@ RSpec.describe Workspace::Commands::AiMonitor do
       allow(ac).to receive(:command_for).with("ws", kind).and_return(command)
     end
   end
-  let(:binder) { double("Binding", bind: {}) }
+  let(:binder) { double("Binding", bind: {}, owning_run: nil) }
   let(:output) { StringIO.new }
   let(:error_output) { StringIO.new }
   let(:execed) { [] }
@@ -105,6 +105,16 @@ RSpec.describe Workspace::Commands::AiMonitor do
       expect(error_output.string).to include("tick once")
       expect(execed.fetch(0)).to eq(["codex", "Read \"/lib/library/play/ai-monitor.md\" and follow it."])
     end
+  end
+
+  it "refuses a pane a going workflow run owns and neither binds nor execs" do
+    allow(binder).to receive(:owning_run).with(pane: "%7").and_return("wr_1")
+    expect { run }.to raise_error(Workspace::Error) { |e|
+      expect(e.code).to eq("pane_bound_to_run")
+      expect(e.details).to eq("workspace" => "ws", "pane" => "%7", "run" => "wr_1")
+    }
+    expect(binder).not_to have_received(:bind)
+    expect(execed).to be_empty
   end
 
   it "prints the argv on a dry run and neither execs nor binds" do

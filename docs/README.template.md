@@ -61,7 +61,7 @@ workspace template apply --all --dry-run --diff
 workspace template apply --all
 ```
 
-The monitor must come after the agent pane: the first agent pane in the config is taken as the main one. A pane in between shifts the later pane indexes, so in both files change the second `resize-pane` target from `0.2` to `0.3` and `startup_pane` from `2` to `3`, or put the line in a second window instead. The built-in set's own [README](../lib/library/template/default/README.md) walks through it with an example.
+The monitor must come after the agent pane: the first agent pane in the config is taken as the main one. A pane in between shifts the later pane indexes, so in both files change the second `resize-pane` target from `0.2` to `0.3` and `startup_pane` from `2` to `3`, or put the line in a second window instead. A running workspace gets the new pane when it is relaunched (`workspace template apply --relaunch`, or `workspace relaunch`). The built-in set's own [README](../lib/library/template/default/README.md) walks through it with an example.
 
 ## Sets and how one is chosen
 

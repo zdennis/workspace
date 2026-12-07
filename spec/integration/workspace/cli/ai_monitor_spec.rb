@@ -23,7 +23,7 @@ RSpec.describe Workspace::CLI::Ai do
   let(:agent_commands) do
     Workspace::AgentCommands.new(config_resolver: Workspace::ConfigResolver.new(project_settings: Workspace::ProjectSettings.new(config: config)))
   end
-  let(:binder) { double("binder", bind: {}) }
+  let(:binder) { double("binder", bind: {}, owning_run: nil) }
   let(:execed) { [] }
   let(:output) { StringIO.new }
   let(:error_output) { StringIO.new }
