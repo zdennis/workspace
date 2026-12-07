@@ -307,6 +307,12 @@ RSpec.describe Workspace::Commands::Capabilities do
       expect(document["features"]).to include("capture_follow" => 1)
     end
 
+    it "reports fan_out 1" do
+      command.call(json: true)
+
+      expect(document["features"]).to include("fan_out" => 1)
+    end
+
     it "reports launch_prompt_status 1 once the closing line tells a lost prompt" do
       command.call(json: true)
 

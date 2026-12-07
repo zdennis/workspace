@@ -108,6 +108,7 @@ workspace <subcommand> [options]
 | doctor | [README](docs/README.doctor.md) | Check that all required dependencies are installed |
 | event-log | [README](docs/README.event-log.md) | Show or compact the append-only event log of state changes and agent activity |
 | events | [README](docs/README.events.md) | Read or follow the event log and every agent's hook events (tool, sub-agent, session, prompt) as one stream, resumable by cursor |
+| fan-out | [README](docs/README.fan-out.md) | Send one message to the main agent pane of every running workspace matching `--name-matches` (`--dry-run` lists them first) |
 | finish | [README](docs/README.finish.md) | Verify a worktree is clean and pushed, then remove it (default: the one you are in; optionally opens a PR) |
 | focus | [README](docs/README.focus.md) | Bring a project's iTerm window to the front, centered and dimmed by `focus.chain` (`--center` also centers) |
 | go | [README](docs/README.go.md) | Start a workflow with one argument: a ticket, pull request, issue or branch, or free text for a new branch (a sentence holding one pull request or issue link, or one uppercase ticket key or link, is read as that ref; `--text` keeps it plain). Free text makes a new worktree workspace (`--here` runs it in the current one; `--project NAME` starts one in another project from any directory); a ref makes or reuses one, or runs in place for the current branch; prints the workflow it chose and why |

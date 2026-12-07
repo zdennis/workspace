@@ -158,6 +158,7 @@ features (0 = not available):
   step_check_ids         1
   capture_json           1
   capture_follow         1
+  fan_out                1
 
 dependencies:
   window-tool not found

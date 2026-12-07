@@ -46,6 +46,8 @@ All forms: `workspace agent-run send --name WS --pane %ID --json` plus:
 | Target is `waiting` on a permission or question | Do not send `--body`; `--when-idle` is refused with `pane_waiting`. Read `waiting_message` from `sessions` (a Codex pane can read `waiting` too, on sign-in, trust and approval screens). Answer with `--keys "y Enter"` only if the person told you to; otherwise use `ask` or `inbox`. |
 | Press keys | `--keys "Up Enter"`. Real tmux key names only, add `Enter` yourself, at most 64. |
 
+To send one message to many workspaces at once, use `workspace fan-out --name-matches TEXT --dry-run` first, then without `--dry-run` (see its `--help`).
+
 Plain `--body` with no mode types straight in even mid-turn; use it only on a shell or a pane you know is idle. Do not pile up prompts: one consolidated message beats nine.
 
 ## Refusals and exit codes
