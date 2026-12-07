@@ -283,6 +283,7 @@ New per-file detail goes there, never here.
 - `lib/workspace/inbox_derived.rb` — The rows `inbox list --include-derived` works out and never stores.
 - `lib/workspace/inbox_acks.rb` — The acked or snoozed derived inbox rows.
 - `lib/workspace/ask_store.rb` — Append-only store for `workspace ask` questions.
+- `lib/workspace/workspace_leftovers.rb` — Closes a gone workspace's open inbox items and questions, logging each, so kill and prune leave nothing waiting for a person.
 - `lib/workspace/task_store.rb` — One-file-per-task store; `start` creates, `finish`/`kill` archive.
 - `lib/workspace/lock_namespace.rb` — Resolves the shared lock namespace from a working directory.
 - `lib/workspace/lock_holder.rb` — Identifies the calling agent's pid and start time and checks holder liveness.
