@@ -1776,7 +1776,7 @@ module Workspace
         ]
       },
       "start" => {
-        usage: ["spine start [WORKSPACE] STAGE-PATH [--pane PANE | --spawn KIND] [--play REF] [--if-revision REV] [--json]",
+        usage: ["spine start [WORKSPACE] STAGE-PATH [--pane PANE | --spawn KIND] [--play REF] [--headless | --no-headless] [--if-revision REV] [--json]",
           "spine start [WORKSPACE] STAGE-PATH --fan-out [--spawn KIND] [--max N] [--json]"],
         summary: "Get an agent working on one stage",
         about: [
@@ -1797,10 +1797,12 @@ module Workspace
           ["--pane PANE", "The pane to send the stage to, a pane id (%21) or window.pane (0.1) of the workspace's session"],
           ["--spawn KIND", "Split a new pane and start that agent in it (#{AGENT_KINDS})"],
           ["--play REF", "The play to send (default: the stage's play:, else research, implementation-plan or review by its kind)"],
+          ["--[no-]headless", "Launch a workspace that has no session in plain tmux, or not. Default as for `workspace launch` (launch.headless, else the platform rule). No effect when the workspace already has a running session; not with --fan-out"],
           ["--fan-out", "Start every startable sub-stage of STAGE-PATH, each in a new pane"],
           ["--max N", "With --fan-out: spawn at most N panes (default 3)"],
           SPINE_IF_REVISION, JSON_OPT],
         examples: [
+          ["workspace spine start verify --headless", "launch a stopped workspace in plain tmux, with no iTerm2 window, then send it the stage's brief"],
           ["workspace spine start verify", "set the verify stage in_progress and type its brief into the stage's owner pane, else the main agent pane"],
           ["workspace spine start api.worktree-login implement/api --spawn codex", "split a new pane, start Codex in it and type the brief there"],
           ["workspace spine start research --pane %21 --play review", "type the brief into pane %21 with the review play instead of the research one"],

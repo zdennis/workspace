@@ -218,10 +218,10 @@ RSpec.describe Workspace::Commands::Capabilities do
       expect(document["features"]).to include("spine_set" => 3)
     end
 
-    it "reports spine_start 2 once spine start writes, delivers, binds and reopens a failed check" do
+    it "reports spine_start 3 once spine start takes --[no-]headless" do
       command.call(json: true)
 
-      expect(document["features"]).to include("spine_start" => 2)
+      expect(document["features"]).to include("spine_start" => 3)
     end
 
     it "reports spine_fanout 1 once spine start --fan-out starts the sub-stages of a stage" do
