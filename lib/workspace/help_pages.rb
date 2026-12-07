@@ -4525,12 +4525,77 @@ module Workspace
       }
     }.freeze
 
+    PROJECT_NAME_OPT = name_opt("The workspace whose repository and project to use (default: detected from the current directory)").freeze
+    PROJECT_ABOUT = [
+      "Needs the global config key project.defaults_dir first (workspace config set project.defaults_dir DIR); while it is",
+      "unset every verb exits 1 with the code project_defaults_dir_unset. A repository's project defaults are then one file,",
+      "<project.defaults_dir>/<owner>/<repo>/project.yml, found from the checkout's origin remote, holding the settings a",
+      "new project of that repository starts with."
+    ].freeze
+
+    PROJECT = {
+      "defaults" => {
+        usage: ["project defaults [--name NAME] [--json]"],
+        summary: "Show the repository's project defaults file and how it compares with the project's settings",
+        about: [
+          *PROJECT_ABOUT,
+          "",
+          "Prints the file's path, its owner/repo key, its values and whether the project's settings are absent,",
+          "match the file or differ from it. A missing or invalid file, an unknown remote or an unset directory exits 1",
+          "(--json prints the code: project_defaults_dir_unset, repository_unknown, project_defaults_not_found,",
+          "project_defaults_invalid). Changes nothing."
+        ],
+        options: [PROJECT_NAME_OPT, JSON_OPT],
+        examples: [
+          ["workspace project defaults", "see the defaults file for this repository and whether this project's settings already match it"],
+          ["workspace project defaults --name api-fix", "the same for the repository of workspace api-fix"],
+          ["workspace project defaults --json", "for a script: one document with path, key, values and settings (absent, matches or differs)"]
+        ]
+      },
+      "defaults install" => {
+        usage: ["project defaults install [--name NAME] [--force] [--dry-run] [--json]"],
+        summary: "Copy the repository's project defaults file into the project's settings",
+        about: [
+          *PROJECT_ABOUT,
+          "",
+          "Without --force, a project that already has a settings file is refused (project_settings_exist). With --force",
+          "the settable keys are replaced by the file's after a backup of the settings; hooks, layouts and worktree_hooks",
+          "stay. --dry-run writes and backs up nothing."
+        ],
+        options: [PROJECT_NAME_OPT, ["--force", "Replace the settable keys of settings that already exist"],
+          ["--dry-run", "Report what would be installed; write nothing"], JSON_OPT],
+        examples: [
+          ["workspace project defaults install", "seed this project's settings from its repository's defaults file"],
+          ["workspace project defaults install --force --dry-run", "see what replacing the existing settings would do, writing nothing"],
+          ["workspace project defaults install --force --json", "for a script: replace the settable keys and print the row, with the backup's path"]
+        ]
+      },
+      "defaults export" => {
+        usage: ["project defaults export [--name NAME] [--force] [--stdout] [--json]"],
+        summary: "Write the project's settings out as the repository's project defaults file",
+        about: [
+          *PROJECT_ABOUT,
+          "",
+          "Writes the project's default-able settings. A project with no settings file exits 1 (project_settings_not_found);",
+          "a defaults file that exists is refused (project_defaults_exist) unless --force. --stdout prints the YAML and",
+          "writes nothing. A warning on stderr says when notes.dir is set, since it is one checkout's own path."
+        ],
+        options: [PROJECT_NAME_OPT, ["--force", "Replace a defaults file that exists"],
+          ["--stdout", "Print the YAML and write no file"], JSON_OPT],
+        examples: [
+          ["workspace project defaults export --stdout", "preview the defaults file this project's settings would make"],
+          ["workspace project defaults export", "share this project's settings as its repository's defaults file"],
+          ["workspace project defaults export --force --json", "for a script: replace the file and print the row with its path and values"]
+        ]
+      }
+    }.freeze
+
     # The tables by command; the specs and the routing tests read them.
     COMMANDS = {
       "plan" => PLAN, "daemon" => DAEMON, "workflow" => WORKFLOW, "library" => LIBRARY, "spine" => SPINE,
       "binding" => BINDING, "step" => STEP, "review" => REVIEW, "pr" => PR, "ticket" => TICKET, "goal" => GOAL, "template" => TEMPLATE, "work-queue" => WORK_QUEUE,
       "notes" => NOTES, "instructions" => INSTRUCTIONS, "ui" => UI, "event-log" => EVENT_LOG, "projects" => PROJECTS,
-      "projects group" => GROUPS, "config" => CONFIG, "layout" => LAYOUT, "ask" => ASK, "inbox" => INBOX,
+      "projects group" => GROUPS, "project" => PROJECT, "config" => CONFIG, "layout" => LAYOUT, "ask" => ASK, "inbox" => INBOX,
       "agent-run" => AGENT_RUN, "handoff" => HANDOFF, "ai" => AI, "lock" => LOCK, "dev" => DEV, "pipeline" => PIPELINE,
       "skills" => SKILLS
     }.freeze

@@ -237,6 +237,7 @@ New per-file detail goes there, never here.
 - `lib/workspace/cli/agent.rb` — `CLI::Agent`, the `agent`, `agentd`, `daemon`, `sessions` and `review` verb family parser.
 - `lib/workspace/cli/agent_run.rb` — `CLI::AgentRun`, the `agent-run` and `handoff` verb family parser.
 - `lib/workspace/cli/ai.rb` — `CLI::Ai`, the `ai` verb family parser.
+- `lib/workspace/cli/project.rb` — `CLI::Project`, the `project` verb family parser: `project defaults [install|export]` and the flags each takes.
 - `lib/workspace/commands/ai.rb` — The `ai` verbs: `list`/`status` rows over the daemon's snapshot (raw-tmux agents included, not restartable) and `restart` through the daemon.
 - `lib/workspace/commands/ai_monitor.rb` — `ai monitor`: binds the calling pane to the `ai-monitor` pack and execs the default agent on it.
 - `lib/workspace/cli/session_event_wiring.rb` — `CLI::SessionEventWiring.build`, the one construction of `Commands::SessionEvent` and its guards, which takes the objects `build_cli` shares and builds the rest, without needing `lib/workspace.rb`.
@@ -561,7 +562,7 @@ New per-file detail goes there, never here.
 
 ## Subcommands
 
-init, doctor, launch, start, add, stop, kill, finish, relaunch, restore, focus, list, status, whereis, shell-init, agent, daemon, pipeline, sessions, review, snapshot, session-event, lock, dev, parent, notes, plan, ticket, skills, spine, pr, rebase, push, promote, go, projects, ask, inbox, capabilities, ui, binding, library, instructions, workflow, step, rename, template, fan-out
+init, doctor, launch, start, add, stop, kill, finish, relaunch, restore, focus, list, status, whereis, shell-init, agent, daemon, pipeline, sessions, review, snapshot, session-event, lock, dev, parent, notes, plan, ticket, skills, spine, pr, rebase, push, promote, go, projects, project, ask, inbox, capabilities, ui, binding, library, instructions, workflow, step, rename, template, fan-out
 
 ## Adding a Subcommand
 

@@ -505,6 +505,7 @@ require_relative "workspace/cli/pipeline"
 require_relative "workspace/cli/plan_spine"
 require_relative "workspace/cli/work_queue"
 require_relative "workspace/cli/template"
+require_relative "workspace/cli/project"
 require_relative "workspace/cli/session_event_wiring"
 require_relative "workspace/cli/session_event_entry"
 require_relative "workspace/cli"
@@ -1556,6 +1557,11 @@ module Workspace
       selection: template_selection, locks: name_migration, project_config: project_config, writer: tmuxinator_config_writer,
       retention: TmuxinatorBackupConfig.new(config_resolver: config_resolver, error_output: error_output), library: library, template_in_use: template_in_use, output: output)
     template_family = CLI::Template.new(template_command: template_command, backups_command: template_backups_command, relauncher: relauncher, common: common, names: names, working_dir: working_dir)
+    project_defaults_config = ProjectDefaultsConfig.new(config_resolver: config_resolver, error_output: error_output)
+    project_defaults = ProjectDefaults.new(config: project_defaults_config, git: git, repo_remote: repo_remote, project_settings: project_settings)
+    project_defaults_command = Commands::ProjectDefaults.new(project_defaults: project_defaults, project_settings: project_settings,
+      workspace_checkout: workspace_checkout, file_backup: file_backup, output: output, error_output: error_output)
+    project_family = CLI::Project.new(project_defaults_command: project_defaults_command, common: common, working_dir: working_dir)
     plan_spine_family = CLI::PlanSpine.new(plan_command: plan_command, plan_dispatch_command: plan_dispatch_command, plan_task_command: plan_task_command,
       spine_command: spine_command, spine_init_command: spine_init_command, spine_start_command: spine_start_command, goal_command: goal_command,
       status_scope: status_scope, project_detector: project_detector, launcher: launcher, common: common, names: names, working_dir: working_dir)
@@ -1644,7 +1650,7 @@ module Workspace
       launcher: launcher,
       relauncher: relauncher,
       agent_hook_setup: agent_hook_setup,
-      families: {workflow: workflow_family, agent: agent_family, agent_run: agent_run_family, ai: ai_family, pipeline: pipeline_family, plan_spine: plan_spine_family, template: template_family, work_queue: work_queue_family},
+      families: {workflow: workflow_family, agent: agent_family, agent_run: agent_run_family, ai: ai_family, pipeline: pipeline_family, plan_spine: plan_spine_family, template: template_family, project: project_family, work_queue: work_queue_family},
       working_dir: working_dir,
       config: config,
       state: state,

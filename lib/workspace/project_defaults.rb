@@ -23,13 +23,18 @@ module Workspace
       @project_settings = project_settings
     end
 
+    # @return [String] the defaults directory
+    # @raise [Workspace::Error] `project_defaults_dir_unset` when the key is unset
+    def require_dir
+      @config.dir || raise(Error.new("project.defaults_dir is not set. Set it with: workspace config set project.defaults_dir DIR", code: "project_defaults_dir_unset"))
+    end
+
     # @param checkout_path [String] a checkout of the repository
     # @return [Hash] `{dir:, owner:, repo:, path:}`; owner and repo are lowercase
     # @raise [Workspace::Error] `project_defaults_dir_unset`, or `repository_unknown` when there is
     #   no `origin` remote or its URL names no `owner/repo`
     def locate(checkout_path)
-      dir = @config.dir
-      raise Error.new("project.defaults_dir is not set. Set it with: workspace config set project.defaults_dir DIR", code: "project_defaults_dir_unset") unless dir
+      dir = require_dir
 
       remote = @git.remote_url(checkout_path)
       owner, repo = remote && @repo_remote.owner_repo(remote)

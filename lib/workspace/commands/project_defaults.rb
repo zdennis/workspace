@@ -102,6 +102,7 @@ module Workspace
       private
 
       def locate(name, working_dir)
+        @project_defaults.require_dir
         checkout = @workspace_checkout.resolve(name, working_dir: working_dir, allow_detached: true)
         [checkout["workspace"], @project_defaults.locate(checkout["path"])]
       end

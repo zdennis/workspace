@@ -15,7 +15,7 @@ module Workspace
     # hint).
     SUBCOMMANDS = %w[
       init doctor launch start stop add add-project kill rename finish relaunch restore
-      focus deactivate reactivate tile resize capture fan-out agent agentd lock dev parent notes plan ticket skills spine journey goal pr rebase push promote projects go
+      focus deactivate reactivate tile resize capture fan-out agent agentd lock dev parent notes plan ticket skills spine journey goal pr rebase push promote projects project go
       template capabilities daemon sessions review snapshot ask inbox hooks session-event agent-run handoff pipeline run library lib instructions workflow step work-queue wq
       ai
       run-and-report report-run-status layout config tmux statusline current
@@ -25,7 +25,7 @@ module Workspace
 
     # The verbs a family parser takes, each to the key of its object in +families:+. {#run} hands
     # such a verb, its arguments and the run's {Invocation} to that family before its own case.
-    ROUTES = {"workflow" => :workflow, "step" => :workflow, "agent" => :agent, "agentd" => :agent, "daemon" => :agent, "sessions" => :agent, "review" => :agent, "agent-run" => :agent_run, "handoff" => :agent_run, "ai" => :ai, "pipeline" => :pipeline, "plan" => :plan_spine, "spine" => :plan_spine, "journey" => :plan_spine, "goal" => :plan_spine, "template" => :template, "work-queue" => :work_queue, "wq" => :work_queue}.freeze
+    ROUTES = {"workflow" => :workflow, "step" => :workflow, "agent" => :agent, "agentd" => :agent, "daemon" => :agent, "sessions" => :agent, "review" => :agent, "agent-run" => :agent_run, "handoff" => :agent_run, "ai" => :ai, "pipeline" => :pipeline, "plan" => :plan_spine, "spine" => :plan_spine, "journey" => :plan_spine, "goal" => :plan_spine, "template" => :template, "project" => :project, "work-queue" => :work_queue, "wq" => :work_queue}.freeze
 
     # @param workspace_name [Workspace::WorkspaceName, nil] settles a given workspace name to its on-disk spelling (nil leaves names as given)
     # @param config [Workspace::Config] configuration for path lookups
@@ -591,6 +591,7 @@ module Workspace
           plan            Show and run a workspace's plan (IMPLEMENTATION_PLAN.md): status, path, show, init, start, pause, delete
           pipeline        Deprecated (use workflow): inspect and drive a project's agent pipeline
           pr              Open a pull request for a workspace's branch without finishing it (create) and read its review feedback (feedback)
+          project         A repository's project defaults file: show, install, export (not `projects`)
           projects        Group workspaces by repository (main checkout + worktrees); name several repositories as a group
           promote         Move the work in a main checkout (changes and branch commits) into a new worktree workspace
           prune           Remove worktree projects whose PR is closed or merged

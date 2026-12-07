@@ -40,6 +40,7 @@ module HelpExamplesSpec
     "pr", "pr create", "pr feedback",
     "projects", "projects list", "projects show", "projects members", "projects stop", "projects kill",
     "projects group", "projects group create", "projects group add", "projects group list", "projects group show",
+    "project", "project defaults", "project defaults install", "project defaults export",
     "promote", "prune", "push", "reactivate", "rebase", "relaunch", "remove", "rename", "repair", "resize", "restore",
     "run", "run-and-report", "report-run-status", "session-event", "sessions", "set-command", "shell-init", "snapshot",
     "review", "review show", "review list",

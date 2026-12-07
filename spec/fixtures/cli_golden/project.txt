@@ -1,0 +1,178 @@
+### workspace project --help
+--- exit 0
+--- stdout
+Usage: workspace project defaults [--name NAME] [--json]
+       workspace project defaults install [--name NAME] [--force] [--dry-run] [--json]
+       workspace project defaults export [--name NAME] [--force] [--stdout] [--json]
+
+A project's defaults are one file per repository that seeds the settings a new project starts with.
+
+Subcommands:
+  defaults          Show the repository's project defaults file and how it compares with the project's settings
+  defaults install  Copy the repository's project defaults file into the project's settings
+  defaults export   Write the project's settings out as the repository's project defaults file
+Run `workspace project defaults VERB --help` for a verb's options.
+
+        --name NAME                  The workspace whose repository and project to use (default: detected from the current directory)
+        --force                      Replace what is already there (install, export)
+        --dry-run                    Write nothing (install)
+        --stdout                     Print the YAML, write no file (export)
+        --json                       Print one JSON document
+    -h, --help                       Show this help
+
+Examples:
+  workspace project defaults    # see the defaults file for this repository and whether this project's settings already match it
+  workspace project defaults install    # seed this project's settings from its repository's defaults file
+  workspace project defaults export --stdout    # preview the defaults file this project's settings would make
+--- stderr
+--- end
+### workspace project --help --json
+--- exit 0
+--- stdout
+{"usage":["workspace project defaults [--name NAME] [--json]","workspace project defaults install [--name NAME] [--force] [--dry-run] [--json]","workspace project defaults export [--name NAME] [--force] [--stdout] [--json]"],"description":"A project's defaults are one file per repository that seeds the settings a new project starts with.","options":[],"examples":[{"command":"workspace project defaults","scenario":"see the defaults file for this repository and whether this project's settings already match it"},{"command":"workspace project defaults install","scenario":"seed this project's settings from its repository's defaults file"},{"command":"workspace project defaults export --stdout","scenario":"preview the defaults file this project's settings would make"}],"sections":[{"heading":"Subcommands","text":"defaults          Show the repository's project defaults file and how it compares with the project's settings\n  defaults install  Copy the repository's project defaults file into the project's settings\n  defaults export   Write the project's settings out as the repository's project defaults file\nRun `workspace project defaults VERB --help` for a verb's options.\n\n        --name NAME                  The workspace whose repository and project to use (default: detected from the current directory)\n        --force                      Replace what is already there (install, export)\n        --dry-run                    Write nothing (install)\n        --stdout                     Print the YAML, write no file (export)\n        --json                       Print one JSON document\n    -h, --help                       Show this help"}]}
+--- stderr
+--- end
+### workspace project defaults --help
+--- exit 0
+--- stdout
+Usage: workspace project defaults [--name NAME] [--json]
+
+Show the repository's project defaults file and how it compares with the project's settings.
+
+Needs the global config key project.defaults_dir first (workspace config set project.defaults_dir DIR); while it is
+unset every verb exits 1 with the code project_defaults_dir_unset. A repository's project defaults are then one file,
+<project.defaults_dir>/<owner>/<repo>/project.yml, found from the checkout's origin remote, holding the settings a
+new project of that repository starts with.
+
+Prints the file's path, its owner/repo key, its values and whether the project's settings are absent,
+match the file or differ from it. A missing or invalid file, an unknown remote or an unset directory exits 1
+(--json prints the code: project_defaults_dir_unset, repository_unknown, project_defaults_not_found,
+project_defaults_invalid). Changes nothing.
+
+Options:
+    --name NAME                  The workspace whose repository and project to use (default: detected from the current directory)
+    --json                       Print one JSON document
+    -h, --help                   Show this help
+
+Examples:
+  workspace project defaults    # see the defaults file for this repository and whether this project's settings already match it
+  workspace project defaults --name api-fix    # the same for the repository of workspace api-fix
+  workspace project defaults --json    # for a script: one document with path, key, values and settings (absent, matches or differs)
+--- stderr
+--- end
+### workspace project defaults --help --json
+--- exit 0
+--- stdout
+{"usage":["workspace project defaults [--name NAME] [--json]"],"description":"Show the repository's project defaults file and how it compares with the project's settings.\n\nNeeds the global config key project.defaults_dir first (workspace config set project.defaults_dir DIR); while it is\nunset every verb exits 1 with the code project_defaults_dir_unset. A repository's project defaults are then one file,\n<project.defaults_dir>/<owner>/<repo>/project.yml, found from the checkout's origin remote, holding the settings a\nnew project of that repository starts with.\n\nPrints the file's path, its owner/repo key, its values and whether the project's settings are absent,\nmatch the file or differ from it. A missing or invalid file, an unknown remote or an unset directory exits 1\n(--json prints the code: project_defaults_dir_unset, repository_unknown, project_defaults_not_found,\nproject_defaults_invalid). Changes nothing.","options":[{"flags":"--name NAME","description":"The workspace whose repository and project to use (default: detected from the current directory)"},{"flags":"--json","description":"Print one JSON document"},{"flags":"-h, --help","description":"Show this help"}],"examples":[{"command":"workspace project defaults","scenario":"see the defaults file for this repository and whether this project's settings already match it"},{"command":"workspace project defaults --name api-fix","scenario":"the same for the repository of workspace api-fix"},{"command":"workspace project defaults --json","scenario":"for a script: one document with path, key, values and settings (absent, matches or differs)"}]}
+--- stderr
+--- end
+### workspace project defaults install --help
+--- exit 0
+--- stdout
+Usage: workspace project defaults install [--name NAME] [--force] [--dry-run] [--json]
+
+Copy the repository's project defaults file into the project's settings.
+
+Needs the global config key project.defaults_dir first (workspace config set project.defaults_dir DIR); while it is
+unset every verb exits 1 with the code project_defaults_dir_unset. A repository's project defaults are then one file,
+<project.defaults_dir>/<owner>/<repo>/project.yml, found from the checkout's origin remote, holding the settings a
+new project of that repository starts with.
+
+Without --force, a project that already has a settings file is refused (project_settings_exist). With --force
+the settable keys are replaced by the file's after a backup of the settings; hooks, layouts and worktree_hooks
+stay. --dry-run writes and backs up nothing.
+
+Options:
+    --name NAME                  The workspace whose repository and project to use (default: detected from the current directory)
+    --force                      Replace the settable keys of settings that already exist
+    --dry-run                    Report what would be installed; write nothing
+    --json                       Print one JSON document
+    -h, --help                   Show this help
+
+Examples:
+  workspace project defaults install    # seed this project's settings from its repository's defaults file
+  workspace project defaults install --force --dry-run    # see what replacing the existing settings would do, writing nothing
+  workspace project defaults install --force --json    # for a script: replace the settable keys and print the row, with the backup's path
+--- stderr
+--- end
+### workspace project defaults install --help --json
+--- exit 0
+--- stdout
+{"usage":["workspace project defaults install [--name NAME] [--force] [--dry-run] [--json]"],"description":"Copy the repository's project defaults file into the project's settings.\n\nNeeds the global config key project.defaults_dir first (workspace config set project.defaults_dir DIR); while it is\nunset every verb exits 1 with the code project_defaults_dir_unset. A repository's project defaults are then one file,\n<project.defaults_dir>/<owner>/<repo>/project.yml, found from the checkout's origin remote, holding the settings a\nnew project of that repository starts with.\n\nWithout --force, a project that already has a settings file is refused (project_settings_exist). With --force\nthe settable keys are replaced by the file's after a backup of the settings; hooks, layouts and worktree_hooks\nstay. --dry-run writes and backs up nothing.","options":[{"flags":"--name NAME","description":"The workspace whose repository and project to use (default: detected from the current directory)"},{"flags":"--force","description":"Replace the settable keys of settings that already exist"},{"flags":"--dry-run","description":"Report what would be installed; write nothing"},{"flags":"--json","description":"Print one JSON document"},{"flags":"-h, --help","description":"Show this help"}],"examples":[{"command":"workspace project defaults install","scenario":"seed this project's settings from its repository's defaults file"},{"command":"workspace project defaults install --force --dry-run","scenario":"see what replacing the existing settings would do, writing nothing"},{"command":"workspace project defaults install --force --json","scenario":"for a script: replace the settable keys and print the row, with the backup's path"}]}
+--- stderr
+--- end
+### workspace project defaults export --help
+--- exit 0
+--- stdout
+Usage: workspace project defaults export [--name NAME] [--force] [--stdout] [--json]
+
+Write the project's settings out as the repository's project defaults file.
+
+Needs the global config key project.defaults_dir first (workspace config set project.defaults_dir DIR); while it is
+unset every verb exits 1 with the code project_defaults_dir_unset. A repository's project defaults are then one file,
+<project.defaults_dir>/<owner>/<repo>/project.yml, found from the checkout's origin remote, holding the settings a
+new project of that repository starts with.
+
+Writes the project's default-able settings. A project with no settings file exits 1 (project_settings_not_found);
+a defaults file that exists is refused (project_defaults_exist) unless --force. --stdout prints the YAML and
+writes nothing. A warning on stderr says when notes.dir is set, since it is one checkout's own path.
+
+Options:
+    --name NAME                  The workspace whose repository and project to use (default: detected from the current directory)
+    --force                      Replace a defaults file that exists
+    --stdout                     Print the YAML and write no file
+    --json                       Print one JSON document
+    -h, --help                   Show this help
+
+Examples:
+  workspace project defaults export --stdout    # preview the defaults file this project's settings would make
+  workspace project defaults export    # share this project's settings as its repository's defaults file
+  workspace project defaults export --force --json    # for a script: replace the file and print the row with its path and values
+--- stderr
+--- end
+### workspace project defaults export --help --json
+--- exit 0
+--- stdout
+{"usage":["workspace project defaults export [--name NAME] [--force] [--stdout] [--json]"],"description":"Write the project's settings out as the repository's project defaults file.\n\nNeeds the global config key project.defaults_dir first (workspace config set project.defaults_dir DIR); while it is\nunset every verb exits 1 with the code project_defaults_dir_unset. A repository's project defaults are then one file,\n<project.defaults_dir>/<owner>/<repo>/project.yml, found from the checkout's origin remote, holding the settings a\nnew project of that repository starts with.\n\nWrites the project's default-able settings. A project with no settings file exits 1 (project_settings_not_found);\na defaults file that exists is refused (project_defaults_exist) unless --force. --stdout prints the YAML and\nwrites nothing. A warning on stderr says when notes.dir is set, since it is one checkout's own path.","options":[{"flags":"--name NAME","description":"The workspace whose repository and project to use (default: detected from the current directory)"},{"flags":"--force","description":"Replace a defaults file that exists"},{"flags":"--stdout","description":"Print the YAML and write no file"},{"flags":"--json","description":"Print one JSON document"},{"flags":"-h, --help","description":"Show this help"}],"examples":[{"command":"workspace project defaults export --stdout","scenario":"preview the defaults file this project's settings would make"},{"command":"workspace project defaults export","scenario":"share this project's settings as its repository's defaults file"},{"command":"workspace project defaults export --force --json","scenario":"for a script: replace the file and print the row with its path and values"}]}
+--- stderr
+--- end
+### workspace project --bogus
+--- exit 1
+--- stdout
+--- stderr
+invalid option: --bogus
+--- end
+### workspace project --bogus --json
+--- exit 1
+--- stdout
+{"schema_version":1,"ok":false,"error":"invalid option: --bogus","code":"usage"}
+--- stderr
+--- end
+### workspace project
+--- exit 0
+--- stdout
+Usage: workspace project defaults [--name NAME] [--json]
+       workspace project defaults install [--name NAME] [--force] [--dry-run] [--json]
+       workspace project defaults export [--name NAME] [--force] [--stdout] [--json]
+
+A project's defaults are one file per repository that seeds the settings a new project starts with.
+
+Subcommands:
+  defaults          Show the repository's project defaults file and how it compares with the project's settings
+  defaults install  Copy the repository's project defaults file into the project's settings
+  defaults export   Write the project's settings out as the repository's project defaults file
+Run `workspace project defaults VERB --help` for a verb's options.
+
+        --name NAME                  The workspace whose repository and project to use (default: detected from the current directory)
+        --force                      Replace what is already there (install, export)
+        --dry-run                    Write nothing (install)
+        --stdout                     Print the YAML, write no file (export)
+        --json                       Print one JSON document
+    -h, --help                       Show this help
+
+Examples:
+  workspace project defaults    # see the defaults file for this repository and whether this project's settings already match it
+  workspace project defaults install    # seed this project's settings from its repository's defaults file
+  workspace project defaults export --stdout    # preview the defaults file this project's settings would make
+--- stderr
+--- end
