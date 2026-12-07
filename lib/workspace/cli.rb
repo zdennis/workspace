@@ -5015,8 +5015,8 @@ module Workspace
         opts.separator "(case-insensitive; with no --name-matches, every running workspace). The message goes through each"
         opts.separator "workspace's agent daemon and waits for an idle pane, so a busy agent gets it when its turn ends."
         opts.separator "Your own pane and panes a going workflow run owns are skipped. One workspace failing does not"
-        opts.separator "stop the others. Exits 0 when every row was sent, queued, skipped or listed, 3 when some failed, 1"
-        opts.separator "when all did or nothing matched."
+        opts.separator "stop the others. Exits 0 when at least one pane got (or would get) the message and none failed,"
+        opts.separator "3 when some failed, 1 when all failed, every row was skipped or nothing matched."
         opts.separator ""
         opts.separator "With no --name-matches the message goes to every running workspace, so run with --dry-run first."
         opts.separator "A bare - as the message reads it from stdin. -- ends the options, so a message may start with -."
@@ -5050,7 +5050,7 @@ module Workspace
         outcome = @fan_out_command.call(patterns: patterns, body: text, self_pane: @invocation.env["TMUX_PANE"], **options)
         unless json
           results = outcome[:results]
-          sent = results.count { |row| %w[delivered queued would_send].include?(row["outcome"]) }
+          sent = results.count { |row| Commands::FanOut::REACHED.include?(row["outcome"]) }
           verb = options[:dry_run] ? "Would send to" : "Sent to"
           skipped = results.count { |row| row["outcome"] == "skipped" }
           failed = results.count { |row| row["outcome"] == "failed" }
@@ -5060,10 +5060,10 @@ module Workspace
           line += "; #{skipped} skipped" if skipped.positive?
           line += "; #{failed} failed" if failed.positive?
           @output.puts line
-          listed = options[:dry_run] ? %w[delivered] : %w[delivered would_send]
-          results.reject { |row| listed.include?(row["outcome"]) }.each do |row|
+          unlisted = options[:dry_run] ? %w[delivered] : %w[delivered would_send]
+          results.reject { |row| unlisted.include?(row["outcome"]) }.each do |row|
             detail = row["reason"] || row["message"] || ((row["outcome"] == "queued") ? "queued at position #{row["position"]}" : nil)
-            @output.puts "  #{row["workspace"]}: #{row["outcome"]}#{" (#{detail})" if detail}"
+            @output.puts TerminalText.escape("  #{row["workspace"]}: #{row["outcome"]}#{" (#{detail})" if detail}")
           end
         end
         outcome

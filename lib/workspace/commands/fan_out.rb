@@ -9,6 +9,9 @@ module Workspace
     # queues it. One workspace failing never stops the others. The command prints nothing: the
     # caller owns all output, so the sender it is given must not print either.
     class FanOut
+      # Outcomes of a row whose pane got, or on a dry run would get, the message.
+      REACHED = %w[delivered queued would_send].freeze
+
       # @param project_config [Workspace::ProjectConfig] lists the workspace names (`available_projects`)
       # @param liveness [Workspace::Liveness] tells running workspaces from stopped ones
       # @param panes [Workspace::PaneDispatch] reads the daemon's panes and picks the main agent pane
@@ -28,7 +31,8 @@ module Workspace
       # @param dry_run [Boolean] report the panes that would be sent to, and send nothing
       # @param include_runs [Boolean] also send to a pane a going workflow run owns
       # @param self_pane [String, nil] the caller's own pane id ("%19"), which is never sent to
-      # @return [Hash] `{results:, exit_code:, status:}`, the shape {CLI::Common#run_action} takes.
+      # @return [Hash] `{results:, exit_code:, status:}`, the shape {CLI::Common#run_action} takes;
+      #   status is `failed` when no row reached a pane, even if none failed (all skipped).
       #   Each row has `"workspace"` and an `"outcome"`: `delivered` or `queued` (with `"pane"`,
       #   `"id"`, `"position"`), `would_send`, `skipped` (`"reason"`: `self`, `run_owned` with
       #   `"run"`, or `unknown_liveness`) or `failed` (`"code"`, `"message"`, `"details"`, and
@@ -45,16 +49,17 @@ module Workspace
           raise Workspace::UsageError, "A pattern is blank, which would match every workspace; leave patterns out to pick them all."
         end
 
-        skipped, targets = select(patterns)
+        skipped, targets = pick_targets(patterns.map(&:strip))
         results = skipped + targets.map { |name| send_to(name, body, dry_run, include_runs, self_pane) }
         status = JsonEnvelope.action_status(results)
+        status = "failed" if results.none? { |row| REACHED.include?(row["outcome"]) }
         status = "dry_run" if dry_run && status == "ok"
         {results: results, exit_code: JsonEnvelope::ACTION_EXIT_CODES.fetch(status), status: status}
       end
 
       private
 
-      def select(patterns)
+      def pick_targets(patterns)
         wanted = patterns.map(&:downcase)
         names = @project_config.available_projects.select do |name|
           wanted.empty? || wanted.any? { |pattern| name.downcase.include?(pattern) }

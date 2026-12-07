@@ -38,11 +38,11 @@ Each matched workspace gets one row with a `workspace` and an `outcome`:
 
 | Code | When |
 |------|------|
-| 0 | Every row was delivered, queued, skipped or listed (`would_send`) |
+| 0 | At least one row was delivered, queued or listed (`would_send`) and none failed |
 | 3 | Some rows failed and others did not (`partial`) |
-| 1 | Every row failed, or no running workspace matched (`no_matching_workspaces`) |
+| 1 | Every row failed, every row was skipped (no pane got the message), or no running workspace matched (`no_matching_workspaces`) |
 
-Skipped rows are never failures.
+Skipped rows are never failures, but a run where every row is skipped exits 1 with `status: failed`, so a script can tell that nothing was sent.
 
 The human summary counts queued rows as sent, for example `Sent to 3 of 4 workspaces (1 queued); 1 skipped`. A dry run lists each `would_send` row (`  name: would_send`); a real send lists only the rows that were not delivered.
 

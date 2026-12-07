@@ -65,11 +65,17 @@ RSpec.describe Workspace::Commands::FanOut do
     context "when every match has unknown liveness" do
       let(:alive) { names.to_h { |n| [n, nil] } }
 
-      it "skips them all without raising no_matching_workspaces" do
+      it "skips them all without raising no_matching_workspaces, and fails because nothing was sent" do
         result = command.call(patterns: [], body: "hi")
         expect(result[:results].size).to eq(4)
         expect(result[:results]).to all(include("outcome" => "skipped", "reason" => "unknown_liveness"))
+        expect(result).to include(status: "failed", exit_code: 1)
       end
+    end
+
+    it "ignores spaces around a pattern" do
+      sent = sent_to { command.call(patterns: [" web "], body: "hi") }
+      expect(sent).to include("web")
     end
 
     it "refuses a blank pattern instead of matching every workspace" do
@@ -110,9 +116,15 @@ RSpec.describe Workspace::Commands::FanOut do
       sent = sent_to do
         result = command.call(patterns: ["web"], body: "hi", self_pane: "%3")
         expect(result[:results]).to eq([{"workspace" => "web", "outcome" => "skipped", "reason" => "self", "pane" => "%3"}])
-        expect(result[:exit_code]).to eq(0)
+        expect(result).to include(status: "failed", exit_code: 1)
       end
       expect(sent).to be_empty
+    end
+
+    it "exits 0 when another pane got the message beside a skipped own pane" do
+      result = command.call(patterns: %w[web other], body: "hi", self_pane: "%3")
+      expect(outcomes(result)).to eq("web" => "skipped", "other" => "delivered")
+      expect(result).to include(status: "ok", exit_code: 0)
     end
 
     context "with a run-owned pane" do
@@ -174,8 +186,13 @@ RSpec.describe Workspace::Commands::FanOut do
     end
 
     it "does not count skipped rows as failures" do
+      allow(binder).to receive(:owning_run).with(pane: "%3").and_return("wr_1")
+      expect(command.call(patterns: %w[web other], body: "hi")).to include(status: "ok", exit_code: 0)
+    end
+
+    it "fails when every row was skipped, since nothing was sent" do
       allow(binder).to receive(:owning_run).and_return("wr_1")
-      expect(command.call(patterns: ["web"], body: "hi")).to include(status: "ok", exit_code: 0)
+      expect(command.call(patterns: ["web"], body: "hi")).to include(status: "failed", exit_code: 1)
     end
   end
 
