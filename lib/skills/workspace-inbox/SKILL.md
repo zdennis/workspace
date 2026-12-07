@@ -86,4 +86,6 @@ workspace ui open notes --path payment-retries.md --print
 | Hide for a while | `inbox snooze ID... --for 2h` or `--until ISO` |
 | Hide a derived row until it changes | `inbox ack DERIVED_ID...` |
 
+`kill`, `finish` and `prune` also close a gone workspace's own items (marked done) and withdraw its open questions; project and global items stay.
+
 Derived rows are worked out on the spot and never stored. A question is answered or withdrawn through `ask`, never acked or snoozed: that is `use_ask_answer`. Other errors: `unknown_inbox_item`, `ambiguous_inbox_item` (add a scope), `unknown_derived_item`, `inbox_store_unreadable`. A command given several ids exits 3 when only some worked.

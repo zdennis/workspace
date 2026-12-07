@@ -451,8 +451,10 @@ nothing is read from stdin. Answering no prints `Cancelled.` and exits 0.
 - If you run it from inside one of the worktrees, that worktree is removed last,
   and the result is printed once its worktree is gone and before its session
   ends.
-- Agent daemons and each workspace's pipeline and asks files are left alone, as
-  with `workspace kill`.
+- Each removed worktree's own inbox items are resolved and its open questions
+  withdrawn, as with `workspace kill` (project and global inbox items stay).
+- Agent daemons and each workspace's pipeline files are left alone, as with
+  `workspace kill`.
 
 ### kill exit codes
 
