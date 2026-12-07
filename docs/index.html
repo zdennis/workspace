@@ -215,7 +215,8 @@ my-workflow        source:1
       <ul>
         <li><code>workspace</code> — router and ground rules for the CLI: workspaces, worktrees, agents in tmux panes, everyday verbs.</li>
         <li><code>workspace-lifecycle</code> — create, restore and end workspaces and worktrees: <code>start</code>, <code>launch</code>, <code>promote</code>, <code>prune</code>.</li>
-        <li><code>workspace-workflow</code> — start and follow workflow runs: <code>go</code>, <code>workflow start</code>, <code>workflow status</code>.</li>
+        <li><code>workspace-go</code> — <code>/workspace-go REF</code> or "workspace go this": asks which workflow, dry-runs, then starts a <code>go</code> run.</li>
+        <li><code>workspace-workflow</code> — start and follow workflow runs: <code>workflow start</code>, <code>workflow run</code>, <code>workflow status</code>.</li>
         <li><code>workspace-agent-run</code> — talk to another workspace's agent: message, ping, nudge, run a command and wait.</li>
         <li><code>workspace-inbox</code> — leave to-dos and questions for the person, answer an agent's <code>ask</code>.</li>
         <li><code>workspace-template</code> — choose, check and apply the tmuxinator template sets behind pane layouts.</li>
