@@ -103,7 +103,7 @@ module Workspace
         ]
       },
       "start" => {
-        usage: ["plan start [--name WORKSPACE] [--task ID [--pane PANE | --spawn KIND]] [--json]"],
+        usage: ["plan start [--name WORKSPACE] [--task ID [--pane PANE | --spawn KIND]] [--headless | --no-headless] [--json]"],
         summary: "Set status: active, then launch the workspace or send its agent the plan",
         about: [
           "Launches the workspace with the implementation-plan play, or sends the main agent pane the play",
@@ -119,8 +119,10 @@ module Workspace
           ["--task ID", "Send only this task (its id, such as T3)"],
           ["--pane PANE", "With --task: the pane to send it to, a pane id (%19) or window.pane (0.1)"],
           ["--spawn KIND", "With --task: start a new agent pane for it (#{AGENT_KINDS})"],
+          ["--[no-]headless", "Launch a stopped workspace in plain tmux, or not. Default as for `workspace launch` (launch.headless, else the platform rule). No effect when the workspace already has a running session"],
           JSON_OPT],
         examples: [
+          ["workspace plan start --headless", "launch a stopped workspace in plain tmux, with no iTerm2 window, then send it the plan"],
           ["workspace plan start", "set the plan active, then launch the workspace or type the play into its main agent pane"],
           ["workspace plan start --name api.worktree-x --json", "the same for one workspace by name, with a JSON action document"],
           ["workspace plan start --task T4", "type task T4 into the task's owner pane, else the main agent pane, and write the pane onto the task"],

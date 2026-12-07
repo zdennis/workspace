@@ -9,7 +9,7 @@ workspace plan status [--name WORKSPACE | --project [NAME] | --all | --file PATH
 workspace plan path [--name WORKSPACE] [--json]
 workspace plan show [--name WORKSPACE]
 workspace plan init [--name WORKSPACE] [--title TITLE] [--from FILE] [--force] [--json]
-workspace plan start [--name WORKSPACE] [--task ID [--pane PANE | --spawn KIND]] [--json]
+workspace plan start [--name WORKSPACE] [--task ID [--pane PANE | --spawn KIND]] [--[no-]headless] [--json]
 workspace plan pause [--name WORKSPACE] [--interrupt] [--json]
 workspace plan delete [--name WORKSPACE] --yes [--json]
 workspace plan task add --title TEXT [--id ID] [--state STATE] [--reason TEXT] [--phase NAME | --after ID] [--if-revision REV] [--name WORKSPACE] [--json]
@@ -28,7 +28,7 @@ Without `--name`, the workspace is the one detected from the current directory. 
 | `path` | Prints the plan's absolute path alone, whether or not the file exists. Makes nothing |
 | `show` | Prints the plan file as it is. Fails with `no_plan` when there is none |
 | `init` | Writes a new plan into the notes directory, making the directory first. `--title` sets the title (default: the title of the workspace's task, else none). `--from FILE` imports an existing document as the plan: it gets new frontmatter unless it has its own (then `--title` is ignored). Fails with `plan_exists` when a plan is there; `--force` replaces it. The file is written whole or not at all |
-| `start` | Sets `status: active`, then gets an agent working on the plan (see [Start, pause and delete](#start-pause-and-delete)). With `--task`, sends that one task to one pane (see [One task](#one-task)) |
+| `start` | Sets `status: active`, then gets an agent working on the plan (see [Start, pause and delete](#start-pause-and-delete)). With `--task`, sends that one task to one pane (see [One task](#one-task)). `--[no-]headless` launches a workspace that has no session in plain tmux (no iTerm2, AppleScript or window-tool), or not; default: the `launch.headless` config key if set, else the rule in [`launch`](README.launch.md). No effect when the workspace already has a running session; the other `plan` verbs refuse it |
 | `pause` | Sets `status: paused`. Interrupts nothing unless `--interrupt` is given |
 | `delete` | Renames the plan to `IMPLEMENTATION_PLAN.md.deleted-<time>`. Needs `--yes` |
 | `task` | `add`, `set-state`, `set-title` or `move` changes one task line (see [Task verbs](#task-verbs)) |

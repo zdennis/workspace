@@ -74,7 +74,7 @@ module Workspace
         "handoff_wait" => 1,
         "dev_queue" => 2,
         "dev_down_holder" => 1,
-        "plan" => 7,
+        "plan" => 8,
         "ticket" => 2,
         "skills" => 1,
         "template" => 1,

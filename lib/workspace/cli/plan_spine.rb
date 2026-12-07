@@ -16,7 +16,7 @@ module Workspace
         "path" => %i[name json],
         "show" => %i[name],
         "init" => %i[name title from force json],
-        "start" => %i[name task pane spawn json],
+        "start" => %i[name task pane spawn headless json],
         "pause" => %i[name interrupt json],
         "delete" => %i[name yes json],
         "task" => %i[name task id title state reason phase after before if_revision json]
@@ -111,6 +111,7 @@ module Workspace
           opts.on("--if-revision REV", "task: refuse with stale_revision unless the plan's revision is REV") { |v| take_plan_flag(options, :if_revision, v) }
           opts.on("--pane PANE", "start --task: the pane to send it to, a pane id (%19) or window.pane (0.1)") { |v| take_plan_flag(options, :pane, v) }
           opts.on("--spawn KIND", "start --task: start a new agent pane for it (#{Commands::PlanDispatch::AGENT_KINDS.join(", ")})") { |v| take_plan_flag(options, :spawn, v) }
+          opts.on("--[no-]headless", "start: launch a stopped workspace in plain tmux, or not. Default as for workspace launch (launch.headless, else the platform rule). No effect when the workspace already has a running session") { |v| take_plan_flag(options, :headless, v) }
           opts.on("--interrupt", "pause: interrupt the owner panes that are working") { take_plan_flag(options, :interrupt, true) }
           opts.on("--json", "Print one JSON document (see docs/README.plan.md)") { take_plan_flag(options, :json, true) }
           opts.on("-h", "--help", "Show this help") { options[:help] = true }
@@ -195,9 +196,9 @@ module Workspace
         when "start"
           @common.run_action(invocation, "plan start", json: options[:json]) do
             row = if options[:task]
-              @plan_dispatch_command.start_task(name: name, task_id: options[:task], pane: options[:pane], spawn: options[:spawn], launch: plan_launcher(invocation))
+              @plan_dispatch_command.start_task(name: name, task_id: options[:task], pane: options[:pane], spawn: options[:spawn], launch: plan_launcher(invocation, headless: options[:headless]))
             else
-              @plan_dispatch_command.start(name: name, launch: plan_launcher(invocation))
+              @plan_dispatch_command.start(name: name, launch: plan_launcher(invocation, headless: options[:headless]))
             end
             plan_verb_outcome(name, row, options[:json], invocation)
           end
@@ -260,9 +261,9 @@ module Workspace
 
       # What `plan start` uses to launch a workspace that has no session: `launch --play implementation-plan
       # --prompt "Continue the plan."` (or a task's prompt), with the packs a launch sends. Returns `{ok:, reason:, message:, pane:}`.
-      def plan_launcher(invocation)
+      def plan_launcher(invocation, headless: nil)
         lambda do |workspace, prompt = Commands::PlanDispatch::CONTINUE_PROMPT|
-          launched_pane(@launcher.launch(invocation, [workspace], plays: [Commands::PlanDispatch::PLAY], prompt: prompt, with_packs: true))
+          launched_pane(@launcher.launch(invocation, [workspace], plays: [Commands::PlanDispatch::PLAY], prompt: prompt, with_packs: true, headless: headless))
         end
       end
 

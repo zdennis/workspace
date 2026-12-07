@@ -60,8 +60,19 @@ RSpec.describe Workspace::CLI::PlanSpine do
       expect(run("plan", "start", "--json")).to be_nil
 
       expect(launcher).to have_received(:launch).with(invocation, ["app"], plays: [Workspace::Commands::PlanDispatch::PLAY],
-        prompt: Workspace::Commands::PlanDispatch::CONTINUE_PROMPT, with_packs: true)
+        prompt: Workspace::Commands::PlanDispatch::CONTINUE_PROMPT, with_packs: true, headless: nil)
       expect(JSON.parse(out.string)).to include("action" => "plan start", "results" => [hash_including("workspace" => "app", "outcome" => "started", "pane" => "%3")])
+    end
+
+    [["--headless", true], ["--no-headless", false]].each do |flag, value|
+      it "hands plan start #{flag} to the launcher as headless: #{value}" do
+        allow(plan_dispatch_command).to receive(:start) { |name:, launch:| launch.call(name).merge("outcome" => "started").transform_keys(&:to_s) }
+
+        run("plan", "start", flag, "--json")
+
+        expect(launcher).to have_received(:launch).with(invocation, ["app"], plays: [Workspace::Commands::PlanDispatch::PLAY],
+          prompt: Workspace::Commands::PlanDispatch::CONTINUE_PROMPT, with_packs: true, headless: value)
+      end
     end
 
     it "says why a plan verb failed on the invocation's error output and exits 1 through its exit handler" do
