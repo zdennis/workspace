@@ -16,6 +16,12 @@ RSpec.describe Workspace::ErrorCodes do
     expect(described_class.known?("relaunch_failed")).to be true
   end
 
+  it "registers the library source codes" do
+    %w[library_source_invalid library_source_local_missing library_source_gh_missing library_source_failed library_source_prompt_file].each do |code|
+      expect(described_class.known?(code)).to be true
+    end
+  end
+
   it "registers every code a raise site names in lib" do
     literals = Dir[File.join(root, "lib/**/*.rb")].flat_map do |path|
       File.read(path).scan(/\bcode: "([a-z_]+)"|\bCODE = "([a-z_]+)"|ConnectionError\.new\([^\n]*, "([a-z_]+)"\)/).flatten.compact
