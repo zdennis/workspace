@@ -51,7 +51,7 @@ These create or bring back work. Do them when the task calls for it and say what
 
 `start` has no `--dry-run`. An unknown play, pack, agent, skill or recipe fails before anything is created.
 
-To start a workflow, use skill workspace-workflow.
+To start a run with `go` or `/workspace-go`, use skill workspace-go; to start one with `workflow start` or `workflow run`, use skill workspace-workflow.
 
 `launch PROJECT...` opens existing projects in iTerm2 (`--headless` for plain tmux). It accepts `--prompt`, `--play` and `--pack` (no `--recipe`, `--agent` or `--skill`). `--reattach` reuses an existing launcher pane. A running session is reused as it is.
 

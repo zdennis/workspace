@@ -278,7 +278,7 @@ RSpec.describe Workspace::Commands::Skills do
       expect(command.health.map { |entry| entry["status"] }).to eq(["missing"])
       expect(command.repair).to eq("fixed" => ["Claude Code"], "warnings" => [])
 
-      %w[workspace-template workspace-workflow].each do |name|
+      %w[workspace-lifecycle workspace-template workspace-workflow].each do |name|
         expect(File.readlink(File.join(dir, name))).to eq(File.join(root, name))
       end
       expect(before.keys.to_h { |name| [name, File.lstat(File.join(dir, name)).ino] }).to eq(before)
