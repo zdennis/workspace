@@ -4089,6 +4089,35 @@ module Workspace
           ["workspace ai restart --force", "stop the agent even though it is mid-turn or holds a draft"],
           ["workspace ai restart --resume 123e4567-… --json", "resume a named session, for a script"]
         ]
+      },
+      "monitor" => {
+        usage: ["ai monitor [--name NAME] [--main-pane PANE] [--dry-run] [--force]"],
+        summary: "Run in a second pane: start a monitor agent that keeps the main agent pane moving",
+        about: [
+          "Run this inside a tmux pane (it reads $TMUX_PANE). It binds that pane to the built-in `ai-monitor` pack, so",
+          "a restart or /clear hands the pack back, then replaces itself with the workspace's default coding agent,",
+          "started on the pack. On Claude Code the start prompt begins `/loop 5m`, so the monitor wakes every five",
+          "minutes, reads the main pane and nudges it when it is idle or waiting. It never types into a pane bound to a",
+          "workflow run.",
+          "",
+          "A template opts in with `{{MONITOR_COMMAND}}` (it renders `workspace ai monitor`). The monitor pane must come",
+          "after the main agent pane (`{{AGENT_COMMAND}}`) in the template, since the first agent pane is taken as the",
+          "main one; it may sit in the same window or a second window.",
+          "",
+          "Errors: monitor_no_pane ($TMUX_PANE is not set; nothing was started) and monitor_no_scheduler (the default",
+          "kind has no scheduler, so the monitor would tick once; --force starts it anyway). If the binding fails the",
+          "monitor still starts, with a warning. There is no --json: a successful run replaces the process."
+        ],
+        options: [AI_NAME_OPT,
+          ["--main-pane PANE", "The main agent pane (%12), named in the start prompt (default: the monitor finds it each tick)"],
+          ["--dry-run", "Print the agent command line and exit; binds nothing and starts nothing"],
+          ["--force", "Start even when the agent kind has no scheduler (the monitor ticks once)"]],
+        examples: [
+          ["workspace ai monitor", "bind this pane and start the monitor agent here"],
+          ["workspace ai monitor --dry-run", "print the command that would start, without binding or starting"],
+          ["workspace ai monitor --main-pane %12", "pin the main pane instead of letting the monitor find it"],
+          ["workspace ai monitor --force", "start a monitor for an agent kind with no scheduler"]
+        ]
       }
     }.freeze
 

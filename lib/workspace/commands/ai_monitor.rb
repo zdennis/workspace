@@ -52,7 +52,7 @@ module Workspace
         extra = main_pane.to_s.empty? ? nil : "The main agent pane is #{main_pane}; use it as %MAIN."
         prompt = @library.play_prompt([play], extra)
         prompt = "/loop 5m #{prompt}" if scheduler
-        argv = Shellwords.split(fresh_start(@agent_commands.command_for(workspace, kind))) + [prompt]
+        argv = command_words(@agent_commands.command_for(workspace, kind)) + [prompt]
 
         if dry_run
           @output.puts Shellwords.join(argv)
@@ -68,6 +68,13 @@ module Workspace
       # which is the main agent's; the monitor takes the last alternative, the fresh start.
       def fresh_start(command)
         command.split("||").last.to_s.strip
+      end
+
+      # The argv for the configured command. A leading `FOO=1` setting is a shell's job, so `env`
+      # runs it when the command starts with one.
+      def command_words(command)
+        words = Shellwords.split(fresh_start(command))
+        words.first&.match?(/\A\w+=/) ? ["env"] + words : words
       end
 
       def bind(workspace, pane, play)

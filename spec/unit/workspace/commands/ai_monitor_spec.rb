@@ -50,6 +50,15 @@ RSpec.describe Workspace::Commands::AiMonitor do
     end
   end
 
+  context "when the configured command starts with an environment setting" do
+    let(:command) { "FOO=1 claude --skip" }
+
+    it "runs it through env, since exec takes no shell settings" do
+      run
+      expect(execed.fetch(0)[0..-2]).to eq(%w[env FOO=1 claude --skip])
+    end
+  end
+
   it "leaves the prompt without a main pane line when the pinned pane is empty" do
     run(main_pane: "")
     expect(execed.fetch(0).last).not_to include("main agent pane")

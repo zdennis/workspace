@@ -10,12 +10,14 @@ module Workspace
     # values to {Commands::Ai}.
     class Ai
       # @param ai_command [Workspace::Commands::Ai, nil] the verbs; nil refuses them
+      # @param ai_monitor [Workspace::Commands::AiMonitor, nil] `ai monitor`; nil refuses it
       # @param project_detector [Workspace::ProjectDetector] finds the workspace of the working directory
       # @param common [CLI::Common] the output, exit and help helpers
       # @param names [CLI::Names] settles and checks the workspace names given
       # @param working_dir [String] the directory the CLI runs from
-      def initialize(ai_command:, project_detector:, common:, names:, working_dir:)
+      def initialize(ai_command:, project_detector:, common:, names:, working_dir:, ai_monitor: nil)
         @ai_command = ai_command
+        @ai_monitor = ai_monitor
         @project_detector = project_detector
         @common = common
         @names = names
@@ -36,6 +38,8 @@ module Workspace
           list(args, invocation, subcommand) unless @common.verb_help_shown?(invocation, HelpPages::AI, [subcommand, *args])
         when "restart"
           restart(args, invocation) unless @common.verb_help_shown?(invocation, HelpPages::AI, [subcommand, *args])
+        when "monitor"
+          monitor(args, invocation) unless @common.verb_help_shown?(invocation, HelpPages::AI, [subcommand, *args])
         when "help", "--help", "-h" then invocation.output.puts help
         else
           raise UsageError, help
@@ -63,6 +67,7 @@ module Workspace
             workspace ai list --pane %19    # one pane: its kind, state and the exact resume line
             workspace ai restart    # stop the first restartable pane's agent and relaunch it where it left off
             workspace ai restart --pane %19 --wait    # restart one pane and wait for the outcome
+            workspace ai monitor    # in a second pane: start a monitor agent that keeps the main agent pane moving
         HELP
       end
 
@@ -90,6 +95,33 @@ module Workspace
         @common.run_action(invocation, "ai #{verb}", json: json) do
           @ai_command.list(name: name, pane: pane, json: json)
         end
+      end
+
+      def monitor(args, invocation)
+        name = nil
+        main_pane = nil
+        dry_run = false
+        force = false
+
+        parser = OptionParser.new do |opts|
+          opts.banner = "Usage: workspace ai monitor [--name NAME] [--main-pane PANE] [--dry-run] [--force]"
+          opts.on("--name NAME", "--workspace NAME", "Workspace name (default: detected from cwd)") { |v| name = v }
+          opts.on("--main-pane PANE", "The main agent pane, named in the start prompt") { |v| main_pane = v }
+          opts.on("--dry-run", "Print the agent command instead of binding and starting it") { dry_run = true }
+          opts.on("--force", "Start even when the agent kind has no scheduler") { force = true }
+        end
+        parser.parse!(args)
+        name = @names.pick_workspace_name(invocation, name, args.shift)
+        page = HelpPages.render(HelpPages::AI.fetch("monitor")).join("\n")
+        raise UsageError, "Unexpected argument: #{args.first}\n\n#{page}" if args.any?
+        raise UsageError, "--main-pane takes a tmux pane id such as %12.\n\n#{page}" if main_pane && !main_pane.match?(/\A%\d+\z/)
+
+        name ||= @project_detector.detect(@working_dir)
+        raise UsageError, "Missing workspace name (pass --name).\n\n#{page}" if name.nil?
+        raise Error, "workspace ai monitor is not available in this build" unless @ai_monitor
+
+        @ai_monitor.call(workspace: name, pane: invocation.env["TMUX_PANE"], main_pane: main_pane,
+          dry_run: dry_run, force: force, cwd: @working_dir)
       end
 
       def restart(args, invocation)
