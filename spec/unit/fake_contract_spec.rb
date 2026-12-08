@@ -509,7 +509,7 @@ RSpec.describe "fake contracts" do
     it "gives the workflow fake list, install and uninstall by their own keywords" do
       keywords = ->(name) { CLITestHelpers::FakeWorkflowCommand.instance_method(name).parameters.map(&:last) }
       expect([keywords.call(:list), keywords.call(:install), keywords.call(:uninstall)])
-        .to eq([%i[json project], %i[source], %i[yes dry_run json]])
+        .to eq([%i[json table project], %i[source], %i[yes dry_run json]])
     end
   end
 end

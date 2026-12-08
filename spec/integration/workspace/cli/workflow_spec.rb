@@ -594,7 +594,7 @@ RSpec.describe Workspace::CLI do
 
     it "refuses --table on the other subcommands, and with a RUN and a scope flag" do
       expect { cli.run(["workflow", "show", "rpiv", "--table"]) }.to raise_error(FakeSystemExit)
-      expect(error_output.string).to include("--table is for `workflow status` and `workflow trace`.")
+      expect(error_output.string).to include("--table is for `workflow status`, `workflow trace` and `workflow list`.")
 
       expect { cli.run(["workflow", "status", "wr_1", "--table", "--name", "X"]) }.to raise_error(FakeSystemExit)
       expect(error_output.string).to include("workflow status RUN takes no --name, --project or --all")
@@ -846,7 +846,7 @@ RSpec.describe Workspace::CLI do
 
     it "prints help, also from the main help" do
       cli.run(["workflow", "--help"])
-      expect(output.string).to include("Usage: workspace workflow list [--json]").and include("workflow validate PATH|- [--id ID]").and include("workflow add ID PATH|- [--dry-run] [--json]").and include("add, update: check and write no definition").and include("workflow update ID PATH|- --if-sha256 SHA [--dry-run] [--json]").and include("--if-sha256 SHA").and include("workflow events [RUN] [--since N] [--types A,B] [--follow [--timeout DURATION]] [--json]").and include("--since N").and include("workflow files [RUN] [--json]").and include("--id ID").and include("--input KEY=VALUE")
+      expect(output.string).to include("Usage: workspace workflow list [--table] [--json]").and include("workflow validate PATH|- [--id ID]").and include("workflow add ID PATH|- [--dry-run] [--json]").and include("add, update: check and write no definition").and include("workflow update ID PATH|- --if-sha256 SHA [--dry-run] [--json]").and include("--if-sha256 SHA").and include("workflow events [RUN] [--since N] [--types A,B] [--follow [--timeout DURATION]] [--json]").and include("--since N").and include("workflow files [RUN] [--json]").and include("--id ID").and include("--input KEY=VALUE")
       output.truncate(0)
       output.rewind
       cli.run(["workflow", "status", "--help"])

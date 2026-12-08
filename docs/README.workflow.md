@@ -5,7 +5,7 @@ Run a workflow in a workspace: an ordered list of steps, each done by the agent 
 ## Usage
 
 ```sh
-workspace workflow list [--json]
+workspace workflow list [--table] [--json]
 workspace workflow show [ID] [--source] [--json]
 workspace workflow validate PATH|- [--id ID] [--json]
 workspace workflow add ID PATH|- [--dry-run] [--json]
@@ -121,7 +121,7 @@ workspace step check-ids --prefix P[,P...] --defined FILE (--covered FILE [--eac
 | `--id ID` | `validate`: check the text as this workflow id |
 | `--project [NAME]` | `status`: every run of a project, going or finished. With no NAME, the project of the current workspace; the optional NAME takes the next bare word, so `status --project wr_x` looks for a project called `wr_x` |
 | `--all` | `status`: every workspace's runs, going and finished |
-| `--table` | `status`: one row per run, finished ones too at every scope, with its workspace's status and what still exists (see [the status table](#the-status-table)) |
+| `--table` | `status`: one row per run, finished ones too at every scope, with its workspace's status and what still exists (see [the status table](#the-status-table)); `trace`: one grid row per transition; `list`: one grid row per definition instead of the bare ids |
 | `--if-sha256 SHA` | `update`: the sha256 of the file's raw bytes, from `show ID --source --json` or `show --json` (the list); required |
 | `--dry-run` | `run`, `start`: report what would start and start nothing. `add`, `update`: run every check and write no definition (the workflows directory and `.ID.yml.lock` may still be created) |
 | `--status STATUS` | `step done`: `pass` (default), `fail`, or a stated status: `done`, `running`, `needs_input`, `stuck` (`--summary` is its detail; `--code` does not apply to these and is a `usage` error) |
@@ -791,7 +791,7 @@ Under the exclusive lock `add` and `update` take, `remove` checks that the file 
 
 ### Listing the workflows
 
-`workflow list [--json]` prints one row per definition the lookup finds — id, where it came from (project, global, `source:N` or builtin) and its `description:` (else its title). A definition that can't be read says `INVALID` with its first problem. `--json` is the same list as one document.
+`workflow list [--table] [--json]` prints each definition's id on its own line, in the order the ids resolve (alphabetical). `--table` prints one row per definition instead — id, where it came from (project, global, `source:N` or builtin) and its `description:` (else its title). A definition that can't be read says `INVALID` with its first problem. `--json` is the same list as one document, with or without `--table`. The old table's PATH column is gone: the file a definition resolves to is in the `--json` document's `path`, and `workflow show ID --source` prints the file's text.
 
 ### Installing from sources
 

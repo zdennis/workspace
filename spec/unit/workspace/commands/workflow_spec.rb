@@ -253,7 +253,7 @@ RSpec.describe Workspace::Commands::Workflow do
   end
 
   describe "#list" do
-    it "lists the definitions in a table of id, source, description and path, marking one that is not valid" do
+    it "lists only the ids, one per line" do
       allow(catalog).to receive(:list).and_return([
         {"id" => "bad", "title" => "bad", "source" => "global", "path" => "/defs/bad.yml", "problems" => ["steps must be a mapping"]},
         {"id" => "rpiv", "title" => "Research, Plan, Implement, Verify", "source" => "builtin", "path" => "/lib/rpiv.yml", "problems" => []}
@@ -261,19 +261,30 @@ RSpec.describe Workspace::Commands::Workflow do
 
       command.list
 
+      expect(output.string).to eq("bad\nrpiv\n")
+    end
+
+    it "prints a table of id, source and description with --table, marking one that is not valid" do
+      allow(catalog).to receive(:list).and_return([
+        {"id" => "bad", "title" => "bad", "source" => "global", "path" => "/defs/bad.yml", "problems" => ["steps must be a mapping"]},
+        {"id" => "rpiv", "title" => "Research, Plan, Implement, Verify", "source" => "builtin", "path" => "/lib/rpiv.yml", "problems" => []}
+      ])
+
+      command.list(table: true)
+
       expect(output.string).to eq(
-        "ID    SOURCE   DESCRIPTION                        PATH\n" \
-        "bad   global   INVALID: steps must be a mapping   /defs/bad.yml\n" \
-        "rpiv  builtin  Research, Plan, Implement, Verify  /lib/rpiv.yml\n"
+        "ID    SOURCE   DESCRIPTION\n" \
+        "bad   global   INVALID: steps must be a mapping\n" \
+        "rpiv  builtin  Research, Plan, Implement, Verify\n"
       )
     end
 
-    it "prefers the description over the title" do
+    it "prefers the description over the title with --table" do
       allow(catalog).to receive(:list).and_return([
         {"id" => "rpiv", "title" => "RPIV", "description" => "One feature end to end.", "source" => "builtin", "path" => "/lib/rpiv.yml", "problems" => []}
       ])
 
-      command.list
+      command.list(table: true)
 
       expect(output.string).to include("rpiv")
       expect(output.string).to include("One feature end to end.")
@@ -889,7 +900,7 @@ RSpec.describe Workspace::Commands::Workflow do
 
       command.show
 
-      expect(output.string).to eq("ID    SOURCE  DESCRIPTION                                                    PATH\nmine  global  INVALID: /defs/mine.yml is a link to a file that is not there  /defs/mine.yml\n")
+      expect(output.string).to eq("mine\n")
     end
   end
 

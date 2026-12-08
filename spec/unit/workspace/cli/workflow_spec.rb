@@ -150,8 +150,14 @@ RSpec.describe Workspace::CLI::Workflow do
     it "lists the workflows of the working directory's project" do
       run("list", "--json")
 
-      expect(workflow_command.calls).to eq([[:list, {json: true, project: "app"}]])
+      expect(workflow_command.calls).to eq([[:list, {json: true, table: false, project: "app"}]])
       expect(workflow_project.calls).to eq([[:for_directory, "/src/app"]])
+    end
+
+    it "passes --table to list" do
+      run("list", "--table")
+
+      expect(workflow_command.calls).to eq([[:list, {json: false, table: true, project: "app"}]])
     end
 
     it "reads a --name workspace's project for show --source" do
@@ -163,7 +169,7 @@ RSpec.describe Workspace::CLI::Workflow do
     it "reads no project without a workflow project resolver" do
       run("list", workflow_project: nil)
 
-      expect(workflow_command.calls).to eq([[:list, {json: false, project: nil}]])
+      expect(workflow_command.calls).to eq([[:list, {json: false, table: false, project: nil}]])
     end
 
     it "parses events --since and attempts --attempt-of" do
@@ -927,7 +933,7 @@ RSpec.describe Workspace::CLI::Workflow do
 
     it "refuses trace without a RUN and --table on other subcommands" do
       expect { run("trace") }.to raise_error(Workspace::UsageError, "workflow trace needs a RUN id (see `workspace workflow status`).")
-      expect { run("attempts", "wr_1", "--table") }.to raise_error(Workspace::UsageError, "--table is for `workflow status` and `workflow trace`.")
+      expect { run("attempts", "wr_1", "--table") }.to raise_error(Workspace::UsageError, "--table is for `workflow status`, `workflow trace` and `workflow list`.")
       expect(workflow_command.calls).to be_empty
     end
 

@@ -1005,8 +1005,8 @@ module CLITestHelpers
       end
     end
 
-    def list(json: false, project: nil)
-      @calls << [:list, {json: json, project: project}]
+    def list(json: false, table: false, project: nil)
+      @calls << [:list, {json: json, table: table, project: project}]
       raise @error if @error
     end
 

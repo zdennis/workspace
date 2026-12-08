@@ -157,7 +157,7 @@ module Workspace
           opts.on("--project [NAME]", "status: all runs of a project, finished too (NAME, or the project of the current workspace)") { |v| options[:project] = v || true }
           opts.on("--all", "status: every workspace's runs, finished too") { options[:all] = true }
           opts.on("--needs-me", "status: the runs still going, in every workspace, that wait for you (a gate, question, prompt, failed check, gone pane, stall), each with the next command; --name or --project narrows it") { options[:needs_me] = true }
-          opts.on("--table", "status: one row per run with its workspace's status and whether its config, tmux session, worktree and state directory exist; finished runs show at every scope; trace: one grid row per transition") { options[:table] = true }
+          opts.on("--table", "status: one row per run with its workspace's status and whether its config, tmux session, worktree and state directory exist; finished runs show at every scope; trace: one grid row per transition; list: one grid row per definition") { options[:table] = true }
           opts.on("--ref REF", "start: run the workflow that fits REF's kind (workflows.by_ref.<kind>, then workflows.default, else the one that fits) instead of naming an ID") { |v| options[:ref] = v }
           opts.on("--force", "start: start although the workflow's applies_to: does not list the REF's kind") { options[:force] = true }
           opts.on("--dry-run", "run, start: report what would start and start nothing; sweep, recover: report what would be done and do nothing (sweep: also --install and --uninstall); add, update: check and write no definition (the lock file may be created); remove: check and delete nothing") { options[:dry_run] = true }
@@ -191,7 +191,7 @@ module Workspace
           opts.on("-h", "--help", "Show this help") { options[:help] = true }
           opts.separator ""
           opts.separator "Examples:"
-          opts.separator "  workspace workflow show    # list the workflows you can run"
+          opts.separator "  workspace workflow list    # the workflows you can run, by id (--table for a grid)"
           opts.separator "  workspace workflow run rpiv --input task=\"PROJ-101 invoice PDF export\" --dry-run    # check a run in this workspace and start nothing"
           opts.separator "  workspace workflow run rpiv --input task=\"PROJ-101 invoice PDF export\"    # start it for real: step one is typed into the Claude pane"
           opts.separator "  workspace workflow start rpiv --prompt \"add a hello script\"    # make a worktree workspace from a sentence and run rpiv in it"
@@ -277,7 +277,7 @@ module Workspace
         raise UsageError, "--install, --uninstall and --installed are for `workflow sweep`." if schedule && subcommand != "sweep"
         raise UsageError, "workflow sweep takes one of --install, --uninstall and --installed, and no RUN or --name with it." if schedule && (options[:schedule_flags].size > 1 || subject || options[:name])
         raise UsageError, "--dry-run does not apply to `workflow sweep --installed`: it changes nothing." if schedule == :status && options[:dry_run]
-        raise UsageError, "--table is for `workflow status` and `workflow trace`." if options[:table] && !%w[status trace].include?(subcommand)
+        raise UsageError, "--table is for `workflow status`, `workflow trace` and `workflow list`." if options[:table] && !%w[status trace list].include?(subcommand)
         raise UsageError, "--needs-me is for `workflow status`." if options[:needs_me] && subcommand != "status"
         raise UsageError, "--needs-me lists runs still going and takes no RUN or --table." if options[:needs_me] && (subject || options[:table])
         raise UsageError, "workflow check runs a status: command, which takes no inputs: --input is for run, start and render." if subcommand == "check" && options[:inputs].any?
@@ -324,7 +324,7 @@ module Workspace
         end
 
         case subcommand
-        when "list" then @workflow_command.list(json: options[:json], project: workflow_project(options))
+        when "list" then @workflow_command.list(json: options[:json], table: options[:table] || false, project: workflow_project(options))
         when "show" then @workflow_command.show(id: subject, json: options[:json], source: options[:source], project: workflow_project(options))
         when "graph"
           watching = options[:watch] ? {watch: true, interval: options[:interval] || DEFAULT_WATCH_INTERVAL} : {}
