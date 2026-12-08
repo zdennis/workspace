@@ -82,6 +82,18 @@ RSpec.describe Workspace::CLI do
         expect { real_cli.run(["workflow", "graph", "rpiv", "--json", "--format", "dot"]) }.to raise_error(FakeSystemExit) { |e| expect(e.status).to eq(1) }
         expect(out.string + err.string).to include("usage")
       end
+
+      it "draws the same graph under --no-color as without it, on a non-tty stream" do
+        real_cli.run(["workflow", "graph", "rpiv"])
+        plain = out.string.dup
+        out.truncate(0)
+        out.rewind
+
+        real_cli.run(["workflow", "graph", "rpiv", "--no-color"])
+
+        expect(out.string).to eq(plain)
+        expect(out.string).not_to include("\e")
+      end
     end
 
     context "graph --run" do

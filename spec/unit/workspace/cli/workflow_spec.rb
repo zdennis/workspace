@@ -287,13 +287,13 @@ RSpec.describe Workspace::CLI::Workflow do
     it "routes graph with its id, format and project" do
       run("graph", "rpiv", "--format", "dot", "--name", "web")
 
-      expect(workflow_command.calls).to eq([[:graph, {id: "rpiv", format: "dot", json: false, project: "web", run: nil}]])
+      expect(workflow_command.calls).to eq([[:graph, {id: "rpiv", format: "dot", json: false, project: "web", run: nil, no_color: false}]])
     end
 
     it "passes --json and no format when only --json is given" do
       run("graph", "rpiv", "--json")
 
-      expect(workflow_command.calls).to eq([[:graph, {id: "rpiv", format: nil, json: true, project: "app", run: nil}]])
+      expect(workflow_command.calls).to eq([[:graph, {id: "rpiv", format: nil, json: true, project: "app", run: nil, no_color: false}]])
     end
 
     it "refuses graph without an id" do
@@ -303,20 +303,20 @@ RSpec.describe Workspace::CLI::Workflow do
     it "routes graph --run with the run id" do
       run("graph", "rpiv", "--run", "wr_261117123627abcd", "--format", "mermaid")
 
-      expect(workflow_command.calls).to eq([[:graph, {id: "rpiv", format: "mermaid", json: false, project: "app", run: "wr_261117123627abcd"}]])
+      expect(workflow_command.calls).to eq([[:graph, {id: "rpiv", format: "mermaid", json: false, project: "app", run: "wr_261117123627abcd", no_color: false}]])
     end
 
     it "passes watch and the default interval to graph --run --watch" do
       run("graph", "rpiv", "--run", "wr_1", "--watch")
 
-      expect(workflow_command.calls).to eq([[:graph, {id: "rpiv", format: nil, json: false, project: "app", run: "wr_1", watch: true, interval: 2.0}]])
+      expect(workflow_command.calls).to eq([[:graph, {id: "rpiv", format: nil, json: false, project: "app", run: "wr_1", watch: true, interval: 2.0, no_color: false}]])
     end
 
     it "passes --interval and exits with the returned code" do
       workflow_command.status_result = {exit_code: 3}
 
       expect(run("graph", "rpiv", "--run", "wr_1", "--watch", "--interval", "0.5", "--format", "ascii")).to eq(3)
-      expect(workflow_command.calls).to eq([[:graph, {id: "rpiv", format: "ascii", json: false, project: "app", run: "wr_1", watch: true, interval: 0.5}]])
+      expect(workflow_command.calls).to eq([[:graph, {id: "rpiv", format: "ascii", json: false, project: "app", run: "wr_1", watch: true, interval: 0.5, no_color: false}]])
     end
 
     {
@@ -348,6 +348,23 @@ RSpec.describe Workspace::CLI::Workflow do
 
     it "refuses --format on another verb" do
       expect { run("show", "rpiv", "--format", "dot") }.to raise_error(Workspace::UsageError, "--format is for `workflow graph ID`.")
+      expect(workflow_command.calls).to be_empty
+    end
+
+    it "passes --no-color to graph" do
+      run("graph", "rpiv", "--no-color")
+
+      expect(workflow_command.calls).to eq([[:graph, {id: "rpiv", format: nil, json: false, project: "app", run: nil, no_color: true}]])
+    end
+
+    it "accepts --no-color without --run, which changes nothing there" do
+      run("graph", "rpiv", "--no-color", "--format", "ascii")
+
+      expect(workflow_command.calls).to eq([[:graph, {id: "rpiv", format: "ascii", json: false, project: "app", run: nil, no_color: true}]])
+    end
+
+    it "refuses --no-color on another verb" do
+      expect { run("show", "rpiv", "--no-color") }.to raise_error(Workspace::UsageError, "--no-color is for `workflow graph ID`.")
       expect(workflow_command.calls).to be_empty
     end
 
@@ -1301,7 +1318,7 @@ RSpec.describe Workspace::CLI::Workflow do
         [
           [:default_run, {caller_pane: nil, workspace: "app", author_only: false}],
           [:workflow_of_run, {id: "wr_9"}],
-          [:graph, {id: "rpiv", format: nil, json: false, project: "app", run: "wr_9"}]
+          [:graph, {id: "rpiv", format: nil, json: false, no_color: false, project: "app", run: "wr_9"}]
         ]
       )
     end
@@ -1343,7 +1360,7 @@ RSpec.describe Workspace::CLI::Workflow do
         [
           [:default_run, {caller_pane: nil, workspace: "app", author_only: false}],
           [:workflow_of_run, {id: "wr_9"}],
-          [:graph, {id: "rpiv", format: nil, json: false, project: "app", run: "wr_9", watch: true, interval: 2.0}]
+          [:graph, {id: "rpiv", format: nil, json: false, no_color: false, project: "app", run: "wr_9", watch: true, interval: 2.0}]
         ]
       )
     end
@@ -1370,7 +1387,7 @@ RSpec.describe Workspace::CLI::Workflow do
 
       run("graph", "--run", "wr_9")
 
-      expect(workflow_command.calls).to eq([[:workflow_of_run, {id: "wr_9"}], [:graph, {id: "rpiv", format: nil, json: false, project: "app", run: "wr_9"}]])
+      expect(workflow_command.calls).to eq([[:workflow_of_run, {id: "wr_9"}], [:graph, {id: "rpiv", format: nil, json: false, project: "app", run: "wr_9", no_color: false}]])
     end
 
     it "never defaults a verb that --name or --project narrows" do

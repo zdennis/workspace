@@ -63,8 +63,9 @@ module Workspace
       # @param output [IO]
       # @param input [IO] read for `validate -` and `add ID -`
       # @param error_output [IO] gets the problems `show --source` finds in a file's text
+      # @param env [Hash] the environment; a non-empty `NO_COLOR` turns graph color off
       def initialize(lint:, catalog:, engine:, status:, store:, panes:, files:, run_files:, process_tree:, lock_holder:, workspace_facts: nil, attempts: nil, trace: nil, downtime: nil, audit: nil, sweep: nil, recover: nil, sweep_actions: nil, schedule: nil, needs_me: nil, branch_inputs: nil, stats: nil, compare: nil, insights: nil, step_check: nil, simulator: nil, expect_fail: nil, check_ids: nil, source_installer: nil, workflow_config: nil, infra_retry: nil, graph_renderers: DEFAULT_GRAPH_RENDERERS, pid: Process.pid,
-        clock: -> { Time.now }, sleeper: ->(seconds) { sleep(seconds) }, watch_loop: nil, output: $stdout, input: $stdin, error_output: $stderr)
+        clock: -> { Time.now }, sleeper: ->(seconds) { sleep(seconds) }, watch_loop: nil, output: $stdout, input: $stdin, error_output: $stderr, env: ENV)
         @process_tree = process_tree
         @lock_holder = lock_holder
         @pid = pid
@@ -104,6 +105,7 @@ module Workspace
         @output = output
         @input = input
         @error_output = error_output
+        @env = env
       end
 
       # Prints one definition, or every definition when +id+ is nil.
@@ -166,11 +168,12 @@ module Workspace
       # @param run [String, nil] a run id of workflow +id+
       # @param watch [Boolean] with +run+: redraw the ascii graph every +interval+ seconds until the run finishes or Ctrl-C ({WatchLoop})
       # @param interval [Numeric] seconds between redraws
+      # @param no_color [Boolean] draw the graph uncolored, even on a terminal
       # @return [void, Hash] `{exit_code: 0}` when +watch+
       # @raise [Workspace::UsageError] for an unknown format, --json with a format other than json, or a run of another workflow; --watch without a run, or with json or a format other than ascii
       # @raise [Workspace::Error] code `unknown_workflow` or `unknown_run`
-      def graph(id:, format: nil, json: false, project: nil, run: nil, watch: false, interval: 2)
-        return watch_graph(id, run: run, format: format, json: json, interval: interval) if watch
+      def graph(id:, format: nil, json: false, project: nil, run: nil, watch: false, interval: 2, no_color: false)
+        return watch_graph(id, run: run, format: format, json: json, interval: interval, color: graph_color?(run, format || "ascii", no_color)) if watch
         raise UsageError, "Unknown graph format #{format.inspect}: use #{GRAPH_FORMATS.join(", ")} (default ascii)." if format && !GRAPH_FORMATS.include?(format)
         raise UsageError, "--json prints the graph as json: drop --format #{format}, or use --format json." if json && format && format != "json"
         format ||= json ? "json" : "ascii"
@@ -182,7 +185,8 @@ module Workspace
           WorkflowGraph.build(definition.to_h, origins: definition.origins).to_h
         end
         return document("graph" => model) if format == "json"
-        marks = @graph_renderers.fetch(format).render(model)
+        color = graph_color?(run, format, no_color)
+        marks = color ? @graph_renderers.fetch(format).render(model, color: true) : @graph_renderers.fetch(format).render(model)
         @output.puts((format == "line") ? "#{TerminalText.escape(id)} #{marks}" : marks)
       end
 
@@ -1331,15 +1335,23 @@ module Workspace
       end
 
       # Redraws the run until a frame shows it finished; an `unknown_run` on a later read (the run was pruned) ends the watch as that error.
-      def watch_graph(id, run:, format:, json:, interval:)
+      def watch_graph(id, run:, format:, json:, interval:, color:)
         raise UsageError, "--watch needs --run RUN: it redraws where a run stands." unless run
         raise UsageError, "--watch redraws a screen and cannot be combined with --json. Drop one of them." if json || format == "json"
         raise UsageError, "--watch draws ascii: drop --format #{format}." if format && format != "ascii"
         @watch_loop.run(interval: interval) do |io|
           stored = @store.run(run)
-          io.puts @graph_renderers.fetch("ascii").render(run_graph(id, stored))
+          io.puts(color ? @graph_renderers.fetch("ascii").render(run_graph(id, stored), color: true) : @graph_renderers.fetch("ascii").render(run_graph(id, stored)))
           WorkflowRunStore::TERMINAL_STATES.include?(stored.state)
         end
+      end
+
+      # The one decision of whether `graph` colorizes its render: only a run's graph (a definition has no
+      # states to color), only the terminal-text formats (`json` is returned before any render, and mermaid
+      # and dot are text other tools read), only when --no-color is left off, only on a tty with `NO_COLOR`
+      # unset or empty — doctor's rule.
+      def graph_color?(run, format, no_color)
+        !run.nil? && %w[ascii line].include?(format) && !no_color && @output.tty? && @env["NO_COLOR"].to_s.empty?
       end
 
       # The run's `now` block for `graph --run --json`; nil when status cannot read the run, so the graph still draws.

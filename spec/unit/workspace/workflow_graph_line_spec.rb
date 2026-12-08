@@ -33,4 +33,25 @@ RSpec.describe Workspace::WorkflowGraphLine do
   it "prints nothing for a model with no step" do
     expect(described_class.render({"nodes" => [{"kind" => "start"}, {"kind" => "end"}]})).to eq("")
   end
+
+  describe "color: true" do
+    let(:model) do
+      built = Workspace::WorkflowGraph.build({"steps" => [{"id" => "a", "gate" => "approve", "review" => {"from" => %w[x y], "need" => 1, "max_rounds" => 2}}]}).to_h
+      states = {"a" => "passed", "a.gate" => "waiting", "a.review" => "pending"}
+      built.merge("nodes" => built["nodes"].map { |node| states.key?(node["id"]) ? node.merge("state" => states[node["id"]]) : node })
+    end
+
+    it "wraps each mark in its state's color and resets it" do
+      expect(described_class.render(model, color: true)).to eq("\e[92m✓\e[0m · \e[93m◆\e[0m")
+    end
+
+    it "leaves a pending mark bare, with no code anywhere" do
+      expect(described_class.render(model, color: true)).not_to include("·\e")
+    end
+
+    it "prints the same marks as today for an unmarked model" do
+      unmarked = Workspace::WorkflowGraph.build({"steps" => [{"id" => "a"}, {"id" => "b", "gate" => "approve"}]}).to_h
+      expect(described_class.render(unmarked, color: true)).to eq("· · ·")
+    end
+  end
 end

@@ -30,6 +30,46 @@ RSpec.describe Workspace::WorkflowGraphAscii do
     expect(text).not_to include("| a |")
   end
 
+  describe "color: true" do
+    def marked_model(state)
+      model = Workspace::WorkflowGraph.build({"steps" => [{"id" => "a"}, {"id" => "b"}]}).to_h
+      model.merge("nodes" => model["nodes"].map { |node| (node["id"] == "a") ? node.merge("state" => state, "passes" => 1) : node })
+    end
+
+    {"passed" => ["\e[92m", "✓"], "failed" => ["\e[91m", "✗"], "waiting" => ["\e[93m", "◆"], "current" => ["\e[96m", "▶"]}.each do |state, (code, mark)|
+      it "draws a #{state} node inside its bright color and a reset" do
+        text = described_class.render(marked_model(state), color: true)
+        expect(text).to include("| #{code}#{mark} a [#{state}]\e[0m |")
+      end
+    end
+
+    it "draws a pending node with no code, as today" do
+      text = described_class.render(marked_model("pending"), color: true)
+      expect(text).to include("| · a [pending] |")
+      expect(text).not_to include("\e")
+    end
+
+    it "colors a start node by its state like a box" do
+      model = marked_model("passed")
+      start = model["nodes"].find { |node| node["kind"] == "start" }
+      model["nodes"][model["nodes"].index(start)] = start.merge("state" => "waiting")
+      text = described_class.render(model, color: true)
+      expect(text).to include("(\e[93m◆ Start [waiting]\e[0m)")
+    end
+
+    it "draws box borders that the colored and the plain render share" do
+      plain = described_class.render(marked_model("passed"), color: false)
+      colored = described_class.render(marked_model("passed"), color: true)
+      expect(colored.gsub(/\e\[\d+m/, "")).to eq(plain)
+      expect(colored.lines.map { |line| line.gsub(/\e\[\d+m/, "").length }).to eq(plain.lines.map(&:length))
+    end
+
+    it "gains no code for an unmarked model, so a definition graph is byte-identical" do
+      model = Workspace::WorkflowGraph.build({"steps" => [{"id" => "a"}]}).to_h
+      expect(described_class.render(model, color: true)).not_to include("\e")
+    end
+  end
+
   describe "a hostile title" do
     let(:text) { described_class.render(Workspace::WorkflowGraph.build(WorkflowGraphGolden::TRICKY).to_h) }
 

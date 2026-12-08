@@ -46,5 +46,33 @@ RSpec.describe Workspace::WorkflowGraphText do
         expect(described_class::MARKS.values).to match_array(%w[✓ ✗ ▶ ◆ · -])
       end
     end
+
+    describe ".colorize" do
+      {
+        "passed" => "\e[92m", "failed" => "\e[91m", "waiting" => "\e[93m", "current" => "\e[96m"
+      }.each do |state, code|
+        it "wraps the text in #{state}'s code and a reset" do
+          expect(described_class.colorize("✓ Plan", state)).to eq("#{code}✓ Plan\e[0m")
+        end
+      end
+
+      it "leaves the text unchanged for a state with no color" do
+        expect(described_class.colorize("· Plan", "pending")).to eq("· Plan")
+        expect(described_class.colorize("- Plan", "skipped")).to eq("- Plan")
+      end
+
+      it "leaves the text unchanged for a node without a state, an unknown one, or a non-string state" do
+        expect(described_class.colorize("Plan", nil)).to eq("Plan")
+        expect(described_class.colorize("Plan", "running")).to eq("Plan")
+        expect(described_class.colorize("Plan", 3)).to eq("Plan")
+      end
+
+      it "colors every state mark_for can name, so a marked node never draws uncolored by accident" do
+        states = described_class::MARKS.keys - %w[pending skipped]
+        states.each do |state|
+          expect(described_class::COLORS).to have_key(state)
+        end
+      end
+    end
   end
 end
