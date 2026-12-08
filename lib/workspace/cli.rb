@@ -20,7 +20,7 @@ module Workspace
       ai
       run-and-report report-run-status layout config tmux statusline current
       list-projects list status repair cleanup prune set-command event-log events digest work cockpit
-      whereis lookup dir alfred shell-init version help
+      whereis lookup dir alfred self-update shell-init version help
     ].freeze
 
     # The verbs a family parser takes, each to the key of its object in +families:+. {#run} hands
@@ -109,7 +109,7 @@ module Workspace
     # @param launcher [CLI::Launcher] what every launching verb shares
     # @param relauncher [CLI::Relauncher] stops and relaunches workspaces for `relaunch`
     # @param families [Hash{Symbol=>#call}] the family parser of each {ROUTES} key, called with the verb, its arguments and the {Invocation}
-    def initialize(config:, state:, project_config:, git:, window_manager:, doctor:, project_settings:, hook_runner:, project_detector:, launch_command:, kill_command:, finish_command:, start_command:, stop_command:, focus_command:, tile_command:, layout_command:, resize_command:, init_command:, repair_command:, cleanup_command:, prune_command:, claude_command:, lookup_command:, update_pane_command:, run_command:, run_result_store:, run_and_report_command:, capture_command:, wait_until_content_command:, lock_command:, dev_command:, parent_command:, session_event_command:, config_command:, statusline_command:, ask_command:, common:, names:, launcher:, relauncher:, families:, hooks_command: nil, agent_hook_setup: nil, name_migration: nil, notes_command: nil, notes_setup: nil, claude_trust: nil, project_defaults: nil, ticket_command: nil, skills_command: nil, pull_request_command: nil, rebase_command: nil, push_command: nil, pr_feedback_command: nil, promote_command: nil, rename_command: nil, projects_command: nil, groups_command: nil, capabilities_command: nil, ui_command: nil, binding_command: nil, library_command: nil, library: nil, instructions_command: nil, instruction_composer: nil, workflow_start_command: nil, go_command: nil, restore_command: nil, snapshot_command: nil, events_command: nil, digest_command: nil, work_command: nil, fan_out_command: nil, cockpit_command: nil, project_actions_command: nil, remove_command: nil, inbox_command: nil, config_report: nil, tmuxinator_report: nil, exit_handler: Kernel, logger: Workspace::Logger.new, output: $stdout, error_output: $stderr, input: $stdin, working_dir: Dir.pwd, launch_mode: nil, liveness: nil, window_liveness: nil, env: ENV, workspace_name: nil)
+    def initialize(config:, state:, project_config:, git:, window_manager:, doctor:, project_settings:, hook_runner:, project_detector:, launch_command:, kill_command:, finish_command:, start_command:, stop_command:, focus_command:, tile_command:, layout_command:, resize_command:, init_command:, repair_command:, cleanup_command:, prune_command:, claude_command:, lookup_command:, update_pane_command:, run_command:, run_result_store:, run_and_report_command:, capture_command:, wait_until_content_command:, lock_command:, dev_command:, parent_command:, session_event_command:, config_command:, statusline_command:, ask_command:, common:, names:, launcher:, relauncher:, families:, hooks_command: nil, agent_hook_setup: nil, name_migration: nil, notes_command: nil, notes_setup: nil, claude_trust: nil, project_defaults: nil, ticket_command: nil, skills_command: nil, pull_request_command: nil, rebase_command: nil, push_command: nil, pr_feedback_command: nil, promote_command: nil, rename_command: nil, projects_command: nil, groups_command: nil, capabilities_command: nil, ui_command: nil, binding_command: nil, library_command: nil, library: nil, instructions_command: nil, instruction_composer: nil, workflow_start_command: nil, go_command: nil, restore_command: nil, snapshot_command: nil, events_command: nil, digest_command: nil, work_command: nil, fan_out_command: nil, self_update_command: nil, cockpit_command: nil, project_actions_command: nil, remove_command: nil, inbox_command: nil, config_report: nil, tmuxinator_report: nil, exit_handler: Kernel, logger: Workspace::Logger.new, output: $stdout, error_output: $stderr, input: $stdin, working_dir: Dir.pwd, launch_mode: nil, liveness: nil, window_liveness: nil, env: ENV, workspace_name: nil)
       @config = config
       @state = state
       @project_config = project_config
@@ -182,6 +182,7 @@ module Workspace
       @digest_command = digest_command
       @work_command = work_command
       @fan_out_command = fan_out_command
+      @self_update_command = self_update_command
       @cockpit_command = cockpit_command
       @config_report = config_report
       @tmuxinator_report = tmuxinator_report
@@ -358,6 +359,8 @@ module Workspace
         cmd_shell_init(args)
       when "alfred"
         cmd_alfred(args)
+      when "self-update"
+        cmd_self_update(args)
       when "version", "--version", "-v"
         if args.include?("--help") || args.include?("-h")
           @output.puts <<~HELP
@@ -611,6 +614,7 @@ module Workspace
           report-run-status  Internal: write run result for --wait (called by shell wrapper)
           hooks           Remove workspace's hooks from a coding agent's settings (hooks uninstall)
           session-event   Forward one agent hook event to its daemon (installed by init)
+          self-update     Restart agent daemons, then re-install library and workflow sources, to match the installed version
           shell-init      Print shell functions (wf) to load from your shell rc file
           review          Show a workspace's finished work for review, or list the ones ready
           sessions        Show coding-agent sessions and sub-agents in a workspace
@@ -4594,6 +4598,43 @@ module Workspace
         cells << "[#{liveness_label(e["alive"])}]"
         @output.puts cells.join("  ")
       end
+    end
+
+    def cmd_self_update(args)
+      options = {json: false, help: false}
+      given = args.dup
+      parser = OptionParser.new do |opts|
+        opts.banner = "Usage: workspace self-update [--json]"
+        opts.separator ""
+        opts.separator "Bring the running system in line with the installed binary, in this order:"
+        opts.separator "restart every agent daemon, re-install the library sources, re-install the"
+        opts.separator "workflow sources. A failed step does not stop the next; the command exits"
+        opts.separator "non-zero when any step failed (3 when only some did, with --json)."
+        opts.separator ""
+        opts.on("--json", "Print one JSON action document with a row per step") { options[:json] = true }
+        opts.on("-h", "--help", "Show this help") { options[:help] = true }
+        opts.separator ""
+        opts.separator "Examples:"
+        opts.separator "  workspace self-update    # after upgrading workspace, restart daemons and re-sync library and workflows"
+        opts.separator "  workspace self-update --json | jq -r '.results[] | select(.outcome == \"failed\") | .reason'    # why a step failed"
+        opts.separator "  workspace self-update --json > /dev/null || echo 'some step failed'    # a script's check: exit 1 when all failed, 3 when some did"
+      end
+      parser.parse!(args)
+      return @output.puts(parser.help) if options[:help]
+
+      raise UsageError, "workspace self-update takes no arguments: '#{args.first}'. Run 'workspace self-update --help'." if args.any?
+      raise Error, "self-update is not available: no self-update command was wired" unless @self_update_command
+
+      run_action("self-update", json: options[:json]) do
+        report = @self_update_command.call
+        rows = report["steps"].map do |step|
+          action_row(nil, step["outcome"], reason: step["reason"], message: step["title"], step: step["id"], command: step["command"])
+        end
+        {exit_code: (report["status"] == "ok") ? 0 : 1, results: rows, status: report["status"]}
+      end
+    rescue OptionParser::ParseError, UsageError => e
+      raise unless json_requested?(options[:json], given)
+      emit_json_error(ACTION_JSON_SCHEMA_VERSION, e, message: e.message.lines.first.strip)
     end
 
     def cmd_capabilities(args)

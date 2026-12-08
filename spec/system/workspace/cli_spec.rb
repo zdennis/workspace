@@ -147,6 +147,7 @@ RSpec.describe Workspace::CLI do
       digest_command: overrides[:digest_command],
       work_command: overrides[:work_command],
       fan_out_command: overrides[:fan_out_command],
+      self_update_command: overrides[:self_update_command],
       cockpit_command: overrides[:cockpit_command],
       project_actions_command: overrides[:project_actions_command],
       remove_command: overrides[:remove_command],
@@ -3469,6 +3470,79 @@ RSpec.describe Workspace::CLI do
         expect(e.status).to eq(1)
       }
       expect(error_output.string).to include("Unknown config key 'dev.bogus'")
+    end
+  end
+
+  describe "#run with self-update" do
+    let(:fake_command_class) do
+      Struct.new(:report, :calls) do
+        def call
+          self.calls += 1
+          report
+        end
+      end
+    end
+
+    def steps(*outcomes)
+      %w[daemons library workflows].zip(outcomes).map do |id, outcome|
+        row = {"id" => id, "title" => id.capitalize, "command" => "workspace #{id}", "outcome" => outcome}
+        row["reason"] = "boom" if outcome == "failed"
+        row
+      end
+    end
+
+    it "shows usage for --help without running the command" do
+      command = fake_command_class.new({"status" => "ok", "steps" => []}, 0)
+      cli, output, = build_test_cli(self_update_command: command)
+      cli.run(["self-update", "--help"])
+      expect(output.string).to include("Usage: workspace self-update")
+      expect(command.calls).to eq(0)
+    end
+
+    it "runs the command and exits 0 when every step passed" do
+      command = fake_command_class.new({"status" => "ok", "steps" => steps("ok", "ok", "ok")}, 0)
+      cli, = build_test_cli(self_update_command: command)
+      expect { cli.run(["self-update"]) }.not_to raise_error
+      expect(command.calls).to eq(1)
+    end
+
+    it "exits 1 in text mode when a step failed" do
+      command = fake_command_class.new({"status" => "partial", "steps" => steps("ok", "failed", "ok")}, 0)
+      cli, = build_test_cli(self_update_command: command)
+      expect { cli.run(["self-update"]) }.to raise_error(FakeSystemExit) { |e| expect(e.status).to eq(1) }
+    end
+
+    it "prints the action envelope with --json and exits 0 when ok" do
+      command = fake_command_class.new({"status" => "ok", "steps" => steps("ok", "ok", "ok")}, 0)
+      cli, output, = build_test_cli(self_update_command: command)
+      cli.run(["self-update", "--json"])
+      doc = JSON.parse(output.string)
+      expect(doc).to include("action" => "self-update", "status" => "ok")
+      expect(doc["results"].map { |r| r["step"] }).to eq(%w[daemons library workflows])
+    end
+
+    it "reports partial with exit 3 under --json" do
+      command = fake_command_class.new({"status" => "partial", "steps" => steps("ok", "failed", "ok")}, 0)
+      cli, output, = build_test_cli(self_update_command: command)
+      expect { cli.run(["self-update", "--json"]) }.to raise_error(FakeSystemExit) { |e| expect(e.status).to eq(3) }
+      doc = JSON.parse(output.string)
+      expect(doc["status"]).to eq("partial")
+      expect(doc["results"][1]).to include("outcome" => "failed", "reason" => "boom")
+    end
+
+    it "reports failed with exit 1 under --json" do
+      command = fake_command_class.new({"status" => "failed", "steps" => steps("failed", "failed", "failed")}, 0)
+      cli, output, = build_test_cli(self_update_command: command)
+      expect { cli.run(["self-update", "--json"]) }.to raise_error(FakeSystemExit) { |e| expect(e.status).to eq(1) }
+      expect(JSON.parse(output.string)["status"]).to eq("failed")
+    end
+
+    it "refuses an argument without running the command" do
+      command = fake_command_class.new({"status" => "ok", "steps" => []}, 0)
+      cli, _, error_output = build_test_cli(self_update_command: command)
+      expect { cli.run(["self-update", "now"]) }.to raise_error(FakeSystemExit) { |e| expect(e.status).to eq(1) }
+      expect(error_output.string).to include("takes no arguments")
+      expect(command.calls).to eq(0)
     end
   end
 
