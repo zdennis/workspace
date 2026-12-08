@@ -329,7 +329,8 @@ module Workspace
           "Each id on its own line, in the order the ids resolve (alphabetical). --table prints one row",
           "per definition instead: the id, the source naming where the file was found (project, global,",
           "source:N or builtin) and the description: key, else the title. A definition that can't be read",
-          "says INVALID with its first problem. See docs/README.workflow.md."
+          "says INVALID with its first problem. The file each id resolves to is in --json and in",
+          "`workflow show ID --source`. See docs/README.workflow.md."
         ],
         options: [name_opt("The workspace whose project's definitions are read first (default: the current workspace)"), ["--table", "One grid row per definition (id, source, description) instead of the bare ids"], JSON_OPT],
         examples: [

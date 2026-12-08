@@ -194,19 +194,20 @@ workspace config set workflows.sources 'acme/workflows/presets, ~/workflows'</co
   </div>
   <p class="muted">Every <code>.yml</code> file in the source is checked, GitHub sources are cached under the state directory, and the report names what is new, changed or gone. Run it again to update. Your own files in <code>~/.config/workspace/workflows/</code> always win over sources; sources win over the presets.</p>
   <p>See everything that is now available — yours, the sources' and the presets — with <code>workspace workflow list</code> (abbreviated):</p>
-  <div class="card"><pre style="white-space: pre-wrap"><code>ID                 SOURCE
-rpiv               builtin
-  One feature end to end in one workspace, with a
-  plan gate and a test-backed verify loop.
-rpiv-auto-approve-v2  builtin
-  One feature end to end with no person,
-  three reviewers the engine runs on the plan in
-  one review window, and a test-backed verify loop.
-explore            builtin
-  Read-only research into a question, a gate on
-  the findings, then a report note. Changes no code.
-my-workflow        source:1
-  ...your installed definitions show their source here</code></pre></div>
+  <div class="card"><pre style="white-space: pre-wrap"><code>workspace workflow list
+rpiv
+rpiv-auto-approve
+explore
+my-workflow
+...
+
+workspace workflow list --table
+ID        SOURCE   DESCRIPTION
+rpiv      builtin  One feature end to end in one workspace,
+                   with a plan gate and a test-backed verify loop.
+explore   builtin  Read-only research into a question, a gate
+                   on the findings, then a report note. Changes no code.
+my-workflow  source:1  ...your installed definitions show their source here</code></pre></div>
 
   <h2>Tips</h2>
   <ul>

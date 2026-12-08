@@ -204,7 +204,7 @@ module Workspace
         return @output.puts "No workflows." if entries.empty?
 
         unless table
-          entries.each { |entry| @output.puts entry["id"] }
+          entries.each { |entry| @output.puts TerminalText.escape(entry["id"]) }
           return
         end
 

@@ -791,7 +791,7 @@ Under the exclusive lock `add` and `update` take, `remove` checks that the file 
 
 ### Listing the workflows
 
-`workflow list [--table] [--json]` prints each definition's id on its own line, in the order the ids resolve (alphabetical). `--table` prints one row per definition instead — id, where it came from (project, global, `source:N` or builtin) and its `description:` (else its title). A definition that can't be read says `INVALID` with its first problem. `--json` is the same list as one document, with or without `--table`.
+`workflow list [--table] [--json]` prints each definition's id on its own line, in the order the ids resolve (alphabetical). `--table` prints one row per definition instead — id, where it came from (project, global, `source:N` or builtin) and its `description:` (else its title). A definition that can't be read says `INVALID` with its first problem. `--json` is the same list as one document, with or without `--table`. The old table's PATH column is gone: the file a definition resolves to is in the `--json` document's `path`, and `workflow show ID --source` prints the file's text.
 
 ### Installing from sources
 
