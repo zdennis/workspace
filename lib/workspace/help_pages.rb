@@ -435,7 +435,7 @@ module Workspace
           "--watch redraws the marked graph every --interval seconds (default 2) and ends after the frame",
           "that shows the run completed, failed or cancelled, or on Ctrl-C, both with exit 0. It needs a run —",
           "--run RUN, or one that resolves with the ID left out — draws ascii only, and is refused with --json or",
-          "another --format, because a redrawn screen is not a document. A run pruned while watching ends the watch",
+          "another --format, because a redrawn screen is not a document. A run pruned while watching ends the watch with unknown_run.",
           "",
           "--format picks the drawing: ascii (the default, readable with no tools), mermaid (a stateDiagram-v2 to",
           "paste into a Markdown file), dot (Graphviz), line (one line: the workflow id, then one mark for each step,",
