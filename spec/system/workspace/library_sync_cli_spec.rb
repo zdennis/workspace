@@ -1,0 +1,150 @@
+require "spec_helper"
+require "tmpdir"
+require "fileutils"
+require "json"
+
+# `library sync` through a real build_cli (a system spec: build_cli runs git) over a throwaway HOME and a local source directory.
+RSpec.describe "workspace library sync through build_cli" do
+  around do |example|
+    Dir.mktmpdir("library-sync-cli") do |dir|
+      saved = ENV.to_h
+      begin
+        @home = File.realpath(dir)
+        ENV.replace("HOME" => @home, "PATH" => File.dirname(RbConfig.ruby), "XDG_STATE_HOME" => File.join(@home, "state"), "XDG_CONFIG_HOME" => File.join(@home, "config"))
+        example.run
+      ensure
+        ENV.replace(saved)
+      end
+    end
+  end
+
+  let(:out) { StringIO.new }
+  let(:err) { StringIO.new }
+  let(:exits) { [] }
+  let(:source_dir) { File.join(@home, "src") }
+
+  let(:held) { %w[one two] }
+  let(:runner) do
+    names = -> { held }
+    lambda do |argv, chdir:, timeout:|
+      key = argv.last
+      next ["# #{key.split("/").last}\n", "", true] if argv.include?("-H")
+      next [JSON.generate([{"type" => "dir", "name" => "play", "path" => "root/play"}]), "", true] if key == "repos/acme/lib/contents/root"
+      if key == "repos/acme/lib/contents/root/play"
+        files = names.call.map { |n| {"type" => "file", "name" => "#{n}.md", "path" => "root/play/#{n}.md", "sha" => "sha-#{n}"} }
+        next [JSON.generate(files), "", true]
+      end
+      ["", "gh: Not Found", false]
+    end
+  end
+
+  def run_cli(*args)
+    [out, err].each do |io|
+      io.truncate(0)
+      io.rewind
+    end
+    exits.clear
+    Workspace.build_cli(output: out, error_output: err, input: StringIO.new, env: {}, library_source_runner: runner).run(args)
+  rescue SystemExit => e
+    exits << e.status
+  end
+
+  def write_play(name, body = "# #{name}\n")
+    FileUtils.mkdir_p(File.join(source_dir, "play"))
+    File.write(File.join(source_dir, "play", "#{name}.md"), body)
+  end
+
+  it "answers a well-formed document with no sources set" do
+    run_cli("library", "sync", "--json")
+
+    doc = JSON.parse(out.string)
+    expect(exits).to eq([])
+    expect(doc).to include("ok" => true, "action" => "library sync", "dry_run" => false, "failed" => false, "results" => [])
+  end
+
+  it "installs a local source into the global library, then reports it unchanged" do
+    write_play("kickoff")
+    run_cli("config", "set", "library.sources", source_dir, "--scope", "global")
+    expect(exits).to eq([])
+
+    run_cli("library", "sync", "--json")
+    row = JSON.parse(out.string)["results"].first
+    expect(row).to include("index" => 1, "source" => source_dir, "kind" => "local", "outcome" => "installed")
+    expect(row["entries"].first).to include("ref" => "play/kickoff", "outcome" => "installed")
+
+    run_cli("library", "show", "play/kickoff", "--global")
+    expect(out.string).to eq("# kickoff\n")
+
+    run_cli("library", "sync", "--json")
+    expect(JSON.parse(out.string)["results"].first).to include("outcome" => "unchanged")
+  end
+
+  it "writes nothing under --dry-run and prints rows in words without --json" do
+    write_play("kickoff")
+    run_cli("config", "set", "library.sources", source_dir, "--scope", "global")
+
+    run_cli("library", "sync", "--dry-run")
+
+    expect(out.string).to include("source:1 #{source_dir}: installed", "installed: play/kickoff", "1 of 1 library sources checked.")
+    run_cli("library", "list", "--global", "--json")
+    expect(JSON.parse(out.string)["entries"]).to eq([])
+  end
+
+  it "refuses a source whole and exits 1 when an entry is invalid" do
+    write_play("Bad Name")
+    run_cli("config", "set", "library.sources", source_dir, "--scope", "global")
+
+    run_cli("library", "sync", "--json")
+
+    expect(exits).to eq([1])
+    doc = JSON.parse(out.string)
+    expect(doc).to include("failed" => true, "status" => "failed")
+    expect(doc["results"].first).to include("outcome" => "refused")
+    expect(doc["results"].first["problems"]).not_to be_empty
+  end
+
+  it "refuses --source past the end of the list with a usage error document and exit 1" do
+    run_cli("library", "sync", "--source", "3", "--json")
+
+    expect(JSON.parse(out.string)).to include("ok" => false, "code" => "usage")
+    expect(exits).to eq([1])
+  end
+
+  %w[0 abc].each do |bad|
+    it "refuses --source #{bad} with a usage error document and exit 1" do
+      run_cli("library", "sync", "--source", bad, "--json")
+
+      expect(JSON.parse(out.string)).to include("ok" => false, "code" => "usage")
+      expect(exits).to eq([1])
+    end
+  end
+
+  it "says so in words when no sources are set" do
+    run_cli("library", "sync")
+
+    expect(out.string).to include("No library.sources are set")
+  end
+
+  it "prints the refused row with its problem in words" do
+    write_play("Bad Name")
+    run_cli("config", "set", "library.sources", source_dir, "--scope", "global")
+
+    run_cli("library", "sync")
+
+    expect(out.string).to include("source:1 #{source_dir}: refused", "nothing from this source was installed.", "(library_source_invalid)")
+  end
+
+  it "reports an entry a GitHub source no longer holds as removed, in the document and in words" do
+    run_cli("config", "set", "library.sources", "acme/lib/root", "--scope", "global")
+    run_cli("library", "sync", "--json")
+    expect(JSON.parse(out.string)["results"].first["entries"].map { |e| e["ref"] }).to eq(%w[play/one play/two])
+
+    held.replace(%w[one])
+    run_cli("library", "sync", "--json")
+    expect(JSON.parse(out.string)["results"].first["removed"]).to eq(["play/two"])
+
+    held.replace(%w[]).push("three")
+    run_cli("library", "sync")
+    expect(out.string).to include("removed: play/one", "installed: play/three")
+  end
+end

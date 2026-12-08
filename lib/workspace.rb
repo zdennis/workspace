@@ -870,12 +870,13 @@ module Workspace
   # @param tmux [Workspace::Tmux, nil] the tmux adapter every collaborator shares; nil builds the real one
   # @param task_store [Workspace::TaskStore, nil] the task store `start`, `finish`, `kill` and `rename` share; nil builds the one over the state directory
   # @param skill_source [Workspace::SkillSource, nil] where skill links and the sweep schedule's program come from; nil builds one over the installation directory
+  # @param library_source_runner [#call, nil] runs the `gh` calls of `library sync`, as +workflow_source_runner+ does; nil runs the real one
   # @param workflow_source_runner [#call, nil] runs the `gh` calls of `workflow install`: `(argv, chdir:, timeout:)` answering `[stdout, stderr, success]`; nil runs the real one
   # @param osascript [#call, nil] runs the AppleScript `ITerm` and `WindowManager` send: `(script)` answering an `OsascriptRunner::Result`; nil runs the real `osascript`
   # @param ui_osascript [#call, nil] runs the JXA script of `ui status`, the same way; nil runs the real `osascript -l JavaScript`
   # @param detacher [Workspace::DetachedSpawn, nil] starts the background run of a `relaunch` that includes the caller's own workspace; nil builds the real one
   # @return [Workspace::CLI] a fully-wired CLI instance
-  def self.build_cli(output: $stdout, error_output: $stderr, input: $stdin, env: ENV, logger: nil, launchctl: nil, exit_handler: nil, editor_launcher: nil, tmux: nil, task_store: nil, skill_source: nil, workflow_source_runner: nil, osascript: nil, ui_osascript: nil, sleeper: nil, detacher: nil)
+  def self.build_cli(output: $stdout, error_output: $stderr, input: $stdin, env: ENV, logger: nil, launchctl: nil, exit_handler: nil, editor_launcher: nil, tmux: nil, task_store: nil, skill_source: nil, workflow_source_runner: nil, library_source_runner: nil, osascript: nil, ui_osascript: nil, sleeper: nil, detacher: nil)
     # The cockpit's raw-mode key reads need the stream itself, not the prompt wrapper.
     terminal_input = input
     input = PromptInput.new(input, no_input: PromptInput.env_truthy?(env))
@@ -1079,8 +1080,12 @@ module Workspace
     ui_app_probe = UiAppProbe.new(osascript: ui_osascript || OsascriptRunner.new(command: ["osascript", "-l", "JavaScript"]))
     ui_command = Commands::Ui.new(output: output, notes: notes_command, app_probe: ui_app_probe)
     workspace_checkout = WorkspaceCheckout.new(git: git, project_config: project_config, project_detector: project_detector)
+    library_source_installer = LibrarySourceInstaller.new(store: library.global_store, state_dir: config.state_dir,
+      source_dirs: LibrarySourceDirs.new(config_resolver: config_resolver, state_dir: config.state_dir),
+      fetcher: LibrarySourceFetcher.new(runner: library_source_runner || GithubSourceClient.method(:run)))
     library_command = Commands::Library.new(library: library, output: output, input: input, event_log: event_log,
-      installer: library_installer, checkout: workspace_checkout, template_validator: template_validator, template_in_use: template_in_use)
+      installer: library_installer, checkout: workspace_checkout, template_validator: template_validator, template_in_use: template_in_use,
+      source_installer: library_source_installer)
     instructions_command = Commands::Instructions.new(composer: instruction_composer, bindings: binding_command, output: output)
     workflow_run_loader = WorkflowRunLoader.new(store: workflow_store)
     workflow_stats = WorkflowStats.new(store: workflow_store, loader: workflow_run_loader)

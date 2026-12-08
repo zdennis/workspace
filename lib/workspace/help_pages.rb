@@ -1658,6 +1658,23 @@ module Workspace
           ["workspace library installed --name my-app --kind skill", "only the skills of another workspace"],
           ["workspace library installed --user --json", "for a script: the copies in your home directory as one JSON document"]
         ]
+      },
+      "sync" => {
+        usage: ["library sync [--source N] [--force] [--dry-run] [--json]"],
+        summary: "Install the entries of every library.sources source into the global library",
+        about: [
+          "Fetches each source in `library.sources` (a local directory or a GitHub source), checks every entry,",
+          "and writes them to the global store. A source with an invalid entry, or one that would replace a",
+          "different global entry, is refused whole (--force replaces); the other sources still install."
+        ],
+        options: [["--source N", "Only the Nth source of library.sources (1 is the first)"],
+          ["--force", "Replace a global entry that has different content"],
+          LIBRARY_DRY_RUN, JSON_OPT],
+        examples: [
+          ["workspace library sync", "install or update everything the configured sources hold"],
+          ["workspace library sync --dry-run", "see what each source would add, update or remove, writing nothing"],
+          ["workspace library sync --source 2 --json", "for a script: only the second source, as one JSON document"]
+        ]
       }
     }.freeze
 

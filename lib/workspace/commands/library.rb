@@ -26,7 +26,9 @@ module Workspace
       # @param installer [Workspace::LibraryInstaller, nil] copies into and removes from a worktree, for `install` and `uninstall`
       # @param checkout [Workspace::WorkspaceCheckout, nil] finds the worktree `install` and `uninstall` act on
       # @param template_in_use [Workspace::TemplateInUse, nil] `remove` refuses a tmuxinator template a key selects; nil checks nothing
-      def initialize(library:, output: $stdout, input: $stdin, event_log: nil, installer: nil, checkout: nil, template_validator: nil, template_in_use: nil)
+      # @param source_installer [Workspace::LibrarySourceInstaller, nil] installs the `library.sources` entries, for `sync`; nil makes `sync` raise
+      def initialize(library:, output: $stdout, input: $stdin, event_log: nil, installer: nil, checkout: nil, template_validator: nil, template_in_use: nil, source_installer: nil)
+        @source_installer = source_installer
         @template_validator = template_validator
         @template_in_use = template_in_use
         @installer = installer
@@ -136,6 +138,31 @@ module Workspace
         put(store, kind, name, content) unless dry_run || outcome == "unchanged"
         record_change(store, kind, name, (outcome == "added") ? "add" : "update") unless dry_run || outcome == "unchanged"
         finish(outcome, store, kind, name, dry_run)
+      end
+
+      # Installs the `library.sources` entries into the global library and prints a row per
+      # source. A source with an invalid or conflicting entry is refused whole; the others still
+      # install. Nothing is written with +dry_run+.
+      #
+      # @param source [Integer, nil] the 1-based position of the one source to install; nil installs every one
+      # @param force [Boolean] replace a global entry that has different content
+      # @param dry_run [Boolean]
+      # @return [Hash{String=>Object}] the installer's report: "sources", "dry_run" and "failed"
+      # @raise [Workspace::Error] when no source installer was wired
+      # @raise [Workspace::UsageError] when +source+ is not a position in the list
+      def sync(source: nil, force: false, dry_run: false)
+        raise Error, "library sync is not available: no source installer was wired" unless @source_installer
+        report = @source_installer.install(only: source, force: force, dry_run: dry_run)
+        rows = report["sources"]
+        if rows.empty?
+          @output.puts "No library.sources are set; add one with `workspace config set library.sources`."
+        else
+          rows.each { |row| print_sync_row(row) }
+          cached = rows.reject { |row| row["kind"] == "local" }.map { |row| row["path"] }
+          @output.puts "To stop using a source, remove it from library.sources (`workspace config set library.sources`) and delete #{cached.map { |each| TerminalText.escape(each) }.join(", ")}." if cached.any?
+          @output.puts "#{rows.count { |row| row["outcome"] != "refused" }} of #{rows.size} library sources #{dry_run ? "checked" : "installed"}."
+        end
+        report
       end
 
       # Replaces an existing entry's content, or repoints a link.
@@ -319,6 +346,14 @@ module Workspace
       end
 
       private
+
+      def print_sync_row(row)
+        @output.puts "source:#{row["index"]} #{TerminalText.escape(row["source"])}: #{row["outcome"]}"
+        row["problems"].each { |problem| @output.puts "  #{TerminalText.escape(problem["file"])}: #{TerminalText.escape(problem["message"])} (#{problem["code"]})" }
+        @output.puts "  nothing from this source was installed." if row["outcome"] == "refused"
+        row["entries"].each { |entry| @output.puts "  #{entry["outcome"]}: #{TerminalText.escape(entry["ref"])}" }
+        row["removed"].each { |ref| @output.puts "  removed: #{TerminalText.escape(ref)}" }
+      end
 
       # `install --user`: the entry is looked up from the working directory's project.
       def install_user(ref, force:, dry_run:, from:, cwd:)

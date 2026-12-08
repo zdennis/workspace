@@ -3,7 +3,7 @@ require "tmpdir"
 
 module CLITestHelpers
   # The named overrides only Workspace.build_cli takes.
-  BUILD_CLI_OVERRIDES = %i[launchctl tmux task_store skill_source workflow_source_runner osascript ui_osascript].freeze
+  BUILD_CLI_OVERRIDES = %i[launchctl tmux task_store skill_source workflow_source_runner library_source_runner osascript ui_osascript].freeze
   # The keywords Workspace.build_cli and Workspace::CLI.new both take.
   STREAM_KEYWORDS = %i[output error_output input env logger exit_handler editor_launcher].freeze
   # The commands .cli_parts gives the CLI::Agent family instead of Workspace::CLI.new.
@@ -905,13 +905,14 @@ module CLITestHelpers
   # Records each library verb with its keyword arguments; writes return a
   # Commands::Library::Result like the real command, reads print a line.
   class FakeLibraryCommand
-    CONTROL_METHODS = %i[calls error error= result result=].freeze
+    CONTROL_METHODS = %i[calls error error= result result= report report=].freeze
 
     attr_reader :calls
-    attr_accessor :error, :result
+    attr_accessor :error, :result, :report
 
     def initialize
       @calls = []
+      @report = {"sources" => [], "dry_run" => false, "failed" => false}
       @entry = {"kind" => "play", "name" => "kickoff", "ref" => "play/kickoff", "scope" => "global", "project" => nil}
       @result = Workspace::Commands::Library::Result.new("added", nil, @entry, "Added play/kickoff in the global library.")
     end
@@ -933,6 +934,13 @@ module CLITestHelpers
     def uninstall(ref, **kw) = record(:uninstall, {ref: ref}.merge(kw))
 
     def installed(**kw) = record(:installed, kw)
+
+    # Answers {#report}, a `library.sources` report with no sources, unless set.
+    def sync(**kw)
+      @calls << [:sync, kw]
+      raise @error if @error
+      @report
+    end
 
     private
 
