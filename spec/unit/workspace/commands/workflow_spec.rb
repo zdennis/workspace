@@ -581,13 +581,12 @@ RSpec.describe Workspace::Commands::Workflow do
       end
 
       describe "coloring, on a tty with NO_COLOR unset" do
-        around do |example|
-          previous = ENV["NO_COLOR"]
-          ENV.delete("NO_COLOR")
-          example.run
-        ensure
-          ENV["NO_COLOR"] = previous
+        subject(:command) do
+          described_class.new(lint: nil, catalog: catalog, engine: engine, status: status, workflow_config: workflow_config, store: store, panes: panes, files: nil, run_files: nil,
+            process_tree: process_tree, lock_holder: lock_holder, output: output, env: color_env)
         end
+
+        let(:color_env) { {} }
 
         before do
           allow(store).to receive(:run).with("wr_simulated").and_return(looped_run)
@@ -609,11 +608,21 @@ RSpec.describe Workspace::Commands::Workflow do
 
         it "draws the watch frames colored like a one-shot render" do
           watching = described_class.new(lint: nil, catalog: catalog, engine: engine, status: status, workflow_config: workflow_config, store: store, panes: panes, files: nil, run_files: nil,
-            process_tree: process_tree, lock_holder: lock_holder, pid: 4242, watch_loop: Workspace::WatchLoop.new(output: output, sleeper: ->(_) { raise Interrupt }), output: output)
+            process_tree: process_tree, lock_holder: lock_holder, pid: 4242, watch_loop: Workspace::WatchLoop.new(output: output, sleeper: ->(_) { raise Interrupt }), output: output, env: color_env)
 
           watching.graph(id: "rpiv", run: "wr_simulated", watch: true)
 
           expect(output.string).to include(Workspace::WorkflowGraphAscii.render(marked, color: true))
+        end
+
+        it "draws the watch frames plain under no_color: true" do
+          watching = described_class.new(lint: nil, catalog: catalog, engine: engine, status: status, workflow_config: workflow_config, store: store, panes: panes, files: nil, run_files: nil,
+            process_tree: process_tree, lock_holder: lock_holder, pid: 4242, watch_loop: Workspace::WatchLoop.new(output: output, sleeper: ->(_) { raise Interrupt }), output: output, env: color_env)
+
+          watching.graph(id: "rpiv", run: "wr_simulated", watch: true, no_color: true)
+
+          expect(output.string).to include(Workspace::WorkflowGraphAscii.render(marked))
+          expect(output.string).not_to include("\e[9")
         end
 
         it "draws plain under no_color: true" do
@@ -621,6 +630,12 @@ RSpec.describe Workspace::Commands::Workflow do
 
           expect(output.string).to eq(Workspace::WorkflowGraphAscii.render(marked))
           expect(output.string).not_to include("\e")
+        end
+
+        it "draws the line format plain under no_color: true" do
+          command.graph(id: "rpiv", run: "wr_simulated", format: "line", no_color: true)
+
+          expect(output.string).to eq("rpiv #{Workspace::WorkflowGraphLine.render(marked)}\n")
         end
 
         it "leaves mermaid and dot uncolored" do
@@ -650,14 +665,16 @@ RSpec.describe Workspace::Commands::Workflow do
         end
 
         it "draws plain when NO_COLOR is set, and colored again when it is empty" do
-          ENV["NO_COLOR"] = "1"
-          command.graph(id: "rpiv", run: "wr_simulated")
+          plain = described_class.new(lint: nil, catalog: catalog, engine: engine, status: status, workflow_config: workflow_config, store: store, panes: panes, files: nil, run_files: nil,
+            process_tree: process_tree, lock_holder: lock_holder, output: output, env: {"NO_COLOR" => "1"})
+          plain.graph(id: "rpiv", run: "wr_simulated")
           expect(output.string).not_to include("\e")
 
           output.truncate(0)
           output.rewind
-          ENV["NO_COLOR"] = ""
-          command.graph(id: "rpiv", run: "wr_simulated")
+          colored = described_class.new(lint: nil, catalog: catalog, engine: engine, status: status, workflow_config: workflow_config, store: store, panes: panes, files: nil, run_files: nil,
+            process_tree: process_tree, lock_holder: lock_holder, output: output, env: {"NO_COLOR" => ""})
+          colored.graph(id: "rpiv", run: "wr_simulated")
           expect(output.string).to include("\e[92m")
         end
       end

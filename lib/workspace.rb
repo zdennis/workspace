@@ -1254,7 +1254,8 @@ module Workspace
         lock_holder: lock_holder,
         output: output,
         input: input,
-        error_output: error_output
+        error_output: error_output,
+        env: env
       )
     end
     workflow_command = build_workflow_command.call(output: output, error_output: error_output)

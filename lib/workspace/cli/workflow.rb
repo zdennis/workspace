@@ -153,7 +153,7 @@ module Workspace
           opts.on("--timeout DURATION", "events --follow: stop waiting after this long (30s, 5m, 1h) and exit 75") { |v| options[:timeout] = @common.parse_duration_option("--timeout", v, positive: true) }
           opts.on("--watch", "graph --run: redraw the graph every --interval seconds until the run finishes or Ctrl-C") { options[:watch] = true }
           opts.on("--interval SECONDS", Float, "graph --run --watch: seconds between redraws (default #{DEFAULT_WATCH_INTERVAL.to_i})") { |v| options[:interval] = v }
-          opts.on("--no-color", "graph: draw the graph uncolored, even on a terminal") { options[:no_color] = true }
+          opts.on("--no-color", "graph --run: draw ascii or line uncolored (color also needs a terminal and NO_COLOR unset)") { options[:no_color] = true }
           opts.on("--follow", "events: keep reading and print each event as it is appended, until the run has finished and its history is drained") { options[:follow] = true }
           opts.on("--id ID", "validate: check the text as this workflow id") { |v| options[:id] = v }
           opts.on("--project [NAME]", "status: all runs of a project, finished too (NAME, or the project of the current workspace)") { |v| options[:project] = v || true }

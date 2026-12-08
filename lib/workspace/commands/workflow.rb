@@ -63,8 +63,9 @@ module Workspace
       # @param output [IO]
       # @param input [IO] read for `validate -` and `add ID -`
       # @param error_output [IO] gets the problems `show --source` finds in a file's text
+      # @param env [Hash] the environment; a non-empty `NO_COLOR` turns graph color off
       def initialize(lint:, catalog:, engine:, status:, store:, panes:, files:, run_files:, process_tree:, lock_holder:, workspace_facts: nil, attempts: nil, trace: nil, downtime: nil, audit: nil, sweep: nil, recover: nil, sweep_actions: nil, schedule: nil, needs_me: nil, branch_inputs: nil, stats: nil, compare: nil, insights: nil, step_check: nil, simulator: nil, expect_fail: nil, check_ids: nil, source_installer: nil, workflow_config: nil, infra_retry: nil, graph_renderers: DEFAULT_GRAPH_RENDERERS, pid: Process.pid,
-        clock: -> { Time.now }, sleeper: ->(seconds) { sleep(seconds) }, watch_loop: nil, output: $stdout, input: $stdin, error_output: $stderr)
+        clock: -> { Time.now }, sleeper: ->(seconds) { sleep(seconds) }, watch_loop: nil, output: $stdout, input: $stdin, error_output: $stderr, env: ENV)
         @process_tree = process_tree
         @lock_holder = lock_holder
         @pid = pid
@@ -104,6 +105,7 @@ module Workspace
         @output = output
         @input = input
         @error_output = error_output
+        @env = env
       end
 
       # Prints one definition, or every definition when +id+ is nil.
@@ -1349,7 +1351,7 @@ module Workspace
       # and dot are text other tools read), only when --no-color is left off, only on a tty with `NO_COLOR`
       # unset or empty — doctor's rule.
       def graph_color?(run, format, no_color)
-        !run.nil? && %w[ascii line].include?(format) && !no_color && @output.tty? && ENV["NO_COLOR"].to_s.empty?
+        !run.nil? && %w[ascii line].include?(format) && !no_color && @output.tty? && @env["NO_COLOR"].to_s.empty?
       end
 
       # The run's `now` block for `graph --run --json`; nil when status cannot read the run, so the graph still draws.
