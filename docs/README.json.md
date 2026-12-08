@@ -207,6 +207,21 @@ The reading verbs print a success document with a `warnings` list and their payl
 
 `list --watch` and `active --watch` are refused with `--json` (a usage error), because a redrawn screen is not a document.
 
+### Queue in the `start` document
+
+`start --queue ID` and `start --enable-queue` add a top-level `queue` key to the `start --json` document (see [`start`](README.start.md)). It is absent when neither flag was given. `start` still succeeds when the queue step fails; each failure is a warning and a field of `queue`.
+
+```json
+"queue":{"items":[{"workflow":"rpiv","outcome":"added","id":"3fa9c1d2","position":1}],
+         "enabled":true,"warnings":["Could not start the agent daemon of 'api.worktree-x' (...); ..."]}
+```
+
+- `items`: one row per `--queue` workflow, in order. `outcome` is `added`, `unchanged` (a retried start; the item is already queued) or `failed`. `added` and `unchanged` rows carry `id` and `position`; a `dry_run` row carries neither unless the item is already queued, when it carries only `id`; a `failed` row carries `error` (the message) and `code` (for example `queue_full`) in their place.
+- `enabled`: `true` once the queue is on, `false` when it could not be turned on (a warning says why), `null` without `--enable-queue`.
+- `dry_run`: `true` with `--dry-run`. The outcomes are read out of the queue without writing, so a dry-run over an already-queued start reports `unchanged` exactly where the real run would; `enabled` `true` means the run would enable it.
+- `error`: the error code when the store itself could not be used — the items it could not add are `failed` rows; the key is absent when the failure carries no code (a file error, for example).
+- `warnings`: present only when the queue is on but the agent daemon could not be started; a list of messages. The queue moves only on `work-queue advance` until `agentd --ensure` starts it. The document's own `warnings` carries the same text.
+
 An item row, as `list`, `status` and `active` give it, is `{id, position, state, kind, what, headless, on_fail, added_at, started_at, reason, run_id, dedupe_key}`; `state` is `queued`, `starting`, `active` or `held`. `show` gives the whole item, with `spec`, `added_by` and `result` (`run_id`, `log_path`, `error`). See [`work-queue`](README.work-queue.md).
 
 ## Tmuxinator templates

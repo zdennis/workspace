@@ -47,11 +47,12 @@ These create or bring back work. Do them when the task calls for it and say what
 - `--play NAME` points the agent at a library play. `--pack NAME` adds a library pack to the first prompt. `--recipe NAME` fills in plays, packs, agents, skills, agent kind and prompt you did not give. A recipe with a `workflow` runs that workflow instead, as `workflow start` does: it refuses `--prompt`, `--play`, `--pack`, `--agent`, `--skill`, `--no-launch`, `--plan` and the other flags that shape a start with `recipe_workflow_conflict`, and `--json` prints the workflow action document. A branch REF has no ticket text, so a workflow needing `task` requires the recipe to set it, or use `workflow start --input`.
 - `--agent NAME` and `--skill NAME` copy a library agent or skill into the worktree's `.claude/`.
 - `--agent-kind claude|codex|opencode|pi`, `--title`, `--slug`, `--spine`, `--plan`, `--headless`.
+- `--queue WORKFLOW` (repeatable) adds a workflow to the new workspace's own work queue, with `--queue-input KEY=VALUE` for shared inputs; `--enable-queue` turns that queue on; `--dry-run` reports the queue step only. A queue problem is a warning.
 - `--json` for one action document; progress goes to stderr.
 
 A repository can keep project defaults: one file at `<project.defaults_dir>/<owner>/<repo>/project.yml`, found from the `origin` remote. `add` and `start` copy it into a project that has no settings yet (the note is in `warnings` under `--json`; an invalid file is skipped, never a failure). `workspace project defaults [--name WS]` shows it against the project's settings; `project defaults install [--force] [--dry-run]` copies it in (`--force` replaces the settable keys after a backup and keeps the hooks, layouts and worktree hooks; ask first); `project defaults export [--stdout] [--force]` writes the settings out as the file. Without `project.defaults_dir` set they exit 1 with `project_defaults_dir_unset`. See `docs/README.project.md`.
 
-`start` has no `--dry-run`. An unknown play, pack, agent, skill or recipe fails before anything is created.
+`start --dry-run` covers only the queue step (`--queue`, `--enable-queue`); the worktree is still made. An unknown play, pack, agent, skill or recipe fails before anything is created.
 
 To start a run with `go` or `/workspace-go`, use skill workspace-go; to start one with `workflow start` or `workflow run`, use skill workspace-workflow.
 
@@ -63,4 +64,4 @@ To start a run with `go` or `/workspace-go`, use skill workspace-go; to start on
 
 `restore [WS \| --all]` recreates the agent panes a reboot or tmux restart took and types `claude --resume <session id>` into each. It never types into a pane that already runs something. Run `restore --dry-run` first. `--all` covers every active workspace; it cannot be combined with a name. Workflow runs that were going when the machine went down are brought back by `workflow recover` (dry run first), which restores their workspaces itself; see workspace-workflow.
 
-`--dry-run` exists on `prune`, `cleanup`, `remove`, `promote`, `rename`, `restore`, `projects stop` and `projects kill`; `stop`, `finish`, `kill`, `relaunch`, `start` and `launch` have none. Confirm with the command's `--help` before relying on it.
+`--dry-run` exists on `prune`, `cleanup`, `remove`, `promote`, `rename`, `restore`, `projects stop` and `projects kill`; `stop`, `finish`, `kill`, `relaunch` and `launch` have none; `start --dry-run` skips only its queue writes. Confirm with the command's `--help` before relying on it.

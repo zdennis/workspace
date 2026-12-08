@@ -513,7 +513,7 @@ New per-file detail goes there, never here.
 - `lib/workspace/commands/review.rb` — Collects what a person needs to review a coding agent's finished work: `show` for one workspace, `list` for the workspaces of a project that are ready.
 - `lib/workspace/commands/run_and_report.rb` — Runs a shell command as a Ruby subprocess, captures stdout/stderr/exit, stores the result via RunResultStore, and returns the RunResult.
 - `lib/workspace/commands/snapshot.rb` — Prints everything a UI polls for in one document: every project (or the named workspaces), each member's running state, git facts, agent panes, open questions and pipeline entries, plus the repo-wide locks and dev environment.
-- `lib/workspace/commands/start.rb` — Creates a git worktree and launches it as a workspace project.
+- `lib/workspace/commands/start.rb` — Creates a git worktree and launches it as a workspace project, queueing workflows on its work queue.
 - `lib/workspace/commands/stop.rb` — Stops workspace projects and their tmux sessions.
 - `lib/workspace/config_file.rb` — Reads one config YAML file for `config show/validate --json`, reporting a file that can't be parsed as data (message, line, column) instead of raising, and recording where each key sits so a problem can point at it.
 - `lib/workspace/config_report.rb` — Builds the documents behind `workspace config show --json` and `workspace config validate --json`: every {ConfigSchema} key with the value a workspace reads and the layer it comes from, and the problems in the files that workspace reads.

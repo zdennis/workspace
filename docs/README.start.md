@@ -25,6 +25,10 @@ workspace start [options] <jira-key|jira-url|pr-url|pr-ref|issue-url|branch>
 | `--no-launch` | Create the worktree, config and task and start nothing. See [Agent kind and `--no-launch`](#agent-kind-and---no-launch) |
 | `--plan[=TITLE]` | Run [`plan init`](README.plan.md) for the new workspace and send the agent the `implementation-plan` play so it drafts the plan's tasks. `TITLE` is the plan's title (default: the task's title). Not with `--play`. See [Plan](#plan) |
 | `--spine[=NAME]` / `--no-spine` | Run, or never run, [`spine init`](README.spine.md#spine-init) for the new workspace, whatever `spine.auto` says. `NAME` is the template (default: `spine.template`). See [Spine](#spine) |
+| `--queue WORKFLOW` | Add a [workflow](README.workflow.md) to the new workspace's [work queue](README.work-queue.md); repeatable, queued in the order given. See [Queueing work](#queueing-work) |
+| `--queue-input KEY=VALUE` | An input every `--queue` workflow gets; repeatable, one shared set. Needs `--queue` |
+| `--enable-queue` | Turn the new workspace's queue on and make sure its agent daemon runs (a daemon that won't start is a warning); works alone or with `--queue` |
+| `--dry-run` | With `--queue` or `--enable-queue`, report what the queue would get and write nothing; the worktree is still created and launched. Alone it does nothing |
 | `--base REF` | Branch/ref a new branch is created from, instead of prompting |
 | `--yes` | Accept every default instead of prompting (e.g. the default base branch) |
 | `--title TITLE` | A human title for the workspace's task; it is the first `display_label` of its panes in [`sessions --json`](README.sessions.md). See [Tasks](#tasks) |
@@ -187,6 +191,16 @@ By default a JIRA ref gives the branch `PROJ-123`, an issue `issue-42`, and the 
 
 `start` takes the branch you give it or the ref's own (`PROJ-123`, `pr-1234`, `issue-42`). Naming a branch from a description of the work is `go`'s job; see [How a new branch is named](README.go.md#how-a-new-branch-is-named) and the `go.branch_namer.*` keys.
 
+### Queueing work
+
+`--queue WORKFLOW` adds a workflow to the new workspace's own [work queue](README.work-queue.md) once the worktree, config and notes directory exist. Repeat it to queue several. The items carry the workflow id and its inputs and never a `ref`, so each workflow runs in that workspace's own checkout. `--queue-input KEY=VALUE` (repeatable, needs `--queue`) gives every queued item the same `inputs` hash — every workflow gets every input; like `work-queue add`, nothing checks the ids or inputs at queue time, so a workflow that lacks an input fails when the item runs.
+
+Each item is keyed on `start-queue:<worktree path>:<workflow id>`, so running `start` again for the same worktree reports the item as `unchanged` instead of adding it twice. `--enable-queue` then turns the queue on, in its own step, and makes sure the workspace's agent daemon runs; with no `--queue` it only does that.
+
+`--dry-run` reports what the queue would get (`added` per workflow id, `unchanged` for one already queued, and the enable result) and writes nothing. It covers the queue step only: `start` still creates the worktree and launches it. `--dry-run` without `--queue` or `--enable-queue` does nothing.
+
+A queue problem is a warning, never an error: the queue could not be used, a workflow could not be added, or the daemon could not start. `start` carries on and exits 0 for it. The outcome is the `queue` key of the [`--json` document](#--json-output).
+
 ### Tasks
 
 `start` records a task for the new workspace: its title (`--title`, optional), the input it started from (`ref`), its branch and worktree path. The record is one JSON file, `<id>.json`, under `~/.local/state/workspace/.tasks/` (`$XDG_STATE_HOME/workspace/.tasks/`), mode 0600, written under a lock so concurrent `start`s never clobber each other. It lives there rather than in the worktree because removing a worktree deletes its untracked files.
@@ -235,6 +249,7 @@ On success, one line of JSON on stdout (nothing else is written to stdout under
   (the repo tracks that path, so it was kept), or `skipped_linked` (`.claude` or the
   directory under it is a symlink); each skip also adds a `warnings` line. They sit beside
   `play`, not inside it (see [Agents and skills](#agents-and-skills))
+- `queue` — present only with `--queue` or `--enable-queue`: what the queue step did for each workflow and for `--enable-queue` (see [Queueing work](#queueing-work) and [README.json.md](README.json.md))
 - `launched` — whether the session was started: `false` with `--no-launch`, or when the session could not be started
 - `agent_kind` — the agent the workspace's main pane runs, read from its config after it is written (`claude`, `codex`, ...; `none` when the config runs no known agent), so it follows `agent.kind` when there is no flag. For a workspace whose config already existed this is what that config runs, which may differ from `--agent-kind`
 - `headless` — whether the session was started headless (see
@@ -307,6 +322,12 @@ workspace start PROJ-123 --play kickoff,review
 
 # Copy a library agent and skill into the worktree
 workspace start PROJ-123 --agent reviewer --skill write-tests
+
+# Queue two workflows for the new workspace, with a shared input, and turn its queue on
+workspace start PROJ-123 --queue bugfix --queue deliver --queue-input task="Fix the login bug" --enable-queue
+
+# See what the queue would get; the worktree is still created
+workspace start PROJ-123 --queue bugfix --enable-queue --dry-run
 
 # Start in the background with plain tmux, e.g. from CI
 workspace start PROJ-123 --headless --yes --json
