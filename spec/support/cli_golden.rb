@@ -31,7 +31,7 @@ module HelpExamplesSpec
     "kill", "launch",
     "layout", "layout save", "layout restore", "layout list",
     "library", "library list", "library show", "library info", "library add", "library update", "library remove",
-    "library install", "library uninstall", "library installed", "library sync",
+    "library install", "library uninstall", "library installed",
     "list", "lock", "lock acquire", "lock release", "lock status", "lock clear", "lock instructions",
     "lookup", "notes", "notes dir", "parent",
     "pipeline", "pipeline start", "pipeline advance", "pipeline status", "pipeline reset",

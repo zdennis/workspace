@@ -1,7 +1,7 @@
 require "spec_helper"
 require "stringio"
 
-RSpec.describe Workspace::Commands::Library, "#sync" do
+RSpec.describe Workspace::Commands::Library, "#install_sources" do
   let(:output) { StringIO.new }
   let(:installer) { double("source_installer") }
   let(:library) { double("library") }
@@ -16,20 +16,20 @@ RSpec.describe Workspace::Commands::Library, "#sync" do
   end
 
   it "raises when no source installer was wired" do
-    expect { build(nil).sync }.to raise_error(Workspace::Error, /no source installer was wired/)
+    expect { build(nil).install_sources }.to raise_error(Workspace::Error, /no source installer was wired/)
   end
 
   it "passes only, force and dry_run to the installer and returns its report" do
     report = {"sources" => [], "dry_run" => true, "failed" => false}
     expect(installer).to receive(:install).with(only: 2, force: true, dry_run: true).and_return(report)
 
-    expect(build(installer).sync(source: 2, force: true, dry_run: true)).to eq(report)
+    expect(build(installer).install_sources(source: 2, force: true, dry_run: true)).to eq(report)
   end
 
   it "says no sources are set when the report has no rows" do
     allow(installer).to receive(:install).and_return({"sources" => [], "dry_run" => false, "failed" => false})
 
-    build(installer).sync
+    build(installer).install_sources
 
     expect(output.string).to include("No library.sources are set")
     expect(output.string).not_to include("library sources")
@@ -40,7 +40,7 @@ RSpec.describe Workspace::Commands::Library, "#sync" do
       row(3, "acme/lib/other", "unchanged", kind: "github", path: "/cache/b")]
     allow(installer).to receive(:install).and_return({"sources" => rows, "dry_run" => false, "failed" => false})
 
-    build(installer).sync
+    build(installer).install_sources
 
     expect(output.string).to include("and delete /cache/a, /cache/b.")
     expect(output.string).not_to include("/local/src.")
@@ -49,7 +49,7 @@ RSpec.describe Workspace::Commands::Library, "#sync" do
   it "omits the delete hint when every source is local" do
     allow(installer).to receive(:install).and_return({"sources" => [row(1, "/local/src", "installed")], "dry_run" => false, "failed" => false})
 
-    build(installer).sync
+    build(installer).install_sources
 
     expect(output.string).not_to include("To stop using a source")
   end
@@ -58,7 +58,7 @@ RSpec.describe Workspace::Commands::Library, "#sync" do
     rows = [row(1, "/a", "installed"), row(2, "/b", "refused"), row(3, "/c", "unchanged")]
     allow(installer).to receive(:install).and_return({"sources" => rows, "dry_run" => false, "failed" => true})
 
-    build(installer).sync
+    build(installer).install_sources
 
     expect(output.string).to include("2 of 3 library sources installed.")
   end
@@ -66,7 +66,7 @@ RSpec.describe Workspace::Commands::Library, "#sync" do
   it "says checked instead of installed under dry_run" do
     allow(installer).to receive(:install).and_return({"sources" => [row(1, "/a", "installed")], "dry_run" => true, "failed" => false})
 
-    build(installer).sync(dry_run: true)
+    build(installer).install_sources(dry_run: true)
 
     expect(output.string).to include("1 of 1 library sources checked.")
   end

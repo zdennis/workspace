@@ -12,9 +12,9 @@ workspace library add    PATH|- --kind KIND [--as NAME] [--link] [--force] [--pr
 workspace library update REF PATH|- [--link] [--project [NAME]] [--dry-run] [--json]
 workspace library remove REF [--yes] [--project [NAME]] [--dry-run] [--json]
 workspace library install   REF [--name WS | --user] [--from global|project] [--force] [--dry-run] [--json]
+workspace library install   [--source N] [--force] [--dry-run] [--json]
 workspace library uninstall REF [--name WS | --user] [--force] [--dry-run] [--json]
 workspace library installed [--name WS | --user] [--kind skill|agent] [--json]
-workspace library sync      [--source N] [--force] [--dry-run] [--json]
 ```
 
 `REF` is `kind/name` or a bare `name`. A bare name works when one kind has it; when two do, the command fails with `ambiguous_library_entry` and lists both. A built-in play never makes a bare name ambiguous: with your own `prompt/review`, `show review` prints the prompt, and `show play/review` the built-in play. Scripts should pass `kind/name`. Names are lowercase letters, digits and hyphens.
@@ -27,7 +27,7 @@ workspace library sync      [--source N] [--force] [--dry-run] [--json]
 | `add` | Copies `PATH` into the store, or links it with `--link`. `-` reads the body from stdin and needs `--as`. The name defaults to the file name in kebab case (`Agent Orchestration Playbook.md` becomes `agent-orchestration-playbook`). Adding identical content again succeeds and changes nothing; different content under an existing name is refused unless `--force` is given |
 | `update` | Replaces an existing entry's content from `PATH` or stdin, or repoints a link. It fails when the entry does not exist, which is the difference from `add --force` |
 | `remove` | Deletes the entry, or the symlink, from the store. The source file is never touched |
-| `sync` | Installs the entries of each `library.sources` source (a local directory or a GitHub source) into the global store; see below |
+| `install` (without a REF) | Installs the entries of each `library.sources` source (a local directory or a GitHub source) into the global store; see below |
 
 | Option | Description |
 |--------|-------------|
@@ -133,11 +133,11 @@ Copies are plain files and directories, so there is no mark on them. The rule fo
 
 `entry` is the scope of the library entry the copy matches (`global` or `project`; when entries of both scopes exist, the one it equals, else the first a lookup finds, with `modified` true), or `null` when the entry is gone. `modified` is the test `uninstall` refuses on without `--force`: the copy is a symlink, or differs from every entry of that kind and name, or no entry can be read; it is `false` when `entry` is `null` (there is nothing to differ from, and `uninstall` removes it freely). `workspace` is `null` with `--user`, which also sets `"user": true`. Copies are sorted by kind (agent, then skill) and name. Text output has one line per copy. `capabilities` reports `"library_installed": 1`. Matching any store changes what `entry` and `modified` say for a shadowed copy, but the revision is not bumped: revisions 4 and 1 have not been released, so no client has read the earlier answer.
 
-### sync
+### install without a REF
 
-`library sync` reads each `library.sources` entry (same forms as `workflows.sources`), checks every entry, and writes them to the **global** store only. A source with an invalid entry, or one that would replace a different global entry (unless `--force`), is refused whole; the other sources still install. An entry a source's earlier sync installed and the source no longer holds is removed; nothing a source never installed is touched. `--source N` syncs only the Nth source; `--dry-run` fetches and checks and writes nothing.
+`library install` with no REF reads each `library.sources` entry (same forms as `workflows.sources`), checks every entry, and writes them to the **global** store only. A source with an invalid entry, or one that would replace a different global entry (unless `--force`), is refused whole; the other sources still install. An entry an earlier install from the same source made and the source no longer holds is removed; nothing a source never installed is touched. `--source N` installs only the Nth source; `--dry-run` fetches and checks and writes nothing. (With a REF, `install` copies a library agent or skill into a checkout — [install and uninstall](#install-and-uninstall).)
 
-Text output has a row per source (`source:N SOURCE: outcome`) with its entries, removals and problems. With `--json` it prints one action document (`action` `library sync`, `status`, `dry_run`, `failed`, and `results` with a row per source: `index`, `source`, `kind`, `outcome`, `path`, `entries`, `removed`, `problems`). A refused source exits 1 (3 when others installed).
+Text output has a row per source (`source:N SOURCE: outcome`) with its entries, removals and problems. With `--json` it prints one action document (`action` `library install`, `status`, `dry_run`, `failed`, and `results` with a row per source: `index`, `source`, `kind`, `outcome`, `path`, `entries`, `removed`, `problems`). A refused source exits 1 (3 when others installed).
 
 ### Install directories
 

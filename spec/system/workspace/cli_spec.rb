@@ -5634,42 +5634,42 @@ RSpec.describe Workspace::CLI do
     let(:output) { built[1] }
     let(:where) { {scope: nil, project: nil, cwd: "/some/dir"} }
 
-    describe "sync" do
+    describe "install without a REF" do
       let(:row) { {"index" => 1, "source" => "/src", "kind" => "local", "outcome" => "installed", "path" => "/src", "entries" => [{"kind" => "play", "name" => "a", "ref" => "play/a", "outcome" => "installed"}], "removed" => [], "problems" => []} }
 
       it "passes --source, --force and --dry-run to the command and wires no scope" do
-        cli.run(["library", "sync"])
-        cli.run(["library", "sync", "--source", "2", "--force", "--dry-run"])
+        cli.run(["library", "install"])
+        cli.run(["library", "install", "--source", "2", "--force", "--dry-run"])
 
         expect(library_command.calls).to eq([
-          [:sync, {source: nil, force: false, dry_run: false}],
-          [:sync, {source: 2, force: true, dry_run: true}]
+          [:install_sources, {source: nil, force: false, dry_run: false}],
+          [:install_sources, {source: 2, force: true, dry_run: true}]
         ])
       end
 
       it "prints one action document with a row per source, dry_run and failed under --json" do
         library_command.report = {"sources" => [row], "dry_run" => true, "failed" => false}
 
-        cli.run(["library", "sync", "--json", "--dry-run"])
+        cli.run(["library", "install", "--json", "--dry-run"])
 
         doc = JSON.parse(output.string)
-        expect(doc).to include("ok" => true, "action" => "library sync", "status" => "dry_run", "dry_run" => true, "failed" => false)
+        expect(doc).to include("ok" => true, "action" => "library install", "status" => "dry_run", "dry_run" => true, "failed" => false)
         expect(doc["results"].first).to include("index" => 1, "source" => "/src", "outcome" => "installed")
       end
 
       it "exits 1 when every source was refused" do
         library_command.report = {"sources" => [row.merge("outcome" => "refused")], "dry_run" => false, "failed" => true}
 
-        expect { cli.run(["library", "sync", "--json"]) }.to raise_error(FakeSystemExit) { |e| expect(e.status).to eq(1) }
+        expect { cli.run(["library", "install", "--json"]) }.to raise_error(FakeSystemExit) { |e| expect(e.status).to eq(1) }
         expect(JSON.parse(output.string)).to include("status" => "failed", "failed" => true)
       end
 
-      it "refuses flags that are not sync's, a non-position --source and a stray argument" do
-        expect { cli.run(["library", "sync", "--global"]) }.to raise_error(FakeSystemExit)
-        expect { cli.run(["library", "sync", "--source", "0"]) }.to raise_error(FakeSystemExit)
-        expect { cli.run(["library", "sync", "--source", "x"]) }.to raise_error(FakeSystemExit)
-        expect { cli.run(["library", "sync", "extra"]) }.to raise_error(FakeSystemExit)
+      it "refuses flags that are not the REF-less form's, a non-position --source, and no longer knows sync" do
+        expect { cli.run(["library", "install", "--global"]) }.to raise_error(FakeSystemExit)
+        expect { cli.run(["library", "install", "--source", "0"]) }.to raise_error(FakeSystemExit)
+        expect { cli.run(["library", "install", "--source", "x"]) }.to raise_error(FakeSystemExit)
         expect { cli.run(["library", "list", "--source", "1"]) }.to raise_error(FakeSystemExit)
+        expect { cli.run(["library", "sync"]) }.to raise_error(FakeSystemExit)
         expect(library_command.calls).to eq([])
       end
     end
@@ -5882,9 +5882,11 @@ RSpec.describe Workspace::CLI do
         ["library", "add", "x.md"] => /needs --kind/,
         ["library", "update", "play/x"] => /needs a REF and a PATH/,
         ["library", "remove"] => /needs a REF/,
-        ["library", "install"] => /library install needs a REF/,
         ["library", "uninstall"] => /library uninstall needs a REF/,
-        ["library", "install", "--name", "skill/x"] => /--name took 'skill\/x' as the workspace name/,
+        ["library", "install", "--user"] => /library install without a REF takes only/,
+        ["library", "install", "--from", "global"] => /--from is for library install with a REF/,
+        ["library", "install", "skill/x", "--source", "1"] => /--source is for library install without a REF/,
+        ["library", "uninstall", "--name", "skill/x"] => /--name took 'skill\/x' as the workspace name/,
         ["library", "install", "skill/x", "--global"] => /takes --name WS/,
         ["library", "uninstall", "skill/x", "--builtin"] => /takes --name WS/,
         ["library", "install", "skill/x", "extra"] => /Unexpected argument: extra/,
