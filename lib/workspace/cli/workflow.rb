@@ -76,12 +76,13 @@ module Workspace
       # The `--input KEY=VALUE` pairs of a workflow run as a Hash, the first `=` splitting each.
       #
       # @param pairs [Array<String>]
+      # @param flag [String] the option name the error message names
       # @return [Hash{String=>String}]
       # @raise [Workspace::UsageError] for a pair with no `=` or an empty key
-      def self.inputs(pairs)
+      def self.inputs(pairs, flag: "--input")
         pairs.to_h do |pair|
           key, value = pair.split("=", 2)
-          raise UsageError, "--input takes KEY=VALUE, got #{pair[0, 60].inspect}." if value.nil? || key.empty?
+          raise UsageError, "#{flag} takes KEY=VALUE, got #{pair[0, 60].inspect}." if value.nil? || key.empty?
           [key, value]
         end
       end

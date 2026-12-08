@@ -1858,6 +1858,53 @@ RSpec.describe Workspace::CLI do
         base: nil, yes: false, json: false)
     end
 
+    describe "start --queue flags" do
+      let(:start_command) { double("start", call: {exit_code: 0}) }
+      let(:built) { build_test_cli(start_command: start_command) }
+      let(:cli) { built[0] }
+
+      it "passes --queue, --queue-input, --enable-queue and --dry-run through to start" do
+        cli.run(["start", "--queue", "rpiv", "--queue", "bugfix", "--queue-input", "task=do it", "--queue-input", "k=a=b",
+          "--enable-queue", "--dry-run", "PROJ-1"])
+
+        expect(start_command).to have_received(:call).with("PROJ-1", prompt: nil, prompt_timeout: nil, base: nil, yes: false, json: false,
+          queue: %w[rpiv bugfix], queue_inputs: {"task" => "do it", "k" => "a=b"}, enable_queue: true, dry_run: true)
+      end
+
+      it "adds no queue keys when none of the flags are given" do
+        cli.run(["start", "PROJ-1"])
+        expect(start_command).to have_received(:call).with("PROJ-1", prompt: nil, prompt_timeout: nil, base: nil, yes: false, json: false)
+      end
+
+      it "accepts --enable-queue and --dry-run without --queue" do
+        cli.run(["start", "--enable-queue", "PROJ-1"])
+        cli.run(["start", "--dry-run", "PROJ-1"])
+        expect(start_command).to have_received(:call).with("PROJ-1", hash_including(enable_queue: true)).once
+        expect(start_command).to have_received(:call).with("PROJ-1", hash_including(dry_run: true)).once
+      end
+
+      it "refuses --queue-input without --queue" do
+        cli, _, error_output = build_test_cli(start_command: start_command)
+        expect { cli.run(["start", "--queue-input", "a=b", "PROJ-1"]) }.to raise_error(FakeSystemExit)
+        expect(error_output.string).to include("--queue-input needs --queue")
+        expect(start_command).not_to have_received(:call)
+      end
+
+      it "refuses a --queue-input that is not KEY=VALUE" do
+        cli, _, error_output = build_test_cli(start_command: start_command)
+        expect { cli.run(["start", "--queue", "rpiv", "--queue-input", "nokey", "PROJ-1"]) }.to raise_error(FakeSystemExit)
+        expect(error_output.string).to include("--queue-input takes KEY=VALUE")
+        expect(start_command).not_to have_received(:call)
+      end
+
+      it "refuses a --queue-input with an empty key" do
+        cli, _, error_output = build_test_cli(start_command: start_command)
+        expect { cli.run(["start", "--queue", "rpiv", "--queue-input", "=v", "PROJ-1"]) }.to raise_error(FakeSystemExit)
+        expect(error_output.string).to include("--queue-input takes KEY=VALUE")
+        expect(start_command).not_to have_received(:call)
+      end
+    end
+
     describe "start --recipe" do
       let(:entry) { {"ref" => "recipe/r", "scope" => "global", "path" => "/x", "fields" => {"plays" => ["a"]}} }
 
@@ -1941,7 +1988,8 @@ RSpec.describe Workspace::CLI do
           "--prompt" => ["--prompt", "x"], "--play" => ["--play", "p"], "--pack" => ["--pack", "k"], "--no-packs" => ["--no-packs"],
           "--handoff" => ["--handoff"], "--no-handoff" => ["--no-handoff"], "--agent" => ["--agent", "a"], "--skill" => ["--skill", "s"],
           "--no-launch" => ["--no-launch"], "--spine" => ["--spine"], "--plan" => ["--plan"], "--title" => ["--title", "T"],
-          "--title-from-ticket" => ["--title-from-ticket"]
+          "--title-from-ticket" => ["--title-from-ticket"], "--queue" => ["--queue", "w"], "--queue-input" => ["--queue-input", "a=b"],
+          "--enable-queue" => ["--enable-queue"], "--dry-run" => ["--dry-run"]
         }.each do |flag, args|
           it "refuses #{flag} alone, creating nothing" do
             expect(refused_flags { cli.run(["start", "--recipe", "r", "PROJ-1", "--json", *args]) }).to eq([flag])
