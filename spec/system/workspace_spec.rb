@@ -22,6 +22,13 @@ RSpec.describe Workspace do
       expect(output.string).to match(/Usage: workspace/)
     end
 
+    it "wires self-update with the real collaborators, which print usage for --help" do
+      output = StringIO.new
+      cli = Workspace.build_cli(output: output, error_output: StringIO.new, input: StringIO.new, env: {})
+      cli.run(["self-update", "--help"])
+      expect(output.string).to include("Usage: workspace self-update")
+    end
+
     it "sends the process exit to the exit_handler it is given" do
       exits = []
       handler = Struct.new(:exits) { def exit(code = 0) = exits << code }.new(exits)

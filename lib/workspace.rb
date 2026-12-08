@@ -467,6 +467,7 @@ require_relative "workspace/commands/agent_status"
 require_relative "workspace/commands/agent_executables"
 require_relative "workspace/commands/ensure_agent"
 require_relative "workspace/commands/daemon"
+require_relative "workspace/commands/self_update"
 require_relative "workspace/commands/ui"
 require_relative "workspace/commands/binding"
 require_relative "workspace/commands/library"
@@ -1259,6 +1260,7 @@ module Workspace
       )
     end
     workflow_command = build_workflow_command.call(output: output, error_output: error_output)
+    self_update_command = Commands::SelfUpdate.new(daemon: daemon_command, library: library_command, workflow: workflow_command, output: output, error_output: error_output, env: env)
     workflow_nudger = WorkflowNudger.new(store: workflow_store, panes: workflow_panes, executable: File.expand_path("../bin/workspace", __dir__),
       log_path: ->(workspace) { config.agent_log_path(workspace) }, holder_alive: round_holder.method(:alive?), downtime: workflow_downtime, logger: logger, error_output: error_output)
     kill_command = Commands::Kill.new(git: git, pr_status: PullRequestStatus.new, project_config: project_config, project_settings: project_settings, stop_command: stop_command, window_positions: window_positions, notes: notes_command, project_detector: project_detector, task_store: task_store, event_log: event_log, workflow_runs: workflow_engine, dev: dev_command, tmux: tmux, locks: name_migration, leftovers: workspace_leftovers, output: output, input: input)
@@ -1725,6 +1727,7 @@ module Workspace
       digest_command: digest_command,
       work_command: work_command,
       fan_out_command: fan_out_command,
+      self_update_command: self_update_command,
       cockpit_command: cockpit_command,
       project_actions_command: project_actions_command,
       groups_command: groups_command,

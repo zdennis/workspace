@@ -1,0 +1,51 @@
+### workspace self-update --help
+--- exit 0
+--- stdout
+Usage: workspace self-update [--json]
+
+Bring the running system in line with the installed binary, in this order:
+restart every agent daemon, re-install the library sources, re-install the
+workflow sources. A failed step does not stop the next; the command exits
+non-zero when any step failed (3 when only some did, with --json).
+
+        --json                       Print one JSON action document with a row per step
+    -h, --help                       Show this help
+
+Examples:
+  workspace self-update    # after upgrading workspace, restart daemons and re-sync library and workflows
+  workspace self-update --json | jq -r '.results[] | select(.outcome == "failed") | .reason'    # why a step failed
+  workspace self-update --json > /dev/null || echo 'some step failed'    # a script's check: exit 1 when all failed, 3 when some did
+--- stderr
+--- end
+### workspace self-update --help --json
+--- exit 0
+--- stdout
+{"usage":["workspace self-update [--json]"],"description":"","options":[],"examples":[{"command":"workspace self-update","scenario":"after upgrading workspace, restart daemons and re-sync library and workflows"},{"command":"workspace self-update --json | jq -r '.results[] | select(.outcome == \"failed\") | .reason'","scenario":"why a step failed"},{"command":"workspace self-update --json > /dev/null || echo 'some step failed'","scenario":"a script's check: exit 1 when all failed, 3 when some did"}],"sections":[{"heading":"Bring the running system in line with the installed binary, in this order","text":"restart every agent daemon, re-install the library sources, re-install the\nworkflow sources. A failed step does not stop the next; the command exits\nnon-zero when any step failed (3 when only some did, with --json).\n\n        --json                       Print one JSON action document with a row per step\n    -h, --help                       Show this help"}]}
+--- stderr
+--- end
+### workspace self-update --bogus
+--- exit 1
+--- stdout
+--- stderr
+invalid option: --bogus
+--- end
+### workspace self-update --bogus --json
+--- exit 1
+--- stdout
+{"schema_version":1,"ok":false,"error":"invalid option: --bogus","code":"usage"}
+--- stderr
+--- end
+### workspace self-update
+--- exit 0
+--- stdout
+==> Agent daemons: workspace daemon restart --all
+Looking for running agentd processes...
+✓ Agent daemons ok
+==> Library sources: workspace library install
+No library.sources are set; add one with `workspace config set library.sources`.
+✓ Library sources ok
+==> Workflow sources: workspace workflow install
+No workflows.sources are set; add one with `workspace config set workflows.sources`.
+✓ Workflow sources ok
+--- stderr
+--- end

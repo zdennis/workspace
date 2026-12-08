@@ -44,6 +44,7 @@ module HelpExamplesSpec
     "promote", "prune", "push", "reactivate", "rebase", "relaunch", "remove", "rename", "repair", "resize", "restore",
     "run", "run-and-report", "report-run-status", "session-event", "sessions", "set-command", "shell-init", "snapshot",
     "review", "review show", "review list",
+    "self-update",
     "skills", "skills install", "skills uninstall",
     "spine", "spine show", "spine init", "spine set", "spine check", "spine verify", "spine start", "spine goal",
     "spine goal set",

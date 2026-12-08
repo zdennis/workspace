@@ -148,6 +148,7 @@ workspace <subcommand> [options]
 | repair | [README](docs/README.repair.md) | Rebuild state from live iTerm windows |
 | resize | [README](docs/README.resize.md) | Resize tmux panes for a running project |
 | hooks | [README](docs/README.hooks.md) | Remove workspace's hooks from a coding agent's settings (`hooks uninstall --agent codex`) |
+| self-update | [README](docs/README.self-update.md) | After upgrading workspace, restart every agent daemon and re-install the library and workflow sources |
 | session-event | [README](docs/README.session-event.md) | Forward one coding-agent hook event to a workspace's agent daemon |
 | review | [README](docs/README.review.md) | Show a workspace's finished work for review, or list the workspaces that are ready |
 | snapshot | [README](docs/README.snapshot.md) | Print everything a UI polls (projects, panes, git, questions, locks, dev) as one JSON document |
