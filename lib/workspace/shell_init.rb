@@ -92,7 +92,7 @@ module Workspace
 
       function _workspace_wf_ids {
         [ -n "${ZSH_VERSION:-}" ] && emulate -L zsh
-        command workspace workflow show 2>/dev/null | command awk '$1 ~ /^[a-z0-9][a-z0-9_-]{0,39}$/ && $0 !~ /INVALID:/ { print $1 }'
+        command workspace workflow list --table 2>/dev/null | command awk '$1 ~ /^[a-z0-9][a-z0-9_-]{0,39}$/ && $0 !~ /INVALID:/ { print $1 }'
       }
 
       function _workspace_wf_refs {
