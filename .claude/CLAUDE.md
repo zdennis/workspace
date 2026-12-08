@@ -122,6 +122,7 @@ New per-file detail goes there, never here.
 - `lib/workspace/library_source_dirs.rb` — Answers the directories the library reads library sources from: one slot per entry of the global `library.sources`, in list order.
 - `lib/workspace/github_source_client.rb` — The `gh api` mechanics a source fetcher shares: runner and timeout, `/tree/` split resolution, endpoints, listings and the manifest shape.
 - `lib/workspace/library_source_fetcher.rb` — Gets the files of one `library.sources` entry: one body file per entry of each library kind.
+- `lib/workspace/library_source_installer.rb` — Installs the `library.sources` entries into the global library: checks every entry first, refuses a bad or conflicting source whole, writes the rest, removes what a source dropped.
 - `lib/workspace/workflow_source_fetcher.rb` — Gets the files of one `workflows.sources` entry.
 - `lib/workspace/workflow_source_installer.rb` — Installs the `workflows.sources` entries: fetches each one into a staging directory (a local one is read in place), checks every `.yml` file in it through {WorkflowDefinition.parse} against a staged {WorkflowCatalog} whose layers are in the order a.
 
