@@ -45,10 +45,12 @@ module Workspace
       # @param plan_command [Workspace::Commands::Plan, nil] writes the new plan for `--plan` (`plan init`); nil refuses `--plan`
       # @param excluder [Workspace::BookkeepingExclude, nil] lists the `.workspace-project` marker in `info/exclude`; nil lists nothing
       # @param project_defaults [Workspace::ProjectDefaults, nil] installs the repository's project defaults when the parent project has no settings; nil installs none
+      # @param queue_adapter [Workspace::StartQueueAdapter, nil] the queue store factory and daemon ensurer; nil when built without a queue
       def initialize(git:, project_config:, project_settings:, launch_command:, lineage:,
         agent_hook_setup: nil, which: nil, task_store: nil, event_log: nil, library: nil, library_installer: nil,
-        notes_setup: nil, start_file_copies: nil, instruction_composer: nil, start_ref: nil, main_agent: nil, agent_commands: nil, ticket_source: nil, spine_init: nil, spine_config: nil, plan_command: nil, excluder: nil, project_defaults: nil, output: $stdout, input: $stdin, error_output: $stderr)
+        notes_setup: nil, start_file_copies: nil, instruction_composer: nil, start_ref: nil, main_agent: nil, agent_commands: nil, ticket_source: nil, spine_init: nil, spine_config: nil, plan_command: nil, excluder: nil, project_defaults: nil, queue_adapter: nil, output: $stdout, input: $stdin, error_output: $stderr)
         @git = git
+        @queue_adapter = queue_adapter
         @project_config = project_config
         @project_settings = project_settings
         @launch_command = launch_command

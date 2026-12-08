@@ -263,6 +263,7 @@ New per-file detail goes there, never here.
 - `lib/workspace/work_queue_history.rb` — Age-pruned `work-queue-history.jsonl` of finished queue items: append, filtered reads, id-prefix lookup and clear.
 - `lib/workspace/work_queue_item.rb` — Pure reads of one queue item Hash: its one-line summary and the next actions it offers.
 - `lib/workspace/work_queue_store.rb` — Flock-guarded `work-queue.json` of pending queue items: revision, toggle, pause, claims and one `transaction` for the advance pass.
+- `lib/workspace/start_queue_adapter.rb` — The queue store factory and daemon ensurer `start` holds, in place of `Commands::WorkQueue`.
 - `lib/workspace/work_queue_starters.rb` — The `workflow` and `go` starters of a queue item, run in the queue workspace's checkout.
 - `lib/workspace/work_queue_advance.rb` — One advance pass of a work queue: reconciles the current item from its run, then claims, starts and records the next.
 - `lib/workspace/work_queue_desk.rb` — The agent daemon's part that starts `work-queue advance` after a turn ends and on its scan.
