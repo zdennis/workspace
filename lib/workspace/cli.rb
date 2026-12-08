@@ -800,6 +800,10 @@ module Workspace
       recipe = nil
       title_from_ticket = false
       slug = false
+      queue = []
+      queue_inputs = []
+      enable_queue = false
+      dry_run = false
       parser = OptionParser.new do |opts|
         opts.banner = "Usage: workspace start [options] <jira-key|jira-url|pr-url|pr-ref|issue-url|branch>"
         opts.separator ""
@@ -899,6 +903,18 @@ module Workspace
           "A worktree already made for the plain branch is reused") do
           slug = true
         end
+        opts.on("--queue WORKFLOW", "Add a workflow to the new workspace's work queue (repeatable; items run in order)") do |v|
+          queue << v
+        end
+        opts.on("--queue-input KEY=VALUE", "An input for the --queue workflows (repeatable); needs --queue") do |v|
+          queue_inputs << v
+        end
+        opts.on("--enable-queue", "Turn the new workspace's work queue on") do
+          enable_queue = true
+        end
+        opts.on("--dry-run", "Show what the queue would get and change nothing (alone it does nothing); start still makes the workspace") do
+          dry_run = true
+        end
         opts.on("--yes", "Accept every default instead of prompting (e.g. the default base branch)") do
           yes = true
         end
@@ -943,7 +959,8 @@ module Workspace
         refused = {"--prompt" => !prompt.nil?, "--play" => plays.any?, "--pack" => packs.any?, "--no-packs" => no_packs,
                    "--handoff" => handoff == true, "--no-handoff" => handoff == false, "--agent" => agents.any?, "--skill" => skills.any?,
                    "--no-launch" => no_launch, "--spine" => !spine.nil?, "--plan" => !plan.nil?, "--title" => !title.nil?,
-                   "--title-from-ticket" => title_from_ticket}.select { |_, given| given }.keys
+                   "--title-from-ticket" => title_from_ticket,
+                   "--queue" => queue.any?, "--queue-input" => queue_inputs.any?, "--enable-queue" => enable_queue, "--dry-run" => dry_run}.select { |_, given| given }.keys
         return start_recipe_workflow(entry, args.first, refused, json: json, slug: slug, base: base, headless: headless,
           agent_kind: agent_kind, prompt_timeout: prompt_timeout)
       end
@@ -967,6 +984,11 @@ module Workspace
       start_options[:recipe] = entry if entry
       start_options[:title_from_ticket] = true if title_from_ticket
       start_options[:slug] = true if slug
+      raise UsageError, "--queue-input needs --queue." if queue_inputs.any? && queue.empty?
+      start_options[:queue] = queue if queue.any?
+      start_options[:queue_inputs] = Workflow.inputs(queue_inputs, flag: "--queue-input") if queue_inputs.any?
+      start_options[:enable_queue] = true if enable_queue
+      start_options[:dry_run] = true if dry_run
       start_options[:headless] = true if @launch_mode.resolve(headless).headless?
       result = @start_command.call(args.first, **start_options)
       @exit_handler.exit(result[:exit_code]) if result && !result[:exit_code].zero?

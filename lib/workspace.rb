@@ -198,6 +198,7 @@ require_relative "workspace/cockpit_terminal"
 require_relative "workspace/prompt_queue_store"
 require_relative "workspace/hang_guard_counter"
 require_relative "workspace/work_queue_history"
+require_relative "workspace/start_queue_adapter"
 require_relative "workspace/work_queue_item"
 require_relative "workspace/work_queue_store"
 require_relative "workspace/work_items"
@@ -1293,7 +1294,14 @@ module Workspace
     repo_remote = RepoRemote.new(ssh_hosts: ssh_host_resolver)
     project_defaults_config = ProjectDefaultsConfig.new(config_resolver: config_resolver, error_output: error_output)
     project_defaults = ProjectDefaults.new(config: project_defaults_config, git: git, repo_remote: repo_remote, project_settings: project_settings)
-    start_command = Commands::Start.new(git: git, project_config: project_config, project_settings: project_settings, launch_command: launch_command, lineage: lineage, agent_hook_setup: agent_hook_setup, task_store: task_store, event_log: event_log, library: library, library_installer: library_installer, notes_setup: notes_setup, start_file_copies: start_file_copies, instruction_composer: instruction_composer, start_ref: start_ref, main_agent: main_agent, agent_commands: agent_commands, ticket_source: ticket_source, spine_init: spine_init_command, spine_config: spine_config, plan_command: plan_command, excluder: bookkeeping_exclude, project_defaults: project_defaults, output: output, input: input)
+    work_queue_history_for = ->(workspace) { WorkQueueHistory.new(path: config.work_queue_history_path(workspace)) }
+    work_queue_store_for = lambda do |workspace|
+      WorkQueueStore.new(path: config.work_queue_path(workspace), history: work_queue_history_for.call(workspace), workspace: workspace, event_log: event_log)
+    end
+    # `start` gets only the queue store and the daemon ensurer, never Commands::WorkQueue (that would close the cycle
+    # `start -> work_queue -> starters -> workflow_start/go -> start`).
+    start_queue_adapter = StartQueueAdapter.new(store_factory: work_queue_store_for, agent_ensurer: ensure_agent_command)
+    start_command = Commands::Start.new(git: git, project_config: project_config, project_settings: project_settings, launch_command: launch_command, lineage: lineage, agent_hook_setup: agent_hook_setup, task_store: task_store, event_log: event_log, library: library, library_installer: library_installer, notes_setup: notes_setup, start_file_copies: start_file_copies, instruction_composer: instruction_composer, start_ref: start_ref, main_agent: main_agent, agent_commands: agent_commands, ticket_source: ticket_source, spine_init: spine_init_command, spine_config: spine_config, plan_command: plan_command, excluder: bookkeeping_exclude, project_defaults: project_defaults, queue_adapter: start_queue_adapter, output: output, input: input)
     workflow_defaults = WorkflowDefaults.new(config_resolver: config_resolver)
     workflow_start_command = Commands::WorkflowStart.new(
       catalog: workflow_catalog, workflow_defaults: workflow_defaults, engine: workflow_engine, start_ref: start_ref, ticket_source: ticket_source, git: git,
@@ -1433,10 +1441,6 @@ module Workspace
       monitor_client = GoalReader::MonitorClient.new(monitor: monitor)
       WorkflowStatus.new(store: workflow_store, panes: workflow_panes_for.call(monitor_client), snapshot_client: monitor_client, ask_store_for: ask_store_for,
         gate_note: workflow_gate_note, recovery_entry: workflow_recovery_entry, downtime: workflow_downtime, live_usage: workflow_live_usage)
-    end
-    work_queue_history_for = ->(workspace) { WorkQueueHistory.new(path: config.work_queue_history_path(workspace)) }
-    work_queue_store_for = lambda do |workspace|
-      WorkQueueStore.new(path: config.work_queue_path(workspace), history: work_queue_history_for.call(workspace), workspace: workspace, event_log: event_log)
     end
     # The one WorkReader build, for `work` and the daemon's watch; both judge no delivery, so no git runs.
     work_reader_over = lambda do |status:, monitor_for:, project_of: nil, marks: true|

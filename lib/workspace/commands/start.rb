@@ -45,10 +45,12 @@ module Workspace
       # @param plan_command [Workspace::Commands::Plan, nil] writes the new plan for `--plan` (`plan init`); nil refuses `--plan`
       # @param excluder [Workspace::BookkeepingExclude, nil] lists the `.workspace-project` marker in `info/exclude`; nil lists nothing
       # @param project_defaults [Workspace::ProjectDefaults, nil] installs the repository's project defaults when the parent project has no settings; nil installs none
+      # @param queue_adapter [Workspace::StartQueueAdapter, nil] the queue store factory and daemon ensurer; nil when built without a queue
       def initialize(git:, project_config:, project_settings:, launch_command:, lineage:,
         agent_hook_setup: nil, which: nil, task_store: nil, event_log: nil, library: nil, library_installer: nil,
-        notes_setup: nil, start_file_copies: nil, instruction_composer: nil, start_ref: nil, main_agent: nil, agent_commands: nil, ticket_source: nil, spine_init: nil, spine_config: nil, plan_command: nil, excluder: nil, project_defaults: nil, output: $stdout, input: $stdin, error_output: $stderr)
+        notes_setup: nil, start_file_copies: nil, instruction_composer: nil, start_ref: nil, main_agent: nil, agent_commands: nil, ticket_source: nil, spine_init: nil, spine_config: nil, plan_command: nil, excluder: nil, project_defaults: nil, queue_adapter: nil, output: $stdout, input: $stdin, error_output: $stderr)
         @git = git
+        @queue_adapter = queue_adapter
         @project_config = project_config
         @project_settings = project_settings
         @launch_command = launch_command
@@ -119,6 +121,12 @@ module Workspace
       # @param promoted [Boolean] the worktree at `.worktrees/<branch>` was just made by `promote`: the `worktree_started` event
       #   says `created: true, promoted: true` and the "already exists" line is not printed
       # @param root [String, nil] the main checkout to start in, in place of the working directory's repository
+      # @param queue [Array<String>, nil] workflow ids to add to the new workspace's work queue, in order, each with +queue_inputs+
+      #   and never a ref; a failed add is a warning and `start` goes on. Runs under +no_launch+ too
+      # @param queue_inputs [Hash, nil] the `inputs` every queued workflow gets
+      # @param enable_queue [Boolean] turn the new workspace's queue on and make sure its agent daemon runs (a daemon that
+      #   cannot start is a warning); without +queue+ it only enables
+      # @param dry_run [Boolean] report what the queue step would do and write nothing
       # @param json [Boolean] emit the documented JSON schema instead of plain text; on
       #   an error, prints `{"schema_version":1,"ok":false,"error":"..."}` to stdout and returns
       #   +{exit_code: 1}+ instead of raising
@@ -129,10 +137,11 @@ module Workspace
       # @raise [Workspace::UsageError] if a prompt would block on a non-TTY stdin and
       #   neither +base+ nor +yes+ resolves it (unless +json+ is true)
       def call(input_string, prompt: nil, prompt_timeout: nil, base: nil, yes: false, headless: false, json: false, title: nil, plays: [],
-        agents: [], skills: [], packs: [], no_packs: false, handoff: nil, no_launch: false, agent_kind: nil, title_from_ticket: false, slug: false, spine: nil, plan: nil, promoted: false, root: nil, recipe: nil)
+        agents: [], skills: [], packs: [], no_packs: false, handoff: nil, no_launch: false, agent_kind: nil, title_from_ticket: false, slug: false, spine: nil, plan: nil, promoted: false, root: nil, recipe: nil, queue: nil, queue_inputs: nil, enable_queue: false, dry_run: false)
         options = {prompt: prompt, prompt_timeout: prompt_timeout, base: base, yes: yes, headless: headless, title: title, plays: plays,
                    agents: agents, skills: skills, packs: packs, no_packs: no_packs, handoff: handoff, no_launch: no_launch, agent_kind: agent_kind,
-                   title_from_ticket: title_from_ticket, slug: slug, spine: spine, plan: plan, promoted: promoted, root: root, recipe: recipe}
+                   title_from_ticket: title_from_ticket, slug: slug, spine: spine, plan: plan, promoted: promoted, root: root, recipe: recipe,
+                   queue: queue, queue_inputs: queue_inputs, enable_queue: enable_queue, dry_run: dry_run}
         return call_json(input_string, **options) if json
 
         start!(input_string, quiet: false, **options)
@@ -176,7 +185,7 @@ module Workspace
 
       # @return [Hash] when quiet is true, +{exit_code:, json:}+; otherwise the
       #   launch result, or nil if branch selection was cancelled
-      def start!(input_string, prompt:, prompt_timeout:, base:, yes:, headless:, quiet:, title: nil, plays: [], agents: [], skills: [], packs: [], no_packs: false, handoff: nil, no_launch: false, agent_kind: nil, title_from_ticket: false, slug: false, spine: nil, plan: nil, promoted: false, root: nil, recipe: nil)
+      def start!(input_string, prompt:, prompt_timeout:, base:, yes:, headless:, quiet:, title: nil, plays: [], agents: [], skills: [], packs: [], no_packs: false, handoff: nil, no_launch: false, agent_kind: nil, title_from_ticket: false, slug: false, spine: nil, plan: nil, promoted: false, root: nil, recipe: nil, queue: nil, queue_inputs: nil, enable_queue: false, dry_run: false)
         root ||= @git.root
         raise Workspace::Error, "Not inside a git repository." unless root
         @recipe = nil
@@ -204,6 +213,11 @@ module Workspace
         @no_launch = no_launch
         raise Workspace::Error, "--spine is not available: no spine init command was wired." if spine && !@spine_init
         @spine_flag = spine
+        @queue = queue
+        @queue_inputs = queue_inputs
+        @enable_queue = enable_queue
+        @dry_run = dry_run
+        @queue_result = nil
         check_plan!(plan, plays: plays, ref: input_string)
         @plan_flag = plan
         @plan_result = nil
@@ -321,6 +335,7 @@ module Workspace
         write_project_marker(worktree_path, config_name)
         setup_plan(config_name, quiet: quiet)
         setup_spine(config_name, worktree_path, quiet: quiet)
+        queue_items(config_name, worktree_path, quiet: quiet)
         record_started(config_name, project_name, branch_name, created: created, task: task, promoted: promoted, copy_files: copy_files)
         agent_kind = report_agent_kind(config_name, quiet: quiet)
         if @no_launch
@@ -385,6 +400,7 @@ module Workspace
         json["notes_dir"] = notes_dir if notes_dir
         json["spine"] = @spine_result if @spine_result
         json["plan"] = @plan_result if @plan_result
+        json["queue"] = @queue_result if @queue_result
         json["task"] = {"id" => task["id"], "title" => task["title"]} if task
         json["recipe"] = @recipe.slice("ref", "scope") if @recipe
         %w[agent skill].each { |kind| json["#{kind}s"] = copied[kind] if copied.key?(kind) }
@@ -447,6 +463,105 @@ module Workspace
         @plays = []
         @plan_result = {"path" => nil, "outcome" => "failed", "drafting" => false}
         @plan_result["error"] = e.code if e.respond_to?(:code) && e.code
+      end
+
+      # Queues the `--queue` workflows on the new workspace's own queue (one store transaction, so a retried start dedupes
+      # on `start-queue:<worktree path>:<id>`), then turns the queue on for `--enable-queue`. A spec has no `ref`, so the
+      # branch the workspace already has is never started a second time. Every failure is a warning and `start` goes on;
+      # with +dry_run+ the outcomes are reported and nothing is written.
+      def queue_items(config_name, worktree_path, quiet:)
+        ids = Array(@queue)
+        return if @queue_adapter.nil? || (ids.empty? && !@enable_queue)
+        result = {"items" => [], "enabled" => nil}
+        result["dry_run"] = true if @dry_run
+        @queue_result = result
+        queue_adds(ids, config_name, worktree_path, result, quiet: quiet) if ids.any?
+        queue_enable(config_name, result, quiet: quiet) if @enable_queue
+      rescue Workspace::Error, SystemCallError => e
+        queue_warn("Could not use the work queue of #{config_name}: #{e.message}", quiet)
+        result["error"] = e.code if result && e.respond_to?(:code) && e.code
+      end
+
+      def queue_adds(ids, config_name, worktree_path, result, quiet:)
+        specs = ids.map { |id| [id, {"workflow" => id, "inputs" => @queue_inputs || {}}, "start-queue:#{worktree_path}:#{id}"] }
+        rows = if @dry_run
+          # Read-only: a dry-run over an already-queued start reports `unchanged` like the real run would.
+          begin
+            queued = @queue_adapter.store_for(config_name).snapshot["items"].to_h { |item| [item["dedupe_key"], item] }
+            specs.map do |id, _, key|
+              if queued.key?(key)
+                {"workflow" => id, "outcome" => "unchanged", "id" => queued[key]["id"]}
+              else
+                {"workflow" => id, "outcome" => "added"}
+              end
+            end
+          rescue Workspace::Error, SystemCallError => e
+            result["error"] = e.code if e.respond_to?(:code) && e.code
+            specs.map { |id, _, _| {"workflow" => id, "outcome" => "failed", "error" => e.message, "code" => e.respond_to?(:code) ? e.code : nil}.compact }
+          end
+        else
+          begin
+            @queue_adapter.store_for(config_name).transaction do |queue|
+              specs.map do |id, spec, key|
+                outcome, item, position = queue.add(kind: "workflow", spec: spec, dedupe_key: key)
+                {"workflow" => id, "outcome" => outcome.to_s, "id" => item["id"], "position" => position}
+              rescue Workspace::Error => e
+                {"workflow" => id, "outcome" => "failed", "error" => e.message, "code" => e.code}.compact
+              end
+            end
+          rescue Workspace::Error, SystemCallError => e
+            result["error"] = e.code if e.respond_to?(:code) && e.code
+            specs.map { |id, _, _| {"workflow" => id, "outcome" => "failed", "error" => e.message, "code" => e.respond_to?(:code) ? e.code : nil}.compact }
+          end
+        end
+        result["items"] = rows
+        rows.each do |row|
+          if row["outcome"] == "failed"
+            queue_warn("Could not queue workflow #{row["workflow"]} on #{config_name}: #{row["error"]}", quiet)
+          else
+            verb = if @dry_run
+              (row["outcome"] == "added") ? "Would queue" : "Would leave queued"
+            elsif row["outcome"] == "added"
+              "Queued"
+            else
+              "Already queued"
+            end
+            log(quiet, "#{verb} workflow #{row["workflow"]} on #{config_name}#{" (item #{row["id"]}, position #{row["position"]})" if row["id"]}")
+          end
+        end
+      end
+
+      def queue_enable(config_name, result, quiet:)
+        if @dry_run
+          result["enabled"] = true
+          log(quiet, "Would enable the queue of #{config_name}")
+          return
+        end
+        begin
+          @queue_adapter.store_for(config_name).transaction { |queue| queue.set_enabled(true) }
+        rescue Workspace::Error, SystemCallError => e
+          result["enabled"] = false
+          result["error"] = e.code if e.respond_to?(:code) && e.code
+          queue_warn("Could not enable the queue of #{config_name}: #{e.message}", quiet)
+          return
+        end
+        result["enabled"] = true
+        log(quiet, "Enabled the queue of #{config_name}")
+        ensured = begin
+          @queue_adapter.agent_ensurer.call(name: config_name)
+        rescue Workspace::Error, SystemCallError => e
+          EnsureAgent::Result.new(:failed, e.message.lines.first.to_s.strip)
+        end
+        return if ensured.ok?
+        detail = (ensured.status == :invalid_config) ? "its pipeline config can't be used" : ensured.detail
+        message = "Could not start the agent daemon of '#{config_name}' (#{detail}); the queue moves only on " \
+          "`workspace work-queue advance` until `workspace agentd --ensure --name #{config_name}` starts it."
+        result["warnings"] = [message]
+        queue_warn(message, quiet)
+      end
+
+      def queue_warn(message, quiet)
+        quiet ? @warnings << message : @error_output.puts("Warning: #{message}")
       end
 
       # What a launch would send or wait for has nowhere to go, so each is refused rather than dropped.
