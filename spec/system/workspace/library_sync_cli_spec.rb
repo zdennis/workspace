@@ -147,4 +147,85 @@ RSpec.describe "workspace library sync through build_cli" do
     run_cli("library", "sync")
     expect(out.string).to include("removed: play/one", "installed: play/three")
   end
+
+  describe "refusal codes, --force and --source" do
+    let(:other_dir) { File.join(@home, "src2") }
+
+    def write_other_play(name, body = "# #{name}\n")
+      FileUtils.mkdir_p(File.join(other_dir, "play"))
+      File.write(File.join(other_dir, "play", "#{name}.md"), body)
+    end
+
+    def set_sources(*dirs)
+      run_cli("config", "set", "library.sources", dirs.join(","), "--scope", "global")
+      expect(exits).to eq([])
+    end
+
+    it "carries library_source_invalid in the --json problems of a refused source" do
+      write_play("Bad Name")
+      set_sources(source_dir)
+
+      run_cli("library", "sync", "--json")
+
+      problems = JSON.parse(out.string)["results"].first["problems"]
+      expect(problems.map { |p| p["code"] }).to eq(["library_source_invalid"])
+    end
+
+    context "with a global entry whose content differs from the source's" do
+      before do
+        write_play("kickoff", "# first\n")
+        set_sources(source_dir)
+        run_cli("library", "sync")
+        expect(exits).to eq([])
+        write_play("kickoff", "# second\n")
+      end
+
+      it "carries library_entry_exists in the --json problems and leaves the entry alone" do
+        run_cli("library", "sync", "--json")
+
+        expect(exits).to eq([1])
+        problems = JSON.parse(out.string)["results"].first["problems"]
+        expect(problems.map { |p| p["code"] }).to eq(["library_entry_exists"])
+        run_cli("library", "show", "play/kickoff", "--global")
+        expect(out.string).to eq("# first\n")
+      end
+
+      it "replaces the entry under --force" do
+        run_cli("library", "sync", "--force", "--json")
+
+        expect(exits).to eq([])
+        expect(JSON.parse(out.string)["results"].first["entries"].first).to include("ref" => "play/kickoff", "outcome" => "updated")
+        run_cli("library", "show", "play/kickoff", "--global")
+        expect(out.string).to eq("# second\n")
+      end
+    end
+
+    it "installs only the Nth source under --source 1" do
+      write_play("kickoff")
+      write_other_play("other")
+      set_sources(source_dir, other_dir)
+
+      run_cli("library", "sync", "--source", "1", "--json")
+
+      expect(exits).to eq([])
+      expect(JSON.parse(out.string)["results"].map { |r| r["index"] }).to eq([1])
+      run_cli("library", "list", "--global", "--json")
+      expect(JSON.parse(out.string)["entries"].map { |e| e["ref"] }).to eq(["play/kickoff"])
+    end
+
+    it "exits 3 with a partial document when one source is refused and another installs" do
+      write_play("kickoff")
+      write_other_play("Bad Name")
+      set_sources(source_dir, other_dir)
+
+      run_cli("library", "sync", "--json")
+
+      expect(exits).to eq([3])
+      doc = JSON.parse(out.string)
+      expect(doc).to include("status" => "partial", "failed" => true)
+      expect(doc["results"].map { |r| r["outcome"] }).to eq(%w[installed refused])
+      run_cli("library", "show", "play/kickoff", "--global")
+      expect(out.string).to eq("# kickoff\n")
+    end
+  end
 end
