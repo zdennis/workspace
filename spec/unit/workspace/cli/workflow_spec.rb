@@ -1318,7 +1318,7 @@ RSpec.describe Workspace::CLI::Workflow do
         [
           [:default_run, {caller_pane: nil, workspace: "app", author_only: false}],
           [:workflow_of_run, {id: "wr_9"}],
-          [:graph, {id: "rpiv", format: nil, json: false, project: "app", run: "wr_9"}]
+          [:graph, {id: "rpiv", format: nil, json: false, no_color: false, project: "app", run: "wr_9"}]
         ]
       )
     end
@@ -1360,7 +1360,7 @@ RSpec.describe Workspace::CLI::Workflow do
         [
           [:default_run, {caller_pane: nil, workspace: "app", author_only: false}],
           [:workflow_of_run, {id: "wr_9"}],
-          [:graph, {id: "rpiv", format: nil, json: false, project: "app", run: "wr_9", watch: true, interval: 2.0}]
+          [:graph, {id: "rpiv", format: nil, json: false, no_color: false, project: "app", run: "wr_9", watch: true, interval: 2.0}]
         ]
       )
     end
