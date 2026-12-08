@@ -1298,7 +1298,8 @@ module Workspace
     work_queue_store_for = lambda do |workspace|
       WorkQueueStore.new(path: config.work_queue_path(workspace), history: work_queue_history_for.call(workspace), workspace: workspace, event_log: event_log)
     end
-    # `start` gets only the queue store and the daemon ensurer, never Commands::WorkQueue (that would close a cycle through `go`).
+    # `start` gets only the queue store and the daemon ensurer, never Commands::WorkQueue (that would close the cycle
+    # `start -> work_queue -> starters -> workflow_start/go -> start`).
     start_queue_adapter = StartQueueAdapter.new(store_factory: work_queue_store_for, agent_ensurer: ensure_agent_command)
     start_command = Commands::Start.new(git: git, project_config: project_config, project_settings: project_settings, launch_command: launch_command, lineage: lineage, agent_hook_setup: agent_hook_setup, task_store: task_store, event_log: event_log, library: library, library_installer: library_installer, notes_setup: notes_setup, start_file_copies: start_file_copies, instruction_composer: instruction_composer, start_ref: start_ref, main_agent: main_agent, agent_commands: agent_commands, ticket_source: ticket_source, spine_init: spine_init_command, spine_config: spine_config, plan_command: plan_command, excluder: bookkeeping_exclude, project_defaults: project_defaults, queue_adapter: start_queue_adapter, output: output, input: input)
     workflow_defaults = WorkflowDefaults.new(config_resolver: config_resolver)
