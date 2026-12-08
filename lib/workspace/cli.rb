@@ -912,7 +912,7 @@ module Workspace
         opts.on("--enable-queue", "Turn the new workspace's work queue on") do
           enable_queue = true
         end
-        opts.on("--dry-run", "Show what the queue would get and change nothing; start still makes the workspace") do
+        opts.on("--dry-run", "Show what the queue would get and change nothing (alone it does nothing); start still makes the workspace") do
           dry_run = true
         end
         opts.on("--yes", "Accept every default instead of prompting (e.g. the default base branch)") do
