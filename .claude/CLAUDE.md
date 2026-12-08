@@ -241,6 +241,7 @@ New per-file detail goes there, never here.
 - `lib/workspace/cli/agent.rb` — `CLI::Agent`, the `agent`, `agentd`, `daemon`, `sessions` and `review` verb family parser.
 - `lib/workspace/cli/agent_run.rb` — `CLI::AgentRun`, the `agent-run` and `handoff` verb family parser.
 - `lib/workspace/cli/ai.rb` — `CLI::Ai`, the `ai` verb family parser.
+- `lib/workspace/commands/self_update.rb` — `self-update`: restarts the agent daemons, then re-installs library and workflow sources, continuing past a failed step.
 - `lib/workspace/cli/project.rb` — `CLI::Project`, the `project` verb family parser: `project defaults [install|export]` and the flags each takes.
 - `lib/workspace/commands/ai.rb` — The `ai` verbs: `list`/`status` rows over the daemon's snapshot (raw-tmux agents included, not restartable) and `restart` through the daemon.
 - `lib/workspace/commands/ai_monitor.rb` — `ai monitor`: binds the calling pane to the `ai-monitor` pack and execs the default agent on it.
