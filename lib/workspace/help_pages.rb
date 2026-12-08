@@ -1598,28 +1598,33 @@ module Workspace
         ]
       },
       "install" => {
-        usage: ["library install REF [--name WS | --user] [--from global|project] [--force] [--dry-run] [--json]"],
-        summary: "Copy a library skill or agent into a workspace's checkout",
+        usage: ["library install REF [--name WS | --user] [--from global|project] [--force] [--dry-run] [--json]",
+          "library install [--source N] [--force] [--dry-run] [--json]"],
+        summary: "Copy a library skill or agent into a workspace's checkout, or install every library.sources source into the global library",
         about: [
-          "Copies to .claude/skills/NAME/ or .claude/agents/NAME.md unless library.install.skills_dir or",
+          "With REF: copies to .claude/skills/NAME/ or .claude/agents/NAME.md unless library.install.skills_dir or",
           "agents_dir says otherwise, as start --skill/--agent does for a new workspace: identical content is",
           "unchanged, different content needs --force, a path the repo tracks is never overwritten; the copy is",
           "listed in info/exclude. --user copies to your home-level directory instead",
-          "(library.install.user_skills_dir, user_agents_dir; ~/.claude/... by default). This writes files for",
-          "real; --dry-run reports what it would do and writes nothing."
+          "(library.install.user_skills_dir, user_agents_dir; ~/.claude/... by default).",
+          "Without REF: fetches each source in `library.sources` (a local directory or a GitHub source), checks",
+          "every entry, and writes them to the global store. A source with an invalid entry, or one that would",
+          "replace a different global entry, is refused whole (--force replaces); the other sources still install.",
+          "This writes files for real; --dry-run reports what it would do and writes nothing."
         ],
         options: [LIBRARY_WORKSPACE,
           ["--user", "Copy to the user-level directory instead of a workspace"],
           ["--from STORE", "Copy the entry of this store, global or project (default: the project's, else global)"],
-          ["--force", "Replace a copy that has different content"],
+          ["--source N", "Without a REF: only the Nth source of library.sources (1 is the first)"],
+          ["--force", "Replace a copy that has different content; without a REF, a global entry"],
           LIBRARY_DRY_RUN, JSON_OPT],
         examples: [
           ["workspace library install skill/write-tests", "give the workspace you are in a skill from the library"],
           ["workspace library install skill/write-tests --dry-run", "check what would be copied into this workspace's checkout and write nothing"],
           ["workspace library install agent/reviewer --name my-app", "give another workspace a subagent without leaving your directory"],
           ["workspace library install skill/write-tests --user", "make a skill available in every project, from your home directory"],
-          ["workspace library install skill/write-tests --from global --force", "replace a copy you edited with the global entry, even where the project has its own"],
-          ["workspace library install skill/write-tests --name my-app --json", "for a script: the outcome (installed or unchanged) as one JSON document"]
+          ["workspace library install", "install or update everything the configured library.sources hold"],
+          ["workspace library install --source 2 --json", "for a script: only the second source, as one JSON document"]
         ]
       },
       "uninstall" => {
@@ -1657,23 +1662,6 @@ module Workspace
           ["workspace library installed", "see which skills and agents the workspace you are in got from the library, and which you edited"],
           ["workspace library installed --name my-app --kind skill", "only the skills of another workspace"],
           ["workspace library installed --user --json", "for a script: the copies in your home directory as one JSON document"]
-        ]
-      },
-      "sync" => {
-        usage: ["library sync [--source N] [--force] [--dry-run] [--json]"],
-        summary: "Install the entries of every library.sources source into the global library",
-        about: [
-          "Fetches each source in `library.sources` (a local directory or a GitHub source), checks every entry,",
-          "and writes them to the global store. A source with an invalid entry, or one that would replace a",
-          "different global entry, is refused whole (--force replaces); the other sources still install."
-        ],
-        options: [["--source N", "Only the Nth source of library.sources (1 is the first)"],
-          ["--force", "Replace a global entry that has different content"],
-          LIBRARY_DRY_RUN, JSON_OPT],
-        examples: [
-          ["workspace library sync", "install or update everything the configured sources hold"],
-          ["workspace library sync --dry-run", "see what each source would add, update or remove, writing nothing"],
-          ["workspace library sync --source 2 --json", "for a script: only the second source, as one JSON document"]
         ]
       }
     }.freeze

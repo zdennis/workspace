@@ -3,10 +3,10 @@ require "tmpdir"
 require "fileutils"
 require "json"
 
-# `library sync` through a real build_cli (a system spec: build_cli runs git) over a throwaway HOME and a local source directory.
-RSpec.describe "workspace library sync through build_cli" do
+# `library install` (REF-less) through a real build_cli (a system spec: build_cli runs git) over a throwaway HOME and a local source directory.
+RSpec.describe "workspace library install through build_cli" do
   around do |example|
-    Dir.mktmpdir("library-sync-cli") do |dir|
+    Dir.mktmpdir("library-install-cli") do |dir|
       saved = ENV.to_h
       begin
         @home = File.realpath(dir)
@@ -55,11 +55,11 @@ RSpec.describe "workspace library sync through build_cli" do
   end
 
   it "answers a well-formed document with no sources set" do
-    run_cli("library", "sync", "--json")
+    run_cli("library", "install", "--json")
 
     doc = JSON.parse(out.string)
     expect(exits).to eq([])
-    expect(doc).to include("ok" => true, "action" => "library sync", "dry_run" => false, "failed" => false, "results" => [])
+    expect(doc).to include("ok" => true, "action" => "library install", "dry_run" => false, "failed" => false, "results" => [])
   end
 
   it "installs a local source into the global library, then reports it unchanged" do
@@ -67,7 +67,7 @@ RSpec.describe "workspace library sync through build_cli" do
     run_cli("config", "set", "library.sources", source_dir, "--scope", "global")
     expect(exits).to eq([])
 
-    run_cli("library", "sync", "--json")
+    run_cli("library", "install", "--json")
     row = JSON.parse(out.string)["results"].first
     expect(row).to include("index" => 1, "source" => source_dir, "kind" => "local", "outcome" => "installed")
     expect(row["entries"].first).to include("ref" => "play/kickoff", "outcome" => "installed")
@@ -75,7 +75,7 @@ RSpec.describe "workspace library sync through build_cli" do
     run_cli("library", "show", "play/kickoff", "--global")
     expect(out.string).to eq("# kickoff\n")
 
-    run_cli("library", "sync", "--json")
+    run_cli("library", "install", "--json")
     expect(JSON.parse(out.string)["results"].first).to include("outcome" => "unchanged")
   end
 
@@ -83,7 +83,7 @@ RSpec.describe "workspace library sync through build_cli" do
     write_play("kickoff")
     run_cli("config", "set", "library.sources", source_dir, "--scope", "global")
 
-    run_cli("library", "sync", "--dry-run")
+    run_cli("library", "install", "--dry-run")
 
     expect(out.string).to include("source:1 #{source_dir}: installed", "installed: play/kickoff", "1 of 1 library sources checked.")
     run_cli("library", "list", "--global", "--json")
@@ -94,7 +94,7 @@ RSpec.describe "workspace library sync through build_cli" do
     write_play("Bad Name")
     run_cli("config", "set", "library.sources", source_dir, "--scope", "global")
 
-    run_cli("library", "sync", "--json")
+    run_cli("library", "install", "--json")
 
     expect(exits).to eq([1])
     doc = JSON.parse(out.string)
@@ -104,7 +104,7 @@ RSpec.describe "workspace library sync through build_cli" do
   end
 
   it "refuses --source past the end of the list with a usage error document and exit 1" do
-    run_cli("library", "sync", "--source", "3", "--json")
+    run_cli("library", "install", "--source", "3", "--json")
 
     expect(JSON.parse(out.string)).to include("ok" => false, "code" => "usage")
     expect(exits).to eq([1])
@@ -112,7 +112,7 @@ RSpec.describe "workspace library sync through build_cli" do
 
   %w[0 abc].each do |bad|
     it "refuses --source #{bad} with a usage error document and exit 1" do
-      run_cli("library", "sync", "--source", bad, "--json")
+      run_cli("library", "install", "--source", bad, "--json")
 
       expect(JSON.parse(out.string)).to include("ok" => false, "code" => "usage")
       expect(exits).to eq([1])
@@ -120,7 +120,7 @@ RSpec.describe "workspace library sync through build_cli" do
   end
 
   it "says so in words when no sources are set" do
-    run_cli("library", "sync")
+    run_cli("library", "install")
 
     expect(out.string).to include("No library.sources are set")
   end
@@ -129,22 +129,22 @@ RSpec.describe "workspace library sync through build_cli" do
     write_play("Bad Name")
     run_cli("config", "set", "library.sources", source_dir, "--scope", "global")
 
-    run_cli("library", "sync")
+    run_cli("library", "install")
 
     expect(out.string).to include("source:1 #{source_dir}: refused", "nothing from this source was installed.", "(library_source_invalid)")
   end
 
   it "reports an entry a GitHub source no longer holds as removed, in the document and in words" do
     run_cli("config", "set", "library.sources", "acme/lib/root", "--scope", "global")
-    run_cli("library", "sync", "--json")
+    run_cli("library", "install", "--json")
     expect(JSON.parse(out.string)["results"].first["entries"].map { |e| e["ref"] }).to eq(%w[play/one play/two])
 
     held.replace(%w[one])
-    run_cli("library", "sync", "--json")
+    run_cli("library", "install", "--json")
     expect(JSON.parse(out.string)["results"].first["removed"]).to eq(["play/two"])
 
     held.replace(%w[]).push("three")
-    run_cli("library", "sync")
+    run_cli("library", "install")
     expect(out.string).to include("removed: play/one", "installed: play/three")
   end
 
@@ -165,7 +165,7 @@ RSpec.describe "workspace library sync through build_cli" do
       write_play("Bad Name")
       set_sources(source_dir)
 
-      run_cli("library", "sync", "--json")
+      run_cli("library", "install", "--json")
 
       problems = JSON.parse(out.string)["results"].first["problems"]
       expect(problems.map { |p| p["code"] }).to eq(["library_source_invalid"])
@@ -175,13 +175,13 @@ RSpec.describe "workspace library sync through build_cli" do
       before do
         write_play("kickoff", "# first\n")
         set_sources(source_dir)
-        run_cli("library", "sync")
+        run_cli("library", "install")
         expect(exits).to eq([])
         write_play("kickoff", "# second\n")
       end
 
       it "carries library_entry_exists in the --json problems and leaves the entry alone" do
-        run_cli("library", "sync", "--json")
+        run_cli("library", "install", "--json")
 
         expect(exits).to eq([1])
         problems = JSON.parse(out.string)["results"].first["problems"]
@@ -191,7 +191,7 @@ RSpec.describe "workspace library sync through build_cli" do
       end
 
       it "replaces the entry under --force" do
-        run_cli("library", "sync", "--force", "--json")
+        run_cli("library", "install", "--force", "--json")
 
         expect(exits).to eq([])
         expect(JSON.parse(out.string)["results"].first["entries"].first).to include("ref" => "play/kickoff", "outcome" => "updated")
@@ -205,7 +205,7 @@ RSpec.describe "workspace library sync through build_cli" do
       write_other_play("other")
       set_sources(source_dir, other_dir)
 
-      run_cli("library", "sync", "--source", "1", "--json")
+      run_cli("library", "install", "--source", "1", "--json")
 
       expect(exits).to eq([])
       expect(JSON.parse(out.string)["results"].map { |r| r["index"] }).to eq([1])
@@ -218,7 +218,7 @@ RSpec.describe "workspace library sync through build_cli" do
       write_other_play("Bad Name")
       set_sources(source_dir, other_dir)
 
-      run_cli("library", "sync", "--json")
+      run_cli("library", "install", "--json")
 
       expect(exits).to eq([3])
       doc = JSON.parse(out.string)
@@ -226,6 +226,50 @@ RSpec.describe "workspace library sync through build_cli" do
       expect(doc["results"].map { |r| r["outcome"] }).to eq(%w[installed refused])
       run_cli("library", "show", "play/kickoff", "--global")
       expect(out.string).to eq("# kickoff\n")
+    end
+  end
+
+  describe "the REF form keeps the copy behavior" do
+    def usage_message
+      JSON.parse(out.string)["error"]
+    end
+
+    it "refuses --source when a REF is given" do
+      run_cli("library", "install", "skill/nope", "--source", "1", "--json")
+
+      expect(JSON.parse(out.string)).to include("ok" => false, "code" => "usage")
+      expect(usage_message).to eq("--source is for library install without a REF.")
+      expect(exits).to eq([1])
+    end
+
+    it "refuses --from when no REF is given" do
+      run_cli("library", "install", "--from", "global", "--json")
+
+      expect(JSON.parse(out.string)).to include("ok" => false, "code" => "usage")
+      expect(usage_message).to eq("--from is for library install with a REF.")
+      expect(exits).to eq([1])
+    end
+
+    it "refuses --user when no REF is given" do
+      run_cli("library", "install", "--user", "--json")
+
+      expect(JSON.parse(out.string)).to include("ok" => false, "code" => "usage")
+      expect(usage_message).to eq("library install without a REF takes only --source, --force, --dry-run and --json.")
+      expect(exits).to eq([1])
+    end
+
+    it "takes the copy path, not the source installer, when a REF is given" do
+      write_play("kickoff")
+      run_cli("config", "set", "library.sources", source_dir, "--scope", "global")
+      expect(exits).to eq([])
+
+      run_cli("library", "install", "play/kickoff", "--json")
+
+      # A REF goes to the copy verb, which first resolves a workspace (none exists
+      # in this throwaway HOME): the source installer would have installed the
+      # play from the configured source instead of raising.
+      expect(JSON.parse(out.string)).to include("ok" => false, "code" => "unknown_workspace")
+      expect(exits).to eq([1])
     end
   end
 end
