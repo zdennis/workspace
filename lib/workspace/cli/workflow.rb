@@ -153,6 +153,7 @@ module Workspace
           opts.on("--timeout DURATION", "events --follow: stop waiting after this long (30s, 5m, 1h) and exit 75") { |v| options[:timeout] = @common.parse_duration_option("--timeout", v, positive: true) }
           opts.on("--watch", "graph --run: redraw the graph every --interval seconds until the run finishes or Ctrl-C") { options[:watch] = true }
           opts.on("--interval SECONDS", Float, "graph --run --watch: seconds between redraws (default #{DEFAULT_WATCH_INTERVAL.to_i})") { |v| options[:interval] = v }
+          opts.on("--no-color", "graph: draw the graph uncolored, even on a terminal") { options[:no_color] = true }
           opts.on("--follow", "events: keep reading and print each event as it is appended, until the run has finished and its history is drained") { options[:follow] = true }
           opts.on("--id ID", "validate: check the text as this workflow id") { |v| options[:id] = v }
           opts.on("--project [NAME]", "status: all runs of a project, finished too (NAME, or the project of the current workspace)") { |v| options[:project] = v || true }
@@ -245,6 +246,7 @@ module Workspace
         raise UsageError, "--run is for `workflow graph ID`." if options[:graph_run] && subcommand != "graph"
         raise UsageError, "--watch is for `workflow graph ID --run RUN`." if options[:watch] && subcommand != "graph"
         raise UsageError, "--interval is for `workflow graph ID --run RUN --watch`." if options[:interval] && subcommand != "graph"
+        raise UsageError, "--no-color is for `workflow graph ID`." if options[:no_color] && subcommand != "graph"
         if subcommand == "graph"
           raise UsageError, "--interval needs --watch. Add --watch, or drop --interval." if options[:interval] && !options[:watch]
           raise UsageError, "--watch needs --run RUN: it redraws where a run stands." if options[:watch] && !options[:graph_run]
@@ -329,7 +331,7 @@ module Workspace
         when "show" then @workflow_command.show(id: subject, json: options[:json], source: options[:source], project: workflow_project(options))
         when "graph"
           watching = options[:watch] ? {watch: true, interval: options[:interval] || DEFAULT_WATCH_INTERVAL} : {}
-          result = @workflow_command.graph(id: subject, format: options[:format], json: options[:json], project: workflow_project(options), run: options[:graph_run], **watching)
+          result = @workflow_command.graph(id: subject, format: options[:format], json: options[:json], project: workflow_project(options), run: options[:graph_run], no_color: options[:no_color] || false, **watching)
           invocation.exit_handler.exit(result[:exit_code]) if result.is_a?(Hash) && !result[:exit_code].to_i.zero?
         when "uninstall" then workflow_action(invocation, "workflow uninstall", options) { @workflow_command.uninstall(yes: options[:yes], dry_run: options[:dry_run], json: options[:json]) }
         when "validate" then @workflow_command.validate(path: subject, id: options[:id], json: options[:json], project: workflow_project(options))
