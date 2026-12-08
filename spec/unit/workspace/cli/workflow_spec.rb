@@ -1359,9 +1359,9 @@ RSpec.describe Workspace::CLI::Workflow do
     end
 
     it "lets the resolver's ambiguous_run error propagate from bare graph" do
-      workflow_command.error = Workspace::Error.new("Several workflow runs are going in workspace app: wr_1, wr_2.")
+      workflow_command.error = Workspace::Error.new("Several workflow runs are going in workspace app: wr_1, wr_2.", code: "ambiguous_run")
 
-      expect { run("graph") }.to raise_error(Workspace::Error)
+      expect { run("graph") }.to raise_error(Workspace::Error) { |e| expect(e.code).to eq("ambiguous_run") }
       expect(workflow_command.calls).to eq([[:default_run, {caller_pane: nil, workspace: "app", author_only: false}]])
     end
 
