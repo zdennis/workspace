@@ -323,16 +323,18 @@ module Workspace
 
     WORKFLOW = {
       "list" => {
-        usage: ["workflow list [--json]"],
-        summary: "List the workflow definitions in a table (id, source, description)",
+        usage: ["workflow list [--table] [--json]"],
+        summary: "List the workflow definitions: their ids, or a table with --table",
         about: [
-          "One row per definition, in the order the ids resolve: the description: key, else the title,",
-          "with the source naming where the file was found (project, global, source:N or builtin). A",
-          "definition that can't be read says INVALID with its first problem. See docs/README.workflow.md."
+          "Each id on its own line, in the order the ids resolve (alphabetical). --table prints one row",
+          "per definition instead: the id, the source naming where the file was found (project, global,",
+          "source:N or builtin) and the description: key, else the title. A definition that can't be read",
+          "says INVALID with its first problem. See docs/README.workflow.md."
         ],
-        options: [name_opt("The workspace whose project's definitions are read first (default: the current workspace)"), JSON_OPT],
+        options: [name_opt("The workspace whose project's definitions are read first (default: the current workspace)"), ["--table", "One grid row per definition (id, source, description) instead of the bare ids"], JSON_OPT],
         examples: [
-          ["workspace workflow list", "the workflows you can run, with what each is for"],
+          ["workspace workflow list", "the workflows you can run"],
+          ["workspace workflow list --table", "each one beside its source and what it is for"],
           ["workspace workflow list --json", "every definition as one document, for a script"],
           ["workspace workflow list --name app", "the definitions the app workspace's project reads first"]
         ]

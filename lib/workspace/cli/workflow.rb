@@ -191,7 +191,7 @@ module Workspace
           opts.on("-h", "--help", "Show this help") { options[:help] = true }
           opts.separator ""
           opts.separator "Examples:"
-          opts.separator "  workspace workflow show    # list the workflows you can run"
+          opts.separator "  workspace workflow show    # list the workflows you can run (ids only; --table for a grid)"
           opts.separator "  workspace workflow run rpiv --input task=\"PROJ-101 invoice PDF export\" --dry-run    # check a run in this workspace and start nothing"
           opts.separator "  workspace workflow run rpiv --input task=\"PROJ-101 invoice PDF export\"    # start it for real: step one is typed into the Claude pane"
           opts.separator "  workspace workflow start rpiv --prompt \"add a hello script\"    # make a worktree workspace from a sentence and run rpiv in it"
