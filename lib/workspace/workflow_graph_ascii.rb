@@ -8,8 +8,10 @@ module Workspace
     LANE_WIDTH = 3
 
     # @param model [Hash] {WorkflowGraph#to_h}
+    # @param color [Boolean] wrap each marked node's first line in its state's {WorkflowGraphText::COLORS} code,
+    #   after the escape and the width math, so box borders stay aligned and no ESC reaches {TerminalText.escape}
     # @return [String] the diagram, ending in a newline
-    def self.render(model)
+    def self.render(model, color: false)
       loops = model["edges"].reject { |edge| edge["kind"] == "next" }
       positions = model["nodes"].each_with_index.to_h { |node, index| [node["id"], index] }
       lanes = loops.sort_by { |edge| -(positions[edge["from"]] - positions[edge["to"]]).abs }
@@ -19,7 +21,7 @@ module Workspace
       model["nodes"].each_with_index do |node, index|
         previous = model["nodes"][index - 1] unless index.zero?
         rows.concat(sibling?(node, previous) ? [""] : connector(node, previous)) unless index.zero?
-        block, mid = block(node)
+        block, mid = block(node, color)
         mids[node["id"]] = rows.size + mid
         rows.concat(block)
       end
@@ -39,21 +41,33 @@ module Workspace
       ["  |", "  v"]
     end
 
-    def self.block(node)
+    def self.block(node, color)
       title = TerminalText.escape(WorkflowGraphText.node_title(node))
       mark = WorkflowGraphText.mark_for(node["state"])
       title = "#{mark} #{title}" if mark
-      return [["(#{title})"], 0] if %w[start end].include?(node["kind"])
-      return [["(#{title}, side by side)"], 0] if node["kind"] == "fork"
-      return [["(#{title})"], 0] if node["kind"] == "join"
+      return [["(#{painted(title, node, color)})"], 0] if %w[start end].include?(node["kind"])
+      return [["(#{painted(title, node, color)}, side by side)"], 0] if node["kind"] == "fork"
+      return [["(#{painted(title, node, color)})"], 0] if node["kind"] == "join"
       text = [title]
       detail = review_detail(node["annotations"]) if node["kind"] == "review"
       text << detail if detail
       width = text.map(&:length).max
       edge = (node["kind"] == "gate") ? "=" : "-"
-      box = ["+#{edge * (width + 2)}+"] + text.map { |line| "| #{line.ljust(width)} |" } + ["+#{edge * (width + 2)}+"]
+      box = ["+#{edge * (width + 2)}+"] +
+        text.each_with_index.map do |line, index|
+          shown = line.ljust(width)
+          shown = painted(shown, node, color) if index.zero?
+          "| #{shown} |"
+        end + ["+#{edge * (width + 2)}+"]
       box = box.map { |line| "    #{line}" } if node["group"]
       [box, 1]
+    end
+
+    # Colors a line the node's state has already earned: the caller escapes and pads first, so the code wraps
+    # the visible text alone and the border's pipes stay outside it.
+    def self.painted(line, node, color)
+      return line unless color
+      WorkflowGraphText.colorize(line, node["state"])
     end
 
     def self.sibling?(node, previous)
@@ -83,6 +97,6 @@ module Workspace
       grid[row] = grid[row].ljust(column + 1) if grid[row].length <= column
       grid[row][column] = char
     end
-    private_class_method :connector, :block, :sibling?, :review_detail, :draw, :put
+    private_class_method :connector, :block, :painted, :sibling?, :review_detail, :draw, :put
   end
 end
