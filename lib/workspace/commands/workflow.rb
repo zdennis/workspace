@@ -186,20 +186,27 @@ module Workspace
         @output.puts((format == "line") ? "#{TerminalText.escape(id)} #{marks}" : marks)
       end
 
-      LIST_HEADER = ["ID", "SOURCE", "DESCRIPTION", "PATH"].freeze
+      LIST_TABLE_HEADER = ["ID", "SOURCE", "DESCRIPTION"].freeze
 
-      # Lists every workflow definition the catalog can find, as a table of id, source
-      # (project, global, source:N or builtin), a description (the definition's
-      # `description:`, else its title) and the path of the file each id resolves to.
-      # An unusable definition's description names its first problem instead.
+      # Lists every workflow definition the catalog can find: each id on its own line
+      # (the catalog already returns them sorted by id), or with `table:` a grid of
+      # id, source (project, global, source:N or builtin) and a description (the
+      # definition's `description:`, else its title). An unusable definition's
+      # description names its first problem instead.
       #
-      # @param json [Boolean]
+      # @param json [Boolean] one document; wins over `table:`
+      # @param table [Boolean] the three-column grid instead of bare ids
       # @param project [String, nil] the project whose definitions come first
       # @return [void]
-      def list(json: false, project: nil)
+      def list(json: false, table: false, project: nil)
         entries = @catalog.list(project: project)
         return document("workflows" => entries) if json
         return @output.puts "No workflows." if entries.empty?
+
+        unless table
+          entries.each { |entry| @output.puts entry["id"] }
+          return
+        end
 
         rows = entries.map do |entry|
           description = if entry["problems"].any?
@@ -207,9 +214,9 @@ module Workspace
           else
             entry["description"] || entry["title"] || ""
           end
-          [entry["id"], entry["source"], description, entry["path"]]
+          [entry["id"], entry["source"], description]
         end
-        print_grid(LIST_HEADER, rows)
+        print_grid(LIST_TABLE_HEADER, rows)
       end
 
       # Checks a definition's text with the checks a definition on disk gets, and
