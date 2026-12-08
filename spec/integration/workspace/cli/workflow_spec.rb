@@ -594,7 +594,7 @@ RSpec.describe Workspace::CLI do
 
     it "refuses --table on the other subcommands, and with a RUN and a scope flag" do
       expect { cli.run(["workflow", "show", "rpiv", "--table"]) }.to raise_error(FakeSystemExit)
-      expect(error_output.string).to include("--table is for `workflow status` and `workflow trace`.")
+      expect(error_output.string).to include("--table is for `workflow status`, `workflow trace` and `workflow list`.")
 
       expect { cli.run(["workflow", "status", "wr_1", "--table", "--name", "X"]) }.to raise_error(FakeSystemExit)
       expect(error_output.string).to include("workflow status RUN takes no --name, --project or --all")
