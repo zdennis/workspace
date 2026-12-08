@@ -5642,8 +5642,8 @@ RSpec.describe Workspace::CLI do
         cli.run(["library", "sync", "--source", "2", "--force", "--dry-run"])
 
         expect(library_command.calls).to eq([
-          [:sync, {source: nil, force: false, dry_run: false}],
-          [:sync, {source: 2, force: true, dry_run: true}]
+          [:install_sources, {source: nil, force: false, dry_run: false}],
+          [:install_sources, {source: 2, force: true, dry_run: true}]
         ])
       end
 

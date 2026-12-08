@@ -3382,7 +3382,7 @@ module Workspace
     # document's `dry_run` and `failed` beside them. A refused source exits 1 (3 when others installed).
     def library_sync_action(options)
       run_action("library sync", json: options[:json]) do
-        report = @library_command.sync(source: options[:source], force: options[:force], dry_run: options[:dry_run])
+        report = @library_command.install_sources(source: options[:source], force: options[:force], dry_run: options[:dry_run])
         rows = report["sources"].map do |row|
           action_row(nil, row["outcome"], message: "#{row["entries"].size} entries", index: row["index"], source: row["source"], kind: row["kind"],
             path: row["path"], entries: row["entries"], removed: row["removed"], problems: row["problems"])

@@ -26,7 +26,7 @@ module Workspace
       # @param installer [Workspace::LibraryInstaller, nil] copies into and removes from a worktree, for `install` and `uninstall`
       # @param checkout [Workspace::WorkspaceCheckout, nil] finds the worktree `install` and `uninstall` act on
       # @param template_in_use [Workspace::TemplateInUse, nil] `remove` refuses a tmuxinator template a key selects; nil checks nothing
-      # @param source_installer [Workspace::LibrarySourceInstaller, nil] installs the `library.sources` entries, for `sync`; nil makes `sync` raise
+      # @param source_installer [Workspace::LibrarySourceInstaller, nil] installs the `library.sources` entries, for the REF-less `install`; nil makes it raise
       def initialize(library:, output: $stdout, input: $stdin, event_log: nil, installer: nil, checkout: nil, template_validator: nil, template_in_use: nil, source_installer: nil)
         @source_installer = source_installer
         @template_validator = template_validator
@@ -150,14 +150,14 @@ module Workspace
       # @return [Hash{String=>Object}] the installer's report: "sources", "dry_run" and "failed"
       # @raise [Workspace::Error] when no source installer was wired
       # @raise [Workspace::UsageError] when +source+ is not a position in the list
-      def sync(source: nil, force: false, dry_run: false)
-        raise Error, "library sync is not available: no source installer was wired" unless @source_installer
+      def install_sources(source: nil, force: false, dry_run: false)
+        raise Error, "library install is not available: no source installer was wired" unless @source_installer
         report = @source_installer.install(only: source, force: force, dry_run: dry_run)
         rows = report["sources"]
         if rows.empty?
           @output.puts "No library.sources are set; add one with `workspace config set library.sources`."
         else
-          rows.each { |row| print_sync_row(row) }
+          rows.each { |row| print_install_row(row) }
           cached = rows.reject { |row| row["kind"] == "local" }.map { |row| row["path"] }
           @output.puts "To stop using a source, remove it from library.sources (`workspace config set library.sources`) and delete #{cached.map { |each| TerminalText.escape(each) }.join(", ")}." if cached.any?
           @output.puts "#{rows.count { |row| row["outcome"] != "refused" }} of #{rows.size} library sources #{dry_run ? "checked" : "installed"}."
@@ -347,7 +347,7 @@ module Workspace
 
       private
 
-      def print_sync_row(row)
+      def print_install_row(row)
         @output.puts "source:#{row["index"]} #{TerminalText.escape(row["source"])}: #{row["outcome"]}"
         row["problems"].each { |problem| @output.puts "  #{TerminalText.escape(problem["file"])}: #{TerminalText.escape(problem["message"])} (#{problem["code"]})" }
         @output.puts "  nothing from this source was installed." if row["outcome"] == "refused"

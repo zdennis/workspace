@@ -936,8 +936,8 @@ module CLITestHelpers
     def installed(**kw) = record(:installed, kw)
 
     # Answers {#report}, a `library.sources` report with no sources, unless set.
-    def sync(**kw)
-      @calls << [:sync, kw]
+    def install_sources(**kw)
+      @calls << [:install_sources, kw]
       raise @error if @error
       @report
     end
