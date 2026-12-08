@@ -1291,7 +1291,8 @@ RSpec.describe Workspace::CLI::Workflow do
       expect(workflow_command.calls).to eq([[:default_run, {caller_pane: nil, workspace: "app", author_only: false}]])
     end
 
-    it "fills the definition verbs' id from the resolved run's workflow" do
+    it "fills the definition verbs' id from the resolved run's workflow, graph as the run's own" do
+      workflow_command.default_run_id = "wr_9"
       workflow_command.default_workflow_id = "rpiv"
 
       run("graph")
@@ -1299,11 +1300,27 @@ RSpec.describe Workspace::CLI::Workflow do
       run("compare")
 
       expect(workflow_command.calls).to include(
+        [:default_run, {caller_pane: nil, workspace: "app", author_only: false}],
+        [:workflow_of_run, {id: "wr_9"}],
         [:default_workflow, {caller_pane: nil, workspace: "app"}],
-        [:graph, hash_including(id: "rpiv")],
+        [:graph, hash_including(id: "rpiv", run: "wr_9")],
         [:stats, hash_including(workflow: "rpiv")],
         [:compare, hash_including(workflow: "rpiv")]
       )
+    end
+
+    it "lets bare graph --watch watch the run that resolved" do
+      workflow_command.default_run_id = "wr_9"
+      workflow_command.default_workflow_id = "rpiv"
+
+      run("graph", "--watch")
+
+      expect(workflow_command.calls).to include([:graph, hash_including(id: "rpiv", run: "wr_9", watch: true)])
+    end
+
+    it "keeps the usage error when bare graph resolves no run" do
+      expect { run("graph") }.to raise_error(Workspace::UsageError, "workflow graph needs an ID (see `workspace workflow show`).")
+      expect(workflow_command.calls).to eq([[:default_run, {caller_pane: nil, workspace: "app", author_only: false}]])
     end
 
     it "takes graph's ID from --run, so the two name the same workflow" do
@@ -1317,6 +1334,7 @@ RSpec.describe Workspace::CLI::Workflow do
     it "never defaults a verb that --name or --project narrows" do
       expect { run("cancel", "--name", "other") }.to raise_error(Workspace::UsageError, "workflow cancel needs a RUN id.")
       expect { run("stats", "--project") }.to raise_error(Workspace::UsageError, "workflow stats needs a workflow ID (see `workspace workflow show`).")
+      expect { run("graph", "--name", "other") }.to raise_error(Workspace::UsageError, "workflow graph needs an ID (see `workspace workflow show`).")
 
       expect(workflow_command.calls).to be_empty
     end
