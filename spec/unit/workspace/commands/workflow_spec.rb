@@ -442,6 +442,15 @@ RSpec.describe Workspace::Commands::Workflow do
       expect { command.graph(id: "flow", format: "svg") }.to raise_error(Workspace::UsageError, /mermaid, dot, ascii, json, line/)
     end
 
+    it "draws a definition graph uncolored even on a terminal, whose nodes have no state" do
+      allow(output).to receive(:tty?).and_return(true)
+
+      command.graph(id: "flow", no_color: false)
+
+      expect(output.string).to eq(Workspace::WorkflowGraphAscii.render(model))
+      expect(output.string).not_to include("\e")
+    end
+
     it "refuses --json with --format line" do
       expect { command.graph(id: "flow", format: "line", json: true) }.to raise_error(Workspace::UsageError, /--json prints the graph as json/)
       expect(output.string).to be_empty
@@ -568,6 +577,88 @@ RSpec.describe Workspace::Commands::Workflow do
           expect { watching.graph(id: "rpiv", watch: true) }.to raise_error(Workspace::UsageError, /--watch needs --run/)
           expect { watching.graph(id: "rpiv", run: "wr_simulated", watch: true, json: true) }.to raise_error(Workspace::UsageError, /cannot be combined with --json/)
           expect { watching.graph(id: "rpiv", run: "wr_simulated", watch: true, format: "dot") }.to raise_error(Workspace::UsageError, /draws ascii/)
+        end
+      end
+
+      describe "coloring, on a tty with NO_COLOR unset" do
+        around do |example|
+          previous = ENV["NO_COLOR"]
+          ENV.delete("NO_COLOR")
+          example.run
+        ensure
+          ENV["NO_COLOR"] = previous
+        end
+
+        before do
+          allow(store).to receive(:run).with("wr_simulated").and_return(looped_run)
+          allow(output).to receive(:tty?).and_return(true)
+        end
+
+        it "colors the ascii render by node state" do
+          command.graph(id: "rpiv", run: "wr_simulated")
+
+          expect(output.string).to eq(Workspace::WorkflowGraphAscii.render(marked, color: true))
+          expect(output.string).to include("\e[92m")
+        end
+
+        it "colors the line render's marks by node state" do
+          command.graph(id: "rpiv", run: "wr_simulated", format: "line")
+
+          expect(output.string).to eq("rpiv #{Workspace::WorkflowGraphLine.render(marked, color: true)}\n")
+        end
+
+        it "draws the watch frames colored like a one-shot render" do
+          watching = described_class.new(lint: nil, catalog: catalog, engine: engine, status: status, workflow_config: workflow_config, store: store, panes: panes, files: nil, run_files: nil,
+            process_tree: process_tree, lock_holder: lock_holder, pid: 4242, watch_loop: Workspace::WatchLoop.new(output: output, sleeper: ->(_) { raise Interrupt }), output: output)
+
+          watching.graph(id: "rpiv", run: "wr_simulated", watch: true)
+
+          expect(output.string).to include(Workspace::WorkflowGraphAscii.render(marked, color: true))
+        end
+
+        it "draws plain under no_color: true" do
+          command.graph(id: "rpiv", run: "wr_simulated", no_color: true)
+
+          expect(output.string).to eq(Workspace::WorkflowGraphAscii.render(marked))
+          expect(output.string).not_to include("\e")
+        end
+
+        it "leaves mermaid and dot uncolored" do
+          command.graph(id: "rpiv", run: "wr_simulated", format: "mermaid")
+          command.graph(id: "rpiv", run: "wr_simulated", format: "dot")
+
+          expect(output.string).to eq(Workspace::WorkflowGraphMermaid.render(marked) + Workspace::WorkflowGraphDot.render(marked))
+          expect(output.string).not_to include("\e[9")
+        end
+
+        it "carries no escape code in any --json field" do
+          row = {"id" => "wr_simulated", "current" => {}}
+          allow(status).to receive(:run).with("wr_simulated").and_return("runs" => [row], "warnings" => [])
+          allow(Workspace::WorkflowGraphNow).to receive(:build).and_return({"since" => nil})
+
+          command.graph(id: "rpiv", run: "wr_simulated", json: true)
+
+          expect(JSON.generate(json)).not_to include("\\u001b", "\e")
+        end
+
+        it "draws plain on a pipe" do
+          allow(output).to receive(:tty?).and_return(false)
+
+          command.graph(id: "rpiv", run: "wr_simulated")
+
+          expect(output.string).not_to include("\e")
+        end
+
+        it "draws plain when NO_COLOR is set, and colored again when it is empty" do
+          ENV["NO_COLOR"] = "1"
+          command.graph(id: "rpiv", run: "wr_simulated")
+          expect(output.string).not_to include("\e")
+
+          output.truncate(0)
+          output.rewind
+          ENV["NO_COLOR"] = ""
+          command.graph(id: "rpiv", run: "wr_simulated")
+          expect(output.string).to include("\e[92m")
         end
       end
 
