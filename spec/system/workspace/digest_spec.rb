@@ -173,22 +173,26 @@ RSpec.describe "workspace digest (bin/workspace in a throwaway HOME)" do
       # A whole-suite run shares the machine with the other parallel rspec
       # processes, so one wall-clock sample is mostly scheduler noise. Noise
       # only ever adds time, so the minimum of a few runs tracks the real cost.
-      # The caps stay generous (the neighbors use 3-5s) while still failing a
-      # warm read that regressed into re-folding the log every time.
+      # The cold and warm samples interleave, so machine-load drift over the
+      # example (which once made every warm sample slower than every cold one)
+      # lands on both sets alike. The caps stay generous (the neighbors use
+      # 3-5s) while still failing a warm read that regressed into re-folding
+      # the log every time.
       cold_out = nil
-      cold_samples = Array.new(3) do
+      warm_out = nil
+      cold_samples = []
+      warm_samples = []
+      5.times do
         FileUtils.rm_rf(File.join(state_dir, ".digest"))
         started = monotonic
         cold_out, err, status = digest("--strip")
         expect(status).to be_success, err
-        monotonic - started
-      end
-      warm_out = nil
-      warm_samples = Array.new(3) do
+        cold_samples << monotonic - started
+
         started = monotonic
         out, = digest("--strip")
         warm_out = out
-        monotonic - started
+        warm_samples << monotonic - started
       end
 
       cold = cold_samples.min
