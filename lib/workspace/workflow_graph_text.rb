@@ -3,12 +3,25 @@ module Workspace
   module WorkflowGraphText
     MARKS = {"current" => "▶", "passed" => "✓", "failed" => "✗", "waiting" => "◆", "pending" => "·", "skipped" => "-"}.freeze
 
+    # The bright ANSI color each node state draws in when the run graph is colorized. `pending` and `skipped`
+    # are settled, unremarkable outcomes and the terminal's default foreground shows them; an unknown state too.
+    COLORS = {"passed" => "\e[92m", "failed" => "\e[91m", "waiting" => "\e[93m", "current" => "\e[96m"}.freeze
+
     # @param state [String, nil] a node `state` of {WorkflowGraphStates.mark}
     # @return [String, nil] its one-character mark (`▶` current, `✓` passed, `✗` failed, `◆` waiting, `·` pending,
     #   `-` skipped); nil when the node has no state or an unknown one. `▶`, `◆` and `·` are ambiguous width in
     #   Unicode (one column unless the terminal draws ambiguous characters wide); `✓` and `✗` are neutral.
     def self.mark_for(state)
       MARKS[state.to_s]
+    end
+
+    # @param text [String] text already escaped by the caller — the ANSI code never passes through {TerminalText.escape}
+    # @param state [String, nil] a node `state` of {WorkflowGraphStates.mark}
+    # @return [String] +text+ wrapped in the state's {COLORS} code and a reset, or +text+ unchanged when the
+    #   state has no color (`pending`, `skipped`, unknown, nil)
+    def self.colorize(text, state)
+      code = COLORS[state.to_s]
+      code ? "#{code}#{text}\e[0m" : text
     end
 
     # @param edge [Hash] an edge of {WorkflowGraph#to_h}, or of {WorkflowGraphStates.mark}
