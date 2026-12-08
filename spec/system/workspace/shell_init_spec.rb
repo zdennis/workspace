@@ -23,7 +23,9 @@ RSpec.describe Workspace::ShellInit do
     fake = File.join(bin_dir, "workspace")
     File.write(fake, <<~'SH')
       #!/bin/sh
-      if [ "$1" = workflow ] && [ "$2" = show ]; then
+      # Only `workflow list --table` serves ids: a completion helper that went
+      # back to bare `workflow show` gets nothing here and the examples fail.
+      if [ "$1" = workflow ] && [ "$2" = list ] && [ "$3" = --table ]; then
         [ -n "${WF_SHOW:-}" ] && cat "$WF_SHOW"
         exit 0
       fi
@@ -176,7 +178,7 @@ RSpec.describe Workspace::ShellInit do
         end
 
         before do
-          File.write(File.join(sandbox, "show"), "rpiv  built-in\nexplore  built-in\nbad  INVALID: broken\nNo workflows.\n")
+          File.write(File.join(sandbox, "show"), "ID       SOURCE   DESCRIPTION\nrpiv     builtin  Research, Plan, Implement, Verify\nexplore  builtin  Read-only research\nbad      global   INVALID: broken\n")
           write_exe(fzf_dir, "fzf", <<~'SH')
             n=$(cat "$WF_DIR/count" 2>/dev/null || echo 0)
             n=$((n + 1))
@@ -484,11 +486,12 @@ RSpec.describe Workspace::ShellInit do
 
     before do
       File.write(ids_file, <<~IDS)
-        rpiv      preset
-        explore   preset
-        $(touch canary)  preset
-        bad;id    preset
-        broken    INVALID: nope
+        ID        SOURCE  DESCRIPTION
+        rpiv      preset  Research, Plan, Implement, Verify
+        explore   preset  Read-only research
+        $(touch canary)  preset  nope
+        bad;id    preset  nope
+        broken    preset  INVALID: nope
       IDS
     end
 

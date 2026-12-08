@@ -92,7 +92,7 @@ module Workspace
 
       function _workspace_wf_ids {
         [ -n "${ZSH_VERSION:-}" ] && emulate -L zsh
-        command workspace workflow show 2>/dev/null | command awk '$1 ~ /^[a-z0-9][a-z0-9_-]{0,39}$/ && $0 !~ /INVALID:/ { print $1 }'
+        command workspace workflow list --table 2>/dev/null | command awk '$1 ~ /^[a-z0-9][a-z0-9_-]{0,39}$/ && $0 !~ /INVALID:/ { print $1 }'
       }
 
       function _workspace_wf_refs {
@@ -123,7 +123,7 @@ module Workspace
         wf_nl=$'\n'
         wf_ids="$(_workspace_wf_ids)"
         if [ -z "$wf_ids" ]; then
-          builtin printf '%s\n' 'wfp: no workflows (see: workspace workflow show)' >&2
+          builtin printf '%s\n' 'wfp: no workflows (see: workspace workflow list)' >&2
           return 1
         fi
         if command -v fzf >/dev/null 2>&1; then

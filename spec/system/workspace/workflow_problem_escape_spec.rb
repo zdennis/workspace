@@ -49,10 +49,10 @@ RSpec.describe "invalid_workflow problem lines through build_cli" do
     expect(err.string).to include("step a\\e[31m has unknown key bogus\\e[1m", "n\\e[2m")
   end
 
-  it "escapes the problem on a list row" do
+  it "escapes the problem on a --table list row" do
     key_only = File.join(@home, ".config", "workspace", "workflows", "keyonly.yml")
     File.write(key_only, "title: x\nsteps:\n  a:\n    \"bogus\\e[1m\": 1\n    prompt: hi\n")
-    run_cli("show")
+    run_cli("list", "--table")
     row = out.string.lines.grep(/keyonly/).first
     expect(row).to include("INVALID: step a has unknown key bogus\\e[1m")
     expect(out.string).not_to match(/\e/)

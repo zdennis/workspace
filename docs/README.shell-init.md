@@ -63,7 +63,7 @@ A branch from `wfp` is refused the same way when the workflow needs a `task`, as
 
 Tab completes top-level subcommands, `workflow` and `step` verbs, and workflow ids after `workflow start|show|run|update|remove` and after `wf -w`. Anywhere else it falls back to file completion.
 
-A tab at a workflow id runs `workspace workflow show`, which takes about 0.6s.
+A tab at a workflow id runs `workspace workflow list --table`, which takes about 0.6s; the table keeps an unusable definition's `INVALID:` row out of the completions.
 
 `workspace shell-init` replaces any completion you already had for `workspace` and `wf`.
 

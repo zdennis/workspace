@@ -329,6 +329,14 @@ RSpec.describe Workspace::Commands::Workflow do
 
       expect(output.string).to eq("No workflows.\n")
     end
+
+    it "says so when there are none with --table, instead of a header" do
+      allow(catalog).to receive(:list).and_return([])
+
+      command.list(table: true)
+
+      expect(output.string).to eq("No workflows.\n")
+    end
   end
 
   describe "#show" do
