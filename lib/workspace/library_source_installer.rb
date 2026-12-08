@@ -1,0 +1,330 @@
+require "fileutils"
+require "json"
+require "yaml"
+
+module Workspace
+  # Installs the `library.sources` entries into the global library. Each source is fetched
+  # into a staging directory (a local one is read in place, never copied), and every entry in
+  # it is checked before anything is written: the name, the recipe's fields, a `SKILL.md`, no
+  # `prompt_file:`, no link. A source with any invalid entry, or an entry that would replace a
+  # different one already in the global library, is refused whole; the other sources still
+  # install. Then the entries are written to the global {LibraryStore} (never the built-in or
+  # a project store) and a GitHub source's staging directory is swapped into its cache
+  # directory, which keeps the manifest of what was installed. An entry the same source's
+  # previous manifest recorded and the source no longer holds is removed from the global
+  # library; nothing a source never installed is ever removed.
+  class LibrarySourceInstaller
+    # Code of a problem entry for a prompt or recipe that sets `prompt_file:`.
+    PROMPT_FILE_CODE = "library_source_prompt_file".freeze
+
+    # Code of a problem entry for an entry that is not shaped like a library entry.
+    INVALID_CODE = "library_source_invalid".freeze
+
+    # Code of a problem entry for an entry that would replace a different one.
+    EXISTS_CODE = "library_entry_exists".freeze
+
+    # @param source_dirs [Workspace::LibrarySourceDirs] lists the entries
+    # @param fetcher [Workspace::LibrarySourceFetcher]
+    # @param store [Workspace::LibraryStore] the global library store entries are written to; any other scope is refused
+    # @param state_dir [String] the state root the cache lives under
+    # @raise [ArgumentError] when +store+ is not the global scope
+    def initialize(source_dirs:, fetcher:, store:, state_dir:)
+      raise ArgumentError, "LibrarySourceInstaller writes only to the global library (got a #{store.scope} store)" unless store.scope == "global"
+      @source_dirs = source_dirs
+      @fetcher = fetcher
+      @store = store
+      @state_dir = state_dir
+    end
+
+    # @param only [Integer, nil] the 1-based position of the one source to install; nil installs every one
+    # @param force [Boolean] replace an entry that exists in the global library with different content
+    # @param dry_run [Boolean] fetch and check, report the outcomes, write nothing
+    # @return [Hash{String=>Object}] "sources" (a row per source: "index", "source", "kind" `local` or `github`,
+    #   "outcome" `installed`, `unchanged` or `refused`, "path", "entries" (rows of "kind", "name", "ref" and
+    #   "outcome" `installed`, `updated`, `unchanged` or `refused`), "removed" (refs), "problems" (rows of "file",
+    #   "code", "message")), "dry_run" and "failed" (true when a source was refused)
+    # @raise [Workspace::UsageError] when +only+ is not a position in the list
+    # A fetch that fails (`library_source_invalid`, `library_source_local_missing`, `library_source_gh_missing` or
+    # `library_source_failed`) refuses that source alone, with the error as its problem.
+    def install(only: nil, force: false, dry_run: false)
+      entries = @source_dirs.entries
+      targets = targets_for(entries, only)
+      staged = {}
+      begin
+        failures = {}
+        targets.each do |n|
+          staged[n] = stage(entries[n - 1])
+        rescue Workspace::Error => e
+          failures[n] = e
+        end
+        claims = {}
+        works = targets.map { |n| failures[n] ? failed_work(n, entries[n - 1], failures[n]) : check(n, entries[n - 1], staged[n], claims, force) }
+        settle_removals(works, claims, entries - targets.map { |n| entries[n - 1] })
+        works.each { |work| apply(work) } unless dry_run
+        rows = works.map { |work| row(work) }
+        {"sources" => rows, "dry_run" => dry_run, "failed" => rows.any? { |each| each["outcome"] == "refused" }}
+      ensure
+        staged.each_value { |each| FileUtils.rm_rf(each.staging) }
+      end
+    end
+
+    private
+
+    Staged = Struct.new(:dir, :local, :manifest, :staging, :target, keyword_init: true)
+    Item = Struct.new(:kind, :name, :path, :outcome, :snapshot, keyword_init: true)
+    Work = Struct.new(:index, :entry, :staged, :items, :problems, :previous, :removed, keyword_init: true)
+
+    def targets_for(entries, only)
+      unless only.nil?
+        unless only.is_a?(Integer) && (1..entries.size).cover?(only)
+          listed = entries.empty? ? "none is listed" : "#{entries.size} listed"
+          raise Workspace::UsageError, "--source #{only} is not a position in library.sources (#{listed})."
+        end
+      end
+      targets = only ? [only] : (1..entries.size).to_a
+      # Duplicate entries share one cache directory; the first position installs it.
+      seen = {}
+      targets.select { |n| seen.key?(entries[n - 1]) ? false : (seen[entries[n - 1]] = true) }
+    end
+
+    def stage(entry)
+      target = LibrarySourceDirs.cache_dir(@state_dir, entry)
+      staging = "#{target}.staging-#{Process.pid}"
+      FileUtils.rm_rf(staging)
+      fetched = false
+      begin
+        result = @fetcher.fetch(entry, into: staging)
+        fetched = true
+      ensure
+        FileUtils.rm_rf(staging) unless fetched
+      end
+      Staged.new(dir: result.dir, local: result.local, manifest: result.manifest, staging: staging, target: target)
+    end
+
+    def check(index, entry, staged, claims, force)
+      items, problems = scan(staged.dir)
+      previous = staged.local ? [] : previous_refs(staged.target)
+      items.each do |item|
+        item.snapshot = LibraryStore.snapshot(item.path)
+      rescue SystemCallError => e
+        problems << problem(ref(item), INVALID_CODE, "can't be read (#{e.class})")
+      end
+      items.each do |item|
+        next if item.snapshot.nil?
+        snapshot = item.snapshot
+        existing = @store.find(item.kind, item.name)
+        clash = claims[ref(item)]
+        if clash && clash != snapshot && !force
+          problems << problem(ref(item), EXISTS_CODE, "another library source holds a different #{ref(item)}; pass force to let the later one replace it")
+        elsif existing.nil?
+          item.outcome = "installed"
+        elsif same_content?(item, snapshot)
+          item.outcome = "unchanged"
+        elsif force || previous.include?(ref(item))
+          item.outcome = "updated"
+        else
+          problems << problem(ref(item), EXISTS_CODE, "#{ref(item)} already exists in the global library with different content; pass force to replace it")
+        end
+      end
+      if problems.empty?
+        items.each { |item| claims[ref(item)] = item.snapshot }
+      else
+        items.each { |item| item.outcome = "refused" }
+      end
+      Work.new(index: index, entry: entry, staged: staged, items: items, problems: problems, previous: previous, removed: [])
+    end
+
+    def same_content?(item, snapshot)
+      LibraryStore.snapshot(@store.path_for(item.kind, item.name)) == snapshot
+    rescue SystemCallError
+      false
+    end
+
+    def failed_work(index, entry, error)
+      Work.new(index: index, entry: entry, staged: nil, items: [], previous: [], removed: [],
+        problems: [problem(entry, error.code, error.message)])
+    end
+
+    # What a source's previous manifest recorded and the source no longer holds, if the global
+    # library still has it and no other source holds it: not one in this run, and not one left
+    # out of this run, as its cache manifest shows.
+    def settle_removals(works, claims, outside)
+      elsewhere = outside.flat_map { |entry| previous_refs(LibrarySourceDirs.cache_dir(@state_dir, entry)) }
+      works.each do |work|
+        next unless work.problems.empty?
+        held = work.items.map { |item| ref(item) }
+        work.removed = (work.previous - held).reject { |each| claims.key?(each) || elsewhere.include?(each) }.select do |each|
+          kind, name = each.split("/", 2)
+          @store.find(kind, name)
+        end
+      end
+    end
+
+    def apply(work)
+      return unless work.problems.empty?
+      work.items.each do |item|
+        next if item.outcome == "unchanged"
+        if LibraryStore::DIRECTORY_KINDS.key?(item.kind)
+          @store.copy_tree(item.kind, item.name, item.path)
+        else
+          @store.write(item.kind, item.name, File.binread(item.path))
+        end
+      end
+      work.removed.each { |each| @store.delete(*each.split("/", 2)) }
+      swap(work.staged)
+    end
+
+    def row(work)
+      refused = !work.problems.empty?
+      unchanged = work.items.all? { |item| item.outcome == "unchanged" } && work.removed.empty?
+      {"index" => work.index, "source" => work.entry, "kind" => kind_of(work.staged),
+       "outcome" => if refused
+                      "refused"
+                    else
+                      (unchanged ? "unchanged" : "installed")
+                    end,
+       "path" => work.staged && (work.staged.local ? work.staged.dir : work.staged.target),
+       "entries" => work.items.map { |item| {"kind" => item.kind, "name" => item.name, "ref" => ref(item), "outcome" => item.outcome} },
+       "removed" => work.removed, "problems" => work.problems}
+    end
+
+    def kind_of(staged)
+      return "unknown" unless staged
+
+      staged.local ? "local" : "github"
+    end
+
+    # Finds the entries of a source directory and what is wrong with them.
+    def scan(dir)
+      items = []
+      problems = []
+      LibraryStore::KINDS.each do |kind|
+        kind_dir = File.join(dir, kind)
+        next unless File.exist?(kind_dir) || File.symlink?(kind_dir)
+        if File.symlink?(kind_dir) || !File.directory?(kind_dir)
+          problems << problem(kind, INVALID_CODE, "must be a real directory")
+          next
+        end
+        body = LibraryStore::DIRECTORY_KINDS[kind]
+        Dir.children(kind_dir).sort.each do |child|
+          path = File.join(kind_dir, child)
+          if body
+            scan_directory(kind, child, path, body, items, problems) if File.directory?(path) || File.symlink?(path)
+          elsif child.end_with?(".md")
+            scan_file(kind, child.delete_suffix(".md"), path, items, problems)
+          end
+        end
+      end
+      [items, problems]
+    end
+
+    def scan_file(kind, name, path, items, problems)
+      file = "#{kind}/#{name}.md"
+      found = problems.size
+      problems << problem(file, INVALID_CODE, "the name must be a library name: lowercase letters, digits and single hyphens") unless IdPatterns::LIBRARY_NAME.match?(name)
+      problems << problem(file, INVALID_CODE, "is a link; a source's entries must be real files") if File.symlink?(path)
+      problems << problem(file, INVALID_CODE, "is not a file") if !File.symlink?(path) && !File.file?(path)
+      problems.concat(content_problems(kind, name, file, path)) if problems.size == found
+      items << Item.new(kind: kind, name: name, path: path) if problems.size == found
+    end
+
+    def scan_directory(kind, name, path, body, items, problems)
+      file = "#{kind}/#{name}"
+      found = problems.size
+      problems << problem(file, INVALID_CODE, "the name must be a library name: lowercase letters, digits and single hyphens") unless IdPatterns::LIBRARY_NAME.match?(name)
+      if File.symlink?(path)
+        problems << problem(file, INVALID_CODE, "is a link; a source's entries must be real directories")
+      else
+        body_path = File.join(path, body)
+        needs_body = !LibraryStore::OPTIONAL_BODY.include?(kind)
+        problems << problem("#{file}/#{body}", INVALID_CODE, "is missing; a #{kind} holds a #{body}") if needs_body && !(File.file?(body_path) && !File.symlink?(body_path))
+        linked = Dir.glob("**/*", File::FNM_DOTMATCH, base: path).find { |rel| File.symlink?(File.join(path, rel)) }
+        problems << problem("#{file}/#{linked}", INVALID_CODE, "is a link; a source's entries must hold real files") if linked
+      end
+      items << Item.new(kind: kind, name: name, path: path) if problems.size == found
+    end
+
+    def content_problems(kind, name, file, path)
+      return [] unless %w[prompt recipe].include?(kind)
+      text = File.read(path, encoding: Encoding::UTF_8)
+      return [problem(file, INVALID_CODE, "is not valid UTF-8 text")] unless text.valid_encoding?
+      return [problem(file, PROMPT_FILE_CODE, "sets prompt_file:, which a library source may not (use prompt:)")] if prompt_file?(kind, text)
+      return [] unless kind == "recipe"
+      RecipeFile.parse(text, ref: "#{kind}/#{name}")
+      []
+    rescue Workspace::Error => e
+      (e.details["problems"] || [e.message]).map { |message| problem(file, e.code, message) }
+    rescue SystemCallError => e
+      [problem(file, INVALID_CODE, "can't be read (#{e.class})")]
+    end
+
+    # Any `prompt_file:` in a recipe, or in a prompt's frontmatter.
+    def prompt_file?(kind, text)
+      body = text
+      if text.start_with?("---\n", "---\r\n")
+        body = text.split(/^---\s*$\r?\n?/, 3)[1].to_s
+      elsif kind == "prompt"
+        return false
+      end
+      found = ->(node) do
+        case node
+        when Hash then node.any? { |key, value| key == "prompt_file" || found.call(value) }
+        when Array then node.any? { |each| found.call(each) }
+        else false
+        end
+      end
+      found.call(YAML.safe_load(body))
+    rescue Psych::Exception, ArgumentError
+      false
+    end
+
+    def problem(file, code, message)
+      {"file" => file, "code" => code, "message" => message}
+    end
+
+    def ref(item)
+      "#{item.kind}/#{item.name}"
+    end
+
+    # The `kind/name` refs the cache directory's manifest recorded, or none when it has no readable one.
+    def previous_refs(target)
+      doc = JSON.parse(File.read(File.join(target, LibrarySourceFetcher::MANIFEST)))
+      files = doc.is_a?(Hash) ? doc["files"] : nil
+      return [] unless files.is_a?(Hash)
+      files.keys.filter_map { |key| ref_of(key) }.uniq
+    rescue SystemCallError, JSON::ParserError
+      []
+    end
+
+    def ref_of(file)
+      kind, name, rest = file.to_s.split("/", 3)
+      return nil unless LibraryStore::KINDS.include?(kind) && name
+      body = LibraryStore::DIRECTORY_KINDS[kind]
+      if body
+        name = nil unless rest == body
+      else
+        name = (rest.nil? && name.end_with?(".md")) ? name.delete_suffix(".md") : nil
+      end
+      (name && IdPatterns::LIBRARY_NAME.match?(name)) ? "#{kind}/#{name}" : nil
+    end
+
+    # The old cache is renamed aside first and the staging directory takes its place in one
+    # rename, so a source is never without a cache; a failed rename puts the old one back.
+    def swap(staged)
+      return if staged.local
+      FileUtils.mkdir_p(File.dirname(staged.target))
+      return File.rename(staged.staging, staged.target) unless File.directory?(staged.target)
+
+      aside = "#{staged.target}.replaced-#{Process.pid}"
+      FileUtils.rm_rf(aside)
+      File.rename(staged.target, aside)
+      begin
+        File.rename(staged.staging, staged.target)
+      rescue SystemCallError
+        File.rename(aside, staged.target)
+        raise
+      end
+      FileUtils.rm_rf(aside)
+    end
+  end
+end

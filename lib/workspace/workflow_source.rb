@@ -23,14 +23,14 @@ module Workspace
     # @return [Parsed] frozen
     # @raise [UsageError] for a non-GitHub URL, a missing owner or repository, or an empty path
     def self.parse(entry, home: ENV["HOME"])
-      raise UsageError, "workflow source must be a non-empty string" unless entry.is_a?(String) && !entry.strip.empty?
+      raise UsageError, "source must be a non-empty string" unless entry.is_a?(String) && !entry.strip.empty?
 
       text = entry.strip
       return local(text, home) if text.start_with?("/", "~/") || text == "~"
 
       if (m = URL.match(text))
         unless m[:scheme].downcase == "https" && GITHUB_HOSTS.include?(m[:host].downcase)
-          raise UsageError, "workflow source #{text.inspect} is not a github.com URL"
+          raise UsageError, "source #{text.inspect} is not a github.com URL"
         end
         return from_segments(text, segments(m[:rest].to_s), url: true)
       end
@@ -46,7 +46,7 @@ module Workspace
     def self.local(text, home)
       path = text
       if text == "~" || text.start_with?("~/")
-        raise UsageError, "workflow source #{text.inspect} needs HOME to expand ~" if home.to_s.empty?
+        raise UsageError, "source #{text.inspect} needs HOME to expand ~" if home.to_s.empty?
         path = home.chomp("/") + text[1..]
       end
       Parsed.new(kind: :local, path: path).freeze
@@ -55,20 +55,20 @@ module Workspace
 
     def self.from_segments(text, parts, url:)
       owner, repo, *rest = parts
-      raise UsageError, "workflow source #{text.inspect} needs an owner and repository (owner/repo/path)" if owner.nil? || repo.nil?
+      raise UsageError, "source #{text.inspect} needs an owner and repository (owner/repo/path)" if owner.nil? || repo.nil?
 
-      raise UsageError, "workflow source #{text.inspect} must not contain .. segments" if rest.include?("..")
+      raise UsageError, "source #{text.inspect} must not contain .. segments" if rest.include?("..")
 
       if url && rest.first == "tree"
         tail = rest.drop(1)
-        raise UsageError, "workflow source #{text.inspect} has /tree/ but no ref" if tail.empty?
-        raise UsageError, "workflow source #{text.inspect} has an empty path" if tail.size < 2
+        raise UsageError, "source #{text.inspect} has /tree/ but no ref" if tail.empty?
+        raise UsageError, "source #{text.inspect} has an empty path" if tail.size < 2
 
         splits = (1...tail.size).map { |i| [tail.take(i).join("/").freeze, tail.drop(i).join("/").freeze].freeze }.freeze
         ref, path = splits.first
         return Parsed.new(kind: :github, owner: owner, repo: repo, ref: ref, path: path, splits: splits).freeze
       end
-      raise UsageError, "workflow source #{text.inspect} has an empty path" if rest.empty?
+      raise UsageError, "source #{text.inspect} has an empty path" if rest.empty?
 
       Parsed.new(kind: :github, owner: owner, repo: repo, ref: nil, path: rest.join("/")).freeze
     end

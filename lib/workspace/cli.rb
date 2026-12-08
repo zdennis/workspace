@@ -3221,7 +3221,7 @@ module Workspace
       @instruction_composer.compose(packs: names, cwd: @working_dir)
     end
 
-    LIBRARY_SUBCOMMANDS = %w[list show info add update remove install uninstall installed].freeze
+    LIBRARY_SUBCOMMANDS = %w[list show info add update remove install uninstall installed sync].freeze
 
     def library_parser(options)
       OptionParser.new do |opts|
@@ -3250,14 +3250,15 @@ module Workspace
           "add --kind template takes a folder holding project.yml and worktree.yml (a tmuxinator template set)") { |v| options[:kind] = v }
         opts.on("--as NAME", "add: the entry name (lowercase letters, digits and hyphens)") { |v| options[:name] = v }
         opts.on("--link", "add, update: store a symlink to PATH instead of a copy") { options[:link] = true }
-        opts.on("--force", "add: replace an entry that has different content;", "install: replace a copy that has different content;", "uninstall: remove a copy that differs from the library entry") { options[:force] = true }
+        opts.on("--force", "add: replace an entry that has different content;", "install: replace a copy that has different content;", "uninstall: remove a copy that differs from the library entry;", "sync: replace a global entry that has different content") { options[:force] = true }
         opts.on("--user", "install: copy to the user-level directory instead of a workspace;", "uninstall: remove the user-level copy") { options[:user] = true }
         opts.on("--from STORE", "install: copy the entry of this store, global or project (default: the project's, else global)") { |v| options[:from] = v }
         opts.on("--yes", "remove: don't ask") { options[:yes] = true }
         opts.on("--global", "reads: only the global store") { options[:global] = true }
         opts.on("--builtin", "reads: only the entries that ship with workspace") { options[:builtin] = true }
         opts.on("--project [NAME]", "--name [NAME]", "the project's store (NAME, or the project of the current directory);", "install, uninstall: the workspace to act on (default: the one of the current directory)") { |v| options[:project] = v || true }
-        opts.on("--dry-run", "add, update, remove, install, uninstall: report what would happen and write nothing") { options[:dry_run] = true }
+        opts.on("--source N", Integer, "sync: only the Nth source of library.sources (1 is the first)") { |v| options[:source] = v }
+        opts.on("--dry-run", "add, update, remove, install, uninstall, sync: report what would happen and write nothing") { options[:dry_run] = true }
         opts.on("--json", "Print one JSON document (see docs/README.library.md)") { options[:json] = true }
         opts.on("-h", "--help", "Show this help") { options[:help] = true }
         opts.separator ""
@@ -3294,11 +3295,15 @@ module Workspace
       end
 
       raise UsageError, "--from is for library install." if options[:from] && subcommand != "install"
+      raise UsageError, "--source is for library sync." if options[:source] && subcommand != "sync"
+      if subcommand == "sync" && (options[:global] || options[:builtin] || options[:project] || options[:kind] || options[:user] || options[:link] || options[:yes])
+        raise UsageError, "library sync takes only --source, --force, --dry-run and --json."
+      end
 
       scope = scopes.first
       project = options[:project].is_a?(String) ? options[:project] : nil
       where = {scope: scope, project: project, cwd: @working_dir}
-      ref = args.shift unless %w[list add installed].include?(subcommand)
+      ref = args.shift unless %w[list add installed sync].include?(subcommand)
 
       case subcommand
       when "list"
@@ -3326,6 +3331,10 @@ module Workspace
         library_action("library update", options) do
           @library_command.update(ref, path: path, body: body, link: options[:link], dry_run: options[:dry_run], **where)
         end
+      when "sync"
+        raise UsageError, "Unexpected argument: #{args.first}. Run 'workspace library --help'." if args.any?
+        raise UsageError, "--source N is a position in library.sources: use a whole number from 1." if options[:source] && options[:source] < 1
+        library_sync_action(options)
       when "installed"
         raise UsageError, "Unexpected argument: #{args.first}. Run 'workspace library --help'." if args.any?
         workspace = options[:project].is_a?(String) ? options[:project] : nil
@@ -3367,6 +3376,20 @@ module Workspace
     rescue OptionParser::ParseError, UsageError => e
       raise unless json_requested?(options[:json], given)
       emit_json_error(JsonEnvelope::SCHEMA_VERSION, e, message: e.message.lines.first.strip)
+    end
+
+    # Runs `library sync` under {#run_action}: a row per source, and with --json the
+    # document's `dry_run` and `failed` beside them. A refused source exits 1 (3 when others installed).
+    def library_sync_action(options)
+      run_action("library sync", json: options[:json]) do
+        report = @library_command.sync(source: options[:source], force: options[:force], dry_run: options[:dry_run])
+        rows = report["sources"].map do |row|
+          action_row(nil, row["outcome"], message: "#{row["entries"].size} entries", index: row["index"], source: row["source"], kind: row["kind"],
+            path: row["path"], entries: row["entries"], removed: row["removed"], problems: row["problems"])
+        end
+        {exit_code: 0, results: rows, status: (report["dry_run"] && !report["failed"]) ? "dry_run" : nil,
+         extra: {"dry_run" => report["dry_run"], "failed" => report["failed"]}}
+      end
     end
 
     # Runs `library install` or `uninstall`: its own words, or with --json the one
