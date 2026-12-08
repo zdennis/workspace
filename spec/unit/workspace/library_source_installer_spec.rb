@@ -69,7 +69,7 @@ RSpec.describe Workspace::LibrarySourceInstaller do
       expect(report["sources"][0]["outcome"]).to eq("unchanged")
     end
 
-    it "updates an entry its own previous sync installed when the source changed it" do
+    it "updates an entry its own previous install recorded when the source changed it" do
       source("acme/lib", {"files" => {"play/a.md" => "one\n"}})
       installer.install
       sources["acme/lib"] = {"files" => {"play/a.md" => "two\n"}}
@@ -285,7 +285,7 @@ RSpec.describe Workspace::LibrarySourceInstaller do
       expect(store.find("play", "a")).not_to be_nil
     end
 
-    it "never removes anything for a source that was never synced" do
+    it "never removes anything for a source that was never installed from" do
       store.write("play", "b", "mine")
       source("acme/lib", {"files" => {"play/a.md" => "a"}})
 
