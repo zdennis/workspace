@@ -23,10 +23,8 @@ RSpec.describe Workspace::ShellInit do
     fake = File.join(bin_dir, "workspace")
     File.write(fake, <<~'SH')
       #!/bin/sh
-      if [ "$1" = workflow ] && [ "$2" = show ] && [ -z "$3" ]; then
-        [ -n "${WF_SHOW:-}" ] && cat "$WF_SHOW"
-        exit 0
-      fi
+      # Only `workflow list --table` serves ids: a completion helper that went
+      # back to bare `workflow show` gets nothing here and the examples fail.
       if [ "$1" = workflow ] && [ "$2" = list ] && [ "$3" = --table ]; then
         [ -n "${WF_SHOW:-}" ] && cat "$WF_SHOW"
         exit 0

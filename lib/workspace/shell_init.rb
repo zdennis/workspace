@@ -123,7 +123,7 @@ module Workspace
         wf_nl=$'\n'
         wf_ids="$(_workspace_wf_ids)"
         if [ -z "$wf_ids" ]; then
-          builtin printf '%s\n' 'wfp: no workflows (see: workspace workflow show)' >&2
+          builtin printf '%s\n' 'wfp: no workflows (see: workspace workflow list)' >&2
           return 1
         fi
         if command -v fzf >/dev/null 2>&1; then
