@@ -1295,7 +1295,7 @@ module Workspace
         going.first.id
       end
 
-      # The workflow id the definition-id verbs (`graph`, `stats`, `compare`) default to:
+      # The workflow id the definition-id verbs (`stats`, `compare`) default to:
       # the resolved run's `workflow` field. Nil when no run resolves.
       #
       # @param caller_pane [String, nil] `$TMUX_PANE` of the calling pane

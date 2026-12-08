@@ -21,8 +21,9 @@ module Workspace
                       "cancel" => true, "pause" => true, "unpause" => true, "approve" => true, "reject" => true}.freeze
 
       # The verbs a left-out ID defaults to the resolved run's workflow. Bare `show` is not here:
-      # it lists every definition, whatever runs are going.
-      DEFINITION_DEFAULTS = %w[graph stats compare].freeze
+      # it lists every definition, whatever runs are going. Bare `graph` is not here either:
+      # it defaults to the current run's graph, which {default_subject} handles itself.
+      DEFINITION_DEFAULTS = %w[stats compare].freeze
 
       # Seconds between redraws of `graph --watch` when `--interval` is not given.
       DEFAULT_WATCH_INTERVAL = 2.0
@@ -468,11 +469,13 @@ module Workspace
         @common.emit_json_error(invocation, JsonEnvelope::SCHEMA_VERSION, e, message: e.message.lines.first.strip)
       end
 
-      # The id a left-out positional defaults to for the verbs {RUN_DEFAULTS} and {DEFINITION_DEFAULTS}:
-      # name: the resolved run's id, or its workflow's id; nil for every other verb, and when nothing
-      # resolves (the `needs` check then raises the usage error it always did). `graph --run RUN` takes
-      # its ID from that run. `--name` and `--project` never take part: a verb narrowed to another
-      # scope keeps the usage error it always gave, rather than another workspace's run.
+      # The id a left-out positional defaults to: name: the resolved run's id (or its workflow's
+      # id, for the {DEFINITION_DEFAULTS} verbs); nil for every other verb, and when nothing
+      # resolves (the `needs` check then raises the usage error it always did). `graph` defaults
+      # further: bare, it renders the current run's graph — the same call an explicit
+      # `graph ID --run RUN` makes, with the run's own id left in `options[:graph_run]` for the
+      # `--watch` flag check to see. `--name` and `--project` never take part: a verb narrowed to
+      # another scope keeps the usage error it always gave, rather than another workspace's run.
       #
       # @param subcommand [String]
       # @param options [Hash]
@@ -480,6 +483,12 @@ module Workspace
       def default_subject(subcommand, options)
         if subcommand == "graph" && options[:graph_run]
           @workflow_command.workflow_of_run(options[:graph_run])
+        elsif subcommand == "graph"
+          return nil if options[:name] || options[:project]
+          run_id = @workflow_command.default_run(caller_pane: ENV["TMUX_PANE"], workspace: workflow_default_workspace, author_only: false)
+          return nil unless run_id
+          options[:graph_run] = run_id
+          @workflow_command.workflow_of_run(run_id)
         elsif options[:name] || options[:project]
           nil
         elsif RUN_DEFAULTS.key?(subcommand)
