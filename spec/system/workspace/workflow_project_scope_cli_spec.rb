@@ -89,7 +89,7 @@ RSpec.describe "workspace workflow project-scoped definitions through build_cli"
     run_cli("list", "--table", "--name", "app")
     expect(out.string).to match(/^team\s+project\s+Team flow/)
     run_cli("show", "team", "--name", "app")
-    expect(out.string.lines.first).to eq("team: Team flow (project, #{path})\n")
+    expect(out.string.lines.take(2)).to eq(["team — Team flow\n", "(project, #{path})\n"])
   end
 
   it "does not find a project's definition without the project" do
