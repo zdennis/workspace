@@ -120,7 +120,8 @@ module Workspace
         warnings = []
         routed = nil
         ref = ref_from_prompt(prompt, root, warnings, id: id, file: file) if ref.nil? && prompt
-        # A named id's unknown_workflow outranks the usage errors; a default is read only after they pass.
+        # A named id's unknown_workflow outranks the usage errors of the chain below; a default is
+        # read only after they pass. The prompt's own refusals above (two refs) outrank it all.
         if file
           definition = load_file!(file, project, warnings)
           id = definition.id
@@ -279,7 +280,7 @@ module Workspace
         # `input_required` names what is missing. Without a named workflow there is no kind to
         # route by, so the bare shape keeps today's refusal.
         raise Workspace::UsageError, "workflow start needs a REF (a ticket, pull request, issue or branch) or --prompt TEXT." if !ref && !prompt && !(definition && !inputs.empty?)
-        raise Workspace::UsageError, "--branch names the branch for a --prompt; with a REF the branch comes from the ref." if ref && branch
+        raise Workspace::UsageError, "--branch names the branch for a --prompt; with a REF, even one the prompt names, the branch comes from the ref." if ref && branch
       end
 
       # A prompt that names exactly one ref — a GitHub pull request or issue URL, an Atlassian
@@ -309,8 +310,10 @@ module Workspace
           pick << " --file #{Shellwords.escape(file)}" if file
           pick << " #{id}" if id
           pick << " #{Shellwords.escape(found.first.token)} --prompt #{Shellwords.escape(prompt)}"
+          details = {"refs" => found.map(&:token), "next" => [pick]}
+          details["warnings"] = warnings if warnings.any?
           raise Workspace::UsageError.new("The prompt names #{found.map(&:token).join(" and ")}. Start one of them, with the whole sentence as the prompt: `#{pick}`.",
-            details: {"refs" => found.map(&:token), "next" => [pick]})
+            details: details)
         end
         found.first&.token
       end
@@ -702,10 +705,13 @@ module Workspace
 
       # An `input_required` refusal out of preflight keeps its message — the shared
       # {WorkflowInputs} template, and the `--recipe` rewrite reads it — and gains the exact
-      # `workflow run` command that fills what is missing from the branch's own pull request
-      # (`task` and `pr` are the inputs a run fills from the branch), run from that checkout.
+      # `workflow run` command that fills what is missing from a branch's own pull request
+      # (`task` and `pr` are the inputs a run fills from the branch); the person runs it in
+      # the checkout whose branch holds that pull request.
       def input_required_next(error, definition, inputs)
-        command = run_command(definition, inputs).join(" ")
+        # The spec file is not written until the start makes the checkout, so the suggested
+        # command leaves it out, the way `with_next` does.
+        command = run_command(definition, inputs.except("spec")).join(" ")
         Workspace::Error.new(error.message, code: error.code, details: (error.details || {}).merge("next" => [command]), retry_with: error.retry)
       end
     end

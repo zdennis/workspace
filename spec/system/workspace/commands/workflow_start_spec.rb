@@ -449,6 +449,19 @@ RSpec.describe Workspace::Commands::WorkflowStart do
       expect(row["inputs"]).not_to have_key("pr")
       expect(ticket_source).to have_received(:fetch).with(having_attributes(kind: "jira"), chdir: root)
     end
+
+    it "refuses --branch beside a prompt whose sentence names a ref, saying the ref brought its own branch" do
+      expect { command.call(id: "flow", prompt: "see PROJ-1", branch: "mine", dry_run: true) }.to raise_error(
+        Workspace::UsageError, "--branch names the branch for a --prompt; with a REF, even one the prompt names, the branch comes from the ref."
+      )
+    end
+
+    it "keeps the untracked-repository warning on the two-refs refusal" do
+      expect { command.call(id: "flow", prompt: "PROJ-1 and PROJ-2 and https://github.com/other/proj/pull/9, pick one", dry_run: true) }.to raise_error(Workspace::UsageError) do |e|
+        expect(e.details["warnings"]).to eq(["https://github.com/other/proj/pull/9 is a repository this project does not track, so it is read as a mention."])
+        expect(e.details["refs"]).to eq(["PROJ-1", "PROJ-2"])
+      end
+    end
   end
 
   describe "an input-only start" do
@@ -717,6 +730,17 @@ RSpec.describe Workspace::Commands::WorkflowStart do
       expect(e.message).to eq("Workflow flow needs input pr. Pass --input pr=VALUE.")
       expect(e.details).to include("workflow" => "flow", "inputs" => [{"name" => "pr"}])
       expect(e.details["next"].first).to start_with("workspace workflow run flow --input task=do\\ it")
+    end
+  end
+
+  it "leaves the not-yet-written spec file out of input_required's suggested run command" do
+    allow(ticket_source).to receive(:fetch).and_return(ticket.merge("url" => "https://github.com/o/r/pull/12", "key" => "o/r#12", "cross_repository" => false))
+    allow(engine).to receive(:preflight).and_raise(Workspace::Error.new("Workflow flow needs input pr. Pass --input pr=VALUE.", code: "input_required",
+      details: {"workflow" => "flow", "inputs" => [{"name" => "pr"}]}))
+
+    expect { command.call(id: "flow", ref: "https://github.com/o/r/pull/12", dry_run: true) }.to raise_error(Workspace::Error) do |e|
+      expect(e.details["next"].first).to start_with("workspace workflow run flow --input task=")
+      expect(e.details["next"].first).not_to include("spec=")
     end
   end
 
