@@ -59,13 +59,14 @@ module Workspace
       # @param lint [Workspace::WorkflowLint] the checks `validate` makes against the library and the project's commands
       # @param pid [Integer] this process
       # @param clock [#call] returns the current Time
+      # @param columns [#call] returns the terminal width the text `show` wraps its prose to
       # @param watch_loop [Workspace::WatchLoop, nil] redraws the frames of `graph --watch`; nil builds one over +output+ and +sleeper+
       # @param output [IO]
       # @param input [IO] read for `validate -` and `add ID -`
       # @param error_output [IO] gets the problems `show --source` finds in a file's text
       # @param env [Hash] the environment; a non-empty `NO_COLOR` turns graph color off
       def initialize(lint:, catalog:, engine:, status:, store:, panes:, files:, run_files:, process_tree:, lock_holder:, workspace_facts: nil, attempts: nil, trace: nil, downtime: nil, audit: nil, sweep: nil, recover: nil, sweep_actions: nil, schedule: nil, needs_me: nil, branch_inputs: nil, stats: nil, compare: nil, insights: nil, step_check: nil, simulator: nil, expect_fail: nil, check_ids: nil, source_installer: nil, workflow_config: nil, infra_retry: nil, graph_renderers: DEFAULT_GRAPH_RENDERERS, pid: Process.pid,
-        clock: -> { Time.now }, sleeper: ->(seconds) { sleep(seconds) }, watch_loop: nil, output: $stdout, input: $stdin, error_output: $stderr, env: ENV)
+        clock: -> { Time.now }, columns: -> { ENV.fetch("COLUMNS", "100").to_i }, sleeper: ->(seconds) { sleep(seconds) }, watch_loop: nil, output: $stdout, input: $stdin, error_output: $stderr, env: ENV)
         @process_tree = process_tree
         @lock_holder = lock_holder
         @pid = pid
@@ -100,6 +101,7 @@ module Workspace
         @store = store
         @panes = panes
         @clock = clock
+        @columns = columns
         @sleeper = sleeper
         @watch_loop = watch_loop || WatchLoop.new(output: output, sleeper: sleeper)
         @output = output
@@ -128,18 +130,7 @@ module Workspace
         if json
           return document("workflow" => with_branch_fills(data).merge(stall_fields(data)).merge("source" => definition.source, "path" => definition.path, "sha256" => definition.sha256, "resolved_sha256" => definition.resolved_sha256).merge("project" => (definition.source == "project") ? project : nil).merge(extends_field(definition)).merge(imports_field(definition)))
         end
-        @output.puts "#{data["id"]}: #{data["title"]} (#{definition.source}, #{definition.path})"
-        @output.puts data["description"] if data["description"]
-        @output.puts "Use when: #{data["use_when"]}" if data["use_when"]
-        @output.puts "Version: #{data["version"]}" if data["version"]
-        definition.parents.each { |parent| @output.puts "Extends: #{parent["id"]} (#{parent["source"]}, #{parent["path"]})" }
-        print_imports(definition.imports)
-        @output.puts "Applies to: #{data["applies_to"].join(", ")}" if data["applies_to"].any?
-        @output.puts "Inputs:" if data["inputs"].any?
-        data["inputs"].each { |name, spec| @output.puts "  #{name}#{" (required)" if spec["required"]}#{": #{spec["description"]}" if spec["description"]}" }
-        @output.puts stall_line(data)
-        @output.puts "Steps:"
-        data["steps"].each { |step| @output.puts "  #{step["id"].ljust(12)} #{step_traits(step)}".rstrip }
+        print_show_body(definition, data)
       end
 
       # Resolves the file a definition id names the way the catalog does (project, then user, then
@@ -1372,16 +1363,109 @@ module Workspace
         WorkflowGraphStates.mark(WorkflowGraph.build(definition).to_h, stored, now: now ? graph_now(stored) : nil)
       end
 
+      # The text body of `show`: the header block, then the inputs, the stall (only when the
+      # definition's own differs from the default) and the steps, a blank line between sections.
+      def print_show_body(definition, data)
+        print_show_header(definition, data)
+        @output.puts ""
+        if data["inputs"].any?
+          print_show_inputs(data)
+          @output.puts ""
+        end
+        stall = stall_line(data)
+        if stall
+          @output.puts stall
+          @output.puts ""
+        end
+        print_show_steps(data)
+      end
+
+      # The first section of `show`'s text: the id and title, where the definition came from,
+      # then the description and use_when wrapped to the width, the version, the parents, the
+      # imports and what it applies to.
+      def print_show_header(definition, data)
+        @output.puts "#{data["id"]} — #{data["title"]}"
+        @output.puts "(#{definition.source}, #{definition.path})"
+        print_wrapped(data["description"], prefix: "") if data["description"]
+        print_wrapped(data["use_when"], prefix: "Use when: ") if data["use_when"]
+        @output.puts "Version: #{data["version"]}" if data["version"]
+        definition.parents.each { |parent| @output.puts "Extends: #{parent["id"]} (#{parent["source"]}, #{parent["path"]})" }
+        print_imports(definition.imports)
+        @output.puts "Applies to: #{data["applies_to"].join(", ")}" if data["applies_to"].any?
+      end
+
+      # The `Inputs` section: the names in one column sized to the longest visible name (a
+      # required input's `*` counts), each description wrapped so its continuation lines hang
+      # under the description column.
+      def print_show_inputs(data)
+        @output.puts "Inputs"
+        names = data["inputs"].map { |name, spec| show_input_name(name, spec) }
+        column = names.map(&:length).max
+        data["inputs"].each_with_index do |(name, spec), index|
+          prefix = "  #{names[index].ljust(column)} "
+          if spec["description"]
+            print_wrapped(spec["description"], prefix: prefix)
+          else
+            @output.puts prefix.rstrip
+          end
+        end
+      end
+
+      # An input's visible name: a `*` after a required one.
+      def show_input_name(name, spec)
+        spec["required"] ? "#{name} *" : name.to_s
+      end
+
+      # The `Steps` section: each step's name in its column, its traits joined with ` · ` and
+      # wrapped so continuation lines hang under the traits column.
+      def print_show_steps(data)
+        @output.puts "Steps"
+        data["steps"].each { |step| print_wrapped(step_traits(step), prefix: "  #{step["id"].ljust(12)} ") }
+      end
+
+      # Prints one wrapped paragraph: +prefix+ before the first line, every later line indented
+      # to +prefix+'s width so the text hangs under its own first column. With no text, the
+      # prefix alone prints, trimmed.
+      def print_wrapped(text, prefix:)
+        lines = wrap_words(text.to_s, width: @columns.call - prefix.length)
+        if lines.empty?
+          @output.puts prefix.rstrip
+          return
+        end
+        indent = " " * prefix.length
+        lines.each_with_index { |line, index| @output.puts "#{index.zero? ? prefix : indent}#{line}" }
+      end
+
+      # Word-wraps +text+ into lines of at most +width+ columns, breaking between words; a
+      # single word wider than +width+ keeps its own line, however long it is.
+      def wrap_words(text, width:)
+        lines = []
+        line = nil
+        text.split(" ").each do |word|
+          if line && line.length + 1 + word.length <= width
+            line << " " << word
+          else
+            lines << line if line
+            line = +word
+          end
+        end
+        lines << line if line
+        lines
+      end
+
       # The stall `show` reports: the definition's own, else the global default (read now, not at build time).
       def stall_fields(data)
         return {"effective_stall" => data["stall"], "stall_source" => "definition"} if data["stall"]
         {"effective_stall" => default_stall, "stall_source" => "default"}
       end
 
+      # The `Stall:` line `show` prints, or nil when the definition's effective stall is the
+      # default: the line appears only when the definition sets its own stall and it differs
+      # from the global default (which may be off).
       def stall_line(data)
-        return "Stall: #{Duration.humanize(data["stall"])}" if data["stall"]
-        seconds = default_stall
-        "Stall: #{seconds ? Duration.humanize(seconds) : "off"} (default)"
+        stall = data["stall"]
+        return nil if stall.nil? || stall == default_stall
+        "Stall: #{Duration.humanize(stall)}"
       end
 
       def default_stall
@@ -2168,6 +2252,7 @@ module Workspace
         found["problems"].each { |problem| @error_output.puts TerminalText.escape("#{id}: #{problem}") }
       end
 
+      # A step's facts, joined with ` · ` for `show`'s steps section.
       def step_traits(step)
         traits = []
         traits << "produces #{step["produces"].join(", ")}" if step["produces"].any?
@@ -2179,7 +2264,7 @@ module Workspace
         when "stop" then traits << "on fail: stop"
         end
         traits << "continues the conversation" if step["context"] == "continue"
-        traits.join("; ")
+        traits.join(" · ")
       end
 
       # The run the step's pane is bound to keeps the pane it has unless that pane is gone:

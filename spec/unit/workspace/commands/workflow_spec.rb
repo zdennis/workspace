@@ -34,7 +34,7 @@ RSpec.describe Workspace::Commands::Workflow do
   subject(:command) do
     described_class.new(lint: nil, catalog: catalog, engine: engine, status: status, workspace_facts: workspace_facts, workflow_config: workflow_config, store: store, panes: panes, files: nil, run_files: nil,
       process_tree: process_tree, lock_holder: lock_holder, infra_retry: infra_retry, pid: 4242,
-      clock: -> { Time.utc(2026, 10, 4, 13, 0, 0) }, output: output)
+      clock: -> { Time.utc(2026, 10, 4, 13, 0, 0) }, columns: -> { 100 }, output: output)
   end
 
   let(:definition) do
@@ -363,15 +363,17 @@ RSpec.describe Workspace::Commands::Workflow do
       command.show(id: "flow")
 
       expect(output.string).to eq(<<~TEXT)
-        flow: Flow (global, /defs/flow.yml)
+        flow — Flow
+        (global, /defs/flow.yml)
         Plan, then verify.
-        Inputs:
-          task (required): What to build
+
+        Inputs
+          task * What to build
           spec
-        Stall: 10m (default)
-        Steps:
-          plan         produces plan.md; gate: approve
-          verify       uses test-db; check; on fail: back to plan, 2 time(s); continues the conversation
+
+        Steps
+          plan         produces plan.md · gate: approve
+          verify       uses test-db · check · on fail: back to plan, 2 time(s) · continues the conversation
       TEXT
     end
 
@@ -721,22 +723,28 @@ RSpec.describe Workspace::Commands::Workflow do
     it "prints the definition's own stall" do
       stall_definition("20m")
       command.show(id: "flow")
-      expect(output.string).to include("Stall: 20m\nSteps:")
+      expect(output.string).to include("Stall: 20m")
     end
 
-    it "prints the default when the definition sets none" do
+    it "prints no Stall line when the definition sets none" do
       stall_definition(nil)
       command.show(id: "flow")
-      expect(output.string).to include("Stall: 10m (default)\nSteps:")
+      expect(output.string).not_to include("Stall:")
+    end
+
+    it "prints no Stall line when the definition's stall is the default" do
+      stall_definition("10m")
+      command.show(id: "flow")
+      expect(output.string).not_to include("Stall:")
     end
 
     context "when the default is off" do
       let(:default_stall) { nil }
 
-      it "says so" do
+      it "prints no Stall line when the definition sets none" do
         stall_definition(nil)
         command.show(id: "flow")
-        expect(output.string).to include("Stall: off (default)\nSteps:")
+        expect(output.string).not_to include("Stall:")
       end
 
       it "gives a null effective stall in JSON" do
@@ -756,6 +764,85 @@ RSpec.describe Workspace::Commands::Workflow do
       stall_definition(nil)
       command.show(id: "flow", json: true)
       expect(json["workflow"]).to include("stall" => nil, "effective_stall" => 600, "stall_source" => "default")
+    end
+  end
+
+  describe "#show wrapping" do
+    def narrow_definition(yaml)
+      Workspace::WorkflowDefinition.parse(yaml, id: "flow", source: "global", path: "/defs/flow.yml").tap do |defn|
+        allow(catalog).to receive(:find).with("flow", project: anything).and_return(defn)
+      end
+    end
+
+    def narrow_command
+      described_class.new(lint: nil, catalog: catalog, engine: engine, status: status, store: store, panes: panes, files: nil, run_files: nil,
+        process_tree: process_tree, lock_holder: lock_holder, workflow_config: workflow_config, columns: -> { 40 }, output: output)
+    end
+
+    it "wraps a long description to the width" do
+      narrow_definition("title: Flow\ndescription: One two three four five six seven eight nine ten\nsteps:\n  a:\n    prompt: Go.\n")
+      narrow_command.show(id: "flow")
+
+      expect(output.string).to eq(<<~TEXT)
+        flow — Flow
+        (global, /defs/flow.yml)
+        One two three four five six seven eight
+        nine ten
+
+        Steps
+          a
+      TEXT
+    end
+
+    it "hangs a wrapped use_when under its text, not its label" do
+      narrow_definition("title: Flow\nuse_when: Feedback to act on, even when it stings a little bit today.\nsteps:\n  a:\n    prompt: Go.\n")
+      narrow_command.show(id: "flow")
+
+      expect(output.string).to eq(<<~TEXT)
+        flow — Flow
+        (global, /defs/flow.yml)
+        Use when: Feedback to act on, even when
+                  it stings a little bit today.
+
+        Steps
+          a
+      TEXT
+    end
+
+    it "wraps an input's description under its column, and marks required inputs" do
+      narrow_definition(%(title: Flow\ninputs:\n  task: {description: "What to build, and where it comes from when the branch has one.", required: true}\n  spec:\nsteps:\n  a:\n    prompt: Go.\n))
+      narrow_command.show(id: "flow")
+
+      expect(output.string).to eq(<<~TEXT)
+        flow — Flow
+        (global, /defs/flow.yml)
+
+        Inputs
+          task * What to build, and where it
+                 comes from when the branch has
+                 one.
+          spec
+
+        Steps
+          a
+      TEXT
+    end
+
+    it "sizes the input name column to the longest visible name" do
+      narrow_definition("title: Flow\ninputs:\n  pr: {required: true}\n  branch: {description: X}\nsteps:\n  a:\n    prompt: Go.\n")
+      narrow_command.show(id: "flow")
+
+      expect(output.string).to eq(<<~TEXT)
+        flow — Flow
+        (global, /defs/flow.yml)
+
+        Inputs
+          pr *
+          branch X
+
+        Steps
+          a
+      TEXT
     end
   end
 
@@ -800,7 +887,7 @@ RSpec.describe Workspace::Commands::Workflow do
       output.truncate(0)
       output.rewind
       command.show(id: "team", project: "app")
-      expect(output.string.lines.first).to eq("team: Team (project, /cfg/projects/app/workflows/team.yml)\n")
+      expect(output.string.lines.take(2)).to eq(["team — Team\n", "(project, /cfg/projects/app/workflows/team.yml)\n"])
     end
   end
 
