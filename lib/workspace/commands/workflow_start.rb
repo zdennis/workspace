@@ -371,7 +371,14 @@ module Workspace
         spec_path = spec_file(definition, resolved, ticket, path, inputs)
         seeded = seed(definition, ticket, prompt, inputs, spec_path, resolved)
         # A checkout that is already there is the one the agent starts in, so its tree is checked; a new one starts clean.
-        checked = @engine.preflight(definition: definition, workspace: here&.workspace || project.name, worktree: here&.path || project.root, inputs: seeded, pane: nil, tree: exists ? path : nil, checkout: path)
+        checked =
+          begin
+            @engine.preflight(definition: definition, workspace: here&.workspace || project.name, worktree: here&.path || project.root, inputs: seeded, pane: nil, tree: exists ? path : nil, checkout: path)
+          rescue Workspace::Error => e
+            raise unless e.code == "input_required"
+
+            raise input_required_next(e, definition, seeded)
+          end
         Plan.new(definition: definition, catalog_project: catalog_project, ref: resolved, branch: name, project: project, path: path, would_create: !exists, inputs: checked["inputs"],
           ticket: ticket, spec_path: spec_path, checked: checked, warnings: warnings, prompt: prompt, checkout: checkout_ref(resolved, ticket))
       end
@@ -668,15 +675,7 @@ module Workspace
         # A refusal that already names its own next command (checkout_has_run's cancel) keeps it and its message.
         return error if error.respond_to?(:details) && error.details.is_a?(Hash) && error.details["next"]
 
-        run = ["workspace workflow run"]
-        if plan.definition.source == "file"
-          run.push("--file", Shellwords.escape(plan.definition.path))
-        else
-          run.push(Shellwords.escape(plan.definition.to_h["id"]))
-        end
-        run.push("--name", Shellwords.escape(workspace)) if workspace
-        inputs.each { |name, value| run.push("--input", "#{name}=#{Shellwords.escape(value)}") unless value.to_s.empty? }
-        run.push("--note", Shellwords.escape(note)) if note
+        run = run_command(plan.definition, inputs, workspace: workspace, note: note)
         command = workspace ? run.join(" ") : "cd #{Shellwords.escape(path)} && #{run.join(" ")}"
         details = ((error.respond_to?(:details) && error.details) || {}).merge("path" => path, "next" => [command])
         details["workspace"] = workspace if workspace
@@ -684,6 +683,30 @@ module Workspace
         klass = error.is_a?(Workspace::UsageError) ? Workspace::UsageError : Workspace::Error
         klass.new("#{error.message} The workspace #{workspace || "checkout"} #{plan.would_create ? "was made" : "is"} at #{path}; run `#{command}` to start the workflow in it.",
           code: (error.respond_to?(:code) && error.code) || "error", details: details, retry_with: (error.retry if error.respond_to?(:retry)))
+      end
+
+      # The `workflow run` line that starts a definition with the inputs it was given, as
+      # `with_next` and the input_required refusal name it.
+      def run_command(definition, inputs, workspace: nil, note: nil)
+        run = ["workspace workflow run"]
+        if definition.source == "file"
+          run.push("--file", Shellwords.escape(definition.path))
+        else
+          run.push(Shellwords.escape(definition.to_h["id"]))
+        end
+        run.push("--name", Shellwords.escape(workspace)) if workspace
+        inputs.each { |name, value| run.push("--input", "#{name}=#{Shellwords.escape(value)}") unless value.to_s.empty? }
+        run.push("--note", Shellwords.escape(note)) if note
+        run
+      end
+
+      # An `input_required` refusal out of preflight keeps its message — the shared
+      # {WorkflowInputs} template, and the `--recipe` rewrite reads it — and gains the exact
+      # `workflow run` command that fills what is missing from the branch's own pull request
+      # (`task` and `pr` are the inputs a run fills from the branch), run from that checkout.
+      def input_required_next(error, definition, inputs)
+        command = run_command(definition, inputs).join(" ")
+        Workspace::Error.new(error.message, code: error.code, details: (error.details || {}).merge("next" => [command]), retry_with: error.retry)
       end
     end
   end

@@ -684,6 +684,17 @@ RSpec.describe Workspace::Commands::WorkflowStart do
     expect { command.call(id: "flow", ref: "feature/x") }.to raise_error(Workspace::Error) { |e| expect(e.code).to eq("input_required") }
   end
 
+  it "keeps input_required's message and names the workflow run that fills the missing input from the branch" do
+    allow(engine).to receive(:preflight).and_raise(Workspace::Error.new("Workflow flow needs input pr. Pass --input pr=VALUE.", code: "input_required",
+      details: {"workflow" => "flow", "inputs" => [{"name" => "pr"}]}))
+
+    expect { command.call(id: "flow", inputs: {"task" => "do it"}, dry_run: true) }.to raise_error(Workspace::Error) do |e|
+      expect(e.message).to eq("Workflow flow needs input pr. Pass --input pr=VALUE.")
+      expect(e.details).to include("workflow" => "flow", "inputs" => [{"name" => "pr"}])
+      expect(e.details["next"].first).to start_with("workspace workflow run flow --input task=do\\ it")
+    end
+  end
+
   it "hands preflight the seeded pr, so its pattern check sees it" do
     definition = Workspace::WorkflowDefinition.parse("inputs:\n  pr: {pattern: '[0-9]+'}\nsteps:\n  plan:\n    prompt: Go.\n", id: "flow", source: "global", path: "/defs/flow.yml")
     allow(catalog).to receive(:find).with("flow", project: anything).and_return(definition)
