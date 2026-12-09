@@ -53,13 +53,15 @@ RSpec.describe Workspace::Notifier do
 
   it "stops and reaps a command that runs past its timeout, along with its children" do
     pid_file = File.join(dir, "child")
-    n = notifier(%(sleep 30 & echo $! > "#{pid_file}"; wait), timeout: 0.3, kill_grace: 1)
+    # The timeout must outlast the loaded machine a parallel suite runs on, or
+    # the run is stopped before its shell has written the pid file.
+    n = notifier(%(sleep 30 & echo $! > "#{pid_file}"; wait), timeout: 2, kill_grace: 1)
 
     started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
     n.notify(env).join(5)
 
-    expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started).to be < 3
-    expect(error_output.string).to include("still running after 0.3s")
+    expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started).to be < 5
+    expect(error_output.string).to include("still running after 2s")
     child = File.read(pid_file).to_i
     # The orphaned child is reaped by init, not by us, so allow it a moment.
     deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 2
@@ -140,7 +142,9 @@ RSpec.describe Workspace::Notifier do
   it "still stops a run past its timeout when reporting it raises" do
     pid_file = File.join(dir, "leader")
     broken = Class.new { def puts(*) = raise(IOError, "closed stream") }.new
-    n = described_class.new(command: %(echo $$ > "#{pid_file}"; exec sleep 30), timeout: 0.3, kill_grace: 0.5,
+    # The timeout must outlast the loaded machine a parallel suite runs on, or
+    # the run is stopped before its shell has written the pid file.
+    n = described_class.new(command: %(echo $$ > "#{pid_file}"; exec sleep 30), timeout: 2, kill_grace: 0.5,
       error_output: broken)
 
     n.notify(env).join(5)
