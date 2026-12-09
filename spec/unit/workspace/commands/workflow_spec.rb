@@ -720,10 +720,10 @@ RSpec.describe Workspace::Commands::Workflow do
       end
     end
 
-    it "prints the definition's own stall" do
+    it "prints the definition's own stall, between the sections" do
       stall_definition("20m")
       command.show(id: "flow")
-      expect(output.string).to include("Stall: 20m")
+      expect(output.string).to include("Stall: 20m\n\nSteps")
     end
 
     it "prints no Stall line when the definition sets none" do
@@ -745,6 +745,12 @@ RSpec.describe Workspace::Commands::Workflow do
         stall_definition(nil)
         command.show(id: "flow")
         expect(output.string).not_to include("Stall:")
+      end
+
+      it "prints the definition's own stall when the default is off" do
+        stall_definition("20m")
+        command.show(id: "flow")
+        expect(output.string).to include("Stall: 20m\n\nSteps")
       end
 
       it "gives a null effective stall in JSON" do
@@ -842,6 +848,35 @@ RSpec.describe Workspace::Commands::Workflow do
 
         Steps
           a
+      TEXT
+    end
+    it "keeps a word wider than the width on its own line" do
+      narrow_definition("title: Flow\ndescription: pneumonoultramicroscopicsilicovolcanoconiosis\nsteps:\n  a:\n    prompt: Go.\n")
+      narrow_command.show(id: "flow")
+
+      expect(output.string).to eq(<<~TEXT)
+        flow — Flow
+        (global, /defs/flow.yml)
+        pneumonoultramicroscopicsilicovolcanoconiosis
+
+        Steps
+          a
+      TEXT
+    end
+
+    it "keeps one word per line when the width is narrower than a step's column" do
+      narrow_definition("title: Flow\nsteps:\n  a:\n    prompt: Go.\n    produces: [plan.md]\n")
+      narrow = described_class.new(lint: nil, catalog: catalog, engine: engine, status: status, store: store, panes: panes, files: nil, run_files: nil,
+        process_tree: process_tree, lock_holder: lock_holder, workflow_config: workflow_config, columns: -> { 8 }, output: output)
+      narrow.show(id: "flow")
+
+      expect(output.string).to eq(<<~TEXT)
+        flow — Flow
+        (global, /defs/flow.yml)
+
+        Steps
+          a            produces
+                       plan.md
       TEXT
     end
   end
