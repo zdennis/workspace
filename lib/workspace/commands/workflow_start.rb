@@ -119,7 +119,7 @@ module Workspace
         id, ref = split(id, ref, positional, prompt, project) unless file
         warnings = []
         routed = nil
-        ref = ref_from_prompt(prompt, root, warnings) if ref.nil? && prompt
+        ref = ref_from_prompt(prompt, root, warnings, id: id, file: file) if ref.nil? && prompt
         # A named id's unknown_workflow outranks the usage errors; a default is read only after they pass.
         if file
           definition = load_file!(file, project, warnings)
@@ -281,14 +281,17 @@ module Workspace
       # A prompt that names exactly one ref — a GitHub pull request or issue URL, an Atlassian
       # ticket URL or a bare JIRA key, per {RefInText.scan} — starts that ref, the way `go` reads
       # text: a mention of a repository the project does not track is dropped, links beat bare
-      # keys, and the whole sentence stays the prompt, so the seeded `task` keeps it. No ref, or
-      # more than one, leaves the prompt free text.
+      # keys, and the whole sentence stays the prompt, so the seeded `task` keeps it. No ref
+      # leaves the prompt free text; more than one is refused with the start line that picks one.
       #
       # @param prompt [String]
       # @param root [String, nil] the checkout whose tracked repositories decide a mention
       # @param warnings [Array<String>] the warnings gathered so far, added to
+      # @param id [String, nil] the workflow named so far, for the refusal's command
+      # @param file [String, nil] the `--file` definition, for the refusal's command
       # @return [String, nil] the ref token, nil when the prompt stays free text
-      def ref_from_prompt(prompt, root, warnings)
+      # @raise [Workspace::UsageError] the prompt names two or more distinct refs
+      def ref_from_prompt(prompt, root, warnings, id: nil, file: nil)
         found = RefInText.scan(prompt).reject do |hit|
           next false if hit.repo.nil? || root.nil? || tracks_repository?(root, hit.repo)
 
@@ -297,10 +300,15 @@ module Workspace
         end
         links = found.select(&:link)
         found = links unless links.empty?
-        return found.first.token if found.size == 1
-
-        warnings << "The prompt names #{found.map(&:token).join(" and ")}, so it is read as free text." if found.size > 1
-        nil
+        if found.size > 1
+          pick = +"workspace workflow start"
+          pick << " --file #{Shellwords.escape(file)}" if file
+          pick << " #{id}" if id
+          pick << " #{Shellwords.escape(found.first.token)} --prompt #{Shellwords.escape(prompt)}"
+          raise Workspace::UsageError.new("The prompt names #{found.map(&:token).join(" and ")}. Start one of them, with the whole sentence as the prompt: `#{pick}`.",
+            details: {"refs" => found.map(&:token), "next" => [pick]})
+        end
+        found.first&.token
       end
 
       # The workflow config names for this kind of ref, read for the project's workspace (the

@@ -409,6 +409,24 @@ RSpec.describe Workspace::Commands::WorkflowStart do
       expect(row["warnings"]).to eq(["https://github.com/other/proj/pull/9 is a repository this project does not track, so it is read as a mention."])
     end
 
+    it "refuses a prompt naming two tickets with the start line that picks one" do
+      expect { command.call(id: "flow", prompt: "PROJ-1 and PROJ-2, pick one", dry_run: true) }.to raise_error(Workspace::UsageError) do |e|
+        expect(e.message).to include("The prompt names PROJ-1 and PROJ-2. Start one of them")
+        expect(e.details["next"].first).to start_with("workspace workflow start flow PROJ-1 --prompt ")
+        expect(e.details["next"].first).to include("PROJ-2")
+        expect(e.details["refs"]).to eq(%w[PROJ-1 PROJ-2])
+      end
+    end
+
+    it "refuses a prompt naming two pull requests without an id, naming the start line that picks one" do
+      prompt = "https://github.com/o/r/pull/12 and https://github.com/o/r/pull/13, pick one"
+
+      expect { command.call(prompt: prompt, dry_run: true) }.to raise_error(Workspace::UsageError) do |e|
+        expect(e.details["next"].first).to start_with("workspace workflow start https://github.com/o/r/pull/12 --prompt ")
+        expect(e.details["refs"]).to eq(["https://github.com/o/r/pull/12", "https://github.com/o/r/pull/13"])
+      end
+    end
+
     it "uses a ref given explicitly as-is and does not mine the prompt for a second one" do
       row = command.call(id: "flow", ref: "PROJ-1", prompt: "see https://github.com/o/r/pull/12", dry_run: true)
 
