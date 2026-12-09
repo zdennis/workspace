@@ -385,9 +385,9 @@ module Workspace
           "it removes, the lower-layer files of that name it hides, the library reviewers it brings in and the",
           "reviewer overrides, the ones the host's own reviewers: replace. --json adds \"imports\" (absent when there are none).",
           "",
-          "A \"Stall:\" line gives the idle time after which the sweep decides a step: the definition's stall:, or",
-          "the workflows.default_stall config value marked \"(default)\". --json adds \"effective_stall\" (seconds, or null",
-          "when off) and \"stall_source\" (definition or default)."
+          "A \"Stall:\" line gives the idle time after which the sweep decides a step, and shows only when the",
+          "definition's own stall: differs from the workflows.default_stall config value. --json adds \"effective_stall\"",
+          "(seconds, or null when off) and \"stall_source\" (definition or default)."
         ],
         options: [["--source", "The file's text, sha256 of its bytes and problems, valid or not (needs ID)"],
           name_opt("The workspace whose project's definitions are read first (default: the current workspace)"), JSON_OPT],
