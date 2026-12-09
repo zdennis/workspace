@@ -361,6 +361,63 @@ RSpec.describe Workspace::Commands::WorkflowStart do
     expect(ticket_source).not_to have_received(:fetch)
   end
 
+  describe "a prompt that names a ref" do
+    let(:yaml) do
+      <<~YAML
+        inputs:
+          task: {required: true}
+          pr:
+          spec:
+        steps:
+          plan:
+            prompt: Plan {{inputs.task}}.
+      YAML
+    end
+
+    it "starts the pull request the prompt names, with pr seeded and the whole sentence as the task" do
+      allow(ticket_source).to receive(:fetch).and_return(ticket.merge("url" => "https://github.com/o/r/pull/12", "key" => "o/r#12", "cross_repository" => false))
+
+      row = command.call(id: "flow", prompt: "https://github.com/o/r/pull/12 Fix the thing", dry_run: true)
+
+      expect(row).to include("workflow" => "flow", "branch" => "pr-12")
+      expect(row["inputs"]["pr"]).to eq("12")
+      expect(row["inputs"]["task"]).to eq("o/r#12: Fix login (https://github.com/o/r/pull/12)\n\nhttps://github.com/o/r/pull/12 Fix the thing")
+    end
+
+    it "starts the ticket a bare JIRA key in the prompt names" do
+      row = command.call(id: "flow", prompt: "Fix the login bug, see PROJ-1", dry_run: true)
+
+      expect(row).to include("branch" => "PROJ-1")
+      expect(row["inputs"]["task"]).to eq("PROJ-1: Fix login (https://acme.atlassian.net/browse/PROJ-1)\n\nFix the login bug, see PROJ-1")
+      expect(ticket_source).to have_received(:fetch).with(having_attributes(kind: "jira"), chdir: root)
+    end
+
+    it "keeps a prompt free text when it names no ref" do
+      row = command.call(id: "flow", prompt: "Fix the login bug!", dry_run: true)
+
+      expect(row).to include("branch" => "fix-the-login-bug")
+      expect(row["inputs"]).not_to have_key("pr")
+      expect(ticket_source).not_to have_received(:fetch)
+    end
+
+    it "keeps a prompt free text when it only mentions a pull request of a repository the project does not track" do
+      row = command.call(id: "flow", prompt: "Like https://github.com/other/proj/pull/9 but for us", dry_run: true)
+
+      expect(row).to include("branch" => "like-https-github-com-other-proj-pull-9")
+      expect(row["inputs"]).not_to have_key("pr")
+      expect(ticket_source).not_to have_received(:fetch)
+      expect(row["warnings"]).to eq(["https://github.com/other/proj/pull/9 is a repository this project does not track, so it is read as a mention."])
+    end
+
+    it "uses a ref given explicitly as-is and does not mine the prompt for a second one" do
+      row = command.call(id: "flow", ref: "PROJ-1", prompt: "see https://github.com/o/r/pull/12", dry_run: true)
+
+      expect(row).to include("branch" => "PROJ-1")
+      expect(row["inputs"]).not_to have_key("pr")
+      expect(ticket_source).to have_received(:fetch).with(having_attributes(kind: "jira"), chdir: root)
+    end
+  end
+
   describe "a derived branch from the caller" do
     it "names the branch instead of the prompt's slug" do
       row = command.call(id: "flow", prompt: "Fix the login bug!", derived_branch: "login-fix", dry_run: true)

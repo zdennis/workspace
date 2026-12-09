@@ -119,6 +119,7 @@ module Workspace
         id, ref = split(id, ref, positional, prompt, project) unless file
         warnings = []
         routed = nil
+        ref = ref_from_prompt(prompt, root, warnings) if ref.nil? && prompt
         # A named id's unknown_workflow outranks the usage errors; a default is read only after they pass.
         if file
           definition = load_file!(file, project, warnings)
@@ -275,6 +276,31 @@ module Workspace
       def check_usage!(ref, prompt, branch)
         raise Workspace::UsageError, "workflow start needs a REF (a ticket, pull request, issue or branch) or --prompt TEXT." unless ref || prompt
         raise Workspace::UsageError, "--branch names the branch for a --prompt; with a REF the branch comes from the ref." if ref && branch
+      end
+
+      # A prompt that names exactly one ref — a GitHub pull request or issue URL, an Atlassian
+      # ticket URL or a bare JIRA key, per {RefInText.scan} — starts that ref, the way `go` reads
+      # text: a mention of a repository the project does not track is dropped, links beat bare
+      # keys, and the whole sentence stays the prompt, so the seeded `task` keeps it. No ref, or
+      # more than one, leaves the prompt free text.
+      #
+      # @param prompt [String]
+      # @param root [String, nil] the checkout whose tracked repositories decide a mention
+      # @param warnings [Array<String>] the warnings gathered so far, added to
+      # @return [String, nil] the ref token, nil when the prompt stays free text
+      def ref_from_prompt(prompt, root, warnings)
+        found = RefInText.scan(prompt).reject do |hit|
+          next false if hit.repo.nil? || root.nil? || tracks_repository?(root, hit.repo)
+
+          warnings << "#{hit.token} is a repository this project does not track, so it is read as a mention."
+          true
+        end
+        links = found.select(&:link)
+        found = links unless links.empty?
+        return found.first.token if found.size == 1
+
+        warnings << "The prompt names #{found.map(&:token).join(" and ")}, so it is read as free text." if found.size > 1
+        nil
       end
 
       # The workflow config names for this kind of ref, read for the project's workspace (the
