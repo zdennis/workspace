@@ -361,6 +361,173 @@ RSpec.describe Workspace::Commands::WorkflowStart do
     expect(ticket_source).not_to have_received(:fetch)
   end
 
+  describe "a prompt that names a ref" do
+    let(:yaml) do
+      <<~YAML
+        inputs:
+          task: {required: true}
+          pr:
+          spec:
+        steps:
+          plan:
+            prompt: Plan {{inputs.task}}.
+      YAML
+    end
+
+    it "starts the pull request the prompt names, with pr seeded and the whole sentence as the task" do
+      allow(ticket_source).to receive(:fetch).and_return(ticket.merge("url" => "https://github.com/o/r/pull/12", "key" => "o/r#12", "cross_repository" => false))
+
+      row = command.call(id: "flow", prompt: "https://github.com/o/r/pull/12 Fix the thing", dry_run: true)
+
+      expect(row).to include("workflow" => "flow", "branch" => "pr-12")
+      expect(row["inputs"]["pr"]).to eq("12")
+      expect(row["inputs"]["task"]).to eq("o/r#12: Fix login (https://github.com/o/r/pull/12)\n\nhttps://github.com/o/r/pull/12 Fix the thing")
+    end
+
+    it "starts the ticket a bare JIRA key in the prompt names" do
+      row = command.call(id: "flow", prompt: "Fix the login bug, see PROJ-1", dry_run: true)
+
+      expect(row).to include("branch" => "PROJ-1")
+      expect(row["inputs"]["task"]).to eq("PROJ-1: Fix login (https://acme.atlassian.net/browse/PROJ-1)\n\nFix the login bug, see PROJ-1")
+      expect(ticket_source).to have_received(:fetch).with(having_attributes(kind: "jira"), chdir: root)
+    end
+
+    it "keeps a prompt free text when it names no ref" do
+      row = command.call(id: "flow", prompt: "Fix the login bug!", dry_run: true)
+
+      expect(row).to include("branch" => "fix-the-login-bug")
+      expect(row["inputs"]).not_to have_key("pr")
+      expect(ticket_source).not_to have_received(:fetch)
+    end
+
+    it "keeps a prompt free text when it only mentions a pull request of a repository the project does not track" do
+      row = command.call(id: "flow", prompt: "Like https://github.com/other/proj/pull/9 but for us", dry_run: true)
+
+      expect(row).to include("branch" => "like-https-github-com-other-proj-pull-9")
+      expect(row["inputs"]).not_to have_key("pr")
+      expect(ticket_source).not_to have_received(:fetch)
+      expect(row["warnings"]).to eq(["https://github.com/other/proj/pull/9 is a repository this project does not track, so it is read as a mention."])
+    end
+
+    it "refuses a prompt naming two tickets with the start line that picks one" do
+      expect { command.call(id: "flow", prompt: "PROJ-1 and PROJ-2, pick one", dry_run: true) }.to raise_error(Workspace::UsageError) do |e|
+        expect(e.message).to include("The prompt names PROJ-1 and PROJ-2. Start one of them")
+        expect(e.details["next"].first).to start_with("workspace workflow start flow PROJ-1 --prompt ")
+        expect(e.details["next"].first).to include("PROJ-2")
+        expect(e.details["refs"]).to eq(%w[PROJ-1 PROJ-2])
+      end
+    end
+
+    it "refuses a prompt naming two pull requests without an id, naming the start line that picks one" do
+      prompt = "https://github.com/o/r/pull/12 and https://github.com/o/r/pull/13, pick one"
+
+      expect { command.call(prompt: prompt, dry_run: true) }.to raise_error(Workspace::UsageError) do |e|
+        expect(e.details["next"].first).to start_with("workspace workflow start https://github.com/o/r/pull/12 --prompt ")
+        expect(e.details["refs"]).to eq(["https://github.com/o/r/pull/12", "https://github.com/o/r/pull/13"])
+      end
+    end
+
+    it "prefers a link over a bare key when the prompt names both" do
+      allow(ticket_source).to receive(:fetch).and_return(ticket.merge("url" => "https://github.com/o/r/pull/12", "key" => "o/r#12", "cross_repository" => false))
+
+      row = command.call(id: "flow", prompt: "PROJ-1 or https://github.com/o/r/pull/12, whichever", dry_run: true)
+
+      expect(row).to include("branch" => "pr-12")
+      expect(row["inputs"]["pr"]).to eq("12")
+    end
+
+    it "refuses a prompt naming two tickets for a --file definition with the file's start line" do
+      expect { command.call(file: "/defs/flow.yml", prompt: "PROJ-1 and PROJ-2, pick one", dry_run: true) }.to raise_error(Workspace::UsageError) do |e|
+        expect(e.details["next"].first).to start_with("workspace workflow start --file /defs/flow.yml PROJ-1 --prompt ")
+      end
+    end
+
+    it "uses a ref given explicitly as-is and does not mine the prompt for a second one" do
+      row = command.call(id: "flow", ref: "PROJ-1", prompt: "see https://github.com/o/r/pull/12", dry_run: true)
+
+      expect(row).to include("branch" => "PROJ-1")
+      expect(row["inputs"]).not_to have_key("pr")
+      expect(ticket_source).to have_received(:fetch).with(having_attributes(kind: "jira"), chdir: root)
+    end
+
+    it "refuses --branch beside a prompt whose sentence names a ref, saying the ref brought its own branch" do
+      expect { command.call(id: "flow", prompt: "see PROJ-1", branch: "mine", dry_run: true) }.to raise_error(
+        Workspace::UsageError, "--branch names the branch for a --prompt; with a REF, even one the prompt names, the branch comes from the ref."
+      )
+    end
+
+    it "keeps the untracked-repository warning on the two-refs refusal" do
+      expect { command.call(id: "flow", prompt: "PROJ-1 and PROJ-2 and https://github.com/other/proj/pull/9, pick one", dry_run: true) }.to raise_error(Workspace::UsageError) do |e|
+        expect(e.details["warnings"]).to eq(["https://github.com/other/proj/pull/9 is a repository this project does not track, so it is read as a mention."])
+        expect(e.details["refs"]).to eq(["PROJ-1", "PROJ-2"])
+      end
+    end
+  end
+
+  describe "an input-only start" do
+    let(:yaml) do
+      <<~YAML
+        inputs:
+          task: {required: true}
+          pr: {required: true}
+        steps:
+          plan:
+            prompt: Plan {{inputs.task}} for {{inputs.pr}}.
+      YAML
+    end
+
+    it "starts when every required input is given, and reads no ticket" do
+      row = command.call(id: "flow", inputs: {"task" => "Fix the login bug", "pr" => "12"}, dry_run: true)
+
+      expect(row).to include("outcome" => "dry_run", "branch" => "fix-the-login-bug", "would_create" => true)
+      expect(ticket_source).not_to have_received(:fetch)
+    end
+
+    it "names the branch from the task input, under an explicit --branch" do
+      worktrees << "/src/app/.worktrees/mine"
+      row = command.call(id: "flow", inputs: {"task" => "Fix the login bug", "pr" => "12"}, branch: "mine", dry_run: true)
+
+      expect(row).to include("branch" => "mine", "would_create" => false)
+    end
+
+    it "falls through to input_required, not the usage error, when a required input is missing" do
+      allow(engine).to receive(:preflight).and_raise(Workspace::Error.new("Workflow flow needs input pr. Pass --input pr=VALUE.", code: "input_required"))
+
+      expect { command.call(id: "flow", inputs: {"task" => "Fix the login bug"}, dry_run: true) }.to raise_error(Workspace::Error) { |e| expect(e.code).to eq("input_required") }
+    end
+
+    it "keeps the usage refusal when no input is given at all" do
+      expect { command.call(id: "flow") }.to raise_error(Workspace::UsageError, /REF.*or --prompt/)
+    end
+
+    it "starts from a --file definition with every required input given" do
+      file_definition = Workspace::WorkflowDefinition.parse(yaml, id: "flow", source: "file", path: "/defs/flow-file.yml")
+      allow(catalog).to receive(:load_file!).with("/defs/flow-file.yml", project: anything).and_return(file_definition)
+      allow(catalog).to receive(:locate).and_return(nil)
+
+      row = command.call(file: "/defs/flow-file.yml", inputs: {"task" => "Fix the login bug", "pr" => "12"}, dry_run: true)
+
+      expect(row).to include("outcome" => "dry_run", "workflow" => "flow", "branch" => "fix-the-login-bug")
+    end
+
+    it "refuses with the exact start line, --branch and the id's slug added, when nothing names the branch" do
+      expect { command.call(id: "flow", inputs: {"pr" => "12"}, dry_run: true) }.to raise_error(Workspace::UsageError) do |e|
+        expect(e.message).to include("Name the branch an input-only start works on: `workspace workflow start flow --input pr=12 --branch flow`.")
+        expect(e.details["next"]).to eq(["workspace workflow start flow --input pr=12 --branch flow"])
+      end
+    end
+
+    it "refuses the same way for a --file definition, naming the file's start line" do
+      file_definition = Workspace::WorkflowDefinition.parse(yaml, id: "flow", source: "file", path: "/defs/flow-file.yml")
+      allow(catalog).to receive(:load_file!).with("/defs/flow-file.yml", project: anything).and_return(file_definition)
+      allow(catalog).to receive(:locate).and_return(nil)
+
+      expect { command.call(file: "/defs/flow-file.yml", inputs: {"pr" => "12"}, dry_run: true) }.to raise_error(Workspace::UsageError) do |e|
+        expect(e.details["next"]).to eq(["workspace workflow start --file /defs/flow-file.yml --input pr=12 --branch flow"])
+      end
+    end
+  end
+
   describe "a derived branch from the caller" do
     it "names the branch instead of the prompt's slug" do
       row = command.call(id: "flow", prompt: "Fix the login bug!", derived_branch: "login-fix", dry_run: true)
@@ -553,6 +720,37 @@ RSpec.describe Workspace::Commands::WorkflowStart do
     allow(engine).to receive(:preflight).and_raise(Workspace::Error.new("needs task", code: "input_required"))
 
     expect { command.call(id: "flow", ref: "feature/x") }.to raise_error(Workspace::Error) { |e| expect(e.code).to eq("input_required") }
+  end
+
+  it "keeps input_required's message and names the workflow run that fills the missing input from the branch" do
+    allow(engine).to receive(:preflight).and_raise(Workspace::Error.new("Workflow flow needs input pr. Pass --input pr=VALUE.", code: "input_required",
+      details: {"workflow" => "flow", "inputs" => [{"name" => "pr"}]}))
+
+    expect { command.call(id: "flow", inputs: {"task" => "do it"}, dry_run: true) }.to raise_error(Workspace::Error) do |e|
+      expect(e.message).to eq("Workflow flow needs input pr. Pass --input pr=VALUE.")
+      expect(e.details).to include("workflow" => "flow", "inputs" => [{"name" => "pr"}])
+      expect(e.details["next"].first).to start_with("workspace workflow run flow --input task=do\\ it")
+    end
+  end
+
+  it "leaves the not-yet-written spec file out of input_required's suggested run command" do
+    allow(ticket_source).to receive(:fetch).and_return(ticket.merge("url" => "https://github.com/o/r/pull/12", "key" => "o/r#12", "cross_repository" => false))
+    allow(engine).to receive(:preflight).and_raise(Workspace::Error.new("Workflow flow needs input pr. Pass --input pr=VALUE.", code: "input_required",
+      details: {"workflow" => "flow", "inputs" => [{"name" => "pr"}]}))
+
+    expect { command.call(id: "flow", ref: "https://github.com/o/r/pull/12", dry_run: true) }.to raise_error(Workspace::Error) do |e|
+      expect(e.details["next"].first).to start_with("workspace workflow run flow --input task=")
+      expect(e.details["next"].first).not_to include("spec=")
+    end
+  end
+
+  it "keeps a spec file the person passed with --input in input_required's suggested run command" do
+    allow(engine).to receive(:preflight).and_raise(Workspace::Error.new("Workflow flow needs input pr. Pass --input pr=VALUE.", code: "input_required",
+      details: {"workflow" => "flow", "inputs" => [{"name" => "pr"}]}))
+
+    expect { command.call(id: "flow", inputs: {"spec" => "notes/ticket.md"}, branch: "flow", dry_run: true) }.to raise_error(Workspace::Error) do |e|
+      expect(e.details["next"].first).to eq("workspace workflow run flow --input spec=notes/ticket.md")
+    end
   end
 
   it "hands preflight the seeded pr, so its pattern check sees it" do

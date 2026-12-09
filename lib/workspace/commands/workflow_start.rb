@@ -119,11 +119,13 @@ module Workspace
         id, ref = split(id, ref, positional, prompt, project) unless file
         warnings = []
         routed = nil
-        # A named id's unknown_workflow outranks the usage errors; a default is read only after they pass.
+        ref = ref_from_prompt(prompt, root, warnings, id: id, file: file) if ref.nil? && prompt
+        # A named id's unknown_workflow outranks the usage errors of the chain below; a default is
+        # read only after they pass. The prompt's own refusals above (two refs) outrank it all.
         if file
           definition = load_file!(file, project, warnings)
           id = definition.id
-          check_usage!(ref, prompt, branch)
+          check_usage!(ref, prompt, branch, definition: definition, inputs: inputs)
           where = locate_project(root)
         elsif route
           check_usage!(ref, prompt, branch)
@@ -132,7 +134,7 @@ module Workspace
           definition = @catalog.find(id, project: project)
         elsif id
           definition = @catalog.find(id, project: project)
-          check_usage!(ref, prompt, branch)
+          check_usage!(ref, prompt, branch, definition: definition, inputs: inputs)
           where = locate_project(root)
         else
           check_usage!(ref, prompt, branch)
@@ -272,9 +274,48 @@ module Workspace
         [route["workflow"], route.merge("ref" => ref).slice("ref", "kind", "workflow", "source", "scope", "key", "definition_source")]
       end
 
-      def check_usage!(ref, prompt, branch)
-        raise Workspace::UsageError, "workflow start needs a REF (a ticket, pull request, issue or branch) or --prompt TEXT." unless ref || prompt
-        raise Workspace::UsageError, "--branch names the branch for a --prompt; with a REF the branch comes from the ref." if ref && branch
+      def check_usage!(ref, prompt, branch, definition: nil, inputs: {})
+        # An input-only start (no REF, no prompt) is the person's intent when they named the
+        # workflow and passed inputs; the required ones are judged later, by preflight, whose
+        # `input_required` names what is missing. Without a named workflow there is no kind to
+        # route by, so the bare shape keeps today's refusal.
+        raise Workspace::UsageError, "workflow start needs a REF (a ticket, pull request, issue or branch) or --prompt TEXT." if !ref && !prompt && !(definition && !inputs.empty?)
+        raise Workspace::UsageError, "--branch names the branch for a --prompt; with a REF, even one the prompt names, the branch comes from the ref." if ref && branch
+      end
+
+      # A prompt that names exactly one ref — a GitHub pull request or issue URL, an Atlassian
+      # ticket URL or a bare JIRA key, per {RefInText.scan} — starts that ref, the way `go` reads
+      # text: a mention of a repository the project does not track is dropped, links beat bare
+      # keys, and the whole sentence stays the prompt, so the seeded `task` keeps it. No ref
+      # leaves the prompt free text; more than one is refused with the start line that picks one.
+      #
+      # @param prompt [String]
+      # @param root [String, nil] the checkout whose tracked repositories decide a mention
+      # @param warnings [Array<String>] the warnings gathered so far, added to
+      # @param id [String, nil] the workflow named so far, for the refusal's command
+      # @param file [String, nil] the `--file` definition, for the refusal's command
+      # @return [String, nil] the ref token, nil when the prompt stays free text
+      # @raise [Workspace::UsageError] the prompt names two or more distinct refs
+      def ref_from_prompt(prompt, root, warnings, id: nil, file: nil)
+        found = RefInText.scan(prompt).reject do |hit|
+          next false if hit.repo.nil? || root.nil? || tracks_repository?(root, hit.repo)
+
+          warnings << "#{hit.token} is a repository this project does not track, so it is read as a mention."
+          true
+        end
+        links = found.select(&:link)
+        found = links unless links.empty?
+        if found.size > 1
+          pick = +"workspace workflow start"
+          pick << " --file #{Shellwords.escape(file)}" if file
+          pick << " #{id}" if id
+          pick << " #{Shellwords.escape(found.first.token)} --prompt #{Shellwords.escape(prompt)}"
+          details = {"refs" => found.map(&:token), "next" => [pick]}
+          details["warnings"] = warnings if warnings.any?
+          raise Workspace::UsageError.new("The prompt names #{found.map(&:token).join(" and ")}. Start one of them, with the whole sentence as the prompt: `#{pick}`.",
+            details: details)
+        end
+        found.first&.token
       end
 
       # The workflow config names for this kind of ref, read for the project's workspace (the
@@ -314,7 +355,7 @@ module Workspace
         ticket = read_ticket(resolved, root, definition, inputs: inputs, prompt: prompt, slug: slug, warnings: warnings)
         allowed = tracked_repositories(root)
         checked = check_pull_request!(definition, resolved, ticket, allowed, "'#{resolved.key}'") if resolved&.kind == "github_pr"
-        name = branch_for(resolved, ticket, root, prompt: prompt, branch: branch, slug: slug, derived_branch: derived_branch)
+        name = branch_for(resolved, ticket, root, prompt: prompt, branch: branch, slug: slug, derived_branch: derived_branch, definition: definition, inputs: inputs)
         path = File.join(project.root, ".worktrees", @git.sanitize_for_filesystem(name))
         derived = resolved.nil? && branch.nil?
         exists = @git.worktree_exists?(path)
@@ -333,7 +374,17 @@ module Workspace
         spec_path = spec_file(definition, resolved, ticket, path, inputs)
         seeded = seed(definition, ticket, prompt, inputs, spec_path, resolved)
         # A checkout that is already there is the one the agent starts in, so its tree is checked; a new one starts clean.
-        checked = @engine.preflight(definition: definition, workspace: here&.workspace || project.name, worktree: here&.path || project.root, inputs: seeded, pane: nil, tree: exists ? path : nil, checkout: path)
+        checked =
+          begin
+            @engine.preflight(definition: definition, workspace: here&.workspace || project.name, worktree: here&.path || project.root, inputs: seeded, pane: nil, tree: exists ? path : nil, checkout: path)
+          rescue Workspace::Error => e
+            raise unless e.code == "input_required"
+
+            # The spec file this start plans to write is not there yet, so the suggested
+            # command leaves it out (the way `with_next` does); one the person passed with
+            # `--input` exists already and stays.
+            raise input_required_next(e, definition, spec_path ? seeded.except("spec") : seeded)
+          end
         Plan.new(definition: definition, catalog_project: catalog_project, ref: resolved, branch: name, project: project, path: path, would_create: !exists, inputs: checked["inputs"],
           ticket: ticket, spec_path: spec_path, checked: checked, warnings: warnings, prompt: prompt, checkout: checkout_ref(resolved, ticket))
       end
@@ -378,18 +429,35 @@ module Workspace
         nil
       end
 
-      def branch_for(resolved, ticket, project_root, prompt:, branch:, slug:, derived_branch: nil)
+      def branch_for(resolved, ticket, project_root, prompt:, branch:, slug:, derived_branch: nil, definition: nil, inputs: {})
         if resolved
           resolved = @start_ref.slugged(resolved, ticket&.fetch("title")) if slug && ticket
           name = resolved.branch
         else
           name = branch || derived_branch || StartRef.slug(prompt)
-          raise Workspace::UsageError, "The prompt has no letters or digits to name a branch from. Pass --branch NAME." if name.empty?
+          if name.empty? && prompt.nil?
+            # An input-only start has no prompt to slug; the task input names the branch, and an
+            # explicit --branch always wins over it.
+            name = StartRef.slug(inputs["task"])
+            raise input_branch_refusal(definition, inputs) if name.empty?
+          elsif name.empty?
+            raise Workspace::UsageError, "The prompt has no letters or digits to name a branch from. Pass --branch NAME."
+          end
         end
         unless resolved&.pr || @git.valid_branch_name?(project_root, name)
           raise Workspace::UsageError, "#{name.inspect} is not a valid branch name."
         end
         name
+      end
+
+      # An input-only start with nothing to name the branch from is refused with the exact start
+      # line that runs: the same one with `--branch` and the workflow id's slug added.
+      def input_branch_refusal(definition, inputs)
+        line = +"workspace workflow start"
+        line << ((definition.source == "file") ? " --file #{Shellwords.escape(definition.path)}" : " #{definition.to_h["id"]}")
+        inputs.each { |name, value| line << " --input #{name}=#{Shellwords.escape(value)}" unless value.to_s.empty? }
+        line << " --branch #{StartRef.slug(definition.to_h["id"])}"
+        Workspace::UsageError.new("Name the branch an input-only start works on: `#{line}`.", details: {"next" => [line]})
       end
 
       # The run's steps go to the workspace's Claude Code pane, so another agent has nowhere to run.
@@ -613,15 +681,7 @@ module Workspace
         # A refusal that already names its own next command (checkout_has_run's cancel) keeps it and its message.
         return error if error.respond_to?(:details) && error.details.is_a?(Hash) && error.details["next"]
 
-        run = ["workspace workflow run"]
-        if plan.definition.source == "file"
-          run.push("--file", Shellwords.escape(plan.definition.path))
-        else
-          run.push(Shellwords.escape(plan.definition.to_h["id"]))
-        end
-        run.push("--name", Shellwords.escape(workspace)) if workspace
-        inputs.each { |name, value| run.push("--input", "#{name}=#{Shellwords.escape(value)}") unless value.to_s.empty? }
-        run.push("--note", Shellwords.escape(note)) if note
+        run = run_command(plan.definition, inputs, workspace: workspace, note: note)
         command = workspace ? run.join(" ") : "cd #{Shellwords.escape(path)} && #{run.join(" ")}"
         details = ((error.respond_to?(:details) && error.details) || {}).merge("path" => path, "next" => [command])
         details["workspace"] = workspace if workspace
@@ -629,6 +689,32 @@ module Workspace
         klass = error.is_a?(Workspace::UsageError) ? Workspace::UsageError : Workspace::Error
         klass.new("#{error.message} The workspace #{workspace || "checkout"} #{plan.would_create ? "was made" : "is"} at #{path}; run `#{command}` to start the workflow in it.",
           code: (error.respond_to?(:code) && error.code) || "error", details: details, retry_with: (error.retry if error.respond_to?(:retry)))
+      end
+
+      # The `workflow run` line that starts a definition with the inputs it was given, as
+      # `with_next` and the input_required refusal name it.
+      def run_command(definition, inputs, workspace: nil, note: nil)
+        run = ["workspace workflow run"]
+        if definition.source == "file"
+          run.push("--file", Shellwords.escape(definition.path))
+        else
+          run.push(Shellwords.escape(definition.to_h["id"]))
+        end
+        run.push("--name", Shellwords.escape(workspace)) if workspace
+        inputs.each { |name, value| run.push("--input", "#{name}=#{Shellwords.escape(value)}") unless value.to_s.empty? }
+        run.push("--note", Shellwords.escape(note)) if note
+        run
+      end
+
+      # An `input_required` refusal out of preflight keeps its message — the shared
+      # {WorkflowInputs} template, and the `--recipe` rewrite reads it — and gains the exact
+      # `workflow run` command that fills what is missing from a branch's own pull request
+      # (`task` and `pr` are the inputs a run fills from the branch); the person runs it in
+      # the checkout whose branch holds that pull request. A spec file the start itself plans
+      # to write is left out by its caller; one given with `--input` stays.
+      def input_required_next(error, definition, inputs)
+        command = run_command(definition, inputs).join(" ")
+        Workspace::Error.new(error.message, code: error.code, details: (error.details || {}).merge("next" => [command]), retry_with: error.retry)
       end
     end
   end
