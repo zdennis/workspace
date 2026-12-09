@@ -427,6 +427,21 @@ RSpec.describe Workspace::Commands::WorkflowStart do
       end
     end
 
+    it "prefers a link over a bare key when the prompt names both" do
+      allow(ticket_source).to receive(:fetch).and_return(ticket.merge("url" => "https://github.com/o/r/pull/12", "key" => "o/r#12", "cross_repository" => false))
+
+      row = command.call(id: "flow", prompt: "PROJ-1 or https://github.com/o/r/pull/12, whichever", dry_run: true)
+
+      expect(row).to include("branch" => "pr-12")
+      expect(row["inputs"]["pr"]).to eq("12")
+    end
+
+    it "refuses a prompt naming two tickets for a --file definition with the file's start line" do
+      expect { command.call(file: "/defs/flow.yml", prompt: "PROJ-1 and PROJ-2, pick one", dry_run: true) }.to raise_error(Workspace::UsageError) do |e|
+        expect(e.details["next"].first).to start_with("workspace workflow start --file /defs/flow.yml PROJ-1 --prompt ")
+      end
+    end
+
     it "uses a ref given explicitly as-is and does not mine the prompt for a second one" do
       row = command.call(id: "flow", ref: "PROJ-1", prompt: "see https://github.com/o/r/pull/12", dry_run: true)
 
@@ -486,6 +501,16 @@ RSpec.describe Workspace::Commands::WorkflowStart do
       expect { command.call(id: "flow", inputs: {"pr" => "12"}, dry_run: true) }.to raise_error(Workspace::UsageError) do |e|
         expect(e.message).to include("Name the branch an input-only start works on: `workspace workflow start flow --input pr=12 --branch flow`.")
         expect(e.details["next"]).to eq(["workspace workflow start flow --input pr=12 --branch flow"])
+      end
+    end
+
+    it "refuses the same way for a --file definition, naming the file's start line" do
+      file_definition = Workspace::WorkflowDefinition.parse(yaml, id: "flow", source: "file", path: "/defs/flow-file.yml")
+      allow(catalog).to receive(:load_file!).with("/defs/flow-file.yml", project: anything).and_return(file_definition)
+      allow(catalog).to receive(:locate).and_return(nil)
+
+      expect { command.call(file: "/defs/flow-file.yml", inputs: {"pr" => "12"}, dry_run: true) }.to raise_error(Workspace::UsageError) do |e|
+        expect(e.details["next"]).to eq(["workspace workflow start --file /defs/flow-file.yml --input pr=12 --branch flow"])
       end
     end
   end

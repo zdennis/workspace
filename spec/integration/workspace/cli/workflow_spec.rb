@@ -317,6 +317,13 @@ RSpec.describe Workspace::CLI do
         expect(start_command.calls.last).to include(positional: "rpiv", inputs: {"pr" => "12"})
       end
 
+      it "passes an input-only start from a --file definition through to the start command" do
+        cli.run(["workflow", "start", "--file", "./rpiv.yml", "--input", "pr=12", "--dry-run"])
+
+        expect(start_command.calls.size).to eq(1)
+        expect(start_command.calls.last).to include(file: "./rpiv.yml", inputs: {"pr" => "12"})
+      end
+
       it "refuses --name and --pane" do
         expect { cli.run(["workflow", "start", "rpiv", "PROJ-1", "--name", "ws"]) }.to raise_error(FakeSystemExit)
         expect(error_output.string).to include("--name is for `workflow run`")
