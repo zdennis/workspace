@@ -124,7 +124,7 @@ module Workspace
         if file
           definition = load_file!(file, project, warnings)
           id = definition.id
-          check_usage!(ref, prompt, branch)
+          check_usage!(ref, prompt, branch, definition: definition, inputs: inputs)
           where = locate_project(root)
         elsif route
           check_usage!(ref, prompt, branch)
@@ -133,7 +133,7 @@ module Workspace
           definition = @catalog.find(id, project: project)
         elsif id
           definition = @catalog.find(id, project: project)
-          check_usage!(ref, prompt, branch)
+          check_usage!(ref, prompt, branch, definition: definition, inputs: inputs)
           where = locate_project(root)
         else
           check_usage!(ref, prompt, branch)
@@ -273,8 +273,12 @@ module Workspace
         [route["workflow"], route.merge("ref" => ref).slice("ref", "kind", "workflow", "source", "scope", "key", "definition_source")]
       end
 
-      def check_usage!(ref, prompt, branch)
-        raise Workspace::UsageError, "workflow start needs a REF (a ticket, pull request, issue or branch) or --prompt TEXT." unless ref || prompt
+      def check_usage!(ref, prompt, branch, definition: nil, inputs: {})
+        # An input-only start (no REF, no prompt) is the person's intent when they named the
+        # workflow and passed inputs; the required ones are judged later, by preflight, whose
+        # `input_required` names what is missing. Without a named workflow there is no kind to
+        # route by, so the bare shape keeps today's refusal.
+        raise Workspace::UsageError, "workflow start needs a REF (a ticket, pull request, issue or branch) or --prompt TEXT." if !ref && !prompt && !(definition && !inputs.empty?)
         raise Workspace::UsageError, "--branch names the branch for a --prompt; with a REF the branch comes from the ref." if ref && branch
       end
 
@@ -348,7 +352,7 @@ module Workspace
         ticket = read_ticket(resolved, root, definition, inputs: inputs, prompt: prompt, slug: slug, warnings: warnings)
         allowed = tracked_repositories(root)
         checked = check_pull_request!(definition, resolved, ticket, allowed, "'#{resolved.key}'") if resolved&.kind == "github_pr"
-        name = branch_for(resolved, ticket, root, prompt: prompt, branch: branch, slug: slug, derived_branch: derived_branch)
+        name = branch_for(resolved, ticket, root, prompt: prompt, branch: branch, slug: slug, derived_branch: derived_branch, definition: definition, inputs: inputs)
         path = File.join(project.root, ".worktrees", @git.sanitize_for_filesystem(name))
         derived = resolved.nil? && branch.nil?
         exists = @git.worktree_exists?(path)
@@ -412,18 +416,35 @@ module Workspace
         nil
       end
 
-      def branch_for(resolved, ticket, project_root, prompt:, branch:, slug:, derived_branch: nil)
+      def branch_for(resolved, ticket, project_root, prompt:, branch:, slug:, derived_branch: nil, definition: nil, inputs: {})
         if resolved
           resolved = @start_ref.slugged(resolved, ticket&.fetch("title")) if slug && ticket
           name = resolved.branch
         else
           name = branch || derived_branch || StartRef.slug(prompt)
-          raise Workspace::UsageError, "The prompt has no letters or digits to name a branch from. Pass --branch NAME." if name.empty?
+          if name.empty? && prompt.nil?
+            # An input-only start has no prompt to slug; the task input names the branch, and an
+            # explicit --branch always wins over it.
+            name = StartRef.slug(inputs["task"])
+            raise input_branch_refusal(definition, inputs) if name.empty?
+          elsif name.empty?
+            raise Workspace::UsageError, "The prompt has no letters or digits to name a branch from. Pass --branch NAME."
+          end
         end
         unless resolved&.pr || @git.valid_branch_name?(project_root, name)
           raise Workspace::UsageError, "#{name.inspect} is not a valid branch name."
         end
         name
+      end
+
+      # An input-only start with nothing to name the branch from is refused with the exact start
+      # line that runs: the same one with `--branch` and the workflow id's slug added.
+      def input_branch_refusal(definition, inputs)
+        line = +"workspace workflow start"
+        line << ((definition.source == "file") ? " --file #{Shellwords.escape(definition.path)}" : " #{definition.to_h["id"]}")
+        inputs.each { |name, value| line << " --input #{name}=#{Shellwords.escape(value)}" unless value.to_s.empty? }
+        line << " --branch #{StartRef.slug(definition.to_h["id"])}"
+        Workspace::UsageError.new("Name the branch an input-only start works on: `#{line}`.", details: {"next" => [line]})
       end
 
       # The run's steps go to the workspace's Claude Code pane, so another agent has nowhere to run.

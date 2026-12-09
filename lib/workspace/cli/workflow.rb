@@ -323,7 +323,10 @@ module Workspace
             raise UsageError, "--file and --ref both pick the workflow: use one." if options[:ref]
             raise UsageError, "--file needs a PATH." if options[:file].strip.empty?
           end
-          raise UsageError, "workflow start needs a REF (a ticket, pull request, issue or branch) or --prompt TEXT." if subject.nil? && options[:ref].nil? && options[:prompt].to_s.strip.empty?
+          # An input-only start names its workflow by ID or --file; the bare shape (no ID, no
+          # --file) still needs a REF or --prompt, and the same message covers both here and in
+          # the library's own check.
+          raise UsageError, "workflow start needs a REF (a ticket, pull request, issue or branch) or --prompt TEXT." if subject.nil? && options[:ref].nil? && options[:file].nil? && options[:prompt].to_s.strip.empty?
           raise Error, "workflow start is not available: no workflow start command was wired" unless @workflow_start_command
         end
 

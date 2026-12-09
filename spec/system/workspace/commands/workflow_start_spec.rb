@@ -436,6 +436,60 @@ RSpec.describe Workspace::Commands::WorkflowStart do
     end
   end
 
+  describe "an input-only start" do
+    let(:yaml) do
+      <<~YAML
+        inputs:
+          task: {required: true}
+          pr: {required: true}
+        steps:
+          plan:
+            prompt: Plan {{inputs.task}} for {{inputs.pr}}.
+      YAML
+    end
+
+    it "starts when every required input is given, and reads no ticket" do
+      row = command.call(id: "flow", inputs: {"task" => "Fix the login bug", "pr" => "12"}, dry_run: true)
+
+      expect(row).to include("outcome" => "dry_run", "branch" => "fix-the-login-bug", "would_create" => true)
+      expect(ticket_source).not_to have_received(:fetch)
+    end
+
+    it "names the branch from the task input, under an explicit --branch" do
+      worktrees << "/src/app/.worktrees/mine"
+      row = command.call(id: "flow", inputs: {"task" => "Fix the login bug", "pr" => "12"}, branch: "mine", dry_run: true)
+
+      expect(row).to include("branch" => "mine", "would_create" => false)
+    end
+
+    it "falls through to input_required, not the usage error, when a required input is missing" do
+      allow(engine).to receive(:preflight).and_raise(Workspace::Error.new("Workflow flow needs input pr. Pass --input pr=VALUE.", code: "input_required"))
+
+      expect { command.call(id: "flow", inputs: {"task" => "Fix the login bug"}, dry_run: true) }.to raise_error(Workspace::Error) { |e| expect(e.code).to eq("input_required") }
+    end
+
+    it "keeps the usage refusal when no input is given at all" do
+      expect { command.call(id: "flow") }.to raise_error(Workspace::UsageError, /REF.*or --prompt/)
+    end
+
+    it "starts from a --file definition with every required input given" do
+      file_definition = Workspace::WorkflowDefinition.parse(yaml, id: "flow", source: "file", path: "/defs/flow-file.yml")
+      allow(catalog).to receive(:load_file!).with("/defs/flow-file.yml", project: anything).and_return(file_definition)
+      allow(catalog).to receive(:locate).and_return(nil)
+
+      row = command.call(file: "/defs/flow-file.yml", inputs: {"task" => "Fix the login bug", "pr" => "12"}, dry_run: true)
+
+      expect(row).to include("outcome" => "dry_run", "workflow" => "flow", "branch" => "fix-the-login-bug")
+    end
+
+    it "refuses with the exact start line, --branch and the id's slug added, when nothing names the branch" do
+      expect { command.call(id: "flow", inputs: {"pr" => "12"}, dry_run: true) }.to raise_error(Workspace::UsageError) do |e|
+        expect(e.message).to include("Name the branch an input-only start works on: `workspace workflow start flow --input pr=12 --branch flow`.")
+        expect(e.details["next"]).to eq(["workspace workflow start flow --input pr=12 --branch flow"])
+      end
+    end
+  end
+
   describe "a derived branch from the caller" do
     it "names the branch instead of the prompt's slug" do
       row = command.call(id: "flow", prompt: "Fix the login bug!", derived_branch: "login-fix", dry_run: true)
