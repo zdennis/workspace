@@ -380,7 +380,10 @@ module Workspace
           rescue Workspace::Error => e
             raise unless e.code == "input_required"
 
-            raise input_required_next(e, definition, seeded)
+            # The spec file this start plans to write is not there yet, so the suggested
+            # command leaves it out (the way `with_next` does); one the person passed with
+            # `--input` exists already and stays.
+            raise input_required_next(e, definition, spec_path ? seeded.except("spec") : seeded)
           end
         Plan.new(definition: definition, catalog_project: catalog_project, ref: resolved, branch: name, project: project, path: path, would_create: !exists, inputs: checked["inputs"],
           ticket: ticket, spec_path: spec_path, checked: checked, warnings: warnings, prompt: prompt, checkout: checkout_ref(resolved, ticket))
@@ -707,11 +710,10 @@ module Workspace
       # {WorkflowInputs} template, and the `--recipe` rewrite reads it — and gains the exact
       # `workflow run` command that fills what is missing from a branch's own pull request
       # (`task` and `pr` are the inputs a run fills from the branch); the person runs it in
-      # the checkout whose branch holds that pull request.
+      # the checkout whose branch holds that pull request. A spec file the start itself plans
+      # to write is left out by its caller; one given with `--input` stays.
       def input_required_next(error, definition, inputs)
-        # The spec file is not written until the start makes the checkout, so the suggested
-        # command leaves it out, the way `with_next` does.
-        command = run_command(definition, inputs.except("spec")).join(" ")
+        command = run_command(definition, inputs).join(" ")
         Workspace::Error.new(error.message, code: error.code, details: (error.details || {}).merge("next" => [command]), retry_with: error.retry)
       end
     end

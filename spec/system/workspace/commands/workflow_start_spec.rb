@@ -744,6 +744,15 @@ RSpec.describe Workspace::Commands::WorkflowStart do
     end
   end
 
+  it "keeps a spec file the person passed with --input in input_required's suggested run command" do
+    allow(engine).to receive(:preflight).and_raise(Workspace::Error.new("Workflow flow needs input pr. Pass --input pr=VALUE.", code: "input_required",
+      details: {"workflow" => "flow", "inputs" => [{"name" => "pr"}]}))
+
+    expect { command.call(id: "flow", inputs: {"spec" => "notes/ticket.md"}, branch: "flow", dry_run: true) }.to raise_error(Workspace::Error) do |e|
+      expect(e.details["next"].first).to eq("workspace workflow run flow --input spec=notes/ticket.md")
+    end
+  end
+
   it "hands preflight the seeded pr, so its pattern check sees it" do
     definition = Workspace::WorkflowDefinition.parse("inputs:\n  pr: {pattern: '[0-9]+'}\nsteps:\n  plan:\n    prompt: Go.\n", id: "flow", source: "global", path: "/defs/flow.yml")
     allow(catalog).to receive(:find).with("flow", project: anything).and_return(definition)
