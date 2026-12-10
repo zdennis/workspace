@@ -263,12 +263,16 @@ RSpec.describe "workspace library install through build_cli" do
       run_cli("config", "set", "library.sources", source_dir, "--scope", "global")
       expect(exits).to eq([])
 
-      run_cli("library", "install", "play/kickoff", "--json")
+      # Run from an empty directory so a `.workspace-project` marker above the
+      # repo checkout cannot decide the code.
+      empty = File.join(@home, "empty")
+      FileUtils.mkdir_p(empty)
+      Dir.chdir(empty) { run_cli("library", "install", "play/kickoff", "--json") }
 
       # A REF goes to the copy verb, which first resolves a workspace (none exists
-      # in this throwaway HOME): the source installer would have installed the
-      # play from the configured source instead of raising.
-      expect(JSON.parse(out.string)).to include("ok" => false, "code" => "unknown_workspace")
+      # here): the source installer would have installed the play from the
+      # configured source instead of raising.
+      expect(JSON.parse(out.string)).to include("ok" => false, "code" => "not_in_workspace")
       expect(exits).to eq([1])
     end
   end
