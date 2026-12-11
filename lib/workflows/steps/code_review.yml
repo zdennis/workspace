@@ -11,7 +11,7 @@ reviewers:
       the merge base with the project's default branch (run `git merge-base HEAD <default branch>`, then `git diff <that commit>`). Look for bugs, behaviour that
       does not meet an acceptance criterion, unhandled errors and edge cases, and security
       problems (injection, unchecked input, leaked secrets, missing access checks). Say where each
-      problem is and why it is one. Do not edit the code. Reject for a problem that would make the
+      problem is and why it is one. Do not edit the code. Block for a problem that would make the
       change wrong or unsafe; list lesser notes as not blocking.
       If {{review.previous}} is set, read your earlier write-up there first and say whether each
       objection in it was answered.
@@ -23,7 +23,7 @@ reviewers:
       the merge base with the project's default branch (run `git merge-base HEAD <default branch>`, then `git diff <that commit>`). Look for acceptance criteria
       with no test, tests that would pass even if the behaviour broke (no assertion, the wrong
       assertion, mocks of the thing under test), and changed behaviour no test covers. Say which
-      criterion or behaviour is thin and what test would show it. Do not edit the code. Reject
+      criterion or behaviour is thin and what test would show it. Do not edit the code. Block
       when a criterion marked `test` is not shown by a test that would fail without the change;
       list lesser notes as not blocking.
       If {{review.previous}} is set, read your earlier write-up there first and say whether each
@@ -36,7 +36,7 @@ reviewers:
       the merge base with the project's default branch (run `git merge-base HEAD <default branch>`, then `git diff <that commit>`). Look for needless complexity,
       duplicated code, unclear names, code that does more than the plan asks, and docs or help
       text the change leaves out of date. Say where each is and what simpler form you would
-      accept. Do not edit the code. Reject only for something a later reader would trip on;
+      accept. Do not edit the code. Block only for something a later reader would trip on;
       list matters of taste as not blocking.
       If {{review.previous}} is set, read your earlier write-up there first and say whether each
       objection in it was answered.
