@@ -61,6 +61,13 @@ RSpec.describe Workspace::ReviewOutputGate do
         expect(gate(verdict: "comment", text: text)).to keep_finding("Ask: fix the off-by-one")
       end
 
+      it "reads a bold heading and a bold plain-line heading, without case" do
+        bold = "## **Blocking**\n\n- Ask: fix the off-by-one\n\n## Not blocking\n\n- a note"
+        expect(gate(verdict: "comment", text: bold)).to keep_finding("Ask: fix the off-by-one")
+        plain = "**BLOCKING**\n\n- Ask: fix the off-by-one"
+        expect(gate(verdict: "comment", text: plain)).to keep_finding("Ask: fix the off-by-one")
+      end
+
       it "runs a markdown heading's section past a deeper heading" do
         text = "## Blocking\n\n### The off-by-one\n\n- Ask: fix it\n\n## Not blocking\n\n- a note"
         expect(gate(verdict: "comment", text: text)).to keep_finding("Ask: fix it")
@@ -81,6 +88,12 @@ RSpec.describe Workspace::ReviewOutputGate do
         text = "Blocking is a word in a sentence\n\n- Ask: not a finding"
         expect(gate(verdict: "comment", text: text)).to eq(verdict: "approve", findings: [], problem: nil)
       end
+
+      it "ends the section at any markdown heading, even one that looks like pasted content" do
+        text = "## Blocking\n\n- Ask: fix the off-by-one\n\n# frozen_string_literal: true\n\n- Ask: fix the race"
+        findings = gate(verdict: "comment", text: text).fetch(:findings)
+        expect(findings).to eq(["- Ask: fix the off-by-one"])
+      end
     end
 
     describe "entries" do
@@ -90,10 +103,24 @@ RSpec.describe Workspace::ReviewOutputGate do
         expect(findings).to eq(["- Ask: fix the off-by-one", "- Ask: rename the flag"])
       end
 
-      it "splits numbered items into one finding each" do
+      it "splits numbered items into one finding each, in both number styles and indented" do
         text = "## Blocking\n\n1. Ask: fix the off-by-one\n2. Ask: rename the flag"
         findings = gate(verdict: "comment", text: text).fetch(:findings)
         expect(findings).to eq(["1. Ask: fix the off-by-one", "2. Ask: rename the flag"])
+        paren = "## Blocking\n\n  1) Ask: fix the off-by-one\n  2) Ask: rename the flag"
+        expect(gate(verdict: "comment", text: paren).fetch(:findings)).to eq(
+          ["1) Ask: fix the off-by-one", "2) Ask: rename the flag"]
+        )
+      end
+
+      it "resolves a comment verdict with an empty Blocking section to approve" do
+        text = "## Blocking\n\n## Not blocking\n\n- a note"
+        expect(gate(verdict: "comment", text: text)).to eq(verdict: "approve", findings: [], problem: nil)
+      end
+
+      it "matches a marker inside a word, so a line that merely contains one keeps its entry" do
+        text = "## Blocking\n\n- UnPleased with the naming, rename the flag"
+        expect(gate(verdict: "comment", text: text).fetch(:findings).size).to eq(1)
       end
 
       it "keeps a finding whose continuation line carries the marker" do
@@ -131,6 +158,11 @@ RSpec.describe Workspace::ReviewOutputGate do
       it "keeps an entry with a fenced suggestion" do
         text = "## Blocking\n\n- The loop reads badly\n\n```suggestion\n- keep\n```\n"
         expect(gate(verdict: "comment", text: text).fetch(:findings).size).to eq(1)
+      end
+
+      it "does not keep an entry whose fence line names something else" do
+        text = "## Blocking\n\n- The loop reads badly\n\n```suggestions\n- drop\n```"
+        expect(gate(verdict: "comment", text: text)).to eq(verdict: "approve", findings: [], problem: nil)
       end
 
       it "keeps an entry whose marker sits mid-sentence" do

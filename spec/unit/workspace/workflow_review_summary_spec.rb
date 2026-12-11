@@ -156,6 +156,23 @@ RSpec.describe Workspace::WorkflowReviewSummary do
         expect(written).not_to have_key("findings")
         expect(File.read(written["path"])).not_to include("## Blocking")
       end
+
+      it "quotes the gate-judged row's findings and an older row's Not blocking lines in one round" do
+        files = instance_double(Workspace::WorkflowReviewTally::Files, directory_problem: nil, read: {text: "## Not blocking\n\n- a note\n", sha256: "0" * 64})
+        summary = described_class.new(inbox_for: ->(_name) { inbox }, files: files)
+        old = rows[1].merge("verdict" => "comment", "counted" => true, "problem" => nil, "sha256" => "0" * 64)
+        mixed = [rows[0].merge("verdict" => "comment", "findings" => ["- Ask: fix the off-by-one"]), old]
+
+        written = summary.write(run, round: 3, outcome: :rejected, decided: decided, reviews: mixed)
+
+        text = File.read(written["path"])
+        expect(written["findings"]).to eq(["skeptic"])
+        expect(written["not_blocking"]).to eq(["tester"])
+        expect(text).to include("### skeptic (reviews/plan.2.r3/skeptic.md, the findings the gate kept from its verdict)")
+        expect(text).to include("Ask: fix the off-by-one")
+        expect(text).to include("### tester (reviews/plan.2.r3/tester.md)")
+        expect(text).to include("- a note")
+      end
     end
 
     it "answers a problem for a run with no artifacts directory or no round" do

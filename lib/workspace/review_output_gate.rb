@@ -20,14 +20,17 @@ module Workspace
     # The markers that keep a blocking entry: one of its lines carries an explicit ask, suggestion or fix.
     MARKERS = %w[Ask: Suggestion: Fix: Change: Please].freeze
 
-    # A line that opens a fenced suggestion block, which keeps the entry it is in.
-    SUGGESTION_FENCE = /\A[ \t]*```suggestion/
+    # A line that opens a fenced suggestion block, which keeps the entry it is in. The fence word ends the line: a
+    # line like ` ```suggestions ` opens some other fence, not one.
+    SUGGESTION_FENCE = /\A[ \t]*```suggestion[ \t]*\z/
 
     # @param verdict [String, nil] the counted verdict word, as the tally resolved it
     # @param text [String, nil] the verdict file's text, the bytes the tally counted
     # @return [Hash{Symbol=>Object}] :verdict (the resolved word), :findings (the kept blocking findings, one string
     #   per entry, empty when the verdict resolves to `approve`) and :problem (nil, or a stable word when the output
-    #   cannot be judged: `no_text`, `bad_encoding` or `bad_verdict`). A problem never resolves to `approve`.
+    #   cannot be judged: `no_text`, `bad_encoding` or `bad_verdict`). On a problem the given verdict comes back
+    #   unchanged and :findings is nil, so a caller reading :verdict alone sees no approval the gate never judged;
+    #   the tally counts a problem row as nothing.
     def self.call(verdict:, text:)
       unless text.is_a?(String) && text.valid_encoding?
         return {verdict: verdict, findings: nil, problem: text.is_a?(String) ? "bad_encoding" : "no_text"}
