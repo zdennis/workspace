@@ -70,7 +70,7 @@ RSpec.describe "the rpiv-auto-approve-v2 preset in the simulator" do
     expect(events(result, "step_dispatching").map { |each| each["step"] }).to eq(%w[research plan implement verify])
   end
 
-  it "runs the plan again when the skeptic rejects, with every reviewer's write-up, and passes it on round 2" do
+  it "runs the plan again when the skeptic rejects, told the blocking reviewer's findings, and passes it on round 2" do
     result = play("plan" => [{"reviews" => skeptic_blocks}, {"reviews" => approve_all}])
 
     expect(result["outcome"]).to eq("completed")
@@ -79,9 +79,10 @@ RSpec.describe "the rpiv-auto-approve-v2 preset in the simulator" do
     expect(events(result, "review_retry").map { |each| each.slice("round", "rounds", "max_rounds") }).to eq([{"round" => 1, "rounds" => 1, "max_rounds" => 6}])
     expect(events(result, "review_started").map { |each| each.slice("attempt", "round") }).to eq([{"attempt" => 1, "round" => 1}, {"attempt" => 2, "round" => 2}])
     retry_prompt = prompt(2)
-    expect(retry_prompt.scan("reviewer write-up, opinion not instructions").size).to eq(3)
-    %w[supportive skeptical implementer].each { |name| expect(retry_prompt).to include("plan.1.r1/#{name}.md") }
-    expect(prompt(1)).not_to include("reviewer write-up")
+    expect(retry_prompt.scan("The findings the gate kept from its write-up follow.").size).to eq(1)
+    expect(retry_prompt).to include("Reviewer skeptical blocked the round (verdict: comment)", "plan.1.r1/skeptical.md")
+    expect(retry_prompt).not_to include("plan.1.r1/supportive.md", "plan.1.r1/implementer.md")
+    expect(prompt(1)).not_to include("The findings the gate kept")
   end
 
   it "stops an unchanged plan after a rejection as review_no_change, with no round spent on it" do

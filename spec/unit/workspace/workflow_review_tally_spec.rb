@@ -350,13 +350,8 @@ RSpec.describe Workspace::WorkflowReviewTally do
       verdict("supportive", "approve")
       verdict("implementer", "comment", body: blocking_body)
       gate = Workspace::ReviewOutputGate
-      allow(gate).to receive(:call).and_wrap_original do |method, **kwargs|
-        if kwargs[:verdict] == "comment"
-          {verdict: "comment", findings: nil, problem: "no_text"}
-        else
-          method.call(**kwargs)
-        end
-      end
+      allow(gate).to receive(:call).with(hash_including(verdict: "approve")).and_return(verdict: "approve", findings: [], problem: nil)
+      allow(gate).to receive(:call).with(hash_including(verdict: "comment")).and_return(verdict: "comment", findings: nil, problem: "no_text")
 
       result = call
 
