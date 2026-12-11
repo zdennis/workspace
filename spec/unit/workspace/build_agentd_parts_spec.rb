@@ -1,6 +1,8 @@
 require "spec_helper"
 
 RSpec.describe "Workspace.build_agentd_parts" do
+  include FakeCheckouts
+
   let(:t0) { Time.utc(2026, 10, 30, 12, 0, 0) }
   let(:facts) do
     {kind: "claude", pane_pid: 100, agent_pid: 101, session_id: "s1", hooks: true,
@@ -49,7 +51,7 @@ RSpec.describe "Workspace.build_agentd_parts" do
     events.select { |type, _| type == Workspace::EventLog::HANDOFF_FOLLOWUP }.map { |_, data| data["outcome"] }
   end
 
-  it "returns a builder that makes a frozen AgentdParts with its fifteen members" do
+  it "returns a builder that makes a frozen AgentdParts with its sixteen members" do
     builder = Workspace.build_agentd_parts(**options)
     expect(builder).to respond_to(:call)
 
@@ -59,7 +61,7 @@ RSpec.describe "Workspace.build_agentd_parts" do
     expect(parts).to be_frozen
     expect(parts.members).to eq(%i[hook_event_log monitor restart_runner restart_desk ai_restart_desk plan_progress_watcher
       spine_owner_report spine_watcher status_desk queue_desk recovery_desk handoff_watcher pipeline_desk
-      work_queue_desk hook_fanout])
+      work_queue_desk work_queue_project_desk hook_fanout])
     expect(parts.monitor).to equal(monitor)
     expect(parts.restart_runner).to be_a(Workspace::RestartRunner)
     expect(parts.restart_desk).to be_a(Workspace::AgentdRestartDesk)
@@ -70,6 +72,7 @@ RSpec.describe "Workspace.build_agentd_parts" do
     expect(parts.pipeline_desk).to be_a(Workspace::PipelineDesk)
     expect(parts.hook_fanout).to be_a(Workspace::HookFanout)
     expect(parts.work_queue_desk).to be_a(Workspace::WorkQueueDesk)
+    expect(parts.work_queue_project_desk).to be_nil
     expect(parts.hook_event_log).to be_nil
     expect(parts.recovery_desk).to be_nil
   end
@@ -186,16 +189,50 @@ RSpec.describe "Workspace.build_agentd_parts" do
     expect(desk.calls).to eq(%i[turn_ended scan])
   end
 
-  it "scans the desks, then the work queue desk" do
+  it "puts the project work-queue desk its factory builds in its member, and asks it for a pass next to the workspace's" do
+    desk = RecordingWorkQueueDesk.new(label: :work_queue_project_desk)
+    seen = nil
+    parts = build(work_queue_project_desk_factory: ->(**given) { (seen = given) && desk })
+
+    allow(monitor).to receive(:record)
+    parts.hook_fanout.session_event({"type" => "session_event", "workspace" => "ws", "event" => "stop", "pane_id" => "%5"})
+    # The Stop's turn settles (WorkflowNudge turns it into fan-out turn_ended); then the monitor scans.
+    parts.hook_fanout.scan
+
+    expect(seen).to eq(workspace: "ws")
+    expect(parts.work_queue_project_desk).to equal(desk)
+    expect(desk.calls).to eq(%i[turn_ended scan])
+  end
+
+  it "builds the project work-queue desk over the project the workspace belongs to, and none without a catalog" do
+    Dir.mktmpdir do |root|
+      app = make_main_checkout(File.join(root, "app"))
+      login = make_linked_worktree(app, File.join(app, ".worktrees", "login"))
+      vcs = Workspace::Git.new(output: StringIO.new, input: StringIO.new)
+      pc = Workspace::ProjectConfig.new(config: Workspace::Config.new(workspace_dir: root), output: StringIO.new, git: vcs).tap do |stub|
+        allow(stub).to receive(:available_projects) { %w[app app.worktree-login] }
+        allow(stub).to receive(:project_root_for) { |name| {"app" => app, "app.worktree-login" => login}.fetch(name) }
+      end
+      parts = Workspace.build_agentd_parts(**options, project_config: pc, git: vcs)
+        .call(**per_workspace.merge(workspace: "app", session_name: "app"))
+
+      expect(parts.work_queue_project_desk).to be_a(Workspace::WorkQueueProjectDesk)
+      expect(parts.work_queue_project_desk.project).to eq("app")
+      expect(parts.work_queue_project_desk.members).to eq(%w[app app.worktree-login])
+    end
+  end
+
+  it "scans the desks, then the work queue desk, then the project work-queue desk" do
     order = []
     queue_desk = RecordingHookDesk.new(order: order, label: :queue_desk)
     recovery_desk = RecordingHookDesk.new(order: order, label: :recovery_desk)
     parts = build(prompt_queue_desk_factory: ->(**) { queue_desk }, agent_recovery_desk_factory: ->(**) { recovery_desk },
-      work_queue_desk_factory: ->(**) { RecordingWorkQueueDesk.new(order: order) })
+      work_queue_desk_factory: ->(**) { RecordingWorkQueueDesk.new(order: order) },
+      work_queue_project_desk_factory: ->(**) { RecordingWorkQueueDesk.new(order: order, label: :work_queue_project_desk) })
 
     parts.hook_fanout.scan
 
-    expect(order).to eq([[:queue_desk, :scan], [:recovery_desk, :scan], [:work_queue_desk, :scan]])
+    expect(order).to eq([[:queue_desk, :scan], [:recovery_desk, :scan], [:work_queue_desk, :scan], [:work_queue_project_desk, :scan]])
   end
 
   it "makes the goal watch its factory builds the last subscriber, built with the workspace and its monitor" do

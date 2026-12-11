@@ -9,14 +9,14 @@ Usage: workspace work-queue add workflow ID [--ref REF] [--prompt TEXT] [--input
        workspace work-queue rm ITEM... [--name WORKSPACE] [--json]
        workspace work-queue move ITEM (--before ID | --after ID | --top | --bottom) [--if-revision N] [--name WORKSPACE] [--json]
        workspace work-queue cancel [ITEM] [--and-continue] [--name WORKSPACE] [--json]
-       workspace work-queue enable [--name WORKSPACE] [--json]
-       workspace work-queue disable [--name WORKSPACE] [--json]
-       workspace work-queue resume [--name WORKSPACE] [--json]
+       workspace work-queue enable [--name WORKSPACE | --project [NAME]] [--json]
+       workspace work-queue disable [--name WORKSPACE | --project [NAME]] [--json]
+       workspace work-queue resume [--name WORKSPACE | --project [NAME]] [--json]
        workspace work-queue skip [ITEM] [--name WORKSPACE] [--json]
-       workspace work-queue advance [--name WORKSPACE] [--json]
+       workspace work-queue advance [--name WORKSPACE | --project [NAME]] [--json]
        workspace work-queue status [--name WORKSPACE | --project [NAME]] [--json]
        workspace work-queue history list [--since DATE] [--before DATE] [--state STATE] [--name WORKSPACE | --project [NAME]] [--json]
-       workspace work-queue history show ITEM [--name WORKSPACE] [--json]
+       workspace work-queue history show ITEM [--name WORKSPACE | --project [NAME]] [--json]
        workspace work-queue history clear (--before DATE | --all) [--yes] [--name WORKSPACE] [--json]
 
 Each workspace has its own queue of items that run one at a time (`wq` is another name for
@@ -24,26 +24,27 @@ Each workspace has its own queue of items that run one at a time (`wq` is anothe
 pass by hand, so run it again after each item ends.
 
 Subcommands:
-  add            Add an item to the end of a workspace's queue
+  add            Add an item to the end of a workspace's or project's queue
   list           Show the queue as a table
   show           Show one queued item in full
   active         Show the item that is running and what it waits on
   rm             Remove queued items
   move           Move a queued item
   cancel         Cancel the running item and pause the queue
-  enable         Turn the workspace's queue on
-  disable        Turn the workspace's queue off
-  resume         Clear the queue's pause
+  enable         Turn a queue on — a workspace's or a project's own
+  disable        Turn a queue off — a workspace's or a project's own
+  resume         Clear a queue's pause — a workspace's or a project's own
   skip           Skip the held item and clear the pause
   advance        Run one pass of the queue by hand
   status         Show one line per queue: on or off, pause, active item
   history list   List finished items, oldest first
-  history show   Show one finished item with its spec
+  history show   Show one finished item with its spec, from a workspace's or a project's own history
   history clear  Delete finished items
 Run `workspace work-queue VERB --help` for a verb's options.
 
         --name NAME                  Workspace whose queue to use (default: detected from the current directory)
-        --project [NAME]             list, status and history list: every workspace of a project (read only)
+        --project [NAME]             list, status and history list: every workspace of a project (read only); add, advance, enable, disable and resume: the project's own queue
+        --target WS                  add --project: the member workspace to run the item in, or any (the default)
         --top                        add: put the item first among the queued ones; move: move it there
         --bottom                     move: move the item to the end
         --after-current              add: put the item right after the one that is running
@@ -82,7 +83,7 @@ Examples:
 ### workspace work-queue --help --json
 --- exit 0
 --- stdout
-{"usage":["workspace work-queue add workflow ID [--ref REF] [--prompt TEXT] [--input K=V]... [OPTIONS]","workspace work-queue add go ARG [--text] [--workflow ID] [--input K=V]... [OPTIONS]","workspace work-queue list [--name WORKSPACE | --project [NAME]] [--watch [--interval SECONDS]] [--json]","workspace work-queue show ITEM [--name WORKSPACE] [--json]","workspace work-queue active [--name WORKSPACE] [--watch [--interval SECONDS]] [--json]","workspace work-queue rm ITEM... [--name WORKSPACE] [--json]","workspace work-queue move ITEM (--before ID | --after ID | --top | --bottom) [--if-revision N] [--name WORKSPACE] [--json]","workspace work-queue cancel [ITEM] [--and-continue] [--name WORKSPACE] [--json]","workspace work-queue enable [--name WORKSPACE] [--json]","workspace work-queue disable [--name WORKSPACE] [--json]","workspace work-queue resume [--name WORKSPACE] [--json]","workspace work-queue skip [ITEM] [--name WORKSPACE] [--json]","workspace work-queue advance [--name WORKSPACE] [--json]","workspace work-queue status [--name WORKSPACE | --project [NAME]] [--json]","workspace work-queue history list [--since DATE] [--before DATE] [--state STATE] [--name WORKSPACE | --project [NAME]] [--json]","workspace work-queue history show ITEM [--name WORKSPACE] [--json]","workspace work-queue history clear (--before DATE | --all) [--yes] [--name WORKSPACE] [--json]"],"description":"Each workspace has its own queue of items that run one at a time (`wq` is another name for\n`work-queue`). A queue is off until `work-queue enable`. Only `work-queue advance` moves it, one\npass by hand, so run it again after each item ends.","options":[],"examples":[{"command":"workspace work-queue add workflow rpiv --prompt \"Add SSO login\"","scenario":"queue an rpiv run for that task"},{"command":"workspace work-queue list","scenario":"the queue of the workspace you are in"},{"command":"workspace work-queue show 3fa9","scenario":"one item by the start of its id"},{"command":"workspace work-queue active","scenario":"which item the queue is on, and what it waits for"},{"command":"workspace work-queue rm 3fa9","scenario":"drop one queued item"},{"command":"workspace work-queue move 3fa9 --top","scenario":"run this one next"},{"command":"workspace work-queue cancel","scenario":"stop the running item and hold the queue"},{"command":"workspace work-queue enable","scenario":"turn the queue on; the agent daemon starts the first item"}],"sections":[{"heading":"Subcommands","text":"add            Add an item to the end of a workspace's queue\n  list           Show the queue as a table\n  show           Show one queued item in full\n  active         Show the item that is running and what it waits on\n  rm             Remove queued items\n  move           Move a queued item\n  cancel         Cancel the running item and pause the queue\n  enable         Turn the workspace's queue on\n  disable        Turn the workspace's queue off\n  resume         Clear the queue's pause\n  skip           Skip the held item and clear the pause\n  advance        Run one pass of the queue by hand\n  status         Show one line per queue: on or off, pause, active item\n  history list   List finished items, oldest first\n  history show   Show one finished item with its spec\n  history clear  Delete finished items\nRun `workspace work-queue VERB --help` for a verb's options.\n\n        --name NAME                  Workspace whose queue to use (default: detected from the current directory)\n        --project [NAME]             list, status and history list: every workspace of a project (read only)\n        --top                        add: put the item first among the queued ones; move: move it there\n        --bottom                     move: move the item to the end\n        --after-current              add: put the item right after the one that is running\n        --before VALUE               add and move: place the item before this item id; history list and clear: finished before this date\n        --after ID                   add and move: place the item after this item id\n        --if-revision N              move: refuse with stale_revision unless the queue's revision is N\n        --headless                   add: run the item without a pane\n        --on-fail MODE               add: stop (pause the queue when it fails, the default) or continue\n        --dedupe-key KEY             add: adding the same key again changes nothing\n        --ref REF                    add workflow: the ticket, pull request or branch to start from\n        --prompt TEXT                add workflow: the task text\n        --input K=V                  add: a workflow input (repeatable)\n        --text                       add go: ARG is free text, not a ticket, pull request or branch\n        --workflow ID                add go: the workflow to run instead of the one config picks\n        --and-continue               cancel: go on to the next item instead of pausing the queue\n        --since DATE                 history list: finished at or after this date (2026-01-31 or 2026-01-31T09:00:00Z)\n        --state STATE                history list: only this outcome (succeeded, failed, cancelled, skipped, interrupted, launch_failed)\n        --all                        history clear: remove every finished item\n        --yes                        history clear: skip the question\n        --watch                      list and active: redraw every --interval seconds until Ctrl-C\n        --interval SECONDS           list and active with --watch: seconds between redraws (default 2)\n        --json                       Print one JSON document\n    -h, --help                       Show this help"}]}
+{"usage":["workspace work-queue add workflow ID [--ref REF] [--prompt TEXT] [--input K=V]... [OPTIONS]","workspace work-queue add go ARG [--text] [--workflow ID] [--input K=V]... [OPTIONS]","workspace work-queue list [--name WORKSPACE | --project [NAME]] [--watch [--interval SECONDS]] [--json]","workspace work-queue show ITEM [--name WORKSPACE] [--json]","workspace work-queue active [--name WORKSPACE] [--watch [--interval SECONDS]] [--json]","workspace work-queue rm ITEM... [--name WORKSPACE] [--json]","workspace work-queue move ITEM (--before ID | --after ID | --top | --bottom) [--if-revision N] [--name WORKSPACE] [--json]","workspace work-queue cancel [ITEM] [--and-continue] [--name WORKSPACE] [--json]","workspace work-queue enable [--name WORKSPACE | --project [NAME]] [--json]","workspace work-queue disable [--name WORKSPACE | --project [NAME]] [--json]","workspace work-queue resume [--name WORKSPACE | --project [NAME]] [--json]","workspace work-queue skip [ITEM] [--name WORKSPACE] [--json]","workspace work-queue advance [--name WORKSPACE | --project [NAME]] [--json]","workspace work-queue status [--name WORKSPACE | --project [NAME]] [--json]","workspace work-queue history list [--since DATE] [--before DATE] [--state STATE] [--name WORKSPACE | --project [NAME]] [--json]","workspace work-queue history show ITEM [--name WORKSPACE | --project [NAME]] [--json]","workspace work-queue history clear (--before DATE | --all) [--yes] [--name WORKSPACE] [--json]"],"description":"Each workspace has its own queue of items that run one at a time (`wq` is another name for\n`work-queue`). A queue is off until `work-queue enable`. Only `work-queue advance` moves it, one\npass by hand, so run it again after each item ends.","options":[],"examples":[{"command":"workspace work-queue add workflow rpiv --prompt \"Add SSO login\"","scenario":"queue an rpiv run for that task"},{"command":"workspace work-queue list","scenario":"the queue of the workspace you are in"},{"command":"workspace work-queue show 3fa9","scenario":"one item by the start of its id"},{"command":"workspace work-queue active","scenario":"which item the queue is on, and what it waits for"},{"command":"workspace work-queue rm 3fa9","scenario":"drop one queued item"},{"command":"workspace work-queue move 3fa9 --top","scenario":"run this one next"},{"command":"workspace work-queue cancel","scenario":"stop the running item and hold the queue"},{"command":"workspace work-queue enable","scenario":"turn the queue on; the agent daemon starts the first item"}],"sections":[{"heading":"Subcommands","text":"add            Add an item to the end of a workspace's or project's queue\n  list           Show the queue as a table\n  show           Show one queued item in full\n  active         Show the item that is running and what it waits on\n  rm             Remove queued items\n  move           Move a queued item\n  cancel         Cancel the running item and pause the queue\n  enable         Turn a queue on — a workspace's or a project's own\n  disable        Turn a queue off — a workspace's or a project's own\n  resume         Clear a queue's pause — a workspace's or a project's own\n  skip           Skip the held item and clear the pause\n  advance        Run one pass of the queue by hand\n  status         Show one line per queue: on or off, pause, active item\n  history list   List finished items, oldest first\n  history show   Show one finished item with its spec, from a workspace's or a project's own history\n  history clear  Delete finished items\nRun `workspace work-queue VERB --help` for a verb's options.\n\n        --name NAME                  Workspace whose queue to use (default: detected from the current directory)\n        --project [NAME]             list, status and history list: every workspace of a project (read only); add, advance, enable, disable and resume: the project's own queue\n        --target WS                  add --project: the member workspace to run the item in, or any (the default)\n        --top                        add: put the item first among the queued ones; move: move it there\n        --bottom                     move: move the item to the end\n        --after-current              add: put the item right after the one that is running\n        --before VALUE               add and move: place the item before this item id; history list and clear: finished before this date\n        --after ID                   add and move: place the item after this item id\n        --if-revision N              move: refuse with stale_revision unless the queue's revision is N\n        --headless                   add: run the item without a pane\n        --on-fail MODE               add: stop (pause the queue when it fails, the default) or continue\n        --dedupe-key KEY             add: adding the same key again changes nothing\n        --ref REF                    add workflow: the ticket, pull request or branch to start from\n        --prompt TEXT                add workflow: the task text\n        --input K=V                  add: a workflow input (repeatable)\n        --text                       add go: ARG is free text, not a ticket, pull request or branch\n        --workflow ID                add go: the workflow to run instead of the one config picks\n        --and-continue               cancel: go on to the next item instead of pausing the queue\n        --since DATE                 history list: finished at or after this date (2026-01-31 or 2026-01-31T09:00:00Z)\n        --state STATE                history list: only this outcome (succeeded, failed, cancelled, skipped, interrupted, launch_failed)\n        --all                        history clear: remove every finished item\n        --yes                        history clear: skip the question\n        --watch                      list and active: redraw every --interval seconds until Ctrl-C\n        --interval SECONDS           list and active with --watch: seconds between redraws (default 2)\n        --json                       Print one JSON document\n    -h, --help                       Show this help"}]}
 --- stderr
 --- end
 ### workspace work-queue add --help
@@ -91,16 +92,21 @@ Examples:
 Usage: workspace work-queue add workflow ID [--ref REF] [--prompt TEXT] [--input K=V]... [OPTIONS]
        workspace work-queue add go ARG [--text] [--workflow ID] [--input K=V]... [OPTIONS]
 
-Add an item to the end of a workspace's queue.
+Add an item to the end of a workspace's or project's queue.
 
 A `workflow` item starts a workflow run in the workspace's checkout; a `go` item runs `workspace go
 --here` there. It prints the item's id and position. Give at most one of --top, --after-current, --before and --after.
 The queue runs items only once it is on (`workspace work-queue enable`); add starts the workspace's agent
 daemon if none runs, since the daemon is what advances the queue. Adding the same --dedupe-key
 again changes nothing and says `unchanged`. Anything but `workflow` or `go` is a usage error.
+With --project the item goes to the project's own queue, which `work-queue advance --project` and a
+member's agent daemon deliver: a member workspace picks the item when it can take it. --target pins it
+to one member; no daemon is started, and a warning says when none of the member daemons answers.
 
 Options:
     --name NAME                  Workspace (default: detected from the current directory)
+    --project NAME               The project's own queue (NAME, a member workspace or a path; bare: the project of the current workspace)
+    --target WS                  With --project: the member workspace to run the item in, or any (the default)
     --top                        Put the item first among the queued ones
     --after-current              Put the item right after the one that is running
     --before ID                  Put the item before this item
@@ -122,12 +128,13 @@ Examples:
   workspace work-queue add go PROJ-42 --top    # queue `go` for a ticket and run it before the others
   workspace work-queue add go --text "Fix the flaky login spec" --on-fail continue    # queue free text; a failure does not pause the queue
   workspace work-queue add go PROJ-43 --dedupe-key PROJ-43 --json    # for a script: adding it twice answers `unchanged`
+  workspace work-queue add workflow rpiv --project api --target api.wt    # queue a run on the project queue, pinned to one member
 --- stderr
 --- end
 ### workspace work-queue add --help --json
 --- exit 0
 --- stdout
-{"usage":["workspace work-queue add workflow ID [--ref REF] [--prompt TEXT] [--input K=V]... [OPTIONS]","workspace work-queue add go ARG [--text] [--workflow ID] [--input K=V]... [OPTIONS]"],"description":"Add an item to the end of a workspace's queue.\n\nA `workflow` item starts a workflow run in the workspace's checkout; a `go` item runs `workspace go\n--here` there. It prints the item's id and position. Give at most one of --top, --after-current, --before and --after.\nThe queue runs items only once it is on (`workspace work-queue enable`); add starts the workspace's agent\ndaemon if none runs, since the daemon is what advances the queue. Adding the same --dedupe-key\nagain changes nothing and says `unchanged`. Anything but `workflow` or `go` is a usage error.","options":[{"flags":"--name NAME","description":"Workspace (default: detected from the current directory)"},{"flags":"--top","description":"Put the item first among the queued ones"},{"flags":"--after-current","description":"Put the item right after the one that is running"},{"flags":"--before ID","description":"Put the item before this item"},{"flags":"--after ID","description":"Put the item after this item"},{"flags":"--headless","description":"Run the item without a pane"},{"flags":"--on-fail MODE","description":"stop (pause the queue when it fails, the default) or continue"},{"flags":"--dedupe-key KEY","description":"Adding the same key again changes nothing"},{"flags":"--ref REF","description":"workflow: the ticket, pull request or branch to start from"},{"flags":"--prompt TEXT","description":"workflow: the task text"},{"flags":"--input K=V","description":"A workflow input (repeatable)"},{"flags":"--text","description":"go: ARG is free text, not a ticket, pull request or branch"},{"flags":"--workflow ID","description":"go: the workflow to run instead of the one config picks"},{"flags":"--json","description":"Print one JSON document"},{"flags":"-h, --help","description":"Show this help"}],"examples":[{"command":"workspace work-queue add workflow rpiv --prompt \"Add SSO login\"","scenario":"queue an rpiv run for that task"},{"command":"workspace work-queue add workflow pr-feedback --ref 123","scenario":"queue a workflow for pull request 123"},{"command":"workspace work-queue add go PROJ-42 --top","scenario":"queue `go` for a ticket and run it before the others"},{"command":"workspace work-queue add go --text \"Fix the flaky login spec\" --on-fail continue","scenario":"queue free text; a failure does not pause the queue"},{"command":"workspace work-queue add go PROJ-43 --dedupe-key PROJ-43 --json","scenario":"for a script: adding it twice answers `unchanged`"}]}
+{"usage":["workspace work-queue add workflow ID [--ref REF] [--prompt TEXT] [--input K=V]... [OPTIONS]","workspace work-queue add go ARG [--text] [--workflow ID] [--input K=V]... [OPTIONS]"],"description":"Add an item to the end of a workspace's or project's queue.\n\nA `workflow` item starts a workflow run in the workspace's checkout; a `go` item runs `workspace go\n--here` there. It prints the item's id and position. Give at most one of --top, --after-current, --before and --after.\nThe queue runs items only once it is on (`workspace work-queue enable`); add starts the workspace's agent\ndaemon if none runs, since the daemon is what advances the queue. Adding the same --dedupe-key\nagain changes nothing and says `unchanged`. Anything but `workflow` or `go` is a usage error.\nWith --project the item goes to the project's own queue, which `work-queue advance --project` and a\nmember's agent daemon deliver: a member workspace picks the item when it can take it. --target pins it\nto one member; no daemon is started, and a warning says when none of the member daemons answers.","options":[{"flags":"--name NAME","description":"Workspace (default: detected from the current directory)"},{"flags":"--project NAME","description":"The project's own queue (NAME, a member workspace or a path; bare: the project of the current workspace)"},{"flags":"--target WS","description":"With --project: the member workspace to run the item in, or any (the default)"},{"flags":"--top","description":"Put the item first among the queued ones"},{"flags":"--after-current","description":"Put the item right after the one that is running"},{"flags":"--before ID","description":"Put the item before this item"},{"flags":"--after ID","description":"Put the item after this item"},{"flags":"--headless","description":"Run the item without a pane"},{"flags":"--on-fail MODE","description":"stop (pause the queue when it fails, the default) or continue"},{"flags":"--dedupe-key KEY","description":"Adding the same key again changes nothing"},{"flags":"--ref REF","description":"workflow: the ticket, pull request or branch to start from"},{"flags":"--prompt TEXT","description":"workflow: the task text"},{"flags":"--input K=V","description":"A workflow input (repeatable)"},{"flags":"--text","description":"go: ARG is free text, not a ticket, pull request or branch"},{"flags":"--workflow ID","description":"go: the workflow to run instead of the one config picks"},{"flags":"--json","description":"Print one JSON document"},{"flags":"-h, --help","description":"Show this help"}],"examples":[{"command":"workspace work-queue add workflow rpiv --prompt \"Add SSO login\"","scenario":"queue an rpiv run for that task"},{"command":"workspace work-queue add workflow pr-feedback --ref 123","scenario":"queue a workflow for pull request 123"},{"command":"workspace work-queue add go PROJ-42 --top","scenario":"queue `go` for a ticket and run it before the others"},{"command":"workspace work-queue add go --text \"Fix the flaky login spec\" --on-fail continue","scenario":"queue free text; a failure does not pause the queue"},{"command":"workspace work-queue add go PROJ-43 --dedupe-key PROJ-43 --json","scenario":"for a script: adding it twice answers `unchanged`"},{"command":"workspace work-queue add workflow rpiv --project api --target api.wt","scenario":"queue a run on the project queue, pinned to one member"}]}
 --- stderr
 --- end
 ### workspace work-queue list --help
@@ -312,82 +319,89 @@ Examples:
 ### workspace work-queue enable --help
 --- exit 0
 --- stdout
-Usage: workspace work-queue enable [--name WORKSPACE] [--json]
+Usage: workspace work-queue enable [--name WORKSPACE | --project [NAME]] [--json]
 
-Turn the workspace's queue on.
+Turn a queue on — a workspace's or a project's own.
 
-A queue is off until it is enabled; `work-queue add` alone does not run anything. Enable it and the
-workspace's agent daemon (started now if none runs) advances it: after each turn of an agent ends and on its
-scan. The setting is kept in the queue file. A daemon that can't be started is a warning; then run
-`workspace agentd --ensure` to try again, or `workspace work-queue advance` by hand.
+A queue is off until it is enabled; `work-queue add` alone does not run anything. Enable a workspace's and
+its agent daemon (started now if none runs) advances it: after each turn of an agent ends and on its scan.
+Enable a project's own with --project and any member's agent daemon delivers it. The setting is kept in the
+queue file. A daemon that can't be started, or a project whose members' daemons all answer nothing, is a
+warning; then run `workspace agentd --ensure`, or `workspace work-queue advance` by hand.
 
 Options:
     --name NAME                  Workspace (default: detected from the current directory)
+    --project [NAME]             The project's own queue (NAME, a member workspace or a path; bare: the project of the current workspace)
     --json                       Print one JSON document
     -h, --help                   Show this help
 
 Examples:
   workspace work-queue enable    # turn the queue on; the agent daemon starts the first item
   workspace work-queue enable --name api.worktree-x    # turn on another workspace's queue
+  workspace work-queue enable --project api    # turn on the project's own queue
   workspace work-queue enable --json    # one JSON document: `enabled` or `unchanged`
 --- stderr
 --- end
 ### workspace work-queue enable --help --json
 --- exit 0
 --- stdout
-{"usage":["workspace work-queue enable [--name WORKSPACE] [--json]"],"description":"Turn the workspace's queue on.\n\nA queue is off until it is enabled; `work-queue add` alone does not run anything. Enable it and the\nworkspace's agent daemon (started now if none runs) advances it: after each turn of an agent ends and on its\nscan. The setting is kept in the queue file. A daemon that can't be started is a warning; then run\n`workspace agentd --ensure` to try again, or `workspace work-queue advance` by hand.","options":[{"flags":"--name NAME","description":"Workspace (default: detected from the current directory)"},{"flags":"--json","description":"Print one JSON document"},{"flags":"-h, --help","description":"Show this help"}],"examples":[{"command":"workspace work-queue enable","scenario":"turn the queue on; the agent daemon starts the first item"},{"command":"workspace work-queue enable --name api.worktree-x","scenario":"turn on another workspace's queue"},{"command":"workspace work-queue enable --json","scenario":"one JSON document: `enabled` or `unchanged`"}]}
+{"usage":["workspace work-queue enable [--name WORKSPACE | --project [NAME]] [--json]"],"description":"Turn a queue on — a workspace's or a project's own.\n\nA queue is off until it is enabled; `work-queue add` alone does not run anything. Enable a workspace's and\nits agent daemon (started now if none runs) advances it: after each turn of an agent ends and on its scan.\nEnable a project's own with --project and any member's agent daemon delivers it. The setting is kept in the\nqueue file. A daemon that can't be started, or a project whose members' daemons all answer nothing, is a\nwarning; then run `workspace agentd --ensure`, or `workspace work-queue advance` by hand.","options":[{"flags":"--name NAME","description":"Workspace (default: detected from the current directory)"},{"flags":"--project [NAME]","description":"The project's own queue (NAME, a member workspace or a path; bare: the project of the current workspace)"},{"flags":"--json","description":"Print one JSON document"},{"flags":"-h, --help","description":"Show this help"}],"examples":[{"command":"workspace work-queue enable","scenario":"turn the queue on; the agent daemon starts the first item"},{"command":"workspace work-queue enable --name api.worktree-x","scenario":"turn on another workspace's queue"},{"command":"workspace work-queue enable --project api","scenario":"turn on the project's own queue"},{"command":"workspace work-queue enable --json","scenario":"one JSON document: `enabled` or `unchanged`"}]}
 --- stderr
 --- end
 ### workspace work-queue disable --help
 --- exit 0
 --- stdout
-Usage: workspace work-queue disable [--name WORKSPACE] [--json]
+Usage: workspace work-queue disable [--name WORKSPACE | --project [NAME]] [--json]
 
-Turn the workspace's queue off.
+Turn a queue off — a workspace's or a project's own.
 
 The running item keeps going and is still read by a pass; no new item starts.
 
 Options:
     --name NAME                  Workspace (default: detected from the current directory)
+    --project [NAME]             The project's own queue (NAME, a member workspace or a path; bare: the project of the current workspace)
     --json                       Print one JSON document
     -h, --help                   Show this help
 
 Examples:
   workspace work-queue disable    # stop the queue from starting anything new
   workspace work-queue disable --name api.worktree-x    # the same for another workspace
+  workspace work-queue disable --project api    # the same for the project's own queue
   workspace work-queue disable --json    # one JSON document: `disabled` or `unchanged`
 --- stderr
 --- end
 ### workspace work-queue disable --help --json
 --- exit 0
 --- stdout
-{"usage":["workspace work-queue disable [--name WORKSPACE] [--json]"],"description":"Turn the workspace's queue off.\n\nThe running item keeps going and is still read by a pass; no new item starts.","options":[{"flags":"--name NAME","description":"Workspace (default: detected from the current directory)"},{"flags":"--json","description":"Print one JSON document"},{"flags":"-h, --help","description":"Show this help"}],"examples":[{"command":"workspace work-queue disable","scenario":"stop the queue from starting anything new"},{"command":"workspace work-queue disable --name api.worktree-x","scenario":"the same for another workspace"},{"command":"workspace work-queue disable --json","scenario":"one JSON document: `disabled` or `unchanged`"}]}
+{"usage":["workspace work-queue disable [--name WORKSPACE | --project [NAME]] [--json]"],"description":"Turn a queue off — a workspace's or a project's own.\n\nThe running item keeps going and is still read by a pass; no new item starts.","options":[{"flags":"--name NAME","description":"Workspace (default: detected from the current directory)"},{"flags":"--project [NAME]","description":"The project's own queue (NAME, a member workspace or a path; bare: the project of the current workspace)"},{"flags":"--json","description":"Print one JSON document"},{"flags":"-h, --help","description":"Show this help"}],"examples":[{"command":"workspace work-queue disable","scenario":"stop the queue from starting anything new"},{"command":"workspace work-queue disable --name api.worktree-x","scenario":"the same for another workspace"},{"command":"workspace work-queue disable --project api","scenario":"the same for the project's own queue"},{"command":"workspace work-queue disable --json","scenario":"one JSON document: `disabled` or `unchanged`"}]}
 --- stderr
 --- end
 ### workspace work-queue resume --help
 --- exit 0
 --- stdout
-Usage: workspace work-queue resume [--name WORKSPACE] [--json]
+Usage: workspace work-queue resume [--name WORKSPACE | --project [NAME]] [--json]
 
-Clear the queue's pause.
+Clear a queue's pause — a workspace's or a project's own.
 
 A failed or cancelled item pauses the queue. Resume changes only the pause; a held item is still held (see `work-queue skip`).
 
 Options:
     --name NAME                  Workspace (default: detected from the current directory)
+    --project [NAME]             The project's own queue (NAME, a member workspace or a path; bare: the project of the current workspace)
     --json                       Print one JSON document
     -h, --help                   Show this help
 
 Examples:
   workspace work-queue resume    # let the queue go on after a pause
   workspace work-queue resume --name api.worktree-x    # the same for another workspace
+  workspace work-queue resume --project api    # the same for the project's own queue
   workspace work-queue resume --json    # one JSON document: `resumed` or `unchanged`
 --- stderr
 --- end
 ### workspace work-queue resume --help --json
 --- exit 0
 --- stdout
-{"usage":["workspace work-queue resume [--name WORKSPACE] [--json]"],"description":"Clear the queue's pause.\n\nA failed or cancelled item pauses the queue. Resume changes only the pause; a held item is still held (see `work-queue skip`).","options":[{"flags":"--name NAME","description":"Workspace (default: detected from the current directory)"},{"flags":"--json","description":"Print one JSON document"},{"flags":"-h, --help","description":"Show this help"}],"examples":[{"command":"workspace work-queue resume","scenario":"let the queue go on after a pause"},{"command":"workspace work-queue resume --name api.worktree-x","scenario":"the same for another workspace"},{"command":"workspace work-queue resume --json","scenario":"one JSON document: `resumed` or `unchanged`"}]}
+{"usage":["workspace work-queue resume [--name WORKSPACE | --project [NAME]] [--json]"],"description":"Clear a queue's pause — a workspace's or a project's own.\n\nA failed or cancelled item pauses the queue. Resume changes only the pause; a held item is still held (see `work-queue skip`).","options":[{"flags":"--name NAME","description":"Workspace (default: detected from the current directory)"},{"flags":"--project [NAME]","description":"The project's own queue (NAME, a member workspace or a path; bare: the project of the current workspace)"},{"flags":"--json","description":"Print one JSON document"},{"flags":"-h, --help","description":"Show this help"}],"examples":[{"command":"workspace work-queue resume","scenario":"let the queue go on after a pause"},{"command":"workspace work-queue resume --name api.worktree-x","scenario":"the same for another workspace"},{"command":"workspace work-queue resume --project api","scenario":"the same for the project's own queue"},{"command":"workspace work-queue resume --json","scenario":"one JSON document: `resumed` or `unchanged`"}]}
 --- stderr
 --- end
 ### workspace work-queue skip --help
@@ -420,7 +434,7 @@ Examples:
 ### workspace work-queue advance --help
 --- exit 0
 --- stdout
-Usage: workspace work-queue advance [--name WORKSPACE] [--json]
+Usage: workspace work-queue advance [--name WORKSPACE | --project [NAME]] [--json]
 
 Run one pass of the queue by hand.
 
@@ -430,22 +444,26 @@ on first with `workspace work-queue enable`; an off queue starts nothing. The ag
 for an enabled queue; run it by hand when the daemon is down (`work-queue status` says). Each thing the pass did
 is printed as a sentence; the exit code is 1 when the pass hit a failure (a start that failed, a lost claim, an
 interrupted, failed or cancelled run), 3 when only some rows did, and 0 when an item is just held at a gate.
+With --project the pass runs the project's own queue instead of a member's: a claimed item starts in the first
+member workspace that can take it — no going run, no lock its workflow needs, a daemon that answers.
 
 Options:
     --name NAME                  Workspace (default: detected from the current directory)
+    --project [NAME]             The project's own queue (NAME, a member workspace or a path; bare: the project of the current workspace)
     --json                       Print one JSON document
     -h, --help                   Show this help
 
 Examples:
   workspace work-queue advance    # with the agent daemon down: start the next item by hand
   workspace work-queue advance --name api.worktree-x    # one pass for another workspace
+  workspace work-queue advance --project api    # one pass of the project's shared queue, in its first free member
   workspace work-queue advance --json    # for a script: one row per thing the pass did
 --- stderr
 --- end
 ### workspace work-queue advance --help --json
 --- exit 0
 --- stdout
-{"usage":["workspace work-queue advance [--name WORKSPACE] [--json]"],"description":"Run one pass of the queue by hand.\n\nThe pass reads the running item and finishes or holds it, or starts the next item when the queue is on, not\npaused and no workflow run is going in the workspace. It works in the workspace's own checkout. Turn the queue\non first with `workspace work-queue enable`; an off queue starts nothing. The agent daemon runs this same pass\nfor an enabled queue; run it by hand when the daemon is down (`work-queue status` says). Each thing the pass did\nis printed as a sentence; the exit code is 1 when the pass hit a failure (a start that failed, a lost claim, an\ninterrupted, failed or cancelled run), 3 when only some rows did, and 0 when an item is just held at a gate.","options":[{"flags":"--name NAME","description":"Workspace (default: detected from the current directory)"},{"flags":"--json","description":"Print one JSON document"},{"flags":"-h, --help","description":"Show this help"}],"examples":[{"command":"workspace work-queue advance","scenario":"with the agent daemon down: start the next item by hand"},{"command":"workspace work-queue advance --name api.worktree-x","scenario":"one pass for another workspace"},{"command":"workspace work-queue advance --json","scenario":"for a script: one row per thing the pass did"}]}
+{"usage":["workspace work-queue advance [--name WORKSPACE | --project [NAME]] [--json]"],"description":"Run one pass of the queue by hand.\n\nThe pass reads the running item and finishes or holds it, or starts the next item when the queue is on, not\npaused and no workflow run is going in the workspace. It works in the workspace's own checkout. Turn the queue\non first with `workspace work-queue enable`; an off queue starts nothing. The agent daemon runs this same pass\nfor an enabled queue; run it by hand when the daemon is down (`work-queue status` says). Each thing the pass did\nis printed as a sentence; the exit code is 1 when the pass hit a failure (a start that failed, a lost claim, an\ninterrupted, failed or cancelled run), 3 when only some rows did, and 0 when an item is just held at a gate.\nWith --project the pass runs the project's own queue instead of a member's: a claimed item starts in the first\nmember workspace that can take it — no going run, no lock its workflow needs, a daemon that answers.","options":[{"flags":"--name NAME","description":"Workspace (default: detected from the current directory)"},{"flags":"--project [NAME]","description":"The project's own queue (NAME, a member workspace or a path; bare: the project of the current workspace)"},{"flags":"--json","description":"Print one JSON document"},{"flags":"-h, --help","description":"Show this help"}],"examples":[{"command":"workspace work-queue advance","scenario":"with the agent daemon down: start the next item by hand"},{"command":"workspace work-queue advance --name api.worktree-x","scenario":"one pass for another workspace"},{"command":"workspace work-queue advance --project api","scenario":"one pass of the project's shared queue, in its first free member"},{"command":"workspace work-queue advance --json","scenario":"for a script: one row per thing the pass did"}]}
 --- stderr
 --- end
 ### workspace work-queue status --help
@@ -510,27 +528,29 @@ Examples:
 ### workspace work-queue history show --help
 --- exit 0
 --- stdout
-Usage: workspace work-queue history show ITEM [--name WORKSPACE] [--json]
+Usage: workspace work-queue history show ITEM [--name WORKSPACE | --project [NAME]] [--json]
 
-Show one finished item with its spec.
+Show one finished item with its spec, from a workspace's or a project's own history.
 
 ITEM is an item id or a unique start of one. The next action is the `work-queue add` that queues it again.
 
 Options:
     --name NAME                  Workspace (default: detected from the current directory)
+    --project [NAME]             The project's own queue (NAME, a member workspace or a path; bare: the project of the current workspace)
     --json                       Print one JSON document
     -h, --help                   Show this help
 
 Examples:
   workspace work-queue history show 3fa9    # what ran, how it ended and its run id
   workspace work-queue history show 3fa9 --name api.worktree-x    # the same in another workspace
+  workspace work-queue history show 3fa9 --project api    # the same in a project's own history
   workspace work-queue history show 3fa9 --json    # one JSON document, with the command that adds it again
 --- stderr
 --- end
 ### workspace work-queue history show --help --json
 --- exit 0
 --- stdout
-{"usage":["workspace work-queue history show ITEM [--name WORKSPACE] [--json]"],"description":"Show one finished item with its spec.\n\nITEM is an item id or a unique start of one. The next action is the `work-queue add` that queues it again.","options":[{"flags":"--name NAME","description":"Workspace (default: detected from the current directory)"},{"flags":"--json","description":"Print one JSON document"},{"flags":"-h, --help","description":"Show this help"}],"examples":[{"command":"workspace work-queue history show 3fa9","scenario":"what ran, how it ended and its run id"},{"command":"workspace work-queue history show 3fa9 --name api.worktree-x","scenario":"the same in another workspace"},{"command":"workspace work-queue history show 3fa9 --json","scenario":"one JSON document, with the command that adds it again"}]}
+{"usage":["workspace work-queue history show ITEM [--name WORKSPACE | --project [NAME]] [--json]"],"description":"Show one finished item with its spec, from a workspace's or a project's own history.\n\nITEM is an item id or a unique start of one. The next action is the `work-queue add` that queues it again.","options":[{"flags":"--name NAME","description":"Workspace (default: detected from the current directory)"},{"flags":"--project [NAME]","description":"The project's own queue (NAME, a member workspace or a path; bare: the project of the current workspace)"},{"flags":"--json","description":"Print one JSON document"},{"flags":"-h, --help","description":"Show this help"}],"examples":[{"command":"workspace work-queue history show 3fa9","scenario":"what ran, how it ended and its run id"},{"command":"workspace work-queue history show 3fa9 --name api.worktree-x","scenario":"the same in another workspace"},{"command":"workspace work-queue history show 3fa9 --project api","scenario":"the same in a project's own history"},{"command":"workspace work-queue history show 3fa9 --json","scenario":"one JSON document, with the command that adds it again"}]}
 --- stderr
 --- end
 ### workspace work-queue history clear --help
@@ -586,14 +606,14 @@ Usage: workspace work-queue add workflow ID [--ref REF] [--prompt TEXT] [--input
        workspace work-queue rm ITEM... [--name WORKSPACE] [--json]
        workspace work-queue move ITEM (--before ID | --after ID | --top | --bottom) [--if-revision N] [--name WORKSPACE] [--json]
        workspace work-queue cancel [ITEM] [--and-continue] [--name WORKSPACE] [--json]
-       workspace work-queue enable [--name WORKSPACE] [--json]
-       workspace work-queue disable [--name WORKSPACE] [--json]
-       workspace work-queue resume [--name WORKSPACE] [--json]
+       workspace work-queue enable [--name WORKSPACE | --project [NAME]] [--json]
+       workspace work-queue disable [--name WORKSPACE | --project [NAME]] [--json]
+       workspace work-queue resume [--name WORKSPACE | --project [NAME]] [--json]
        workspace work-queue skip [ITEM] [--name WORKSPACE] [--json]
-       workspace work-queue advance [--name WORKSPACE] [--json]
+       workspace work-queue advance [--name WORKSPACE | --project [NAME]] [--json]
        workspace work-queue status [--name WORKSPACE | --project [NAME]] [--json]
        workspace work-queue history list [--since DATE] [--before DATE] [--state STATE] [--name WORKSPACE | --project [NAME]] [--json]
-       workspace work-queue history show ITEM [--name WORKSPACE] [--json]
+       workspace work-queue history show ITEM [--name WORKSPACE | --project [NAME]] [--json]
        workspace work-queue history clear (--before DATE | --all) [--yes] [--name WORKSPACE] [--json]
 
 Each workspace has its own queue of items that run one at a time (`wq` is another name for
@@ -601,26 +621,27 @@ Each workspace has its own queue of items that run one at a time (`wq` is anothe
 pass by hand, so run it again after each item ends.
 
 Subcommands:
-  add            Add an item to the end of a workspace's queue
+  add            Add an item to the end of a workspace's or project's queue
   list           Show the queue as a table
   show           Show one queued item in full
   active         Show the item that is running and what it waits on
   rm             Remove queued items
   move           Move a queued item
   cancel         Cancel the running item and pause the queue
-  enable         Turn the workspace's queue on
-  disable        Turn the workspace's queue off
-  resume         Clear the queue's pause
+  enable         Turn a queue on — a workspace's or a project's own
+  disable        Turn a queue off — a workspace's or a project's own
+  resume         Clear a queue's pause — a workspace's or a project's own
   skip           Skip the held item and clear the pause
   advance        Run one pass of the queue by hand
   status         Show one line per queue: on or off, pause, active item
   history list   List finished items, oldest first
-  history show   Show one finished item with its spec
+  history show   Show one finished item with its spec, from a workspace's or a project's own history
   history clear  Delete finished items
 Run `workspace work-queue VERB --help` for a verb's options.
 
         --name NAME                  Workspace whose queue to use (default: detected from the current directory)
-        --project [NAME]             list, status and history list: every workspace of a project (read only)
+        --project [NAME]             list, status and history list: every workspace of a project (read only); add, advance, enable, disable and resume: the project's own queue
+        --target WS                  add --project: the member workspace to run the item in, or any (the default)
         --top                        add: put the item first among the queued ones; move: move it there
         --bottom                     move: move the item to the end
         --after-current              add: put the item right after the one that is running

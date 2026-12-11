@@ -167,10 +167,10 @@ The same pane list carries `waits` per pane: every open wait as `agent_id`, `too
 
 ## Work queue
 
-`work-queue` (alias `wq`) action verbs (`add`, `rm`, `move`, `cancel`, `enable`, `disable`, `resume`, `skip`, `advance`, `history clear`) print an [action document](#actions) with two more top-level keys, `queue` (the workspace) and `revision` (the queue file's revision, which `move --if-revision` takes). Each row is `{"workspace","outcome","id","position","kind"}`; `id`, `position` and `kind` are null where no item applies (`enable`, `resume`, `history clear`, an `advance` refusal). There is no `message` key. Rows add keys where they apply:
+`work-queue` (alias `wq`) action verbs (`add`, `rm`, `move`, `cancel`, `enable`, `disable`, `resume`, `skip`, `advance`, `history clear`) print an [action document](#actions) with two more top-level keys, `queue` (the workspace, or the project for an `add`/`enable`/`disable`/`resume`/`advance` under `--project`) and `revision` (the queue file's revision, which `move --if-revision` takes). Each row is `{"workspace","outcome","id","position","kind"}`; a row of a `--project` write also carries `project` (its `workspace` key names the project, as `queue` does); `id`, `position` and `kind` are null where no item applies (`enable`, `resume`, `history clear`, an `advance` refusal). There is no `message` key. Rows add keys where they apply:
 
 - `advance` rows (and the pass rows of `cancel --and-continue`) add `reason`, `run_id` and `next_actions`; `id` and `kind` are null on a refusal.
-- An `add` or `enable` row adds `warnings` (`daemon_not_started`, with `workspace` and `message`) when the agent daemon could not be started; the change itself is made. A `cancel` row adds `run_id`, and `skip` adds `run_id` and, while the run still goes, `warnings` (a list of `{code, message}`; the document's `warnings` carries them too) and `next_actions`.
+- An `add` or `enable` row adds `warnings` (`daemon_not_started`, with `workspace` and `message`, for a workspace's daemon that could not be started; `daemon_not_running`, with `project` and `message`, for an `enable --project` or `add --project` whose members' daemons all answer nothing); the change itself is made. A `cancel` row adds `run_id`, and `skip` adds `run_id` and, while the run still goes, `warnings` (a list of `{code, message}`; the document's `warnings` carries them too) and `next_actions`.
 - `history clear` adds `count`.
 
 `outcome` by verb: `add` gives `added` or `unchanged`; `rm` `removed`; `move` `moved` or `unchanged`; `enable` `enabled` or `unchanged`; `disable` `disabled` or `unchanged`; `resume` `resumed` or `unchanged`; `skip` `skipped`; `cancel` `cancelled`; `history clear` `cleared`, `unchanged` or `cancelled` (the question was answered no). For `advance`:
@@ -203,7 +203,7 @@ The reading verbs print a success document with a `warnings` list and their payl
 | `show` | `workspace`, `item` (the full item: its `spec`, `result` and the rest, plus `position`, `what` and `run_id`) and `next_actions` |
 | `active` | `workspace`, `item` (an item row, or null when nothing is active), `waiting_on` (`on`, `reason`, `run_id`, `run_state`, `step`; null with no item) and `next_actions` |
 | `history list` | `entries`, each a finished item with `outcome`, `reason`, `finished_at` and `workspace`, and `next_actions` |
-| `history show` | `workspace`, `entry` and `next_actions` (the `work-queue add` that queues it again) |
+| `history show` | `workspace` — or `project`, for a project history read —, `entry` and `next_actions` (the `work-queue add` that queues it again, with `--name` or `--project`) |
 
 `list --watch` and `active --watch` are refused with `--json` (a usage error), because a redrawn screen is not a document.
 
@@ -549,6 +549,7 @@ The plan (`rename --dry-run --json`, from `RenamePlan::Plan#to_h`) has these fie
 | `unsupported_agent` | The pane's agent can't be restarted. From `agent-run send --when-idle`: the pane runs an agent whose screen can't be checked for an open dialog or a draft (Codex, OpenCode, Pi; only Claude Code is supported), so nothing was queued. `details.kind`. |
 | `pane_waiting` | `agent-run send --when-idle`, `--clear-first` or `--interrupt`: the pane's agent waits on a person (a permission prompt or question, or `AskUserQuestion`/`ExitPlanMode` is running), so nothing was queued; answer it first. `ai restart`: the same wait refuses the restart, and no flag overrides it. `details.reason`: `waiting` or `question_open`. |
 | `queue_full` | `agent-run send --when-idle` or `--clear-first`: the pane already has 8 prompts queued, so nothing was queued. `work-queue add`: the workspace's queue already holds the most items. `details.limit`. |
+| `invalid_queue_target` | `work-queue add`: an item's target is `"any"` or the name of a workspace. `details.target`. |
 | `item_active` | `work-queue rm` or `move`: the item is active or held; use `work-queue cancel`. `details.id`, `details.state`. |
 | `item_not_active` | `work-queue cancel`: the item is only queued, or nothing is current, so there is no run to cancel; use `work-queue rm` for a queued item. `details.id`, `details.state`. |
 | `item_not_held` | `work-queue skip`: the item is not held, or no item is held; a failed run that ended has already moved to history. `details.id`, `details.state`, `details.next_actions`. |

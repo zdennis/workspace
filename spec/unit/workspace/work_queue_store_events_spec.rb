@@ -153,4 +153,22 @@ RSpec.describe Workspace::WorkQueueStore, "events" do
 
     expect(plain.snapshot["paused"]).to include("reason" => "x")
   end
+
+  it "carries a project identity, not a workspace one, for a project queue's events and history" do
+    project_path = File.join(dir, "project-queue.json")
+    project_log = event_log_class.new(project_path)
+    project_store = described_class.new(path: project_path,
+      history: Workspace::WorkQueueHistory.new(path: File.join(dir, "project-history.jsonl")),
+      workspace: "api", project: "api", event_log: project_log)
+
+    id = project_store.add(kind: "workflow", spec: {"workflow" => "rpiv"})[1]["id"]
+    project_store.transaction { |q| q.finish(id, outcome: "succeeded") }
+
+    type, project, data = project_log.events.last
+    expect(type).to eq("work_queue_item_finished")
+    expect(project).to eq("api")
+    expect(data).not_to have_key("workspace")
+    expect(data).to include("project" => "api", "id" => id, "outcome" => "succeeded")
+    expect(project_store.history.entries.first).to include("id" => id, "project" => "api")
+  end
 end

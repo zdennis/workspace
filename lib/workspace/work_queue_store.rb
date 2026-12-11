@@ -93,10 +93,12 @@ module Workspace
       # @param on_fail [String] `stop` or `continue`
       # @param dedupe_key [String, nil]
       # @param added_by [String, nil]
+      # @param target [String, nil] `"any"` or the workspace to run the item in; nil means
+      #   the item's own queue's workspace
       # @return [Array(Symbol, Hash, Integer)] `:added` or `:unchanged`, the item and its position from 1
-      # @raise [Workspace::Error] `queue_full`, `unknown_queue_item`, `ambiguous_queue_item`
-      #   or `item_active` for a `before:` target that is not queued
-      def add(kind:, spec:, position: :bottom, headless: false, on_fail: "stop", dedupe_key: nil, added_by: nil)
+      # @raise [Workspace::Error] `queue_full`, `invalid_queue_target`, `unknown_queue_item`,
+      #   `ambiguous_queue_item` or `item_active` for a `before:` target that is not queued
+      def add(kind:, spec:, position: :bottom, headless: false, on_fail: "stop", dedupe_key: nil, added_by: nil, target: nil)
         if dedupe_key
           same = items.find { |i| i["dedupe_key"] == dedupe_key }
           return [:unchanged, same, items.index(same) + 1] if same
@@ -105,10 +107,15 @@ module Workspace
           raise Workspace::Error.new("The work queue already holds #{@store.max_items} items; remove one first.",
             code: "queue_full", details: {limit: @store.max_items})
         end
+        valid_target = target.nil? || (target.is_a?(String) && !target.strip.empty?)
+        unless valid_target
+          raise Workspace::Error.new("An item's target is \"any\" or the name of a workspace, not #{target.inspect}.",
+            code: "invalid_queue_target", details: {target: target})
+        end
         item = {"id" => @store.unused_id(items), "kind" => kind, "spec" => spec, "headless" => headless,
                 "on_fail" => on_fail, "added_at" => @store.now, "added_by" => added_by,
-                "dedupe_key" => dedupe_key, "state" => "queued", "started_at" => nil, "reason" => nil,
-                "result" => {"run_id" => nil, "log_path" => nil, "error" => nil}}
+                "dedupe_key" => dedupe_key, "target" => target, "state" => "queued", "started_at" => nil,
+                "reason" => nil, "result" => {"run_id" => nil, "log_path" => nil, "error" => nil}}
         index = insertion_index(position)
         items.insert(index, item)
         [:added, item, index + 1]
@@ -188,13 +195,15 @@ module Workspace
         was
       end
 
-      # Claims the first queued item: it becomes `starting`.
+      # Claims the first queued item: it becomes `starting`. A `where` block narrows which queued
+      # items may be claimed; the first one passing it wins.
       #
       # @param claimed_by [Hash] `{"pid", "started"}` of the claiming process
+      # @param where [Proc, nil] item to whether it may be claimed; nil takes any queued item
       # @return [Hash, nil] the item with its claim, or nil when none is queued or a current item exists
-      def claim_next(claimed_by:)
+      def claim_next(claimed_by:, where: nil)
         return nil if current
-        item = items.find { |i| i["state"] == "queued" }
+        item = items.find { |i| i["state"] == "queued" && (where.nil? || where.call(i)) }
         return nil unless item
         now = @store.now
         item.merge!("state" => "starting", "claim" => @store.claim_token, "claimed_at" => now,
@@ -302,11 +311,15 @@ module Workspace
     # @param clock [#now] time source
     # @param id_generator [#call] returns a new item id
     # @param max_items [Integer] most items the queue may hold
-    # @param workspace [String, nil] the queue's workspace, the `project` and `data.workspace` of its events
+    # @param workspace [String, nil] the queue's owner name, the `project` field of its {EventLog#record} calls
+    # @param project [String, nil] the project queue's project, when this is one: stamped onto every history
+    #   entry and carried as the `data.project` of its events instead of a `data.workspace`, so a per-workspace
+    #   reader never claims them
     # @param event_log [Workspace::EventLog, nil] where transitions are recorded; nil records none
-    def initialize(path:, history:, clock: Time, id_generator: -> { SecureRandom.hex(4) }, max_items: MAX_ITEMS, workspace: nil, event_log: nil)
+    def initialize(path:, history:, clock: Time, id_generator: -> { SecureRandom.hex(4) }, max_items: MAX_ITEMS, workspace: nil, project: nil, event_log: nil)
       @path = path
       @workspace = workspace
+      @project = project
       @event_log = event_log
       @history = history
       @clock = clock
@@ -340,9 +353,10 @@ module Workspace
       events = []
       changed = false
       after = lambda do |_|
-        pending.each { |entry| @history.append_locked(entry) }
+        pending.each { |entry| @history.append_locked(@project ? entry.merge("project" => @project) : entry) }
         @history.prune if changed
-        events.each { |type, data| @event_log&.record(type: type, project: @workspace, data: data.merge("workspace" => @workspace)) }
+        identity = @project ? {"project" => @project} : {"workspace" => @workspace}
+        events.each { |type, data| @event_log&.record(type: type, project: @project || @workspace, data: data.merge(identity)) }
       end
       @file.exclusive(write: :if_changed, after: after) do |data|
         before = JSON.generate(data)

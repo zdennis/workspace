@@ -52,6 +52,34 @@ RSpec.describe Workspace::WorkQueueStore do
       expect(File.stat(path).mode & 0o777).to eq(0o600)
     end
 
+    it "leaves a target off the options as nil" do
+      _, item, = add
+      expect(item["target"]).to be_nil
+    end
+
+    it "records a target of any" do
+      _, item, = add({}, target: "any")
+      expect(item["target"]).to eq("any")
+      expect(store.snapshot["items"].first["target"]).to eq("any")
+    end
+
+    it "records a target naming a workspace" do
+      _, item, = add({}, target: "api")
+      expect(item["target"]).to eq("api")
+    end
+
+    it "refuses an empty target" do
+      expect(code_of { add({}, target: "") }).to eq("invalid_queue_target")
+    end
+
+    it "refuses a blank target" do
+      expect(code_of { add({}, target: "   ") }).to eq("invalid_queue_target")
+    end
+
+    it "refuses a target that is not a string" do
+      expect(code_of { add({}, target: 12) }).to eq("invalid_queue_target")
+    end
+
     it "retries an id that is taken" do
       store
       generated = %w[aaaa1111 aaaa1111 bbbb2222].each

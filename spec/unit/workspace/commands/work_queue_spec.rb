@@ -14,6 +14,12 @@ RSpec.describe Workspace::Commands::WorkQueue do
   end
   let(:store) { stores["api-w"] }
   let(:history) { histories["api-w"] }
+  let(:project_stores) do
+    Hash.new do |hash, name|
+      hash[name] = Workspace::WorkQueueStore.new(path: File.join(dir, "#{name}.json"), history: histories[name], clock: clock,
+        id_generator: -> { ids.next }, project: name)
+    end
+  end
   let(:advance) { double("advance", call: [{"outcome" => "started", "id" => "aaaa1111", "kind" => "workflow", "reason" => nil, "run_id" => "r9", "next_actions" => []}]) }
   let(:decisions) { double("decisions", cancel: nil) }
   let(:run_state) { "running" }
@@ -30,7 +36,7 @@ RSpec.describe Workspace::Commands::WorkQueue do
   let(:go) { double("go", in_place_checkout: Workspace::Commands::WorkflowStart::Here.new(workspace: "api-w", path: "/repo/api-w", caller_pane: nil)) }
   let(:project) do
     Workspace::ProjectCatalog::Project.new(name: "api", members: [
-      Workspace::ProjectCatalog::Member.new(workspace: "api-w"), Workspace::ProjectCatalog::Member.new(workspace: "other")
+      Workspace::ProjectCatalog::Member.new(workspace: "api-w", path: "/repo/api-w"), Workspace::ProjectCatalog::Member.new(workspace: "other", path: "/repo/other")
     ])
   end
   let(:status_scope) { double("status_scope", resolve: Workspace::StatusScope::Scope.new(kind: :project, project: project)) }
@@ -45,7 +51,8 @@ RSpec.describe Workspace::Commands::WorkQueue do
   let(:command) do
     described_class.new(store_factory: ->(name) { stores[name] }, history_factory: ->(name) { histories[name] },
       advance: advance, decisions: decisions, run_store: run_store, checkout: checkout, go: go, status_scope: status_scope,
-      agent_ensurer: agent_ensurer, agent_running: agent_running, clock: clock, working_dir: "/repo/api-w", output: output, error_output: error_output, input: input)
+      agent_ensurer: agent_ensurer, agent_running: agent_running, clock: clock, working_dir: "/repo/api-w", output: output, error_output: error_output, input: input,
+      project_store_factory: ->(name) { project_stores[name] })
   end
 
   before do
@@ -118,6 +125,107 @@ RSpec.describe Workspace::Commands::WorkQueue do
 
     it "queues a go item when it can run in place" do
       expect(command.add(kind: "go", spec: {"text" => "fix it"}).first).to include("outcome" => "added", "kind" => "go")
+    end
+  end
+
+  describe "#add --project" do
+    let(:project_command) do
+      described_class.new(store_factory: ->(name) { stores[name] }, history_factory: ->(name) { histories[name] },
+        advance: advance, decisions: decisions, run_store: run_store, checkout: checkout, go: go, status_scope: status_scope,
+        agent_ensurer: agent_ensurer, agent_running: agent_running, clock: clock, working_dir: "/repo/api-w",
+        output: output, error_output: error_output, input: input, project_store_factory: ->(name) { project_stores[name] })
+    end
+
+    it "lands the item in the project's own file with target any, and not in the workspace's" do
+      rows = project_command.add(kind: "workflow", spec: {"workflow" => "rpiv"}, project: "api")
+
+      expect(rows.first).to include("outcome" => "added", "kind" => "workflow")
+      expect(project_stores["api"].snapshot["items"].first).to include("kind" => "workflow", "target" => "any", "added_by" => "person")
+      expect(store.snapshot["items"]).to be_empty
+      expect(output.string).to include("Queued aaaa1111 (workflow) at position 1 in project 'api'.")
+    end
+
+    it "resolves the project through the status scope, as advance --project does" do
+      project_command.add(kind: "workflow", spec: {}, project: true)
+
+      expect(status_scope).to have_received(:resolve).with(name: nil, project: true, all: nil, working_dir: "/repo/api-w")
+    end
+
+    it "pins the item with a member target" do
+      project_command.add(kind: "workflow", spec: {}, project: "api", target: "other")
+
+      expect(project_stores["api"].snapshot["items"].first).to include("target" => "other")
+    end
+
+    it "refuses a target that names no member" do
+      expect { project_command.add(kind: "workflow", spec: {}, project: "api", target: "elsewhere") }
+        .to raise_error(Workspace::UsageError, /--target names a member workspace of 'api'/)
+      expect(project_stores["api"].snapshot["items"]).to be_empty
+    end
+
+    it "refuses a go item the project's main checkout can't run in place, and queues nothing" do
+      allow(go).to receive(:in_place_checkout).with("/repo/api-w", workspace: "api-w").and_return(nil)
+
+      expect { project_command.add(kind: "go", spec: {"argument" => "fix it"}, project: "api") }
+        .to raise_error(Workspace::Error) { |e| expect(e.code).to eq("go_here_unavailable") }
+      expect(project_stores["api"].snapshot["items"]).to be_empty
+    end
+
+    it "tells the person how to start an off project queue" do
+      project_command.add(kind: "workflow", spec: {}, project: "api")
+
+      expect(output.string).to include("The project queue is off; run `workspace work-queue enable --project api`")
+      expect(project_stores["api"].snapshot["enabled"]).to be_falsey
+    end
+
+    it "refuses the project queue when none was wired" do
+      bare = described_class.new(store_factory: ->(name) { stores[name] }, history_factory: ->(name) { histories[name] },
+        advance: advance, decisions: decisions, run_store: run_store, checkout: checkout, go: go, status_scope: status_scope,
+        agent_ensurer: agent_ensurer, agent_running: agent_running, clock: clock, working_dir: "/repo/api-w",
+        output: output, error_output: error_output, input: input)
+      expect { bare.add(kind: "workflow", spec: {}, project: "api") }
+        .to raise_error(Workspace::Error, /no project queue was wired/)
+      expect(stores).not_to have_key("api")
+    end
+
+    it "checks a go item against the project's main checkout" do
+      project_command.add(kind: "go", spec: {"text" => "x"}, project: "api")
+
+      expect(go).to have_received(:in_place_checkout).with("/repo/api-w", workspace: "api-w")
+    end
+
+    it "starts no daemon and warns on the row and error stream when no member daemon answers" do
+      rows = project_command.add(kind: "workflow", spec: {}, project: "api")
+
+      expect(ensured).to be_empty
+      expect(rows.first["warnings"]).to match([
+        {"code" => "daemon_not_running", "project" => "api",
+         "message" => a_string_including("No agent daemon of the members of 'api' is answering", "work-queue advance --project api")}
+      ])
+      expect(error_output.string).to include("Warning: No agent daemon of the members of 'api' is answering")
+    end
+
+    it "adds no warning when a member daemon answers" do
+      daemons_up["other"] = true
+
+      expect(project_command.add(kind: "workflow", spec: {}, project: "api").first).not_to have_key("warnings")
+    end
+
+    it "sends its finished items to a history stamped with the project, not a workspace" do
+      id = project_command.add(kind: "workflow", spec: {}, project: "api").first["id"]
+
+      project_stores["api"].transaction { |q| q.finish(id, outcome: "skipped") }
+
+      expect(project_stores["api"].history.entries.first).to include("id" => id, "project" => "api")
+      expect(histories["api-w"].entries).to be_empty
+    end
+
+    it "leaves the workspace queue and the status scope alone without --project" do
+      project_command.add(kind: "workflow", spec: {})
+
+      expect(status_scope).not_to have_received(:resolve)
+      expect(stores).not_to have_key("api")
+      expect(store.snapshot["items"].first).to include("kind" => "workflow", "target" => nil)
     end
   end
 
@@ -197,6 +305,55 @@ RSpec.describe Workspace::Commands::WorkQueue do
       expect(command.resume.first["outcome"]).to eq("unchanged")
       expect(store.snapshot).to include("paused" => nil, "enabled" => true)
       expect(store.snapshot["items"].map { |i| i["id"] }).to eq([id])
+    end
+
+    describe "--project" do
+      it "toggles and resumes the project's own queue, not a workspace's, and starts no daemon" do
+        daemons_up["api-w"] = true
+        rows = command.enable(project: "api")
+        expect(rows).to eq([{"outcome" => "enabled", "id" => nil, "position" => nil, "kind" => nil, "project" => "api"}])
+        expect(project_stores["api"].snapshot["enabled"]).to eq(true)
+        expect(ensured).to eq([])
+
+        command.disable(project: "api")
+        expect(project_stores["api"].snapshot["enabled"]).to eq(false)
+
+        project_stores["api"].set_enabled(true)
+        project_stores["api"].pause("failed_check")
+        expect(command.resume(project: "api").first).to include("outcome" => "resumed", "project" => "api")
+        expect(project_stores["api"].snapshot).to include("paused" => nil, "enabled" => true)
+        expect(command.resume(project: "api").first).to include("outcome" => "unchanged")
+      end
+
+      it "names the project in the sentence, and the second enable as unchanged" do
+        command.enable(project: "api")
+        expect(output.string).to include("The queue of project 'api' is enabled.")
+        output.truncate(0)
+        command.enable(project: "api")
+        expect(output.string).to include("The queue of project 'api' is already enabled.")
+      end
+
+      it "warns on enable when no member daemon answers, and not on disable" do
+        rows = command.enable(project: "api")
+        expect(rows.first["warnings"]).to eq([{"code" => "daemon_not_running", "project" => "api",
+                                               "message" => format(described_class::PROJECT_DAEMON_HINT, "api", "api")}])
+        expect(error_output.string).to include("Warning: No agent daemon of the members of 'api' is answering")
+        error_output.truncate(0)
+        expect(command.disable(project: "api").first["warnings"]).to be_nil
+        expect(error_output.string).to be_empty
+      end
+
+      it "warns nothing when a member daemon answers" do
+        daemons_up["api-w"] = true
+        expect(command.enable(project: "api").first["warnings"]).to be_nil
+      end
+
+      it "leaves the workspace queues alone" do
+        command.enable(project: "api")
+        command.disable(project: "api")
+        expect(store.snapshot).not_to have_key("enabled")
+        expect(stores["other"].snapshot).not_to have_key("enabled")
+      end
     end
   end
 
@@ -372,6 +529,77 @@ RSpec.describe Workspace::Commands::WorkQueue do
     end
   end
 
+  describe "#advance --project" do
+    let(:project_advance) { double("project_advance") }
+    let(:project_command) do
+      described_class.new(store_factory: ->(name) { stores[name] }, history_factory: ->(name) { histories[name] },
+        advance: advance, project_advance: project_advance, project_store_factory: ->(name) { stores[name] },
+        decisions: decisions, run_store: run_store, checkout: checkout, go: go, status_scope: status_scope,
+        agent_ensurer: agent_ensurer, agent_running: agent_running, clock: clock, working_dir: "/repo/api-w",
+        output: output, error_output: error_output, input: input)
+    end
+
+    def project_row(outcome, reason: nil, id: "aaaa1111")
+      {"outcome" => outcome, "id" => id, "kind" => "workflow", "workspace" => (outcome == "started") ? "other" : nil,
+       "reason" => reason, "run_id" => (outcome == "started") ? "r9" : nil, "next_actions" => []}
+    end
+
+    it "resolves the project and runs the project pass over its members" do
+      allow(project_advance).to receive(:call).and_return([project_row("started")])
+
+      rows = project_command.advance(project: "api")
+
+      expect(status_scope).to have_received(:resolve).with(name: nil, project: "api", all: nil, working_dir: "/repo/api-w")
+      expect(project_advance).to have_received(:call).with(project: project, members: project.members)
+      expect(rows.first).to include("outcome" => "started", "workspace" => "other", "position" => nil)
+      expect(output.string).to include("Started aaaa1111 (run r9).")
+    end
+
+    it "resolves a bare --project through the working directory, as the reads do" do
+      allow(project_advance).to receive(:call).and_return([project_row("started")])
+
+      project_command.advance(project: true)
+
+      expect(status_scope).to have_received(:resolve).with(name: nil, project: true, all: nil, working_dir: "/repo/api-w")
+    end
+
+    {
+      "disabled" => "The project queue is off; nothing started. Run `workspace work-queue enable --project api`.",
+      "paused" => "The project queue is paused; run `workspace work-queue resume --project api`.",
+      "empty" => "The project queue is empty.",
+      "no_destination" => "aaaa1111 is queued, but no member of 'api' can take it yet; " \
+        "`workspace work-queue status --project api` shows where each member stands."
+    }.each do |reason, sentence|
+      it "says #{reason} as a sentence" do
+        allow(project_advance).to receive(:call).and_return([project_row("unchanged", reason: reason)])
+
+        project_command.advance(project: "api")
+
+        expect(output.string).to include(sentence)
+      end
+    end
+
+    it "reads the project queue and its revision for the extra of an action document" do
+      expect(project_command.action_extra(project: "api")).to eq("queue" => "api", "revision" => stores["api"].snapshot["revision"])
+    end
+
+    it "resolves no project and builds no project store without --project" do
+      command.advance(name: "other")
+
+      expect(status_scope).not_to have_received(:resolve)
+      expect(stores).not_to have_key("api")
+    end
+
+    it "refuses the project pass when none was wired" do
+      bare = described_class.new(store_factory: ->(name) { stores[name] }, history_factory: ->(name) { histories[name] },
+        advance: advance, decisions: decisions, run_store: run_store, checkout: checkout, go: go, status_scope: status_scope,
+        agent_ensurer: agent_ensurer, agent_running: agent_running, clock: clock, working_dir: "/repo/api-w",
+        output: output, error_output: error_output, input: input)
+
+      expect { bare.advance(project: "api") }.to raise_error(Workspace::Error, /no project pass was wired/)
+    end
+  end
+
   describe "#action_extra" do
     it "names the queue and its revision" do
       queue_item
@@ -444,15 +672,72 @@ RSpec.describe Workspace::Commands::WorkQueue do
       expect(doc["warnings"].map { |w| w["workspace"] }).to eq(["other"])
     end
 
-    it "lists a project's workspaces without writing anything" do
+    it "lists a project's workspaces and its own queue without writing anything" do
       before_files = Dir.children(dir).sort
       doc = command.list(project: true)
-      expect(doc["queues"].map { |q| q["workspace"] }).to eq(%w[api-w other])
+      expect(doc["queues"].filter_map { |q| q["workspace"] }).to eq(%w[api-w other])
+      expect(doc["queues"].last).to include("project" => "api", "scope" => "project", "state" => "off")
       expect(Dir.children(dir).sort).to eq(before_files)
       expect(store.snapshot["revision"]).to eq(2)
-      expect(command.status(project: true)["queues"].size).to eq(2)
+      expect(command.status(project: true)["queues"].size).to eq(3)
       expect(Dir.children(dir).sort).to eq(before_files)
       expect(status_scope).to have_received(:resolve).with(name: nil, project: true, all: nil, working_dir: "/repo/api-w").at_least(:once)
+    end
+
+    it "keeps a workspace row a workspace row, without a scope of its own" do
+      expect(command.list["queues"].first).not_to have_key("scope")
+      expect(command.list(project: true)["queues"].first).not_to have_key("scope")
+    end
+
+    it "names the project queue's way out with --project and carries its items' target" do
+      project_stores["api"].add(kind: "workflow", spec: {"workflow" => "rpiv"}, target: "other")
+      doc = command.list(project: true)
+
+      row = doc["queues"].last
+      expect(row).to include("project" => "api", "scope" => "project", "daemon_running" => false)
+      expect(row["items"].first).to include("target" => "other", "position" => 1)
+      expect(row["next_actions"]).to eq([Workspace::NextAction.build("work-queue enable", "--project", "api")])
+      expect(output.string).to include("project 'api': off")
+      expect(output.string).to include("TARGET")
+      expect(output.string).to match(/^1\s+#{row["items"].first["id"]}\s+queued\s+workflow\s+other\s+.*0s$/)
+      expect(output.string).to include(format(described_class::PROJECT_OFF_HINT, "api"))
+    end
+
+    it "offers no project advance while an enabled project queue's member daemon answers" do
+      project_stores["api"].add(kind: "workflow", spec: {})
+      project_stores["api"].set_enabled(true)
+      daemons_up["other"] = true
+
+      row = command.list(project: true)["queues"].last
+      expect(row).to include("daemon_running" => true, "next_actions" => [])
+    end
+
+    it "warns once for an enabled project queue no member daemon answers, and offers the project pass" do
+      project_stores["api"].add(kind: "workflow", spec: {})
+      project_stores["api"].set_enabled(true)
+      doc = command.list(project: true)
+
+      expect(doc["warnings"]).to eq(
+        [{"code" => "daemon_not_running", "project" => "api",
+          "message" => "No agent daemon of the members of 'api' is answering, so its queue moves only on " \
+            "`workspace work-queue advance --project api`; `workspace agentd --ensure` in a member starts one."}]
+      )
+      row = doc["queues"].last
+      expect(row["next_actions"].map { |a| a["action"] }).to eq(["work-queue advance"])
+      expect(row["next_actions"].first["args"]).to eq(["--project", "api"])
+    end
+
+    it "adds no project warning while a member daemon answers, and offers resume for a paused project queue" do
+      daemons_up["other"] = true
+      project_stores["api"].set_enabled(true)
+      project_stores["api"].pause("cancelled")
+      doc = command.status(project: true)
+
+      expect(doc["warnings"]).to eq([])
+      row = doc["queues"].last
+      expect(row).to include("project" => "api", "scope" => "project", "state" => "paused", "paused_reason" => "cancelled", "daemon_running" => true)
+      expect(row["next_actions"]).to eq([Workspace::NextAction.build("work-queue resume", "--project", "api")])
+      expect(output.string).to include("project 'api': paused (cancelled)")
     end
 
     it "shows one item in full with a nil log path" do
@@ -532,6 +817,15 @@ RSpec.describe Workspace::Commands::WorkQueue do
       expect(command.history_show(id: "h1")["entry"]).to include("id" => "h1")
     end
 
+    it "shows one entry of the project's own history, with an add-again command naming the project" do
+      histories["api"].append("id" => "hp1", "kind" => "workflow", "spec" => {"workflow" => "rpiv"}, "outcome" => "succeeded",
+        "finished_at" => "2026-01-01T00:00:00.000Z", "target" => "other")
+      doc = command.history_show(id: "hp1", project: "api")
+      expect(doc).to include("project" => "api")
+      expect(doc["entry"]).to include("id" => "hp1")
+      expect(doc["next_actions"].first["args"]).to include("--project", "api", "--target", "other")
+    end
+
     it "clears before a date" do
       expect(command.history_clear(before: Time.utc(2026, 6, 1), yes: true).first).to include("outcome" => "cleared", "count" => 1)
       expect(history.entries.map { |e| e["id"] }).to eq(["h2"])
@@ -592,6 +886,20 @@ RSpec.describe Workspace::Commands::WorkQueue do
       names = command.history_list(project: true)["next_actions"].map { |a| a["args"].last }
       expect(names).to eq(%w[api-w other])
     end
+
+    it "joins a project read with the project history's own entries, named by their project" do
+      histories["api"].append("id" => "p1", "kind" => "workflow", "spec" => {"workflow" => "rpiv"}, "outcome" => "skipped", "project" => "api", "finished_at" => now.iso8601(3))
+      path = File.join(dir, "api-history.jsonl")
+      before = File.read(path)
+
+      entries = command.history_list(project: true)["entries"]
+      expect(entries).to include(hash_including("id" => "p1", "project" => "api"))
+      expect(entries.find { |e| e["id"] == "p1" }).not_to have_key("workspace")
+      actions = command.history_list(project: true)["next_actions"]
+      expect(actions.map { |a| a["args"] }).to contain_exactly(["ID", "--name", "api-w"], ["ID", "--project", "api"])
+      expect(command.history_list["entries"].map { |e| e["id"] }).not_to include("p1")
+      expect(File.read(path)).to eq(before)
+    end
   end
 
   describe "watching" do
@@ -606,7 +914,7 @@ RSpec.describe Workspace::Commands::WorkQueue do
       described_class.new(store_factory: ->(name) { stores[name] }, history_factory: ->(name) { histories[name] },
         advance: advance, decisions: decisions, run_store: run_store, checkout: checkout, go: go, status_scope: status_scope,
         agent_ensurer: agent_ensurer, agent_running: agent_running, clock: clock, watch_loop: Workspace::WatchLoop.new(output: output, sleeper: sleeper), working_dir: "/repo/api-w",
-        output: output, error_output: error_output, input: input)
+        output: output, error_output: error_output, input: input, project_store_factory: ->(name) { project_stores[name] })
     end
 
     it "draws the list as one frame, sleeps the interval and returns exit 0 on Ctrl-C" do
@@ -632,6 +940,15 @@ RSpec.describe Workspace::Commands::WorkQueue do
       watched.watch_list
 
       expect(output.string).to include("Warning: The agent daemon of 'api-w' is not answering")
+      expect(error_output.string).to eq("")
+    end
+
+    it "draws a project read's frame with the project's own row in it" do
+      project_stores["api"].set_enabled(true)
+      daemons_up["api-w"] = true
+
+      expect(watched.watch_list(project: true, interval: 0.5)).to eq(exit_code: 0)
+      expect(output.string).to include("project 'api': on, daemon up")
       expect(error_output.string).to eq("")
     end
 

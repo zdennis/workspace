@@ -2160,6 +2160,7 @@ module Workspace
     WQ_ID = "ITEM is an item id or a unique start of one (see `workspace work-queue list`)."
     WQ_POSITION = "Give at most one of --top, --after-current, --before and --after."
     WQ_PROJECT_OPT = ["--project [NAME]", "Every workspace of a project (NAME, or the project of the current workspace), read only"]
+    WQ_PROJECT_OPT_ACTION = ["--project [NAME]", "The project's own queue (NAME, a member workspace or a path; bare: the project of the current workspace)"]
     WQ_WATCH_OPT = ["--watch", "Redraw every --interval seconds until Ctrl-C (not with --json)"]
     WQ_INTERVAL_OPT = ["--interval SECONDS", "With --watch: seconds between redraws, above 0 (default 2)"]
     WQ_DATE = "DATE is 2026-01-31 or 2026-01-31T09:00:00Z."
@@ -2170,15 +2171,20 @@ module Workspace
           "work-queue add workflow ID [--ref REF] [--prompt TEXT] [--input K=V]... [OPTIONS]",
           "work-queue add go ARG [--text] [--workflow ID] [--input K=V]... [OPTIONS]"
         ],
-        summary: "Add an item to the end of a workspace's queue",
+        summary: "Add an item to the end of a workspace's or project's queue",
         about: [
           "A `workflow` item starts a workflow run in the workspace's checkout; a `go` item runs `workspace go",
           "--here` there. It prints the item's id and position. #{WQ_POSITION}",
           "The queue runs items only once it is on (`workspace work-queue enable`); add starts the workspace's agent",
           "daemon if none runs, since the daemon is what advances the queue. Adding the same --dedupe-key",
-          "again changes nothing and says `unchanged`. Anything but `workflow` or `go` is a usage error."
+          "again changes nothing and says `unchanged`. Anything but `workflow` or `go` is a usage error.",
+          "With --project the item goes to the project's own queue, which `work-queue advance --project` and a",
+          "member's agent daemon deliver: a member workspace picks the item when it can take it. --target pins it",
+          "to one member; no daemon is started, and a warning says when none of the member daemons answers."
         ],
         options: [NAME_OPT,
+          ["--project NAME", "The project's own queue (NAME, a member workspace or a path; bare: the project of the current workspace)"],
+          ["--target WS", "With --project: the member workspace to run the item in, or any (the default)"],
           ["--top", "Put the item first among the queued ones"],
           ["--after-current", "Put the item right after the one that is running"],
           ["--before ID", "Put the item before this item"],
@@ -2197,7 +2203,8 @@ module Workspace
           ["workspace work-queue add workflow pr-feedback --ref 123", "queue a workflow for pull request 123"],
           ["workspace work-queue add go PROJ-42 --top", "queue `go` for a ticket and run it before the others"],
           ["workspace work-queue add go --text \"Fix the flaky login spec\" --on-fail continue", "queue free text; a failure does not pause the queue"],
-          ["workspace work-queue add go PROJ-43 --dedupe-key PROJ-43 --json", "for a script: adding it twice answers `unchanged`"]
+          ["workspace work-queue add go PROJ-43 --dedupe-key PROJ-43 --json", "for a script: adding it twice answers `unchanged`"],
+          ["workspace work-queue add workflow rpiv --project api --target api.wt", "queue a run on the project queue, pinned to one member"]
         ]
       },
       "list" => {
@@ -2285,40 +2292,44 @@ module Workspace
         ]
       },
       "enable" => {
-        usage: ["work-queue enable [--name WORKSPACE] [--json]"],
-        summary: "Turn the workspace's queue on",
+        usage: ["work-queue enable [--name WORKSPACE | --project [NAME]] [--json]"],
+        summary: "Turn a queue on — a workspace's or a project's own",
         about: [
-          "A queue is off until it is enabled; `work-queue add` alone does not run anything. Enable it and the",
-          "workspace's agent daemon (started now if none runs) advances it: after each turn of an agent ends and on its",
-          "scan. The setting is kept in the queue file. A daemon that can't be started is a warning; then run",
-          "`workspace agentd --ensure` to try again, or `workspace work-queue advance` by hand."
+          "A queue is off until it is enabled; `work-queue add` alone does not run anything. Enable a workspace's and",
+          "its agent daemon (started now if none runs) advances it: after each turn of an agent ends and on its scan.",
+          "Enable a project's own with --project and any member's agent daemon delivers it. The setting is kept in the",
+          "queue file. A daemon that can't be started, or a project whose members' daemons all answer nothing, is a",
+          "warning; then run `workspace agentd --ensure`, or `workspace work-queue advance` by hand."
         ],
-        options: [NAME_OPT, JSON_OPT],
+        options: [NAME_OPT, WQ_PROJECT_OPT_ACTION, JSON_OPT],
         examples: [
           ["workspace work-queue enable", "turn the queue on; the agent daemon starts the first item"],
           ["workspace work-queue enable --name api.worktree-x", "turn on another workspace's queue"],
+          ["workspace work-queue enable --project api", "turn on the project's own queue"],
           ["workspace work-queue enable --json", "one JSON document: `enabled` or `unchanged`"]
         ]
       },
       "disable" => {
-        usage: ["work-queue disable [--name WORKSPACE] [--json]"],
-        summary: "Turn the workspace's queue off",
+        usage: ["work-queue disable [--name WORKSPACE | --project [NAME]] [--json]"],
+        summary: "Turn a queue off — a workspace's or a project's own",
         about: ["The running item keeps going and is still read by a pass; no new item starts."],
-        options: [NAME_OPT, JSON_OPT],
+        options: [NAME_OPT, WQ_PROJECT_OPT_ACTION, JSON_OPT],
         examples: [
           ["workspace work-queue disable", "stop the queue from starting anything new"],
           ["workspace work-queue disable --name api.worktree-x", "the same for another workspace"],
+          ["workspace work-queue disable --project api", "the same for the project's own queue"],
           ["workspace work-queue disable --json", "one JSON document: `disabled` or `unchanged`"]
         ]
       },
       "resume" => {
-        usage: ["work-queue resume [--name WORKSPACE] [--json]"],
-        summary: "Clear the queue's pause",
+        usage: ["work-queue resume [--name WORKSPACE | --project [NAME]] [--json]"],
+        summary: "Clear a queue's pause — a workspace's or a project's own",
         about: ["A failed or cancelled item pauses the queue. Resume changes only the pause; a held item is still held (see `work-queue skip`)."],
-        options: [NAME_OPT, JSON_OPT],
+        options: [NAME_OPT, WQ_PROJECT_OPT_ACTION, JSON_OPT],
         examples: [
           ["workspace work-queue resume", "let the queue go on after a pause"],
           ["workspace work-queue resume --name api.worktree-x", "the same for another workspace"],
+          ["workspace work-queue resume --project api", "the same for the project's own queue"],
           ["workspace work-queue resume --json", "one JSON document: `resumed` or `unchanged`"]
         ]
       },
@@ -2337,7 +2348,7 @@ module Workspace
         ]
       },
       "advance" => {
-        usage: ["work-queue advance [--name WORKSPACE] [--json]"],
+        usage: ["work-queue advance [--name WORKSPACE | --project [NAME]] [--json]"],
         summary: "Run one pass of the queue by hand",
         about: [
           "The pass reads the running item and finishes or holds it, or starts the next item when the queue is on, not",
@@ -2345,12 +2356,17 @@ module Workspace
           "on first with `workspace work-queue enable`; an off queue starts nothing. The agent daemon runs this same pass",
           "for an enabled queue; run it by hand when the daemon is down (`work-queue status` says). Each thing the pass did",
           "is printed as a sentence; the exit code is 1 when the pass hit a failure (a start that failed, a lost claim, an",
-          "interrupted, failed or cancelled run), 3 when only some rows did, and 0 when an item is just held at a gate."
+          "interrupted, failed or cancelled run), 3 when only some rows did, and 0 when an item is just held at a gate.",
+          "With --project the pass runs the project's own queue instead of a member's: a claimed item starts in the first",
+          "member workspace that can take it — no going run, no lock its workflow needs, a daemon that answers."
         ],
-        options: [NAME_OPT, JSON_OPT],
+        options: [NAME_OPT,
+          ["--project [NAME]", "The project's own queue (NAME, a member workspace or a path; bare: the project of the current workspace)"],
+          JSON_OPT],
         examples: [
           ["workspace work-queue advance", "with the agent daemon down: start the next item by hand"],
           ["workspace work-queue advance --name api.worktree-x", "one pass for another workspace"],
+          ["workspace work-queue advance --project api", "one pass of the project's shared queue, in its first free member"],
           ["workspace work-queue advance --json", "for a script: one row per thing the pass did"]
         ]
       },
@@ -2384,13 +2400,14 @@ module Workspace
         ]
       },
       "history show" => {
-        usage: ["work-queue history show ITEM [--name WORKSPACE] [--json]"],
-        summary: "Show one finished item with its spec",
+        usage: ["work-queue history show ITEM [--name WORKSPACE | --project [NAME]] [--json]"],
+        summary: "Show one finished item with its spec, from a workspace's or a project's own history",
         about: ["ITEM is an item id or a unique start of one. The next action is the `work-queue add` that queues it again."],
-        options: [NAME_OPT, JSON_OPT],
+        options: [NAME_OPT, WQ_PROJECT_OPT_ACTION, JSON_OPT],
         examples: [
           ["workspace work-queue history show 3fa9", "what ran, how it ended and its run id"],
           ["workspace work-queue history show 3fa9 --name api.worktree-x", "the same in another workspace"],
+          ["workspace work-queue history show 3fa9 --project api", "the same in a project's own history"],
           ["workspace work-queue history show 3fa9 --json", "one JSON document, with the command that adds it again"]
         ]
       },

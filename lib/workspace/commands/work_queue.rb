@@ -10,10 +10,21 @@ module Workspace
     # `active`, `status`, `history_list`, `history_show`) returns a Hash with its
     # payload and `"warnings"`, and prints for a person. The workspace comes from
     # `name`, else the one the working directory is in. `--project` reads never
-    # write, not even a pruned history.
+    # write, not even a pruned history, and gain the project's own queue as one more row
+    # beside its members' (`"project" => name`, `"scope" => "project"`; the project history's
+    # entries, which carry `project`, join the list); `advance --project` and `add --project`
+    # use the project's own queue instead.
     class WorkQueue
       # What a person is told when a queue is off, where it matters.
       OFF_HINT = "The queue is off; run `workspace work-queue enable` and the agent daemon advances it."
+
+      # What a person is told when a project's queue is off; %s is the project name.
+      PROJECT_OFF_HINT = "The project queue is off; run `workspace work-queue enable --project %s` and a member's agent daemon advances it."
+
+      # What a person is told when no member daemon of a project answers, on a project add's row
+      # and as a project read's `daemon_not_running` warning; both %s are the project name.
+      PROJECT_DAEMON_HINT = "No agent daemon of the members of '%s' is answering, so its queue moves only on " \
+        "`workspace work-queue advance --project %s`; `workspace agentd --ensure` in a member starts one."
 
       # Characters of an item's summary a list row shows.
       WHAT_LENGTH = 60
@@ -21,25 +32,31 @@ module Workspace
       # @param store_factory [#call] workspace name to its {Workspace::WorkQueueStore}
       # @param history_factory [#call] workspace name to its {Workspace::WorkQueueHistory}
       # @param advance [Workspace::WorkQueueAdvance] the pass `advance` and `cancel --and-continue` run
+      # @param project_advance [Workspace::WorkQueueProjectAdvance, nil] the pass `advance --project` runs; nil refuses it
+      # @param project_store_factory [#call, nil] project name to its {Workspace::WorkQueueStore} (over
+      #   `Config#project_work_queue_path`), for `advance --project`'s `extra`
       # @param decisions [Workspace::WorkflowDecisions] cancels a run
       # @param run_store [Workspace::WorkflowRunStore] reads a run's state
       # @param checkout [Workspace::WorkspaceCheckout] names a workspace and its checkout
       # @param go [Workspace::Commands::Go] says whether a checkout can run `go` in place
-      # @param status_scope [Workspace::StatusScope] picks the workspaces of `--project`
+      # @param status_scope [Workspace::StatusScope] picks the workspaces of `--project`, and the project of `advance --project`
       # @param agent_ensurer [Workspace::Commands::EnsureAgent] starts the workspace's agent daemon (which advances an
       #   enabled queue) for `add` and `enable`
       # @param agent_running [#call] given a workspace, whether its agent daemon answers, for `list` and `status`
       # @param clock [#now] time source, for ages
-      # @param watch_loop [Workspace::WatchLoop, nil] redraws the frames of `watch_list` and `watch_active`; nil builds one over +output+ and `sleep`
       # @param working_dir [String] where the current workspace is looked for
       # @param output [IO] stream for the human result
       # @param error_output [IO] stream for warnings
       # @param input [IO, Workspace::PromptInput] where `history clear` reads its answer
+      # @param watch_loop [Workspace::WatchLoop, nil] redraws the frames of `watch_list` and `watch_active`; nil builds one over +output+ and `sleep`
       def initialize(store_factory:, history_factory:, advance:, decisions:, run_store:, checkout:, go:, status_scope:,
-        agent_ensurer:, agent_running:, clock: Time, watch_loop: nil, working_dir: Dir.pwd, output: $stdout, error_output: $stderr, input: $stdin)
+        agent_ensurer:, agent_running:, clock: Time, working_dir: Dir.pwd, output: $stdout, error_output: $stderr, input: $stdin,
+        project_advance: nil, project_store_factory: nil, watch_loop: nil)
         @store_factory = store_factory
         @history_factory = history_factory
         @advance = advance
+        @project_advance = project_advance
+        @project_store_factory = project_store_factory
         @decisions = decisions
         @run_store = run_store
         @checkout = checkout
@@ -56,22 +73,37 @@ module Workspace
       end
 
       # @param name [String, nil] the workspace
-      # @return [Hash] `{"queue" => workspace, "revision" => n}`, the `extra` of an action document
-      def action_extra(name: nil)
+      # @param project [nil, true, String] as {Workspace::StatusScope#resolve}; the project's own queue, not a member's
+      # @return [Hash] `{"queue" => workspace or project, "revision" => n}`, the `extra` of an action document
+      def action_extra(name: nil, project: nil)
+        if project
+          proj = resolve_project(project)
+          return {"queue" => proj.name, "revision" => @project_store_factory.call(proj.name).snapshot["revision"]}
+        end
         workspace = workspace_of(name)
         {"queue" => workspace, "revision" => @store_factory.call(workspace).snapshot["revision"]}
       end
 
-      # Appends an item, and makes sure the workspace's agent daemon runs, as {#enable} does.
+      # Appends an item, and makes sure the workspace's agent daemon runs, as {#enable} does. With
+      # `project`, the item goes to the project's own queue instead ({Workspace::WorkQueueProjectAdvance}
+      # delivers it): `target` defaults to `"any"` and must be `"any"` or a member workspace of the
+      # project, and no daemon is started — a warning says when none of the member daemons answers.
       #
       # @param kind [String] `workflow` or `go`
       # @param spec [Hash] what to run, as {Workspace::WorkQueueStarters} reads it
       # @param position [Symbol, Hash] `:bottom`, `:top`, `:after_current`, `{before: ID}` or `{after: ID}`
-      # @return [Array<Hash>] one row: `added`, or `unchanged` for a repeated `dedupe_key`; with `warnings` when the
-      #   daemon could not be started
+      # @param project [nil, true, String] as {Workspace::StatusScope#resolve}
+      # @param target [String, nil] `"any"` or the member workspace to run the item in; nil means `"any"`
+      # @return [Array<Hash>] one row: `added`, or `unchanged` for a repeated `dedupe_key`; with `warnings` when
+      #   the daemon could not be started (or, for a project add, none of the member daemons answers)
       # @raise [Workspace::Error] `go_here_unavailable` for a `go` item on a checkout that can't run in place,
       #   and the store's `queue_full`, `unknown_queue_item`, `ambiguous_queue_item` and `item_active`
-      def add(kind:, spec:, name: nil, position: :bottom, headless: false, on_fail: "stop", dedupe_key: nil, added_by: "person")
+      def add(kind:, spec:, name: nil, position: :bottom, headless: false, on_fail: "stop", dedupe_key: nil, added_by: "person",
+        project: nil, target: nil)
+        if project
+          return project_add(kind: kind, spec: spec, position: position, headless: headless, on_fail: on_fail,
+            dedupe_key: dedupe_key, added_by: added_by, project: project, target: target)
+        end
         found = @checkout.resolve(name, working_dir: @working_dir, allow_detached: true)
         workspace = found["workspace"]
         if kind == "go" && @go.in_place_checkout(found["path"], workspace: workspace).nil?
@@ -114,24 +146,28 @@ module Workspace
         [row(outcome.to_s, item, place)]
       end
 
-      # Turns the queue on for a workspace and makes sure its agent daemon runs, which then advances the queue.
+      # Turns the queue on for a workspace and makes sure its agent daemon runs, which then advances the queue;
+      # for a project's own queue it makes sure no daemon is started, but warns when no member's one answers.
       #
-      # @return [Array<Hash>] one row: `enabled` or `unchanged`; with `warnings` when the daemon could not be started
-      def enable(name: nil)
+      # @return [Array<Hash>] one row: `enabled` or `unchanged`; with `warnings` when a daemon could not be started
+      def enable(name: nil, project: nil)
+        return project_toggle(project, true, "enabled") if project
         [with_daemon(toggle(name, true, "enabled").first, workspace_of(name))]
       end
 
-      # Turns the queue off for a workspace. The current item keeps being read by a pass.
+      # Turns the queue off for a workspace or a project. The current item keeps being read by a pass.
       #
       # @return [Array<Hash>] one row: `disabled` or `unchanged`
-      def disable(name: nil)
+      def disable(name: nil, project: nil)
+        return project_toggle(project, false, "disabled") if project
         toggle(name, false, "disabled")
       end
 
-      # Clears the queue's pause and nothing else.
+      # Clears the queue's pause and nothing else, for a workspace's own or a project's own queue.
       #
       # @return [Array<Hash>] one row: `resumed` or `unchanged`
-      def resume(name: nil)
+      def resume(name: nil, project: nil)
+        return project_resume(project) if project
         workspace = workspace_of(name)
         changed = @store_factory.call(workspace).resume
         @output.puts(changed ? "Resumed the queue of '#{workspace}'." : "The queue of '#{workspace}' is not paused.")
@@ -188,10 +224,14 @@ module Workspace
         rows
       end
 
-      # Runs one pass in the workspace's own checkout. In this version only this verb moves a queue.
+      # Runs one pass in the workspace's own checkout, or with `project`, one pass of the project's
+      # own queue ({Workspace::WorkQueueProjectAdvance}), where a claimed item starts in the first
+      # member workspace that can take it. In this version only this verb moves a queue.
       #
-      # @return [Array<Hash>] the pass's rows
-      def advance(name: nil)
+      # @param project [nil, true, String] as {Workspace::StatusScope#resolve}
+      # @return [Array<Hash>] the pass's rows; the project pass's name their member in `workspace`
+      def advance(name: nil, project: nil)
+        return project_pass(project) if project
         found = checkout_of(name)
         pass_rows(found).tap { |rows| print_pass(rows, found["workspace"]) }
       end
@@ -200,8 +240,11 @@ module Workspace
       #
       # @param project [nil, true, String] as {Workspace::StatusScope#resolve}
       # @return [Hash] `"queues"`, one per workspace (`workspace`, `state` of on, off or paused, `enabled`,
-      #   `paused_reason`, `daemon_running`, `revision`, `items`, `next_actions`), and `"warnings"`: one
-      #   `daemon_not_running` for each enabled queue whose agent daemon does not answer, also printed to the error stream
+      #   `paused_reason`, `daemon_running`, `revision`, `items`, `next_actions`) and, when a project queue was
+      #   wired, the project's own (`project`, `scope` of `"project"`, the rest the same shape, its item rows
+      #   carrying `target`); and `"warnings"`: one `daemon_not_running` for each enabled queue whose daemon does
+      #   not answer (a workspace row by `workspace`, the project row when no member daemon answers, by `project`),
+      #   also printed to the error stream
       def list(name: nil, project: nil)
         queues, warnings = read_queues(name, project)
         queues.each { |queue| print_list(queue, @output) }
@@ -256,12 +299,12 @@ module Workspace
       #
       # @param project [nil, true, String] as {Workspace::StatusScope#resolve}
       # @return [Hash] `"queues"` (`workspace`, `state`, `paused_reason`, `daemon_running`, `active`, `queued`, `revision`,
-      #   `next_actions`) and `"warnings"`, as {#list} gives them
+      #   `next_actions`, and, for the project's own row, `project` and `scope`) and `"warnings"`, as {#list} gives them
       def status(name: nil, project: nil)
         queues, warnings = read_queues(name, project)
         rows = queues.map do |queue|
           current = queue["items"].find { |i| WorkQueueStore::CURRENT_STATES.include?(i["state"]) }
-          line = queue.slice("workspace", "state", "paused_reason", "daemon_running", "revision", "next_actions")
+          line = queue.slice("workspace", "state", "paused_reason", "daemon_running", "revision", "next_actions", "project", "scope")
           line.merge("active" => current, "queued" => queue["items"].count { |i| i["state"] == "queued" })
         end
         rows.each { |r| @output.puts status_line(r) }
@@ -274,24 +317,30 @@ module Workspace
       # @param before [Time, nil] finished before
       # @param state [String, nil] only this outcome
       # @param project [nil, true, String] as {Workspace::StatusScope#resolve}
-      # @return [Hash] `"entries"` (each with its `workspace`), `"next_actions"` and `"warnings"`; a `project` read never prunes the files
+      # @return [Hash] `"entries"` (each with its `workspace`, and a project read's project entries with their
+      #   `project`), `"next_actions"` and `"warnings"`; a `project` read never prunes the files
       def history_list(name: nil, project: nil, since: nil, before: nil, state: nil)
         workspaces = workspaces_for(name, project)
         entries = workspaces.flat_map do |workspace|
           @history_factory.call(workspace).entries(since: since, before: before, state: state, prune: project.nil?).map { |e| e.merge("workspace" => workspace) }
         end
+        entries.concat(project_history_entries(project, since: since, before: before, state: state))
         entries.each { |e| @output.puts "#{e["id"]} #{e["outcome"]} #{e["kind"]} #{e["finished_at"]} #{what(e)}" }
         @output.puts "No finished items." if entries.empty?
-        actions = entries.map { |e| e["workspace"] }.uniq.map { |w| NextAction.build("work-queue history show", "ID", "--name", w, needs: [NextAction.need("id", nil)]) }
+        # A project entry's id is findable through `history show --project`, so both kinds get a show action.
+        actions = entries.filter_map { |e| e["workspace"] }.uniq.map { |w| NextAction.build("work-queue history show", "ID", "--name", w, needs: [NextAction.need("id", nil)]) }
+        projects = entries.filter_map { |e| e["project"] }.uniq
+        actions += projects.map { |p| NextAction.build("work-queue history show", "ID", "--project", p, needs: [NextAction.need("id", nil)]) }
         {"entries" => entries, "next_actions" => actions, "warnings" => []}
       end
 
-      # One finished item with its spec, so it can be added again.
+      # One finished item with its spec, so it can be added again, from a workspace's or a project's own history.
       #
       # @param id [String] an id or unique prefix
-      # @return [Hash] `"workspace"`, `"entry"` and `"next_actions"` (the command that adds it again)
+      # @return [Hash] `"workspace"` or `"project"`, `"entry"` and `"next_actions"` (the command that adds it again)
       # @raise [Workspace::Error] `unknown_queue_item` or `ambiguous_queue_item`
-      def history_show(id:, name: nil)
+      def history_show(id:, name: nil, project: nil)
+        return project_history_show(id, project) if project
         workspace = workspace_of(name)
         entry = @history_factory.call(workspace).find(id)
         @output.puts JSON.pretty_generate(entry)
@@ -390,6 +439,97 @@ module Workspace
         @advance.call(workspace: found["workspace"], checkout: here).map { |r| r.merge("position" => nil) }
       end
 
+      # One pass of a project's queue, printed as a sentence per row like the workspace's.
+      def project_pass(project)
+        unless @project_advance
+          raise Workspace::Error, "work-queue advance --project is not available: no project pass was wired"
+        end
+        proj = resolve_project(project)
+        rows = @project_advance.call(project: proj, members: proj.members).map { |r| r.merge("position" => nil) }
+        rows.each { |r| @output.puts project_pass_sentence(r, proj.name) }
+        rows
+      end
+
+      # The project of `advance --project` (and the `extra` of its document): a name, member workspace
+      # or path through the catalog, else the project of the working directory for a bare one.
+      def resolve_project(project)
+        @status_scope.resolve(name: nil, project: project, all: nil, working_dir: @working_dir).project
+      end
+
+      def project_pass_sentence(r, project)
+        case r["reason"]
+        when "disabled" then "The project queue is off; nothing started. Run `workspace work-queue enable --project #{project}`."
+        when "paused" then "The project queue is paused; run `workspace work-queue resume --project #{project}`."
+        when "empty" then "The project queue is empty."
+        when "no_destination" then "#{r["id"]} is queued, but no member of '#{project}' can take it yet; " \
+          "`workspace work-queue status --project #{project}` shows where each member stands."
+        else pass_sentence(r, project)
+        end
+      end
+
+      # One item into a project's own queue, the one {WorkQueueProjectAdvance} delivers: a `go` item is
+      # checked against the checkout it would run in (its pinned member, else the main one), and no daemon
+      # is started.
+      def project_add(kind:, spec:, position:, headless:, on_fail:, dedupe_key:, added_by:, project:, target:)
+        raise Workspace::Error, "work-queue add --project is not available: no project queue was wired" unless @project_store_factory
+        proj = resolve_project(project)
+        target = target.to_s.strip
+        target = "any" if target.empty? || target == "any"
+        members = proj.members.filter_map(&:workspace)
+        unless target == "any" || members.include?(target)
+          list = members.empty? ? "none" : members.join(", ")
+          raise UsageError, "--target names a member workspace of '#{proj.name}' (#{list}), or any, not '#{target}'."
+        end
+        check_project_go(proj, target) if kind == "go"
+        store = @project_store_factory.call(proj.name)
+        outcome, item, place = store.add(kind: kind, spec: spec, position: position, headless: headless, on_fail: on_fail,
+          dedupe_key: dedupe_key, added_by: added_by, target: target)
+        @output.puts((outcome == :added) ? "Queued #{item["id"]} (#{kind}) at position #{place} in project '#{proj.name}'." : "Item #{item["id"]} is already queued for that key.")
+        @output.puts format(PROJECT_OFF_HINT, proj.name) unless store.snapshot["enabled"] == true
+        [with_project_daemons(row(outcome.to_s, item, place).merge("target" => item["target"]), proj)]
+      end
+
+      # The checkout a `go` item could only run in: its pinned member, else the main checkout, where an
+      # unpinned item lands first (the pass picks members in order).
+      def check_project_go(proj, target)
+        member = (target == "any") ? proj.members.first : proj.members.find { |each| each.workspace == target }
+        return unless member&.workspace
+        if @go.in_place_checkout(member.path, workspace: member.workspace).nil?
+          raise Workspace::Error.new("go can't run in place in '#{member.workspace}' (#{member.path}): it works only in a linked " \
+            "worktree workspace off the default branch, so this item could only fail. Nothing was queued.",
+            code: "go_here_unavailable", details: {"path" => member.path})
+        end
+      end
+
+      # A member's daemon is what runs a project queue's pass; none answering is a warning on the row,
+      # never a failure — a project add starts no daemon.
+      def with_project_daemons(row, proj)
+        return row if proj.members.any? { |member| member.workspace && daemon_running?(member.workspace) }
+        message = format(PROJECT_DAEMON_HINT, proj.name, proj.name)
+        @error_output.puts "Warning: #{message}"
+        row.merge("warnings" => [{"code" => "daemon_not_running", "project" => proj.name, "message" => message}])
+      end
+
+      # Turns a project's own queue on or off. No daemon is started — any member's one runs the pass —
+      # but an enabling that no member's daemon answers warns the way a project add does.
+      def project_toggle(project, value, word)
+        raise Workspace::Error, "work-queue #{word} --project is not available: no project queue was wired" unless @project_store_factory
+        proj = resolve_project(project)
+        changed = @project_store_factory.call(proj.name).set_enabled(value)
+        @output.puts(changed ? "The queue of project '#{proj.name}' is #{word}." : "The queue of project '#{proj.name}' is already #{word}.")
+        rows = [row(changed ? word : "unchanged", nil, nil).merge("project" => proj.name)]
+        value ? rows.map { |each| with_project_daemons(each, proj) } : rows
+      end
+
+      # Clears a project queue's pause and nothing else.
+      def project_resume(project)
+        raise Workspace::Error, "work-queue resume --project is not available: no project queue was wired" unless @project_store_factory
+        proj = resolve_project(project)
+        changed = @project_store_factory.call(proj.name).resume
+        @output.puts(changed ? "Resumed the queue of project '#{proj.name}'." : "The queue of project '#{proj.name}' is not paused.")
+        [row(changed ? "resumed" : "unchanged", nil, nil).merge("project" => proj.name)]
+      end
+
       def toggle(name, value, word)
         workspace = workspace_of(name)
         changed = @store_factory.call(workspace).set_enabled(value)
@@ -476,6 +616,23 @@ module Workspace
         scope.project.members.filter_map(&:workspace)
       end
 
+      # The project history's own entries for a project read (each carries its `project`), read
+      # without pruning; nothing when no project queue was wired.
+      def project_history_entries(project, since:, before:, state:)
+        return [] unless project && @project_store_factory
+        @project_store_factory.call(resolve_project(project).name).history
+          .entries(since: since, before: before, state: state, prune: false)
+      end
+
+      # One finished item of a project's own history, so it can be added again with `--project`.
+      def project_history_show(id, project)
+        raise Workspace::Error, "work-queue history show --project is not available: no project queue was wired" unless @project_store_factory
+        proj = resolve_project(project)
+        entry = @project_store_factory.call(proj.name).history.find(id)
+        @output.puts JSON.pretty_generate(entry)
+        {"project" => proj.name, "entry" => entry, "next_actions" => [add_again(entry, nil, project: proj.name)], "warnings" => []}
+      end
+
       def read_queues(name, project)
         queues, warnings = gather_queues(name, project)
         warnings.each { |w| @error_output.puts "Warning: #{w["message"]}" }
@@ -483,39 +640,65 @@ module Workspace
       end
 
       def gather_queues(name, project)
-        queues = workspaces_for(name, project).map { |workspace| queue_doc(workspace) }
-        warnings = queues.select { |q| q["enabled"] && !q["daemon_running"] }.map do |q|
-          workspace = q["workspace"]
+        workspaces = workspaces_for(name, project)
+        queues = workspaces.map { |workspace| queue_doc(workspace) }
+        queues << project_queue_doc(resolve_project(project), workspaces) if project && @project_store_factory
+        warnings = queues.select { |q| q["enabled"] && !q["daemon_running"] }.map { |q| queue_warning(q) }
+        [queues, warnings]
+      end
+
+      def queue_warning(queue)
+        if queue["scope"] == "project"
+          name = queue["project"]
+          {"code" => "daemon_not_running", "project" => name, "message" => format(PROJECT_DAEMON_HINT, name, name)}
+        else
+          workspace = queue["workspace"]
           {"code" => "daemon_not_running", "workspace" => workspace,
            "message" => "The agent daemon of '#{workspace}' is not answering, so its queue moves only on " \
              "`workspace work-queue advance`; `workspace agentd --ensure --name #{workspace}` starts it."}
         end
-        [queues, warnings]
+      end
+
+      # The project's own queue as one more row of a project read, next to its members' rows:
+      # a member daemon answering is what runs its pass, so `daemon_running` says whether any does.
+      def project_queue_doc(proj, members)
+        data = @project_store_factory.call(proj.name).snapshot
+        name = ["--project", proj.name]
+        actions = []
+        actions << NextAction.build("work-queue resume", *name) if data["paused"]
+        actions << NextAction.build("work-queue enable", *name) if data["enabled"] != true
+        running = members.any? { |workspace| daemon_running?(workspace) }
+        if data["enabled"] == true && !running
+          actions << NextAction.build("work-queue advance", *name) if !data["paused"] && data["items"].any?
+        end
+        {"project" => proj.name, "scope" => "project", "state" => queue_state(data), "enabled" => data["enabled"] == true,
+         "paused_reason" => data["paused"]&.dig("reason"), "daemon_running" => running, "revision" => data["revision"],
+         "items" => data["items"].each_with_index.map { |item, i| item_row(item, i + 1).merge("target" => item["target"]) },
+         "next_actions" => actions}
       end
 
       def queue_doc(workspace)
         data = @store_factory.call(workspace).snapshot
-        paused = data["paused"]
-        state = if paused
-          "paused"
-        elsif data["enabled"] == true
-          "on"
-        else
-          "off"
-        end
+        state = queue_state(data)
         name = ["--name", workspace]
         actions = []
-        actions << NextAction.build("work-queue resume", *name) if paused
+        actions << NextAction.build("work-queue resume", *name) if data["paused"]
         actions << NextAction.build("work-queue enable", *name) if data["enabled"] != true
         running = daemon_running?(workspace)
         # A running daemon advances an enabled queue itself; without one, a person does.
         if data["enabled"] == true && !running
           actions << NextAction.build("agentd --ensure", *name)
-          actions << NextAction.build("work-queue advance", *name) if !paused && data["items"].any?
+          actions << NextAction.build("work-queue advance", *name) if !data["paused"] && data["items"].any?
         end
-        {"workspace" => workspace, "state" => state, "enabled" => data["enabled"] == true, "paused_reason" => paused&.dig("reason"),
+        {"workspace" => workspace, "state" => state, "enabled" => data["enabled"] == true, "paused_reason" => data["paused"]&.dig("reason"),
          "daemon_running" => running, "revision" => data["revision"],
          "items" => data["items"].each_with_index.map { |item, i| item_row(item, i + 1) }, "next_actions" => actions}
+      end
+
+      # The one reading of a queue's state: paused beats the toggle, and an unset toggle is off.
+      def queue_state(data)
+        return "paused" if data["paused"]
+        (data["enabled"] == true) ? "on" : "off"
       end
 
       # A daemon whose socket path can't be made (a state dir too deep) can't be answering either.
@@ -560,15 +743,34 @@ module Workspace
 
       def print_list(queue, io)
         if queue["items"].empty?
-          io.puts "'#{queue["workspace"]}': no items."
+          io.puts "#{queue_label(queue)}: no items."
+        elsif queue["scope"] == "project"
+          io.puts format("%-3s %-8s %-9s %-9s %-8s %-*s %-8s %s", "#", "ID", "STATE", "KIND", "TARGET", WHAT_LENGTH, "WHAT", "HEADLESS", "AGE")
+          queue["items"].each do |i|
+            io.puts format("%-3d %-8s %-9s %-9s %-8s %-*s %-8s %s", i["position"], i["id"], i["state"], i["kind"], i["target"], WHAT_LENGTH, i["what"], i["headless"] ? "yes" : "no", age(i["added_at"]))
+          end
         else
           io.puts format("%-3s %-8s %-9s %-9s %-*s %-8s %s", "#", "ID", "STATE", "KIND", WHAT_LENGTH, "WHAT", "HEADLESS", "AGE")
           queue["items"].each do |i|
             io.puts format("%-3d %-8s %-9s %-9s %-*s %-8s %s", i["position"], i["id"], i["state"], i["kind"], WHAT_LENGTH, i["what"], i["headless"] ? "yes" : "no", age(i["added_at"]))
           end
         end
-        io.puts "#{queue["workspace"]}: #{queue["state"]}#{" (#{queue["paused_reason"]})" if queue["paused_reason"]}, daemon #{queue["daemon_running"] ? "up" : "down"}"
-        io.puts OFF_HINT if queue["state"] == "off"
+        io.puts "#{queue_name(queue)}: #{queue["state"]}#{" (#{queue["paused_reason"]})" if queue["paused_reason"]}, daemon #{queue["daemon_running"] ? "up" : "down"}"
+        if queue["state"] == "off"
+          io.puts (queue["scope"] == "project") ? format(PROJECT_OFF_HINT, queue["project"]) : OFF_HINT
+        end
+      end
+
+      # The one name a row's footer and status line go by: the project's own row by its project.
+      def queue_name(queue)
+        return "project '#{queue["project"]}'" if queue["scope"] == "project"
+        queue["workspace"]
+      end
+
+      # The same, quoted as the "no items" line has always quoted a workspace.
+      def queue_label(queue)
+        return queue_name(queue) if queue["scope"] == "project"
+        "'#{queue["workspace"]}'"
       end
 
       def print_item(workspace, item)
@@ -582,7 +784,7 @@ module Workspace
 
       def status_line(line)
         active = line["active"]
-        text = "#{line["workspace"]}: #{line["state"]}#{" (#{line["paused_reason"]})" if line["paused_reason"]}"
+        text = "#{queue_name(line)}: #{line["state"]}#{" (#{line["paused_reason"]})" if line["paused_reason"]}"
         text += active ? ", active #{active["id"]} (#{active["state"]})" : ", nothing active"
         "#{text}, #{line["queued"]} queued, daemon #{line["daemon_running"] ? "up" : "down"}"
       end
@@ -605,7 +807,7 @@ module Workspace
           retry_with: {"flags" => ["--yes"], "destructive" => true})
       end
 
-      def add_again(entry, workspace)
+      def add_again(entry, workspace, project: nil)
         spec = entry["spec"] || {}
         flags = []
         words = case entry["kind"]
@@ -621,7 +823,9 @@ module Workspace
         (spec["inputs"] || {}).each { |k, v| flags += ["--input", "#{k}=#{v}"] }
         flags << "--headless" if entry["headless"]
         flags += ["--on-fail", entry["on_fail"]] if entry["on_fail"]
-        NextAction.build("work-queue add", entry["kind"], *words.compact, *flags, "--name", workspace)
+        flags += ["--target", entry["target"]] if project && entry["target"].to_s.strip != "" && entry["target"] != "any"
+        tail = project ? ["--project", project] : ["--name", workspace]
+        NextAction.build("work-queue add", entry["kind"], *words.compact, *flags, *tail)
       end
 
       def tty?

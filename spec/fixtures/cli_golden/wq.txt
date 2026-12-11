@@ -21,14 +21,14 @@ Usage: workspace work-queue add workflow ID [--ref REF] [--prompt TEXT] [--input
        workspace work-queue rm ITEM... [--name WORKSPACE] [--json]
        workspace work-queue move ITEM (--before ID | --after ID | --top | --bottom) [--if-revision N] [--name WORKSPACE] [--json]
        workspace work-queue cancel [ITEM] [--and-continue] [--name WORKSPACE] [--json]
-       workspace work-queue enable [--name WORKSPACE] [--json]
-       workspace work-queue disable [--name WORKSPACE] [--json]
-       workspace work-queue resume [--name WORKSPACE] [--json]
+       workspace work-queue enable [--name WORKSPACE | --project [NAME]] [--json]
+       workspace work-queue disable [--name WORKSPACE | --project [NAME]] [--json]
+       workspace work-queue resume [--name WORKSPACE | --project [NAME]] [--json]
        workspace work-queue skip [ITEM] [--name WORKSPACE] [--json]
-       workspace work-queue advance [--name WORKSPACE] [--json]
+       workspace work-queue advance [--name WORKSPACE | --project [NAME]] [--json]
        workspace work-queue status [--name WORKSPACE | --project [NAME]] [--json]
        workspace work-queue history list [--since DATE] [--before DATE] [--state STATE] [--name WORKSPACE | --project [NAME]] [--json]
-       workspace work-queue history show ITEM [--name WORKSPACE] [--json]
+       workspace work-queue history show ITEM [--name WORKSPACE | --project [NAME]] [--json]
        workspace work-queue history clear (--before DATE | --all) [--yes] [--name WORKSPACE] [--json]
 
 Each workspace has its own queue of items that run one at a time (`wq` is another name for
@@ -36,26 +36,27 @@ Each workspace has its own queue of items that run one at a time (`wq` is anothe
 pass by hand, so run it again after each item ends.
 
 Subcommands:
-  add            Add an item to the end of a workspace's queue
+  add            Add an item to the end of a workspace's or project's queue
   list           Show the queue as a table
   show           Show one queued item in full
   active         Show the item that is running and what it waits on
   rm             Remove queued items
   move           Move a queued item
   cancel         Cancel the running item and pause the queue
-  enable         Turn the workspace's queue on
-  disable        Turn the workspace's queue off
-  resume         Clear the queue's pause
+  enable         Turn a queue on — a workspace's or a project's own
+  disable        Turn a queue off — a workspace's or a project's own
+  resume         Clear a queue's pause — a workspace's or a project's own
   skip           Skip the held item and clear the pause
   advance        Run one pass of the queue by hand
   status         Show one line per queue: on or off, pause, active item
   history list   List finished items, oldest first
-  history show   Show one finished item with its spec
+  history show   Show one finished item with its spec, from a workspace's or a project's own history
   history clear  Delete finished items
 Run `workspace work-queue VERB --help` for a verb's options.
 
         --name NAME                  Workspace whose queue to use (default: detected from the current directory)
-        --project [NAME]             list, status and history list: every workspace of a project (read only)
+        --project [NAME]             list, status and history list: every workspace of a project (read only); add, advance, enable, disable and resume: the project's own queue
+        --target WS                  add --project: the member workspace to run the item in, or any (the default)
         --top                        add: put the item first among the queued ones; move: move it there
         --bottom                     move: move the item to the end
         --after-current              add: put the item right after the one that is running

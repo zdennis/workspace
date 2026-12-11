@@ -38,7 +38,27 @@ RSpec.describe Workspace::CLI::WorkQueue do
       run("add", "workflow", "rpiv", "--ref", "PROJ-1", "--prompt", "Do it", "--input", "a=1", "--input", "b=x=y")
 
       expect(command).to have_received(:add).with(kind: "workflow", spec: {"workflow" => "rpiv", "ref" => "PROJ-1", "prompt" => "Do it", "inputs" => {"a" => "1", "b" => "x=y"}},
-        name: nil, position: :bottom, headless: false, on_fail: "stop", dedupe_key: nil)
+        name: nil, position: :bottom, headless: false, on_fail: "stop", dedupe_key: nil, project: nil, target: nil)
+    end
+
+    it "passes --project and --target to add" do
+      run("add", "workflow", "rpiv", "--project", "api", "--target", "api.wt")
+
+      expect(command).to have_received(:add).with(hash_including(project: "api", target: "api.wt", name: nil))
+    end
+
+    it "passes a bare --project to add" do
+      run("add", "workflow", "rpiv", "--project")
+
+      expect(command).to have_received(:add).with(hash_including(project: true, target: nil))
+    end
+
+    it "refuses --target without --project" do
+      expect(usage_error("add", "workflow", "rpiv", "--target", "api.wt")).to include("--target needs --project")
+    end
+
+    it "refuses --name with --project" do
+      expect(usage_error("add", "workflow", "rpiv", "--name", "other", "--project", "api")).to include("Give only one of --name and --project")
     end
 
     it "queues a go item with --text and --workflow" do
@@ -152,18 +172,33 @@ RSpec.describe Workspace::CLI::WorkQueue do
       expect(usage_error("rm")).to include("needs at least one item ID")
     end
 
-    %w[enable disable resume advance].each do |verb|
-      it "calls #{verb} for the named workspace" do
+    %w[enable disable resume].each do |verb|
+      it "calls #{verb} for the named workspace, or the project's own queue with --project" do
         run(verb, "--name", "other")
+        run(verb, "--project", "api")
+        run(verb, "--project")
 
-        expect(command).to have_received(verb.to_sym).with(name: "other")
+        expect(command).to have_received(verb.to_sym).with(name: "other", project: nil)
+        expect(command).to have_received(verb.to_sym).with(name: nil, project: "api")
+        expect(command).to have_received(verb.to_sym).with(name: nil, project: true)
       end
+    end
+
+    it "advances the named workspace, or a project's own queue with --project" do
+      run("advance", "--name", "other")
+      run("advance", "--project", "api")
+      run("advance", "--project")
+
+      expect(command).to have_received(:advance).with(name: "other", project: nil)
+      expect(command).to have_received(:advance).with(name: nil, project: "api")
+      expect(command).to have_received(:advance).with(name: nil, project: true)
+      expect(usage_error("advance", "--name", "a", "--project")).to include("Give only one of --name and --project")
     end
 
     it "answers to wq" do
       run("enable", verb: "wq")
 
-      expect(command).to have_received(:enable).with(name: nil)
+      expect(command).to have_received(:enable).with(name: nil, project: nil)
     end
 
     it "refuses a flag that does not belong to the verb" do
@@ -253,10 +288,12 @@ RSpec.describe Workspace::CLI::WorkQueue do
         before: Time.utc(2026, 2, 3, 4, 5, 6), state: "failed")
     end
 
-    it "shows one finished item" do
+    it "shows one finished item, of a workspace or a project's own history" do
       run("history", "show", "3fa9")
+      run("history", "show", "3fa9", "--project", "api")
 
-      expect(command).to have_received(:history_show).with(id: "3fa9", name: nil)
+      expect(command).to have_received(:history_show).with(id: "3fa9", name: nil, project: nil)
+      expect(command).to have_received(:history_show).with(id: "3fa9", name: nil, project: "api")
     end
 
     it "clears with --before or --all, and --yes" do
@@ -352,6 +389,15 @@ RSpec.describe Workspace::CLI::WorkQueue do
       allow(command).to receive(:cancel).and_return(rows_of("cancelled"))
 
       expect(run("cancel", "--json")).to be_nil
+    end
+
+    it "gives the project queue and its revision as the extra of advance --project --json" do
+      allow(command).to receive(:action_extra).and_return({"queue" => "api", "revision" => 7})
+
+      run("advance", "--project", "api", "--json")
+
+      expect(command).to have_received(:action_extra).with(name: nil, project: "api")
+      expect(doc).to include("queue" => "api", "revision" => 7)
     end
   end
 
