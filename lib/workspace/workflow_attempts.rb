@@ -64,16 +64,19 @@ module Workspace
       report ? {"status_report" => report} : {}
     end
 
-    # The verdicts of a reviewed attempt in a line (`2/3 approve, skeptic reject`): the approvals of the verdict rows
-    # it kept, then each reviewer who rejected; nil for an attempt with none. A reviewer that gave no verdict
-    # (a row with `problem`) is counted in the total and named after `no verdict`.
+    # The verdicts of a reviewed attempt in a line (`2/3 approve, skeptic comment`): the approvals of the verdict
+    # rows it kept, then each reviewer whose verdict blocks (a stored row's word read through
+    # {WorkflowReviewTally.verdict_alias}, so an older run's `reject` reads as `comment`); nil for an attempt with
+    # none. A reviewer that gave no verdict (a row with `problem`) is counted in the total and named after
+    # `no verdict`.
     def review_summary(attempt)
       rows = Array(attempt.reviews).grep(Hash)
       return nil if rows.empty?
-      approved = rows.count { |each| each["verdict"] == "approve" }
-      rejected = rows.select { |each| each["verdict"] == "reject" }.map { |each| "#{each["reviewer"]} reject" }
-      missing = rows.select { |each| each["verdict"].nil? }.map { |each| each["reviewer"] }
-      parts = ["#{approved}/#{rows.size} approve"] + rejected
+      words = rows.map { |each| WorkflowReviewTally.verdict_alias(each["verdict"]) }
+      approved = words.count("approve")
+      blocked = words.each_index.select { |index| words[index] == "comment" }.map { |index| "#{rows[index]["reviewer"]} comment" }
+      missing = words.each_index.select { |index| words[index].nil? }.map { |index| rows[index]["reviewer"] }
+      parts = ["#{approved}/#{rows.size} approve"] + blocked
       parts << "no verdict: #{missing.join(", ")}" unless missing.empty?
       parts.join(", ")
     end

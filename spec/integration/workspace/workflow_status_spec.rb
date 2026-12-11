@@ -1940,6 +1940,14 @@ RSpec.describe Workspace::WorkflowStatus do
         expect(review).to include("rounds_spent" => false)
         expect(snapshot_client).not_to have_received(:fetch)
       end
+
+      it "reports a stored reject verdict row as comment" do
+        old = [rows.first.merge("verdict" => "reject"), rows.last]
+        load_fixture(round: {"ended_at" => round_start, "recorded" => true, "reviews" => old}, state: "waiting",
+          reason: {"code" => "review_incomplete", "since" => round_start, "details" => {"step" => "build"}})
+
+        expect(review_status["current"]["review"]["reviews"].map { |row| row["verdict"] }).to eq(["comment", nil])
+      end
     end
 
     it "shows a round an unchanged revision stopped as the round a resume delivers, not spent" do

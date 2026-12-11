@@ -164,21 +164,22 @@ RSpec.describe Workspace::WorkflowSimScript do
   end
   describe "reviews" do
     it "reads a verdict per reviewer of the step and revision_changes" do
-      script = parse("steps:\n  design:\n    - {reviews: {skeptic: approve, builder: reject}, revision_changes: true}\n")
+      script = parse("steps:\n  design:\n    - {reviews: {skeptic: approve, builder: comment}, revision_changes: true}\n")
 
-      expect(script.attempt("design", 1)).to include("reviews" => {"skeptic" => "approve", "builder" => "reject"}, "revision_changes" => true)
+      expect(script.attempt("design", 1)).to include("reviews" => {"skeptic" => "approve", "builder" => "comment"}, "revision_changes" => true)
     end
 
     it "refuses a reviewer the step does not name" do
       expect(problems("steps:\n  design: [{reviews: {nobody: approve}}]\n")).to match([a_string_matching(/reviews "nobody": the step has no such reviewer \(reviewers: skeptic, builder\)/)])
     end
 
-    it "refuses a verdict that is not approve or reject" do
-      expect(problems("steps:\n  design: [{reviews: {skeptic: maybe}}]\n")).to match([a_string_matching(/reviews "skeptic" must be one of approve, reject, not "maybe"/)])
+    it "refuses a verdict that is not approve or comment, a scripted reject included" do
+      expect(problems("steps:\n  design: [{reviews: {skeptic: maybe}}]\n")).to match([a_string_matching(/reviews "skeptic" must be one of approve, comment, not "maybe"/)])
+      expect(problems("steps:\n  design: [{reviews: {skeptic: reject}}]\n")).to match([a_string_matching(/reviews "skeptic" must be one of approve, comment, not "reject"/)])
     end
 
     it "refuses reviews that are not a mapping" do
-      expect(problems("steps:\n  design: [{reviews: [skeptic]}]\n")).to match([a_string_matching(/reviews must be a mapping of the step's reviewers to approve or reject/)])
+      expect(problems("steps:\n  design: [{reviews: [skeptic]}]\n")).to match([a_string_matching(/reviews must be a mapping of the step's reviewers to approve or comment/)])
     end
 
     it "refuses reviews and revision_changes on a step without review:" do

@@ -152,7 +152,7 @@ module Workspace
       Array(round["reviews"]).grep(Hash).each do |row|
         reviewer = cut(row["reviewer"])
         next unless reviewer
-        one[:rejections][[step, reviewer, "reject", nil]] += 1 if row["verdict"] == "reject" && row["counted"] != false
+        one[:rejections][[step, reviewer, "comment", nil]] += 1 if WorkflowReviewTally.verdict_alias(row["verdict"]) == "comment" && row["counted"] != false
         problem = cut(row["problem"])
         one[:rejections][[step, reviewer, nil, problem]] += 1 if problem
       end

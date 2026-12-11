@@ -79,6 +79,16 @@ RSpec.describe Workspace::WorkflowReflection do
     expect(out.scan(data_note).size).to eq(2)
   end
 
+  it "picks a blocking reviewer's write-up for a comment verdict too, an older run's reject the same, and says blocked" do
+    out = text_for(run_with(writeup: "write-up body\n"))
+
+    expect(out).to include("Write-up of reviewer skeptic who blocked build attempt 1, its first lines")
+
+    run = run_with(writeup: "write-up body\n")
+    run["steps"]["build"]["attempts"][0]["reviews"] = [{"reviewer" => "skeptic", "verdict" => "comment", "path" => "x"}]
+    expect(text_for(run)).to include("who blocked build attempt 1")
+  end
+
   it "fences a body holding a long backtick run with a longer fence" do
     out = text_for(run_with(check: "a\n``````` x\nb\n"))
 

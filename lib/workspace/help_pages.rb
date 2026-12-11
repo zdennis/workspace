@@ -1000,7 +1000,7 @@ module Workspace
           "ids, never a reviewer's write-up, a summary or a prompt. Use the ids with `workflow trace RUN`.",
           "",
           "Sections: hot steps (retried or resumed, with the runs and the token mean), repeated rejections (a step, a reviewer and",
-          "the verdict reject, or a reviewer's problem code), failed attempts by step and code, holds (budget_spent, run_timed_out,",
+          "the blocking verdict comment, or a reviewer's problem code), failed attempts by step and code, holds (budget_spent, run_timed_out,",
           "failed_check) and the effect of each definition, version and pack text, from `workflow compare`, with its warning.",
           "",
           "Thresholds: with fewer than 3 runs it prints \"Not enough runs\" and no rankings. A rejection theme needs the same key in",
