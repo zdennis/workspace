@@ -54,12 +54,12 @@ RSpec.describe Workspace::WorkflowReviewTally do
 
   describe ".header_lines" do
     it "round-trips through .parse" do
-      lines = described_class.header_lines(reviewer: "skeptic", verdict: "reject", revision: "abc123")
+      lines = described_class.header_lines(reviewer: "skeptic", verdict: "comment", revision: "abc123")
 
-      expect(lines).to eq(["reviewer: skeptic", "verdict: reject", "revision: abc123"])
-      expect(described_class.parse((lines + ["", "Free text.", "verdict: approve"]).join("\r\n"))).to eq("reviewer" => "skeptic", "verdict" => "reject", "revision" => "abc123")
+      expect(lines).to eq(["reviewer: skeptic", "verdict: comment", "revision: abc123"])
+      expect(described_class.parse((lines + ["", "Free text.", "verdict: approve"]).join("\r\n"))).to eq("reviewer" => "skeptic", "verdict" => "comment", "revision" => "abc123")
       expect(described_class::HEADER_KEYS).to eq(%w[reviewer verdict revision])
-      expect(described_class::VERDICTS).to eq(%w[approve reject])
+      expect(described_class::VERDICTS).to eq(%w[approve comment])
     end
 
     it "refuses a verdict it does not know and a value that is not one line" do
@@ -73,6 +73,29 @@ RSpec.describe Workspace::WorkflowReviewTally do
       expect(described_class.parse("reviewer: skeptic\nverdict: approve\n")).to be_nil
       expect(described_class.parse("reviewer:\nverdict: approve\nrevision: r\n")).to be_nil
       expect(described_class.parse("reviewer: skeptic\nverdict: approve\nrevision: r\xFF\n")).to be_nil
+    end
+  end
+
+  describe ".verdict_alias" do
+    it "reads the vocabulary's words without case" do
+      expect(described_class.verdict_alias("approve")).to eq("approve")
+      expect(described_class.verdict_alias("Approve")).to eq("approve")
+      expect(described_class.verdict_alias("comment")).to eq("comment")
+    end
+
+    it "reads a reject word and a Request changes phrase as comment, and no other word order" do
+      expect(described_class.verdict_alias("reject")).to eq("comment")
+      expect(described_class.verdict_alias("Reject")).to eq("comment")
+      expect(described_class.verdict_alias("request changes")).to eq("comment")
+      expect(described_class.verdict_alias("Request  changes\t")).to eq("comment")
+      expect(described_class.verdict_alias("changes request")).to eq("changes request")
+      expect(described_class.verdict_alias("please change the request")).to eq("please change the request")
+    end
+
+    it "leaves any other word as written" do
+      expect(described_class.verdict_alias("fine")).to eq("fine")
+      expect(described_class.verdict_alias("REJECTS")).to eq("REJECTS")
+      expect(described_class.verdict_alias(nil)).to be_nil
     end
   end
 
@@ -102,17 +125,23 @@ RSpec.describe Workspace::WorkflowReviewTally do
   end
 
   describe "#call" do
+    # A comment verdict's body that the gate keeps: blocking findings under the section, each with an ask.
+    def blocking_body
+      "## Blocking\n\n- Ask: fix the off-by-one\n"
+    end
+
     it "approves once need is met and every must is among the approvals, each row counted and proven" do
       verdict("skeptic", "approve")
       verdict("supportive", "approve")
-      verdict("implementer", "reject")
+      verdict("implementer", "comment", body: blocking_body)
 
       result = call
 
       expect(result).to include(outcome: :approved, approvals: 2, need: 2, must: ["skeptic"])
       expect(result).not_to have_key(:problem)
       expect(row(result, "skeptic")).to eq("reviewer" => "skeptic", "path" => "reviews/plan.2.r1/skeptic.md", "verdict" => "approve", "revision" => "rev1",
-        "agent_id" => "agent-skeptic", "sha256" => Digest::SHA256.file(File.join(round_dir, "skeptic.md")).hexdigest, "counted" => true, "problem" => nil)
+        "findings" => [], "agent_id" => "agent-skeptic", "sha256" => Digest::SHA256.file(File.join(round_dir, "skeptic.md")).hexdigest, "counted" => true, "problem" => nil)
+      expect(row(result, "implementer")).to include("verdict" => "comment", "counted" => true, "findings" => ["- Ask: fix the off-by-one"])
       expect(proof.calls).to contain_exactly(["skeptic.md", ["%9"], "app"], ["supportive.md", ["%9"], "app"], ["implementer.md", ["%9"], "app"])
     end
 
@@ -123,28 +152,56 @@ RSpec.describe Workspace::WorkflowReviewTally do
       result = call
 
       expect(result[:outcome]).to eq(:approved)
-      expect(row(result, "implementer")).to include("counted" => false, "problem" => "missing")
+      expect(row(result, "implementer")).to include("counted" => false, "problem" => "missing", "findings" => nil)
     end
 
-    it "rejects when a must reviewer rejects" do
-      verdict("skeptic", "reject")
+    it "blocks when a must reviewer's verdict blocks, a reject word read as comment" do
+      FileUtils.mkdir_p(round_dir)
+      File.write(File.join(round_dir, "skeptic.md"), "reviewer: skeptic\nverdict: Reject\nrevision: rev1\n\n#{blocking_body}")
       verdict("supportive", "approve")
       verdict("implementer", "approve")
 
-      expect(call).to include(outcome: :rejected, approvals: 2)
+      result = call
+
+      expect(result).to include(outcome: :rejected, approvals: 2)
+      expect(row(result, "skeptic")).to include("verdict" => "comment", "counted" => true)
+    end
+
+    it "blocks when a Request changes phrase blocks, and does not count another word order" do
+      FileUtils.mkdir_p(round_dir)
+      File.write(File.join(round_dir, "skeptic.md"), "reviewer: skeptic\nverdict: Request changes\nrevision: rev1\n\n#{blocking_body}")
+      File.write(File.join(round_dir, "supportive.md"), "reviewer: supportive\nverdict: approve\nrevision: rev1\n")
+      File.write(File.join(round_dir, "implementer.md"), "reviewer: implementer\nverdict: changes request\nrevision: rev1\n")
+
+      result = call
+
+      expect(row(result, "skeptic")).to include("verdict" => "comment", "counted" => true)
+      expect(row(result, "implementer")).to include("counted" => false, "problem" => "bad_verdict")
+      expect(result).to include(outcome: :rejected, approvals: 1)
+    end
+
+    it "approves a comment with nothing actionable, a must reviewer included" do
+      verdict("skeptic", "comment", body: "I looked hard and found nothing to ask for.")
+      verdict("supportive", "approve")
+      verdict("implementer", "approve")
+
+      result = call
+
+      expect(result).to include(outcome: :approved, approvals: 3, need: 2, must: ["skeptic"])
+      expect(row(result, "skeptic")).to include("verdict" => "approve", "counted" => true, "findings" => [])
     end
 
     it "rejects when the verdicts not counted could not bring the approvals to need" do
       verdict("skeptic", "approve")
-      verdict("supportive", "reject")
-      verdict("implementer", "reject")
+      verdict("supportive", "comment", body: blocking_body)
+      verdict("implementer", "comment", body: blocking_body)
 
       expect(call).to include(outcome: :rejected, approvals: 1)
     end
 
     it "is incomplete, never rejected, while a missing or broken verdict could still decide it" do
       verdict("skeptic", "approve")
-      verdict("supportive", "reject")
+      verdict("supportive", "comment", body: blocking_body)
 
       result = call
 
@@ -281,11 +338,26 @@ RSpec.describe Workspace::WorkflowReviewTally do
 
       it "approves with exactly need counted approvals and the must among them" do
         verdict("skeptic", "approve")
-        verdict("supportive", "reject")
+        verdict("supportive", "comment", body: blocking_body)
         verdict("implementer", "approve")
 
         expect(call).to include(outcome: :approved, approvals: 2, need: 2)
       end
+    end
+
+    it "degrades to a problem row a verdict the gate cannot judge, never an approval" do
+      verdict("skeptic", "approve")
+      verdict("supportive", "approve")
+      verdict("implementer", "comment", body: blocking_body)
+      gate = Workspace::ReviewOutputGate
+      allow(gate).to receive(:call).with(hash_including(verdict: "approve")).and_return(verdict: "approve", findings: [], problem: nil)
+      allow(gate).to receive(:call).with(hash_including(verdict: "comment")).and_return(verdict: "comment", findings: nil, problem: "no_text")
+
+      result = call
+
+      expect(row(result, "implementer")).to include("counted" => false, "problem" => "no_text", "findings" => nil)
+      expect(result).to include(outcome: :approved, approvals: 2)
+      expect(gate).to have_received(:call).with(verdict: "comment", text: a_string_including("Blocking"))
     end
 
     it "is incomplete, never approved, for a step with no review, no reviewers or need 0" do

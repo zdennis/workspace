@@ -121,12 +121,12 @@ module Workspace
         path = entry && copy_path(run, entry, evidence_dir)
         blocks << fenced("Failed check log of #{label}, its last lines", @log_tail.tail_lines(path, lines: LOG_LINES), path)
       end
-      rejecters = Array(row["reviews"]).grep(Hash).select { |each| each["verdict"] == "reject" }.map { |each| each["reviewer"].to_s.gsub(/[^A-Za-z0-9._-]/, "_") }
+      blockers = Array(row["reviews"]).grep(Hash).select { |each| WorkflowReviewTally.verdict_alias(each["verdict"]) == "comment" }.map { |each| each["reviewer"].to_s.gsub(/[^A-Za-z0-9._-]/, "_") }
       entries.select { |each| each["kind"] == "review" }.each do |entry|
-        reviewer = rejecters.find { |name| entry["name"].to_s.end_with?(".review.#{name}.md") }
+        reviewer = blockers.find { |name| entry["name"].to_s.end_with?(".review.#{name}.md") }
         next unless reviewer
         path = copy_path(run, entry, evidence_dir)
-        blocks << fenced("Write-up of reviewer #{esc(reviewer)} who rejected #{label}, its first lines", @log_tail.head_lines(path), path)
+        blocks << fenced("Write-up of reviewer #{esc(reviewer)} who blocked #{label}, its first lines", @log_tail.head_lines(path), path)
       end
       blocks
     end
@@ -150,7 +150,7 @@ module Workspace
       <<~T.chomp
         ## What to write
 
-        Write a short reflection on this run: what went well, where attempts were spent, why reviews rejected, and what the person might change in the workflow, its prompts or its checks. Cite steps and attempts by name.
+        Write a short reflection on this run: what went well, where attempts were spent, why review rounds were blocked, and what the person might change in the workflow, its prompts or its checks. Cite steps and attempts by name.
 
         Write only `#{target}`; change nothing else. The run, its files and the project are not yours to edit.
 

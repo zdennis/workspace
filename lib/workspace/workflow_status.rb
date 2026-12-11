@@ -563,7 +563,7 @@ module Workspace
                     "pane" => round["pane"], "window" => round["window"], "delivery" => round["delivery"], "started_at" => round["started_at"],
                     "stopped" => state.review_stopped?, "held" => round["held"], "next_round" => next_round, "rerun" => (state.review_stopped? ? nil : round["rerun"]),
                     "rounds_spent" => !next_round.nil? && next_round > allowance,
-                    "reviews" => rows.map { |row| REVIEW_ROW_KEYS.to_h { |key| [key, row[key]] } }}.merge((refusal = review_refusal(round)) ? {"refusal" => refusal} : {})}
+                    "reviews" => rows.map { |row| REVIEW_ROW_KEYS.to_h { |key| [key, (key == "verdict") ? WorkflowReviewTally.verdict_alias(row[key]) : row[key]] } }}.merge((refusal = review_refusal(round)) ? {"refusal" => refusal} : {})}
     end
 
     # What a round whose delivery was refused as busy saw: `error`, `message`, `reason` and `seen`; nil for any other round.

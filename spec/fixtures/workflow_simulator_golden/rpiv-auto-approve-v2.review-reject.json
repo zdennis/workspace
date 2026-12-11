@@ -46,7 +46,7 @@
             },
             {
               "reviewer": "skeptical",
-              "verdict": "reject",
+              "verdict": "comment",
               "counted": true,
               "problem": null,
               "prompt": "You review {{review.subject}}. No person will look at it. Assume it is wrong ..."
@@ -280,7 +280,7 @@
       "round": 1,
       "reviews": {
         "supportive": "approve",
-        "skeptical": "reject",
+        "skeptical": "comment",
         "implementer": "approve"
       }
     },

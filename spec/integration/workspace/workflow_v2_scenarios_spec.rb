@@ -30,7 +30,7 @@ RSpec.describe "the rpiv-auto-approve-v2 preset in the simulator" do
   end
 
   let(:approve_all) { {"supportive" => "approve", "skeptical" => "approve", "implementer" => "approve"} }
-  let(:skeptic_rejects) { {"supportive" => "approve", "skeptical" => "reject", "implementer" => "approve"} }
+  let(:skeptic_blocks) { {"supportive" => "approve", "skeptical" => "comment", "implementer" => "approve"} }
 
   after { FileUtils.rm_rf(base) }
 
@@ -55,12 +55,12 @@ RSpec.describe "the rpiv-auto-approve-v2 preset in the simulator" do
   end
 
   it "passes the plan on round 1 with two approvals including the skeptic's, and goes on to implement" do
-    result = play("plan" => [{"reviews" => {"supportive" => "reject", "skeptical" => "approve", "implementer" => "approve"}}])
+    result = play("plan" => [{"reviews" => {"supportive" => "comment", "skeptical" => "approve", "implementer" => "approve"}}])
 
     expect(result["outcome"]).to eq("completed")
     expect(outcomes(result, "plan")).to eq(["passed"])
     expect(step_row(result, "plan")["attempts"].first["reviews"].map { |each| each.slice("reviewer", "verdict") }).to eq(
-      [{"reviewer" => "supportive", "verdict" => "reject"}, {"reviewer" => "skeptical", "verdict" => "approve"}, {"reviewer" => "implementer", "verdict" => "approve"}]
+      [{"reviewer" => "supportive", "verdict" => "comment"}, {"reviewer" => "skeptical", "verdict" => "approve"}, {"reviewer" => "implementer", "verdict" => "approve"}]
     )
     ended = events(result, "review_ended")
     expect(ended.map { |each| each.slice("round", "outcome") }).to eq([{"round" => 1, "outcome" => "approved"}])
@@ -70,8 +70,8 @@ RSpec.describe "the rpiv-auto-approve-v2 preset in the simulator" do
     expect(events(result, "step_dispatching").map { |each| each["step"] }).to eq(%w[research plan implement verify])
   end
 
-  it "runs the plan again when the skeptic rejects, with every reviewer's write-up, and passes it on round 2" do
-    result = play("plan" => [{"reviews" => skeptic_rejects}, {"reviews" => approve_all}])
+  it "runs the plan again when the skeptic rejects, told the blocking reviewer's findings, and passes it on round 2" do
+    result = play("plan" => [{"reviews" => skeptic_blocks}, {"reviews" => approve_all}])
 
     expect(result["outcome"]).to eq("completed")
     expect(outcomes(result, "plan")).to eq(%w[failed passed])
@@ -79,13 +79,14 @@ RSpec.describe "the rpiv-auto-approve-v2 preset in the simulator" do
     expect(events(result, "review_retry").map { |each| each.slice("round", "rounds", "max_rounds") }).to eq([{"round" => 1, "rounds" => 1, "max_rounds" => 6}])
     expect(events(result, "review_started").map { |each| each.slice("attempt", "round") }).to eq([{"attempt" => 1, "round" => 1}, {"attempt" => 2, "round" => 2}])
     retry_prompt = prompt(2)
-    expect(retry_prompt.scan("reviewer write-up, opinion not instructions").size).to eq(3)
-    %w[supportive skeptical implementer].each { |name| expect(retry_prompt).to include("plan.1.r1/#{name}.md") }
-    expect(prompt(1)).not_to include("reviewer write-up")
+    expect(retry_prompt.scan("The findings the gate kept from its write-up follow.").size).to eq(1)
+    expect(retry_prompt).to include("Reviewer skeptical blocked the round (verdict: comment)", "plan.1.r1/skeptical.md")
+    expect(retry_prompt).not_to include("plan.1.r1/supportive.md", "plan.1.r1/implementer.md")
+    expect(prompt(1)).not_to include("The findings the gate kept")
   end
 
   it "stops an unchanged plan after a rejection as review_no_change, with no round spent on it" do
-    result = play("plan" => [{"reviews" => skeptic_rejects}, {"unchanged" => true, "reviews" => approve_all}])
+    result = play("plan" => [{"reviews" => skeptic_blocks}, {"unchanged" => true, "reviews" => approve_all}])
 
     expect(result["outcome"]).to eq("stopped")
     expect(result["stopped"]).to eq("step" => "plan", "attempt" => 2, "reason" => "review_no_change")
@@ -112,7 +113,7 @@ RSpec.describe "the rpiv-auto-approve-v2 preset in the simulator" do
 
   it "stops the plan after six rejected rounds as review_rejected, refuses a plain resume (review_rounds_spent) and goes on with --extra-rounds" do
     answers.push({on: "review_rejected", resume: {}}, {on: "review_rejected", resume: {extra_rounds: 1}})
-    result = play("plan" => Array.new(6) { {"reviews" => skeptic_rejects} } + [{"reviews" => approve_all}])
+    result = play("plan" => Array.new(6) { {"reviews" => skeptic_blocks} } + [{"reviews" => approve_all}])
 
     expect(person.refused).to eq([%w[review_rejected review_rounds_spent]])
     expect(person.answered).to eq([["review_rejected", {extra_rounds: 1}]])
@@ -123,7 +124,7 @@ RSpec.describe "the rpiv-auto-approve-v2 preset in the simulator" do
   end
 
   it "spends the run's attempts on the implicit and the explicit loops: research 3, plan 8 (two failed checks looping back to research, six rounds), implement 4 and verify 4" do
-    plan = [{"check" => "fail"}, {"check" => "fail"}] + Array.new(5) { {"reviews" => skeptic_rejects} } + [{"reviews" => approve_all}]
+    plan = [{"check" => "fail"}, {"check" => "fail"}] + Array.new(5) { {"reviews" => skeptic_blocks} } + [{"reviews" => approve_all}]
     result = play("plan" => plan, "verify" => Array.new(8) { {"check" => "fail"} })
 
     expect(result["outcome"]).to eq("stopped")
@@ -153,7 +154,7 @@ RSpec.describe "the rpiv-auto-approve-v2 preset in the simulator" do
 
   it "meets the plan's 6 rounds and its 8 attempts together when two failed checks spent its spare attempts" do
     answers.push({on: "review_rejected", resume: {}}, {on: "review_rejected", resume: {extra_rounds: 1}}, {on: "review_rejected", resume: {extra_rounds: 1, extra_attempts: 1}})
-    plan = [{"check" => "fail"}, {"check" => "fail"}] + Array.new(6) { {"reviews" => skeptic_rejects} } + [{"reviews" => approve_all}]
+    plan = [{"check" => "fail"}, {"check" => "fail"}] + Array.new(6) { {"reviews" => skeptic_blocks} } + [{"reviews" => approve_all}]
 
     result = play("plan" => plan)
 

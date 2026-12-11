@@ -89,12 +89,16 @@ RSpec.describe Workspace::WorkflowInsights do
       put(id, attempts: (1..times).map { |n| attempt(n, "failed", "rounds" => [reject_round(**row)]) })
     end
 
-    it "makes a theme of a key in exactly 3 distinct runs" do
+    it "makes a theme of a key in exactly 3 distinct runs, an older run's reject row the same theme as a comment one" do
       %w[run-1 run-2 run-3].each { |id| rejected_in(id, 1) }
       result = read
-      expect(result["themes"].map { |row| row.slice("step", "reviewer", "verdict", "count") }).to eq([{"step" => "plan", "reviewer" => "skeptic", "verdict" => "reject", "count" => 3}])
+      expect(result["themes"].map { |row| row.slice("step", "reviewer", "verdict", "count") }).to eq([{"step" => "plan", "reviewer" => "skeptic", "verdict" => "comment", "count" => 3}])
       expect(result["themes"].first["run_ids"]).to eq(%w[run-3 run-2 run-1])
       expect(result["observations"]).to be_empty
+
+      rejected_in("run-4", 1, verdict: "comment")
+      rejected_in("run-5", 1)
+      expect(read["themes"].first.slice("step", "reviewer", "verdict", "count")).to eq({"step" => "plan", "reviewer" => "skeptic", "verdict" => "comment", "count" => 5})
     end
 
     it "keeps 2 distinct runs as an observation" do

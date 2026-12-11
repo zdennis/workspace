@@ -579,18 +579,18 @@ RSpec.describe Workspace::WorkflowSimulator, "against the engine's own rules" do
     end
 
     it "runs the step again when a reviewer it must have rejects, and passes it when the next attempt's round approves" do
-      result = play(reviewed, "steps:\n  design:\n    - {reviews: {skeptic: reject, builder: approve}}\n    - {reviews: {skeptic: approve, builder: approve}}\n")
+      result = play(reviewed, "steps:\n  design:\n    - {reviews: {skeptic: comment, builder: approve}}\n    - {reviews: {skeptic: approve, builder: approve}}\n")
 
       expect(result).to include("outcome" => "completed")
       expect(types(result)).to include("review_retry")
       attempts = result["steps"].first["attempts"]
       expect(attempts.map { |each| each["outcome"] }).to eq(%w[failed passed])
-      expect(attempts.first["reviews"].map { |each| each.values_at("reviewer", "verdict", "counted") }).to eq([["skeptic", "reject", true], ["builder", "approve", true]])
+      expect(attempts.first["reviews"].map { |each| each.values_at("reviewer", "verdict", "counted") }).to eq([["skeptic", "comment", true], ["builder", "approve", true]])
       expect(reviews_of(result)).to eq([["skeptic", "approve", true], ["builder", "approve", true]])
     end
 
-    it "stops review_rejected once six rounds, the default max_rounds, reject" do
-      rejected = "    - {reviews: {skeptic: reject, builder: approve}}\n" * 6
+    it "stops review_rejected once six rounds, the default max_rounds, comment" do
+      rejected = "    - {reviews: {skeptic: comment, builder: approve}}\n" * 6
       result = play(reviewed, "steps:\n  design:\n#{rejected}")
 
       expect(result).to include("outcome" => "stopped", "stopped" => {"step" => "design", "attempt" => 6, "reason" => "review_rejected"})
@@ -663,7 +663,7 @@ RSpec.describe Workspace::WorkflowSimulator, "against the engine's own rules" do
     end
 
     it "stops review_no_change when the retry after a rejection changed nothing the review reads, spending no round" do
-      result = play(reviewed, "steps:\n  design:\n    - {reviews: {skeptic: reject, builder: approve}}\n    - {unchanged: true}\n")
+      result = play(reviewed, "steps:\n  design:\n    - {reviews: {skeptic: comment, builder: approve}}\n    - {unchanged: true}\n")
 
       expect(result).to include("outcome" => "stopped", "stopped" => {"step" => "design", "attempt" => 2, "reason" => "review_no_change"})
       expect(types(result)).to include("review_no_change")

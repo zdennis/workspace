@@ -334,7 +334,8 @@ RSpec.describe Workspace::WorkflowPrompt do
         lines = Workspace::WorkflowReviewTally.header_lines(reviewer: name, verdict: "approve", revision: "abc123")
         expect(text).to include(lines.join("\n"))
       end
-      expect(text).to include(Workspace::WorkflowReviewTally::HEADER_KEYS.join(", "), "approve or reject")
+      expect(text).to include(Workspace::WorkflowReviewTally::HEADER_KEYS.join(", "), "approve or comment")
+      expect(text).to include("When your verdict is comment, its blocking findings follow the scope rule above", "an entry without one cannot block")
     end
 
     it "says the subject is material, orders the batch before each serial reviewer, and names the daemon check" do
@@ -399,8 +400,9 @@ RSpec.describe Workspace::WorkflowPrompt do
         expect(own.index(prompt_text)).to be < own.index(described_class::SCOPE_TEXT)
         expect(own.index(described_class::SCOPE_TEXT)).to be < own.index("Write your verdict to #{artifacts}/reviews/plan.1.r1/#{name}.md")
       end
-      expect(described_class::SCOPE_TEXT).to include("Reject only for: a defect in what this step was asked to deliver", "when the brief is to fix a defect, that defect is in scope",
-        "one only its changes make reachable", "regression", "\"Not blocking\"", "never make the verdict reject", "earlier write-up were fixed")
+      expect(described_class::SCOPE_TEXT).to include("Block only for: a defect in what this step was asked to deliver", "when the brief is to fix a defect, that defect is in scope",
+        "one only its changes make reachable", "regression", "\"#{Workspace::ReviewOutputGate::BLOCKING}\"", "`Ask:`", "`Suggestion:`", "`Fix:`", "`Change:`", "`Please`",
+        "```suggestion", "an entry it drops cannot block", "\"Not blocking\"", "those never block", "nothing actionable is an approval", "earlier write-up were fixed")
     end
 
     it "gives scope: step the rule, scope: any none, and scope text that text, filled as the prompt is" do
@@ -409,7 +411,7 @@ RSpec.describe Workspace::WorkflowPrompt do
       text = text_for(1, run: Workspace::WorkflowRun.from_h(reviewed_run.to_h.merge("definition" => reviewed_run.definition.merge("reviewers" => scoped))))
 
       expect(section(text, "skeptical")).to include(described_class::SCOPE_TEXT)
-      expect(section(text, "builder")).not_to include("Reject only for", "Not blocking")
+      expect(section(text, "builder")).not_to include("Block only for", "Not blocking")
       expect(section(text, "fair")).to include("Be fair.\n\nBlock on anything about the subject above at abc123.\n\nWrite your verdict")
       expect(section(text, "fair")).not_to include(described_class::SCOPE_TEXT)
     end

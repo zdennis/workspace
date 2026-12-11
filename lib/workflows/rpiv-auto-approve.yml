@@ -104,7 +104,7 @@ steps:
           Write {{artifacts}}/approval-supportive.md with exactly these three lines first, in this
           order and with no other formatting, then your reasons:
           reviewer: supportive
-          verdict: approve or reject
+          verdict: approve or comment
           plan_revision: REV
         produces: [approval-supportive.md]
         guard: unchanged
@@ -126,7 +126,7 @@ steps:
           Write {{artifacts}}/approval-skeptical.md with exactly these three lines first, in this
           order and with no other formatting, then your reasons:
           reviewer: skeptical
-          verdict: approve or reject
+          verdict: approve or comment
           plan_revision: REV
         produces: [approval-skeptical.md]
         guard: unchanged
@@ -146,7 +146,7 @@ steps:
           Write {{artifacts}}/approval-implementer.md with exactly these three lines first, in this
           order and with no other formatting, then your reasons:
           reviewer: implementer
-          verdict: approve or reject
+          verdict: approve or comment
           plan_revision: REV
         produces: [approval-implementer.md]
         guard: unchanged
@@ -166,12 +166,12 @@ steps:
       Write {{artifacts}}/plan-approval.md with exactly these four lines first, in this order
       and with no other formatting — each verdict quoted from the matching verdict file:
       plan_revision: REV
-      supportive: approve or reject
-      skeptical: approve or reject
-      implementer: approve or reject
+      supportive: approve or comment
+      skeptical: approve or comment
+      implementer: approve or comment
       Then each reviewer's reasons, quoted from its verdict file.
       Post one inbox item so the person can audit this round: title `Plan review:
-      <approve|reject>`, type `review_request`, `--link-run {{run}} --dedupe-key
+      <approve|comment>`, type `review_request`, `--link-run {{run}} --dedupe-key
       rpiv-auto-approve:{{run}} --reopen --expires 168h`, its text the four summary lines, then
       each reading chosen in {{artifacts}}/requirements.md for an open part, one line each.
       Do not edit the plan, the verdict files, or code.
@@ -195,7 +195,7 @@ steps:
             lines = File.file?(path) ? File.readlines(path, chomp: true).first(3) : []
             fields = lines.to_h { |line| [line[/\A[a-z_]+/].to_s, line[/\A[a-z_]+: (.*)\z/, 1].to_s] }
             stale ||= fields.key?("plan_revision") && fields["plan_revision"] != revision
-            next "missing" unless fields["reviewer"] == role && fields["plan_revision"] == revision && %w[approve reject].include?(fields["verdict"])
+            next "missing" unless fields["reviewer"] == role && fields["plan_revision"] == revision && %w[approve comment].include?(fields["verdict"])
             fields["verdict"]
           end
           approval = File.join(dir, "plan-approval.md")

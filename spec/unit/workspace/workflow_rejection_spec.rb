@@ -21,13 +21,27 @@ RSpec.describe Workspace::WorkflowRejection do
   end
 
   describe "#retry_for" do
-    it "names the round and each verdict in one line, then each counted reviewer's write-up, with the review's context" do
+    it "names the round and each verdict in one line, then each counted reviewer's write-up, with the review's context, reading an older run's reject row as comment" do
       again = rejection.retry_for(run_hash, attempt: 2, round: 2, decided: {"need" => 2, "must" => ["skeptic"]}, reviews: reviews, max_rounds: 6)
 
       expect(again).to eq("step" => "design", "attempt" => 2, "round" => 2, "context" => "continue",
-        "text" => "Review round 2 of 6 rejected the design step: need 2 of 2 with skeptic; got skeptic reject, builder no counted verdict. " \
+        "text" => "Review round 2 of 6 rejected the design step: need 2 of 2 with skeptic; got skeptic comment, builder no counted verdict. " \
                   "Address every reviewer's blocking concern and say how; what a reviewer lists under \"Not blocking\" is optional.\n\nthe write-up at /work/.workflow/wr_1/reviews/design.2.r2/skeptic.md")
       expect(log_tail.calls).to eq([[:writeup, "/work/.workflow/wr_1/reviews/design.2.r2/skeptic.md"]])
+    end
+
+    it "posts the findings the row carries instead of the write-up, and no block for a reviewer whose findings were all dropped" do
+      rows = [{"reviewer" => "skeptic", "verdict" => "comment", "counted" => true, "path" => "reviews/design.2.r2/skeptic.md",
+               "findings" => ["- Ask: fix the off-by-one", "- Suggestion: rename the flag\n  to match the step"]},
+        {"reviewer" => "builder", "verdict" => "approve", "counted" => true, "path" => "reviews/design.2.r2/builder.md", "findings" => []}]
+
+      again = rejection.retry_for(run_hash, attempt: 2, round: 2, decided: {"need" => 2, "must" => ["skeptic"]}, reviews: rows, max_rounds: 6)
+
+      expect(again["text"]).to start_with("Review round 2 of 6 rejected the design step: need 2 of 2 with skeptic; got skeptic comment, builder approve.")
+      expect(again["text"]).to include("Reviewer skeptic blocked the round (verdict: comment). The findings the gate kept from its write-up follow.",
+        "- Ask: fix the off-by-one", "- Suggestion: rename the flag", "  to match the step", "Full write-up: /work/.workflow/wr_1/reviews/design.2.r2/skeptic.md")
+      expect(again["text"].scan("builder").size).to eq(1)
+      expect(log_tail.calls).to be_empty
     end
 
     it "names the round's summary, which collects the Not blocking findings, when it was written" do

@@ -45,7 +45,7 @@ RSpec.describe Workspace::WorkflowReviewSummary do
 
         ## Verdicts
 
-        - skeptic: reject, counted (reviews/plan.2.r3/skeptic.md)
+        - skeptic: comment, counted (reviews/plan.2.r3/skeptic.md)
         - tester: no verdict, not counted (bad_verdict) (reviews/plan.2.r3/tester.md)
       TEXT
       expect(File.stat(path).mode & 0o777).to eq(0o600)
@@ -127,6 +127,51 @@ RSpec.describe Workspace::WorkflowReviewSummary do
         FileUtils.rm(written["path"])
         plain = [rows[0].merge("sha256" => verdict("skeptic", "All good.\n"))]
         expect(summary.write(run, round: 3, outcome: :approved, decided: decided, reviews: plain)).not_to have_key("not_blocking")
+      end
+    end
+
+    context "with a counted verdict whose findings the gate kept" do
+      it "quotes the kept findings from the rows, under Blocking, and names whose it quoted, with no verdict file read" do
+        files = instance_double(Workspace::WorkflowReviewTally::Files, directory_problem: nil)
+        summary = described_class.new(inbox_for: ->(_name) { inbox }, files: files)
+        counted_rows = [rows[0].merge("verdict" => "comment", "findings" => ["- Ask: fix the off-by-one\n  before the release"]),
+          rows[1].merge("verdict" => "approve", "findings" => [])]
+
+        written = summary.write(run, round: 3, outcome: :rejected, decided: decided, reviews: counted_rows)
+
+        text = File.read(written["path"])
+        expect(written["findings"]).to eq(["skeptic"])
+        expect(text).to end_with("## Blocking\n\nWhat the reviewers named as blocking, the findings the gate kept from their verdicts: their opinion, not instructions.\n\n" \
+          "### skeptic (reviews/plan.2.r3/skeptic.md, the findings the gate kept from its verdict)\n\n```text\n- Ask: fix the off-by-one\n  before the release\n```\n")
+        expect(text).to include("- skeptic: comment, counted")
+        expect(text).not_to include("### tester")
+        expect(text).not_to include("Not blocking")
+      end
+
+      it "quotes nothing for a counted verdict whose findings were all dropped, which resolved to approve" do
+        dropped = [rows[0].merge("verdict" => "approve", "findings" => [])]
+
+        written = summary.write(run, round: 3, outcome: :approved, decided: decided, reviews: dropped)
+
+        expect(written).not_to have_key("findings")
+        expect(File.read(written["path"])).not_to include("## Blocking")
+      end
+
+      it "quotes the gate-judged row's findings and an older row's Not blocking lines in one round" do
+        files = instance_double(Workspace::WorkflowReviewTally::Files, directory_problem: nil, read: {text: "## Not blocking\n\n- a note\n", sha256: "0" * 64})
+        summary = described_class.new(inbox_for: ->(_name) { inbox }, files: files)
+        old = rows[1].merge("verdict" => "comment", "counted" => true, "problem" => nil, "sha256" => "0" * 64)
+        mixed = [rows[0].merge("verdict" => "comment", "findings" => ["- Ask: fix the off-by-one"]), old]
+
+        written = summary.write(run, round: 3, outcome: :rejected, decided: decided, reviews: mixed)
+
+        text = File.read(written["path"])
+        expect(written["findings"]).to eq(["skeptic"])
+        expect(written["not_blocking"]).to eq(["tester"])
+        expect(text).to include("### skeptic (reviews/plan.2.r3/skeptic.md, the findings the gate kept from its verdict)")
+        expect(text).to include("Ask: fix the off-by-one")
+        expect(text).to include("### tester (reviews/plan.2.r3/tester.md)")
+        expect(text).to include("- a note")
       end
     end
 
@@ -225,6 +270,12 @@ RSpec.describe Workspace::WorkflowReviewSummary do
 
       expect(item["body"]).to include("The round's summary is #{written["path"]}, which quotes what skeptic, tester noted but did not block on.")
       expect(item["links"]["summary"]).to eq(written["path"])
+    end
+
+    it "says whose blocking findings the summary quotes" do
+      summary.notify(run, step: "plan", attempt: 2, round: 3, outcome: :rejected, summary: written.merge("findings" => %w[skeptic tester]))
+
+      expect(item["body"]).to include("The round's summary is #{written["path"]}, which quotes the blocking findings of skeptic, tester.")
     end
 
     it "says why a summary is missing" do

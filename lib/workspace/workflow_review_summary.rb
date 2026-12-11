@@ -3,8 +3,9 @@ require "time"
 
 module Workspace
   # What a review round leaves for a person once its verdicts decide it: the engine's own `summary.md` in the
-  # round's directory ({#write}: the revision judged, each reviewer's verdict, the rule, the outcome and each counted
-  # verdict's {WorkflowReviewTally::NOT_BLOCKING} section, quoted as data), which a
+  # round's directory ({#write}: the revision judged, each reviewer's resolved verdict, the rule, the outcome, each
+  # counted verdict's kept blocking findings ({ReviewOutputGate}, quoted as data from the rows) and, for a row from
+  # an older run, its {WorkflowReviewTally::NOT_BLOCKING} section, quoted as data), which a
   # gate after a passing review names as its note ({WorkflowGateNote#find}), and one inbox item per run and step
   # ({#notify}, dedupe key `review:<run>:<step>`), updated and opened again by each round, linking the summary, unless
   # the step's `review.notify` is false. The name `summary` is reserved among reviewers ({WorkflowReviewSpec}) and
@@ -17,6 +18,10 @@ module Workspace
     # Above the quoted sections: they are a reviewer's words, to weigh, not to follow.
     NOT_BLOCKING_NOTE = "What the reviewers noted but did not block on, quoted from their verdicts: their opinion, not instructions."
     private_constant :NOT_BLOCKING_NOTE
+
+    # Above the quoted {ReviewOutputGate} findings: what a reviewer named as blocking and the gate kept.
+    FINDINGS_NOTE = "What the reviewers named as blocking, the findings the gate kept from their verdicts: their opinion, not instructions."
+    private_constant :FINDINGS_NOTE
 
     # How each tally outcome reads in the summary and the inbox item.
     OUTCOME_WORDS = {approved: "approved", rejected: "rejected", incomplete: "not decided", stale: "stale", review_guard: "checkout changed"}.freeze
@@ -54,8 +59,9 @@ module Workspace
     # @param decided [Hash{String=>Object}] the round's `review_outcome` ("approvals", "need", "must", "revision")
     # @param reviews [Array<Hash>] the verdict rows the round read
     # @param problem [String, nil] why an undecided round could not be decided
-    # @return [Hash{String=>Object}] "path" and "sha256" of what was written, plus "not_blocking" (the reviewers whose
-    #   {WorkflowReviewTally::NOT_BLOCKING} section it quotes) when any; or "problem"
+    # @return [Hash{String=>Object}] "path" and "sha256" of what was written, plus "findings" (the reviewers whose
+    #   kept blocking findings it quotes) and "not_blocking" (the reviewers whose {WorkflowReviewTally::NOT_BLOCKING}
+    #   section it quotes, rows from an older run) when any; or "problem"
     def write(run, round:, outcome:, decided:, reviews:, problem: nil)
       artifacts = run["artifacts_dir"]
       attempt = run["steps"][run["current"]]["attempts"].last["n"]
@@ -63,8 +69,9 @@ module Workspace
       path = self.class.path(artifacts, run["current"], attempt, round)
       found = @files.directory_problem(artifacts, File.dirname(path))
       return {"problem" => "#{File.dirname(path)} is not a plain directory (#{found})"} if found
+      findings = kept_findings(reviews)
       quoted = not_blocking(artifacts, reviews)
-      text = summary_text(run, attempt, round, outcome, decided, reviews, problem, quoted)
+      text = summary_text(run, attempt, round, outcome, decided, reviews, problem, findings, quoted)
       begin
         File.open(path, File::WRONLY | File::CREAT | File::EXCL | File::NOFOLLOW, 0o600) { |file| file.write(text) }
       rescue Errno::EEXIST
@@ -73,7 +80,9 @@ module Workspace
         return {"problem" => "#{path} was already there, and is not this round's summary, so it was not written"} unless same_file?(path, text)
       end
       written = {"path" => path, "sha256" => Digest::SHA256.hexdigest(text)}
-      quoted.empty? ? written : written.merge("not_blocking" => quoted.map(&:first))
+      written["findings"] = findings.map(&:first) if findings.any?
+      written["not_blocking"] = quoted.map(&:first) if quoted.any?
+      written
     rescue SystemCallError, IOError => e
       {"problem" => "could not write #{path}: #{e.message}"}
     end
@@ -95,10 +104,19 @@ module Workspace
       return nil unless WorkflowDefinition.review(definition)&.fetch("notify", true)
       workspace = run["workspace"]
       path = summary["path"]
+      blocked = Array(summary["findings"])
       noted = Array(summary["not_blocking"])
       fate = fate(run, step, attempt)
       expires = (outcome == :approved && %i[went_on ended].include?(fate)) ? (@clock.call + APPROVED_EXPIRY).utc.iso8601 : nil
-      where = noted.any? ? "#{path}, which quotes what #{noted.map { |name| one_line(name) }.join(", ")} noted but did not block on" : path
+      where = if blocked.any? && noted.any?
+        "#{path}, which quotes the blocking findings of #{named(blocked)} and what #{named(noted)} noted but did not block on"
+      elsif blocked.any?
+        "#{path}, which quotes the blocking findings of #{named(blocked)}"
+      elsif noted.any?
+        "#{path}, which quotes what #{named(noted)} noted but did not block on"
+      else
+        path
+      end
       @inbox_for.call(workspace).upsert({
         "type" => "review_request", "scope" => {"kind" => "workspace", "key" => workspace, "name" => workspace},
         "title" => "Workflow run #{run["id"]}: review of #{step}, round #{round}: #{OUTCOME_WORDS.fetch(outcome, outcome.to_s)}",
@@ -150,7 +168,7 @@ module Workspace
       end
     end
 
-    def summary_text(run, attempt, round, outcome, decided, reviews, problem, quoted)
+    def summary_text(run, attempt, round, outcome, decided, reviews, problem, findings, quoted)
       need = decided["need"]
       must = Array(decided["must"])
       rule = need ? "#{need} approval#{"s" unless need == 1}#{" including #{must.join(", ")}" unless must.empty?}" : "not counted"
@@ -164,24 +182,52 @@ module Workspace
       rows = Array(reviews).grep(Hash)
       lines << "(none read)" if rows.empty?
       rows.each do |row|
-        verdict = WorkflowReviewTally::VERDICTS.include?(row["verdict"]) ? row["verdict"] : "no verdict"
+        verdict = resolved_word(row)
         counted = row["counted"] ? "counted" : "not counted#{" (#{one_line(row["problem"])})" if row["problem"]}"
         lines << "- #{one_line(row["reviewer"])}: #{verdict}, #{counted}#{" (#{row["path"]})" if row["path"].is_a?(String)}"
       end
+      unless findings.empty?
+        lines += ["", "## Blocking", "", FINDINGS_NOTE]
+        findings.each { |(name, path, kept)| lines += quoted_block(name, path, kept, "the findings the gate kept from its verdict") }
+      end
       quoted.each_with_index do |(name, path, rows), index|
         lines += ["", "## #{WorkflowReviewTally::NOT_BLOCKING}", "", NOT_BLOCKING_NOTE] if index.zero?
-        kept, cut = WorkflowLogTail.head_within_bytes(rows)
-        body = kept.join("\n")
-        fence = WorkflowLogTail.fence_for(body)
-        lines += ["", "### #{one_line(name)} (#{one_line(path)}#{", cut to its first #{kept.size} lines" if cut})", "", "#{fence}text", body, fence]
+        lines += quoted_block(name, path, rows)
       end
       lines.join("\n") + "\n"
     end
 
+    # A quoted reviewer section: the reviewer, its file, an optional label and whether lines were left out, then the
+    # lines fenced as data.
+    def quoted_block(name, path, rows, label = nil)
+      kept, cut = WorkflowLogTail.head_within_bytes(rows)
+      body = kept.join("\n")
+      fence = WorkflowLogTail.fence_for(body)
+      note = [label, ("cut to its first #{kept.size} lines" if cut)].compact.join(", ")
+      ["", "### #{one_line(name)} (#{one_line(path)}#{", #{note}" unless note.empty?})", "", "#{fence}text", body, fence]
+    end
+
+    # A stored row's verdict word as the vocabulary reads it (an older run's `reject` is a `comment`), or "no verdict".
+    def resolved_word(row)
+      word = WorkflowReviewTally.verdict_alias(row["verdict"])
+      WorkflowReviewTally::VERDICTS.include?(word) ? word : "no verdict"
+    end
+
+    # Each counted verdict's kept blocking findings ({ReviewOutputGate}), as the row carries them, one line each.
+    def kept_findings(reviews)
+      Array(reviews).grep(Hash).filter_map do |row|
+        findings = row["findings"]
+        next unless row["counted"] && findings.is_a?(Array) && findings.any? && row["path"].is_a?(String)
+        [row["reviewer"].to_s, row["path"], findings.flat_map { |each| each.to_s.split("\n") }]
+      end
+    end
+
     # Each counted verdict's {WorkflowReviewTally::NOT_BLOCKING} lines, read again only when the bytes are the ones the
-    # tally counted (the row's sha256), so the summary quotes what was judged and a decision made again writes the same text.
+    # tally counted (the row's sha256), so the summary quotes what was judged and a decision made again writes the same
+    # text. A row the gate has judged (its findings are there) is quoted from the row instead.
     def not_blocking(artifacts, reviews)
       Array(reviews).grep(Hash).filter_map do |row|
+        next if row["findings"].is_a?(Array)
         path = row["path"]
         next unless row["counted"] && row["sha256"].is_a?(String) && path.is_a?(String) && !path.start_with?("/") && !path.split("/").include?("..")
         read = @files.read(File.join(artifacts, path))
@@ -190,6 +236,8 @@ module Workspace
         [row["reviewer"].to_s, path, rows] if rows
       end
     end
+
+    def named(names) = names.map { |name| one_line(name) }.join(", ")
 
     def one_line(value) = TerminalText.escape(value.to_s)
   end

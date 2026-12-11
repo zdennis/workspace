@@ -234,15 +234,22 @@ module Workspace
     # Closes each reviewer's section; the intro says a section runs to it.
     SECTION_END = "--- End of reviewer"
 
-    # What a reviewer with `scope: step` (the default) may reject for: a round that blocks on problems outside the
+    # What a reviewer with `scope: step` (the default) may block for: a round that blocks on problems outside the
     # step's brief finds a new one each round and never converges. Its heading is free text below the verdict header
-    # ({WorkflowReviewTally.not_blocking}).
-    SCOPE_TEXT = "Reject only for: a defect in what this step was asked to deliver (its brief and instructions; when the brief " \
+    # ({WorkflowReviewTally.not_blocking}); the blocking section and its markers are {ReviewOutputGate}'s rule, which
+    # the tally enforces — the prompt asks, it does not enforce, and reads the marker list from the gate so the two
+    # cannot drift.
+    SCOPE_TEXT = "Block only for: a defect in what this step was asked to deliver (its brief and instructions; when the brief " \
       "is to fix a defect, that defect is in scope); a defect in code this step added or changed, or one only its changes " \
-      "make reachable; or a regression, behaviour that worked before this step and does not now. List any other problem " \
-      "you notice (a gap that was there before this step, such as one its new code passes through unchanged, or hardening " \
-      "beyond the brief) under a heading \"#{WorkflowReviewTally::NOT_BLOCKING}\" in your reasons: those never make the verdict reject. " \
-      "In a later round, first check whether the blocking problems in your earlier write-up were fixed."
+      "make reachable; or a regression, behaviour that worked before this step and does not now. List each blocking finding " \
+      "under a heading \"#{ReviewOutputGate::BLOCKING}\", one list entry per finding, and make every entry actionable: the gate " \
+      "keeps an entry only when a line of it carries an explicit ask or suggestion — " \
+      "#{ReviewOutputGate::MARKERS.map { |marker| "`#{marker}`" }.join(", ")}, or a ```suggestion fenced block — and an " \
+      "entry it drops cannot block. List any other problem you notice " \
+      "(a gap that was there before this step, such as one its new code passes through unchanged, or hardening beyond the " \
+      "brief) under a heading \"#{WorkflowReviewTally::NOT_BLOCKING}\" in your reasons: those never block. A review with nothing " \
+      "actionable is an approval, not a comment. In a later round, first check whether the blocking findings in your earlier " \
+      "write-up were fixed."
 
     private
 
@@ -306,7 +313,9 @@ module Workspace
         "Write your verdict to #{verdict_path}. The first #{WorkflowReviewTally::HEADER_KEYS.size} lines are #{WorkflowReviewTally::HEADER_KEYS.join(", ")}, " \
           "in that order, each on its own line, with nothing before them, and the verdict is #{WorkflowReviewTally::VERDICTS.join(" or ")}:\n" \
           "#{header.join("\n")}\n" \
-          "Then your reasons, as free text. Write that one file and no other. Write it with a file tool (Write or Edit), not a shell command: a verdict written by cat, tee or a redirect is not counted.",
+          "Then your reasons, as free text. When your verdict is comment, its blocking findings follow the scope rule above: under a heading " \
+          "\"#{ReviewOutputGate::BLOCKING}\", one list entry per finding, each carrying an explicit ask or suggestion — an entry without one cannot block. " \
+          "Write that one file and no other. Write it with a file tool (Write or Edit), not a shell command: a verdict written by cat, tee or a redirect is not counted.",
         "#{SECTION_END} #{name}"
       ].compact.reject(&:empty?).join("\n\n")
     end

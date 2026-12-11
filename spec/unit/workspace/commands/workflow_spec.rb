@@ -3788,7 +3788,7 @@ RSpec.describe Workspace::Commands::Workflow do
       attempts_command.attempts(run: "wr_2611010900abcd")
 
       expect(output.string.lines.map(&:rstrip).first).to end_with("TOKENS        REVIEW")
-      expect(output.string.lines[1].rstrip).to end_with("1/2 approve, skeptic reject")
+      expect(output.string.lines[1].rstrip).to end_with("1/2 approve, skeptic comment")
       expect(output.string.lines[2].rstrip).to end_with("-")
     end
 

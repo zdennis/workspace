@@ -272,7 +272,10 @@ RSpec.describe Workspace::WorkflowRunChange, "when the engine dies mid-change" d
       dir = Workspace::ReviewRoundPath.round_dir(run.artifacts_dir, step, number, round["round"])
       said.each do |reviewer, verdict|
         FileUtils.mkdir_p(dir)
-        File.write(File.join(dir, "#{reviewer}.md"), Workspace::WorkflowReviewTally.header_lines(reviewer: reviewer, verdict: verdict, revision: round["revision"]).join("\n"))
+        # A comment verdict blocks only through a Blocking section the gate keeps (ReviewOutputGate), so a scripted
+        # blocking round writes one.
+        body = (verdict == "approve") ? [] : ["", "## Blocking", "", "- Ask: written by the crash spec"]
+        File.write(File.join(dir, "#{reviewer}.md"), (Workspace::WorkflowReviewTally.header_lines(reviewer: reviewer, verdict: verdict, revision: round["revision"]) + body).join("\n"))
       end
       clock.advance(1)
       engine.turn_ended(run_id, actor: "daemon", pane: sim::REVIEW_PANE)

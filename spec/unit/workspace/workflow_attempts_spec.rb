@@ -68,7 +68,7 @@ RSpec.describe Workspace::WorkflowAttempts do
 
       row = described_class.new.read(run, step: "build")["attempts"].first
 
-      expect(row["review"]).to eq("2/4 approve, skeptic reject, no verdict: ghost")
+      expect(row["review"]).to eq("2/4 approve, skeptic comment, no verdict: ghost")
       expect(row["reviews"]).to eq(reviews)
       expect(row["review_outcome"]).to include("passed" => false)
     end
