@@ -93,10 +93,12 @@ module Workspace
       # @param on_fail [String] `stop` or `continue`
       # @param dedupe_key [String, nil]
       # @param added_by [String, nil]
+      # @param target [String, nil] `"any"` or the workspace to run the item in; nil means
+      #   the item's own queue's workspace
       # @return [Array(Symbol, Hash, Integer)] `:added` or `:unchanged`, the item and its position from 1
-      # @raise [Workspace::Error] `queue_full`, `unknown_queue_item`, `ambiguous_queue_item`
-      #   or `item_active` for a `before:` target that is not queued
-      def add(kind:, spec:, position: :bottom, headless: false, on_fail: "stop", dedupe_key: nil, added_by: nil)
+      # @raise [Workspace::Error] `queue_full`, `invalid_queue_target`, `unknown_queue_item`,
+      #   `ambiguous_queue_item` or `item_active` for a `before:` target that is not queued
+      def add(kind:, spec:, position: :bottom, headless: false, on_fail: "stop", dedupe_key: nil, added_by: nil, target: nil)
         if dedupe_key
           same = items.find { |i| i["dedupe_key"] == dedupe_key }
           return [:unchanged, same, items.index(same) + 1] if same
@@ -105,10 +107,15 @@ module Workspace
           raise Workspace::Error.new("The work queue already holds #{@store.max_items} items; remove one first.",
             code: "queue_full", details: {limit: @store.max_items})
         end
+        valid_target = target.nil? || (target.is_a?(String) && !target.strip.empty?)
+        unless valid_target
+          raise Workspace::Error.new("An item's target is \"any\" or the name of a workspace, not #{target.inspect}.",
+            code: "invalid_queue_target", details: {target: target})
+        end
         item = {"id" => @store.unused_id(items), "kind" => kind, "spec" => spec, "headless" => headless,
                 "on_fail" => on_fail, "added_at" => @store.now, "added_by" => added_by,
-                "dedupe_key" => dedupe_key, "state" => "queued", "started_at" => nil, "reason" => nil,
-                "result" => {"run_id" => nil, "log_path" => nil, "error" => nil}}
+                "dedupe_key" => dedupe_key, "target" => target, "state" => "queued", "started_at" => nil,
+                "reason" => nil, "result" => {"run_id" => nil, "log_path" => nil, "error" => nil}}
         index = insertion_index(position)
         items.insert(index, item)
         [:added, item, index + 1]

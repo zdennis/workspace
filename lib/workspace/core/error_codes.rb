@@ -225,6 +225,7 @@ module Workspace
       "unsupported_agent" => "The pane's agent can't be restarted; or, from agent-run send --when-idle, its screen can't be checked for a dialog or a draft (every agent but Claude Code), so nothing was queued; or, from ai restart, it has no shell wrapper above it to signal. details.kind.",
       "pane_waiting" => "agent-run send --when-idle, --clear-first or --interrupt: the pane's agent waits on a person (a permission prompt, a question, AskUserQuestion or ExitPlanMode), so nothing was queued. ai restart: the same wait refuses the restart, and no flag overrides it. details.reason: waiting or question_open.",
       "queue_full" => "agent-run send --when-idle or --clear-first: the pane already has the most prompts queued, so nothing was queued. work-queue add: the workspace's queue already holds the most items. details.limit.",
+      "invalid_queue_target" => "work-queue add: an item's target is \"any\" or the name of a workspace. details.target.",
       "item_active" => "work-queue rm or move: the item is active or held, so it can't be removed or moved; use work-queue cancel. details.id, details.state.",
       "item_starting" => "work-queue rm, move, skip or cancel: the item is being started; retry once its start has landed. details.id.",
       "item_not_active" => "work-queue cancel: the item is only queued, or nothing is current, so there is no run to cancel; use work-queue rm for a queued item. details.id, details.state.",
