@@ -10,17 +10,21 @@ module Workspace
   # it was written by a sub-agent of the round's review pane ({ReviewVerdictProof}) with the hash of the bytes read
   # here, and no other counted verdict came from the same sub-agent. A round that recorded `direct: true` (one reviewer
   # naming a model, {WorkflowDefinition.direct_review?}) also counts its verdict written by the pane's main thread,
-  # whose agent id is `main:<pane_id>`; with one row, `same_agent` never fires. The round is approved once the counted
-  # approvals reach `need` and include every `must`; rejected once the verdicts not counted could not make that
-  # true; otherwise incomplete (a missing or broken verdict is never a rejection).
+  # whose agent id is `main:<pane_id>`; with one row, `same_agent` never fires. Every counted verdict also passes
+  # {ReviewOutputGate}: the row's verdict is the gate's resolved word (a `comment` with nothing actionable resolves
+  # to `approve`), the row's `findings` are the gate's kept ones, and a verdict the gate cannot judge is a problem
+  # row, never an approval. The round is approved once the counted approvals reach `need` and include every `must`;
+  # blocked (outcome `:rejected`) once the verdicts not counted could not make that true; otherwise incomplete (a
+  # missing or broken verdict is never a rejection).
   #
   # Reads files and asks +proof+; never raises for anything a file holds.
   class WorkflowReviewTally
     # The verdict file's header lines, in order.
     HEADER_KEYS = %w[reviewer verdict revision].freeze
 
-    # The verdicts a reviewer can give.
-    VERDICTS = %w[approve reject].freeze
+    # The verdicts a reviewer can give: an approval, or a comment whose blocking findings ({ReviewOutputGate})
+    # keep it from one. The machinery never emits or reports any other word.
+    VERDICTS = %w[approve comment].freeze
 
     # The largest verdict file read.
     MAX_BYTES = ReviewVerdictProof::MAX_BYTES
@@ -101,6 +105,23 @@ module Workspace
     def self.header_value?(value) = value.is_a?(String) && !value.strip.empty? && !value.match?(/[[:cntrl:]]/)
     private_class_method :header_value?
 
+    # The word a verdict header's word is read as: a word of {VERDICTS} without case, a `reject` or
+    # "Request changes" phrase (case-insensitive, whitespace-normalized, no other word order) as `comment` — what
+    # a verdict written under the earlier vocabulary said, whose blocking intent is unambiguous — and anything
+    # else as written, which {#judge} counts as a bad verdict. Rounds in flight under the earlier prompt keep
+    # counting; the constraint is on what the machinery emits, never on a reviewer's word.
+    #
+    # @param word [String, nil]
+    # @return [String, nil]
+    def self.verdict_alias(word)
+      return word unless word.is_a?(String)
+      down = word.downcase
+      return down if VERDICTS.include?(down)
+      normalized = down.gsub(/\s+/, " ").strip
+      return "comment" if normalized == "reject" || normalized == "request changes"
+      word
+    end
+
     # @param proof [#proven?] given `round_dir:`, `path:`, `review_pane:` (the round's panes, an Array), `workspace:` and
     #   `direct:` (the round recorded `direct: true`), answers `{ok:, agent_id:, sha256:, problem:}`
     # @param files [#read, #directory_problem, #make] the file reads and the directory make (default {Files})
@@ -115,8 +136,8 @@ module Workspace
     #   proved against every pane the round was delivered into ("panes", with "pane"), so a verdict written before a
     #   rerun or a delivery again in a new window still counts
     # @return [Hash{Symbol=>Object}] :outcome (`:approved`, `:rejected` or `:incomplete`), :reviews (one row per
-    #   reviewer in `from`: "reviewer", "path" (under the run's directory), "verdict", "revision", "agent_id",
-    #   "sha256", "counted" and "problem"), :approvals (the counted approvals), :need, :must and, for an
+    #   reviewer in `from`: "reviewer", "path" (under the run's directory), "verdict", "revision", "findings",
+    #   "agent_id", "sha256", "counted" and "problem"), :approvals (the counted approvals), :need, :must and, for an
     #   incomplete round, :problem
     def call(run:, step:, round:)
       stored = WorkflowRun.from_h(run).to_h
@@ -243,7 +264,7 @@ module Workspace
     def row(name, dir, stored, round, shared)
       path = dir && File.join(dir, "#{name}.md")
       row = {"reviewer" => name, "path" => path&.delete_prefix("#{stored["artifacts_dir"]}/"), "verdict" => nil, "revision" => nil,
-             "agent_id" => nil, "sha256" => nil, "counted" => false, "problem" => shared}
+             "findings" => nil, "agent_id" => nil, "sha256" => nil, "counted" => false, "problem" => shared}
       return row if shared
       row.merge(judge(name, dir, path, stored, round))
     end
@@ -254,8 +275,7 @@ module Workspace
       return {"problem" => read[:problem]} if read[:problem]
       header = self.class.parse(read[:text])
       return {"sha256" => read[:sha256], "problem" => "bad_header"} unless header
-      # `Approve` is approve: the verdict alone is read without case.
-      verdict = VERDICTS.include?(header["verdict"].downcase) ? header["verdict"].downcase : header["verdict"]
+      verdict = self.class.verdict_alias(header["verdict"])
       fields = {"verdict" => verdict, "revision" => header["revision"], "sha256" => read[:sha256]}
       problem = if header["reviewer"] != name then "wrong_reviewer"
       elsif !VERDICTS.include?(verdict) then "bad_verdict"
@@ -268,6 +288,10 @@ module Workspace
       return fields.merge("problem" => proven[:problem] || "unproven") unless proven[:ok]
       # The proof hashed the file again: bytes that changed since they were read here are not the ones it proved.
       return fields.merge("problem" => "changed") unless proven[:sha256] == read[:sha256]
+      gate = ReviewOutputGate.call(verdict: verdict, text: read[:text])
+      return fields.merge("problem" => gate[:problem]) if gate[:problem]
+      fields["verdict"] = gate[:verdict]
+      fields["findings"] = gate[:findings]
       fields.merge("counted" => true, "problem" => nil)
     end
 
@@ -283,10 +307,10 @@ module Workspace
     def decide(rows, need, must)
       counted = rows.select { |row| row["counted"] }
       approved = counted.select { |row| row["verdict"] == "approve" }.map { |row| row["reviewer"] }
-      rejected = counted.select { |row| row["verdict"] == "reject" }.map { |row| row["reviewer"] }
+      blocked = counted.select { |row| row["verdict"] == "comment" }.map { |row| row["reviewer"] }
       open = rows.reject { |row| row["counted"] }
       outcome = if approved.size >= need && (must - approved).empty? then :approved
-      elsif approved.size + open.size < need || must.intersect?(rejected) then :rejected
+      elsif approved.size + open.size < need || must.intersect?(blocked) then :rejected
       else :incomplete
       end
       problem = (outcome == :incomplete) ? "no counted verdict from #{open.map { |row| "#{row["reviewer"]} (#{row["problem"]})" }.join(", ")}" : nil

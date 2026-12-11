@@ -48,7 +48,7 @@
             },
             {
               "reviewer": "skeptical",
-              "verdict": "reject",
+              "verdict": "comment",
               "counted": true,
               "problem": null,
               "prompt": "You review {{review.subject}}. No person will look at it. Assume it is wrong ..."
@@ -83,7 +83,7 @@
             },
             {
               "reviewer": "implementer",
-              "verdict": "reject",
+              "verdict": "comment",
               "counted": true,
               "problem": null,
               "prompt": "You review {{review.subject}}. You will have to build it. Check each task is ..."
@@ -293,7 +293,7 @@
       "round": 1,
       "reviews": {
         "supportive": "approve",
-        "skeptical": "reject",
+        "skeptical": "comment",
         "implementer": "approve"
       }
     },
@@ -427,7 +427,7 @@
       "round": 2,
       "reviews": {
         "supportive": "approve",
-        "implementer": "reject"
+        "implementer": "comment"
       }
     },
     {

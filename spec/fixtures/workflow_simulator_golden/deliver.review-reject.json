@@ -67,7 +67,7 @@
             },
             {
               "reviewer": "skeptical",
-              "verdict": "reject",
+              "verdict": "comment",
               "counted": true,
               "problem": null,
               "prompt": "You review {{review.subject}}. No person will look at it. Assume it is wrong ..."
@@ -178,7 +178,7 @@
           "reviews": [
             {
               "reviewer": "correctness",
-              "verdict": "reject",
+              "verdict": "comment",
               "counted": true,
               "problem": null,
               "prompt": "You review {{review.subject}}. Read the workspace plan (`workspace plan path`..."
@@ -517,7 +517,7 @@
       "round": 1,
       "reviews": {
         "supportive": "approve",
-        "skeptical": "reject",
+        "skeptical": "comment",
         "implementer": "approve"
       }
     },
@@ -1032,7 +1032,7 @@
       "attempt": 1,
       "round": 1,
       "reviews": {
-        "correctness": "reject",
+        "correctness": "comment",
         "tests": "approve",
         "maintainability": "approve"
       }

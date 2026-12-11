@@ -243,7 +243,10 @@ module Workspace
       dir = ReviewRoundPath.round_dir(run.artifacts_dir, step, number, round["round"])
       said.each do |reviewer, verdict|
         FileUtils.mkdir_p(dir)
-        text = (WorkflowReviewTally.header_lines(reviewer: reviewer, verdict: verdict, revision: round["revision"]) + ["", "Written by workflow simulate."]).join("\n")
+        # A comment verdict blocks only through a Blocking section the gate keeps (ReviewOutputGate), so a scripted
+        # blocking round writes one.
+        body = (verdict == "approve") ? "Written by workflow simulate." : "## Blocking\n\n- Ask: written by workflow simulate."
+        text = (WorkflowReviewTally.header_lines(reviewer: reviewer, verdict: verdict, revision: round["revision"]) + ["", body]).join("\n")
         File.write(File.join(dir, "#{reviewer}.md"), text)
       end
       store.record_event(id, "simulated_reviewers", {"step" => step, "attempt" => number, "round" => round["round"], "reviews" => said}.merge(rerun.zero? ? {} : {"rerun" => rerun}))

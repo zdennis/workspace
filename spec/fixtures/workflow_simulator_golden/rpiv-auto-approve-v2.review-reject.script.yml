@@ -3,5 +3,5 @@
 # review_stale are covered for v2 in spec/integration/workspace/workflow_v2_scenarios_spec.rb.
 steps:
   plan:
-    - reviews: {supportive: approve, skeptical: reject, implementer: approve}
+    - reviews: {supportive: approve, skeptical: comment, implementer: approve}
     - reviews: {supportive: approve, skeptical: approve, implementer: approve}

@@ -6424,8 +6424,8 @@ steps:
         expect(attempt["review_outcome"]).to eq("round" => 1, "approvals" => 1, "need" => 1, "must" => [], "passed" => true, "revision" => "rev1",
           "summary" => File.join(round_dir, "summary.md"))
         expect(attempt["reviews"]).to eq([{"reviewer" => "skeptic", "path" => "reviews/plan.1.r1/skeptic.md", "verdict" => "approve", "revision" => "rev1",
-                                           "agent_id" => "agent-1", "sha256" => Digest::SHA256.file(File.join(round_dir, "skeptic.md")).hexdigest, "counted" => true, "problem" => nil,
-                                           "isolation" => "review_pane"}])
+                                           "findings" => [], "agent_id" => "agent-1", "sha256" => Digest::SHA256.file(File.join(round_dir, "skeptic.md")).hexdigest,
+                                           "counted" => true, "problem" => nil, "isolation" => "review_pane"}])
       end
 
       context "with a gate after the review and an inbox" do

@@ -2,8 +2,8 @@
 # skeptic's verdict until a rerun of that reviewer approves, and verify fails once and loops back to implement.
 steps:
   plan:
-    - reviews: {supportive: approve, skeptical: reject, implementer: approve}
-    - reviews: {supportive: approve, implementer: reject}
+    - reviews: {supportive: approve, skeptical: comment, implementer: approve}
+    - reviews: {supportive: approve, implementer: comment}
       reruns:
         - {skeptical: approve}
   verify:

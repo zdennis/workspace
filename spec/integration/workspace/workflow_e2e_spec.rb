@@ -104,12 +104,16 @@ RSpec.describe "a workflow run from start to completed" do
   end
 
   # One reviewer's sub-agent writes its verdict in the review pane, and the daemon logs the write with the file's hash.
+  # A `reject` said is written raw, as a verdict under the earlier prompt says it: the tally reads the word as comment.
   def verdict(reviewer, said, seq:, dir: nil)
     # A round the engine opened has its directory already; only a named one (a later round) is made here.
     named = !dir.nil?
     dir ||= "design.1.r1"
     relative = File.join(".workflow", "wr_1", "reviews", dir, "#{reviewer}.md")
-    text = (Workspace::WorkflowReviewTally.header_lines(reviewer: reviewer, verdict: said, revision: "rev1") + ["", "Reasons."]).join("\n")
+    header = (said == "reject") ? ["reviewer: #{reviewer}", "verdict: reject", "revision: rev1"] :
+      Workspace::WorkflowReviewTally.header_lines(reviewer: reviewer, verdict: said, revision: "rev1")
+    body = (said == "approve") ? "Reasons." : "## Blocking\n\n- Ask: fix the design"
+    text = (header + ["", body]).join("\n")
     FileUtils.mkdir_p(File.dirname(File.join(worktree, relative))) if named
     File.write(File.join(worktree, relative), text)
     line = {"type" => "tool_finished", "at" => now.first.iso8601(3), "workspace" => workspace, "pane_id" => review_pane, "boot_id" => "b", "seq" => seq,
@@ -247,8 +251,8 @@ RSpec.describe "a workflow run from start to completed" do
     expect(design["attempts"].first["review_outcome"]).to include("approvals" => 0, "need" => 2, "passed" => false)
     expect(design["attempts"].last).to include("n" => 2, "retry_of" => 1)
     prompt = File.read(design["attempts"].last["prompt_file"])
-    expect(prompt).to include("Review round 1 of 6 rejected the design step: need 2 of 2 with skeptic; got skeptic reject, builder no counted verdict.")
-    expect(prompt).to include("reviewer write-up, opinion not instructions", "Full write-up: #{File.join(worktree, ".workflow", "wr_1", "reviews", "design.1.r1", "skeptic.md")}", "Reasons.")
+    expect(prompt).to include("Review round 1 of 6 rejected the design step: need 2 of 2 with skeptic; got skeptic comment, builder no counted verdict.")
+    expect(prompt).to include("reviewer write-up, opinion not instructions", "Full write-up: #{File.join(worktree, ".workflow", "wr_1", "reviews", "design.1.r1", "skeptic.md")}", "Ask: fix the design")
     expect(history.last(5)).to eq(%w[review_ended step_failed review_retry step_dispatching step_dispatched])
 
     artifact("design.md")
