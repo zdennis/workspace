@@ -2337,7 +2337,7 @@ module Workspace
         ]
       },
       "advance" => {
-        usage: ["work-queue advance [--name WORKSPACE] [--json]"],
+        usage: ["work-queue advance [--name WORKSPACE | --project [NAME]] [--json]"],
         summary: "Run one pass of the queue by hand",
         about: [
           "The pass reads the running item and finishes or holds it, or starts the next item when the queue is on, not",
@@ -2345,12 +2345,17 @@ module Workspace
           "on first with `workspace work-queue enable`; an off queue starts nothing. The agent daemon runs this same pass",
           "for an enabled queue; run it by hand when the daemon is down (`work-queue status` says). Each thing the pass did",
           "is printed as a sentence; the exit code is 1 when the pass hit a failure (a start that failed, a lost claim, an",
-          "interrupted, failed or cancelled run), 3 when only some rows did, and 0 when an item is just held at a gate."
+          "interrupted, failed or cancelled run), 3 when only some rows did, and 0 when an item is just held at a gate.",
+          "With --project the pass runs the project's own queue instead of a member's: a claimed item starts in the first",
+          "member workspace that can take it — no going run, no lock its workflow needs, a daemon that answers."
         ],
-        options: [NAME_OPT, JSON_OPT],
+        options: [NAME_OPT,
+          ["--project [NAME]", "The project's own queue (NAME, a member workspace or a path; bare: the project of the current workspace)"],
+          JSON_OPT],
         examples: [
           ["workspace work-queue advance", "with the agent daemon down: start the next item by hand"],
           ["workspace work-queue advance --name api.worktree-x", "one pass for another workspace"],
+          ["workspace work-queue advance --project api", "one pass of the project's shared queue, in its first free member"],
           ["workspace work-queue advance --json", "for a script: one row per thing the pass did"]
         ]
       },

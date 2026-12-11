@@ -13,6 +13,13 @@ RSpec.describe "Workspace.build_cli work queue wiring" do
         go: an_instance_of(Workspace::Commands::Go), workflow_project: an_instance_of(Workspace::WorkflowProject),
         catalog: an_instance_of(Workspace::WorkflowCatalog)
       ).and_return(instance_double(Workspace::WorkQueueStarters, to_h: {}))
+      expect(Workspace::WorkQueueProjectAdvance).to receive(:new).with(
+        store_factory: instance_of(Proc), run_store: an_instance_of(Workspace::WorkflowRunStore), starters: {},
+        lock_holder: an_instance_of(Workspace::LockHolder), status: an_instance_of(Workspace::WorkflowStatus),
+        catalog: an_instance_of(Workspace::ProjectCatalog), lock_namespace: an_instance_of(Workspace::LockNamespace),
+        workflow_catalog: an_instance_of(Workspace::WorkflowCatalog), agent_running: an_instance_of(Method),
+        here: instance_of(Proc)
+      ).and_return(instance_double(Workspace::WorkQueueProjectAdvance, call: []))
 
       cli = Workspace.build_cli(output: out, error_output: StringIO.new, input: StringIO.new, env: {"HOME" => home}, exit_handler: FakeExitHandler)
       cli.run(["work-queue", "--help"])

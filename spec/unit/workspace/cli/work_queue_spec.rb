@@ -152,12 +152,23 @@ RSpec.describe Workspace::CLI::WorkQueue do
       expect(usage_error("rm")).to include("needs at least one item ID")
     end
 
-    %w[enable disable resume advance].each do |verb|
+    %w[enable disable resume].each do |verb|
       it "calls #{verb} for the named workspace" do
         run(verb, "--name", "other")
 
         expect(command).to have_received(verb.to_sym).with(name: "other")
       end
+    end
+
+    it "advances the named workspace, or a project's own queue with --project" do
+      run("advance", "--name", "other")
+      run("advance", "--project", "api")
+      run("advance", "--project")
+
+      expect(command).to have_received(:advance).with(name: "other", project: nil)
+      expect(command).to have_received(:advance).with(name: nil, project: "api")
+      expect(command).to have_received(:advance).with(name: nil, project: true)
+      expect(usage_error("advance", "--name", "a", "--project")).to include("Give only one of --name and --project")
     end
 
     it "answers to wq" do
@@ -169,6 +180,7 @@ RSpec.describe Workspace::CLI::WorkQueue do
     it "refuses a flag that does not belong to the verb" do
       expect(usage_error("enable", "--top")).to include("--top does not apply to 'work-queue enable'")
       expect(usage_error("cancel", "--and-continue", "--project")).to include("does not apply")
+      expect(usage_error("enable", "--project")).to include("--project does not apply to 'work-queue enable'")
       expect(usage_error("bogus")).to include("Unknown work-queue subcommand")
     end
   end
@@ -352,6 +364,15 @@ RSpec.describe Workspace::CLI::WorkQueue do
       allow(command).to receive(:cancel).and_return(rows_of("cancelled"))
 
       expect(run("cancel", "--json")).to be_nil
+    end
+
+    it "gives the project queue and its revision as the extra of advance --project --json" do
+      allow(command).to receive(:action_extra).and_return({"queue" => "api", "revision" => 7})
+
+      run("advance", "--project", "api", "--json")
+
+      expect(command).to have_received(:action_extra).with(name: nil, project: "api")
+      expect(doc).to include("queue" => "api", "revision" => 7)
     end
   end
 

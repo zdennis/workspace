@@ -23,7 +23,7 @@ module Workspace
         "disable" => %i[name json],
         "resume" => %i[name json],
         "skip" => %i[name json],
-        "advance" => %i[name json],
+        "advance" => %i[name project json],
         "status" => %i[name project json],
         "history" => %i[name project json since before state all yes]
       }.freeze
@@ -132,7 +132,7 @@ module Workspace
           opts.separator "Run `workspace work-queue VERB --help` for a verb's options."
           opts.separator ""
           opts.on("--name NAME", "Workspace whose queue to use (default: detected from the current directory)") { |v| take(options, :name, v) }
-          opts.on("--project [NAME]", "list, status and history list: every workspace of a project (read only)") { |v| take(options, :project, v || true) }
+          opts.on("--project [NAME]", "list, status and history list: every workspace of a project (read only); advance: the project's own queue") { |v| take(options, :project, v || true) }
           opts.on("--top", "add: put the item first among the queued ones; move: move it there") { take(options, :top, true) }
           opts.on("--bottom", "move: move the item to the end") { take(options, :bottom, true) }
           opts.on("--after-current", "add: put the item right after the one that is running") { take(options, :after_current, true) }
@@ -199,7 +199,13 @@ module Workspace
           end
         when "enable", "disable", "resume", "advance"
           no_args(args, label)
-          action(invocation, label, options, judge_from: (label == "advance") ? 0 : nil) { @command.public_send(label, name: name) }
+          action(invocation, label, options, judge_from: (label == "advance") ? 0 : nil) do
+            if label == "advance"
+              @command.advance(name: name, project: options[:project])
+            else
+              @command.public_send(label, name: name)
+            end
+          end
         when "history list"
           no_args(args, label)
           since = date(options[:since], "--since")
@@ -308,7 +314,7 @@ module Workspace
         json = options[:json]
         @common.run_action(invocation, "work-queue #{label}", json: json) do
           rows = yield
-          extra = json ? @command.action_extra(name: options[:name]) : {}
+          extra = json ? @command.action_extra(name: options[:name], project: options[:project]) : {}
           status = judge_from && (failure_status(rows, judge_from) || "ok")
           {exit_code: JsonEnvelope::ACTION_EXIT_CODES.fetch(status || "ok"), status: status,
            results: rows.map { |row| {"workspace" => extra["queue"]}.merge(row) },

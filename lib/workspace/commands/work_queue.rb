@@ -10,7 +10,7 @@ module Workspace
     # `active`, `status`, `history_list`, `history_show`) returns a Hash with its
     # payload and `"warnings"`, and prints for a person. The workspace comes from
     # `name`, else the one the working directory is in. `--project` reads never
-    # write, not even a pruned history.
+    # write, not even a pruned history; `advance --project` runs the project's own queue instead.
     class WorkQueue
       # What a person is told when a queue is off, where it matters.
       OFF_HINT = "The queue is off; run `workspace work-queue enable` and the agent daemon advances it."
@@ -21,25 +21,31 @@ module Workspace
       # @param store_factory [#call] workspace name to its {Workspace::WorkQueueStore}
       # @param history_factory [#call] workspace name to its {Workspace::WorkQueueHistory}
       # @param advance [Workspace::WorkQueueAdvance] the pass `advance` and `cancel --and-continue` run
+      # @param project_advance [Workspace::WorkQueueProjectAdvance, nil] the pass `advance --project` runs; nil refuses it
+      # @param project_store_factory [#call, nil] project name to its {Workspace::WorkQueueStore} (over
+      #   `Config#project_work_queue_path`), for `advance --project`'s `extra`
       # @param decisions [Workspace::WorkflowDecisions] cancels a run
       # @param run_store [Workspace::WorkflowRunStore] reads a run's state
       # @param checkout [Workspace::WorkspaceCheckout] names a workspace and its checkout
       # @param go [Workspace::Commands::Go] says whether a checkout can run `go` in place
-      # @param status_scope [Workspace::StatusScope] picks the workspaces of `--project`
+      # @param status_scope [Workspace::StatusScope] picks the workspaces of `--project`, and the project of `advance --project`
       # @param agent_ensurer [Workspace::Commands::EnsureAgent] starts the workspace's agent daemon (which advances an
       #   enabled queue) for `add` and `enable`
       # @param agent_running [#call] given a workspace, whether its agent daemon answers, for `list` and `status`
       # @param clock [#now] time source, for ages
-      # @param watch_loop [Workspace::WatchLoop, nil] redraws the frames of `watch_list` and `watch_active`; nil builds one over +output+ and `sleep`
       # @param working_dir [String] where the current workspace is looked for
       # @param output [IO] stream for the human result
       # @param error_output [IO] stream for warnings
       # @param input [IO, Workspace::PromptInput] where `history clear` reads its answer
+      # @param watch_loop [Workspace::WatchLoop, nil] redraws the frames of `watch_list` and `watch_active`; nil builds one over +output+ and `sleep`
       def initialize(store_factory:, history_factory:, advance:, decisions:, run_store:, checkout:, go:, status_scope:,
-        agent_ensurer:, agent_running:, clock: Time, watch_loop: nil, working_dir: Dir.pwd, output: $stdout, error_output: $stderr, input: $stdin)
+        agent_ensurer:, agent_running:, clock: Time, working_dir: Dir.pwd, output: $stdout, error_output: $stderr, input: $stdin,
+        project_advance: nil, project_store_factory: nil, watch_loop: nil)
         @store_factory = store_factory
         @history_factory = history_factory
         @advance = advance
+        @project_advance = project_advance
+        @project_store_factory = project_store_factory
         @decisions = decisions
         @run_store = run_store
         @checkout = checkout
@@ -56,8 +62,13 @@ module Workspace
       end
 
       # @param name [String, nil] the workspace
-      # @return [Hash] `{"queue" => workspace, "revision" => n}`, the `extra` of an action document
-      def action_extra(name: nil)
+      # @param project [nil, true, String] as {Workspace::StatusScope#resolve}; the project's own queue, not a member's
+      # @return [Hash] `{"queue" => workspace or project, "revision" => n}`, the `extra` of an action document
+      def action_extra(name: nil, project: nil)
+        if project
+          proj = resolve_project(project)
+          return {"queue" => proj.name, "revision" => @project_store_factory.call(proj.name).snapshot["revision"]}
+        end
         workspace = workspace_of(name)
         {"queue" => workspace, "revision" => @store_factory.call(workspace).snapshot["revision"]}
       end
@@ -188,10 +199,14 @@ module Workspace
         rows
       end
 
-      # Runs one pass in the workspace's own checkout. In this version only this verb moves a queue.
+      # Runs one pass in the workspace's own checkout, or with `project`, one pass of the project's
+      # own queue ({Workspace::WorkQueueProjectAdvance}), where a claimed item starts in the first
+      # member workspace that can take it. In this version only this verb moves a queue.
       #
-      # @return [Array<Hash>] the pass's rows
-      def advance(name: nil)
+      # @param project [nil, true, String] as {Workspace::StatusScope#resolve}
+      # @return [Array<Hash>] the pass's rows; the project pass's name their member in `workspace`
+      def advance(name: nil, project: nil)
+        return project_pass(project) if project
         found = checkout_of(name)
         pass_rows(found).tap { |rows| print_pass(rows, found["workspace"]) }
       end
@@ -388,6 +403,33 @@ module Workspace
       def pass_rows(found)
         here = WorkflowStart::Here.new(workspace: found["workspace"], path: found["path"], caller_pane: nil)
         @advance.call(workspace: found["workspace"], checkout: here).map { |r| r.merge("position" => nil) }
+      end
+
+      # One pass of a project's queue, printed as a sentence per row like the workspace's.
+      def project_pass(project)
+        unless @project_advance
+          raise Workspace::Error, "work-queue advance --project is not available: no project pass was wired"
+        end
+        proj = resolve_project(project)
+        rows = @project_advance.call(project: proj, members: proj.members).map { |r| r.merge("position" => nil) }
+        rows.each { |r| @output.puts project_pass_sentence(r, proj.name) }
+        rows
+      end
+
+      # The project of `advance --project` (and the `extra` of its document): a name, member workspace
+      # or path through the catalog, else the project of the working directory for a bare one.
+      def resolve_project(project)
+        @status_scope.resolve(name: nil, project: project, all: nil, working_dir: @working_dir).project
+      end
+
+      def project_pass_sentence(r, project)
+        case r["reason"]
+        when "disabled" then "The project queue is off; nothing started. Run `workspace work-queue enable --project #{project}`."
+        when "paused" then "The project queue is paused; run `workspace work-queue resume --project #{project}`."
+        when "empty" then "The project queue is empty."
+        when "no_destination" then "#{r["id"]} is queued, but no member of '#{project}' can take it yet."
+        else pass_sentence(r, project)
+        end
       end
 
       def toggle(name, value, word)

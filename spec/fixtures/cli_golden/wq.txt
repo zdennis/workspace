@@ -25,7 +25,7 @@ Usage: workspace work-queue add workflow ID [--ref REF] [--prompt TEXT] [--input
        workspace work-queue disable [--name WORKSPACE] [--json]
        workspace work-queue resume [--name WORKSPACE] [--json]
        workspace work-queue skip [ITEM] [--name WORKSPACE] [--json]
-       workspace work-queue advance [--name WORKSPACE] [--json]
+       workspace work-queue advance [--name WORKSPACE | --project [NAME]] [--json]
        workspace work-queue status [--name WORKSPACE | --project [NAME]] [--json]
        workspace work-queue history list [--since DATE] [--before DATE] [--state STATE] [--name WORKSPACE | --project [NAME]] [--json]
        workspace work-queue history show ITEM [--name WORKSPACE] [--json]
@@ -55,7 +55,7 @@ Subcommands:
 Run `workspace work-queue VERB --help` for a verb's options.
 
         --name NAME                  Workspace whose queue to use (default: detected from the current directory)
-        --project [NAME]             list, status and history list: every workspace of a project (read only)
+        --project [NAME]             list, status and history list: every workspace of a project (read only); advance: the project's own queue
         --top                        add: put the item first among the queued ones; move: move it there
         --bottom                     move: move the item to the end
         --after-current              add: put the item right after the one that is running

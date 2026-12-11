@@ -372,6 +372,76 @@ RSpec.describe Workspace::Commands::WorkQueue do
     end
   end
 
+  describe "#advance --project" do
+    let(:project_advance) { double("project_advance") }
+    let(:project_command) do
+      described_class.new(store_factory: ->(name) { stores[name] }, history_factory: ->(name) { histories[name] },
+        advance: advance, project_advance: project_advance, project_store_factory: ->(name) { stores[name] },
+        decisions: decisions, run_store: run_store, checkout: checkout, go: go, status_scope: status_scope,
+        agent_ensurer: agent_ensurer, agent_running: agent_running, clock: clock, working_dir: "/repo/api-w",
+        output: output, error_output: error_output, input: input)
+    end
+
+    def project_row(outcome, reason: nil, id: "aaaa1111")
+      {"outcome" => outcome, "id" => id, "kind" => "workflow", "workspace" => (outcome == "started") ? "other" : nil,
+       "reason" => reason, "run_id" => (outcome == "started") ? "r9" : nil, "next_actions" => []}
+    end
+
+    it "resolves the project and runs the project pass over its members" do
+      allow(project_advance).to receive(:call).and_return([project_row("started")])
+
+      rows = project_command.advance(project: "api")
+
+      expect(status_scope).to have_received(:resolve).with(name: nil, project: "api", all: nil, working_dir: "/repo/api-w")
+      expect(project_advance).to have_received(:call).with(project: project, members: project.members)
+      expect(rows.first).to include("outcome" => "started", "workspace" => "other", "position" => nil)
+      expect(output.string).to include("Started aaaa1111 (run r9).")
+    end
+
+    it "resolves a bare --project through the working directory, as the reads do" do
+      allow(project_advance).to receive(:call).and_return([project_row("started")])
+
+      project_command.advance(project: true)
+
+      expect(status_scope).to have_received(:resolve).with(name: nil, project: true, all: nil, working_dir: "/repo/api-w")
+    end
+
+    {
+      "disabled" => "The project queue is off; nothing started. Run `workspace work-queue enable --project api`.",
+      "paused" => "The project queue is paused; run `workspace work-queue resume --project api`.",
+      "empty" => "The project queue is empty.",
+      "no_destination" => "aaaa1111 is queued, but no member of 'api' can take it yet."
+    }.each do |reason, sentence|
+      it "says #{reason} as a sentence" do
+        allow(project_advance).to receive(:call).and_return([project_row("unchanged", reason: reason)])
+
+        project_command.advance(project: "api")
+
+        expect(output.string).to include(sentence)
+      end
+    end
+
+    it "reads the project queue and its revision for the extra of an action document" do
+      expect(project_command.action_extra(project: "api")).to eq("queue" => "api", "revision" => stores["api"].snapshot["revision"])
+    end
+
+    it "resolves no project and builds no project store without --project" do
+      command.advance(name: "other")
+
+      expect(status_scope).not_to have_received(:resolve)
+      expect(stores).not_to have_key("api")
+    end
+
+    it "refuses the project pass when none was wired" do
+      bare = described_class.new(store_factory: ->(name) { stores[name] }, history_factory: ->(name) { histories[name] },
+        advance: advance, decisions: decisions, run_store: run_store, checkout: checkout, go: go, status_scope: status_scope,
+        agent_ensurer: agent_ensurer, agent_running: agent_running, clock: clock, working_dir: "/repo/api-w",
+        output: output, error_output: error_output, input: input)
+
+      expect { bare.advance(project: "api") }.to raise_error(Workspace::Error, /no project pass was wired/)
+    end
+  end
+
   describe "#action_extra" do
     it "names the queue and its revision" do
       queue_item
