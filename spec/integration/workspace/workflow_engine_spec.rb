@@ -6626,6 +6626,13 @@ steps:
         build_engine(review_round: round_runner, review_tally: RecordingReviewTally.new(outcome: outcome), review_revision: revision)
       end
 
+      # A round that tallies now also takes the branch's remote head beside the recompute; this reading did not move.
+      let(:stored_reading) { {"remote" => "origin", "ref" => "refs/heads/feature/x", "sha" => "a" * 40} }
+
+      before do
+        allow(guard).to receive(:remote_head).and_return(stored_reading)
+      end
+
       it "tallies a round whose subject did not change" do
         engine = revised_engine
         start_reviewed(engine)
@@ -6681,6 +6688,100 @@ steps:
         expect(resumed["steps"]["plan"]["attempts"].last["rounds"].map { |each| each["ended"] }).to eq(["stale"])
         expect(rounds.map { |_id, review| review["round"] }).to eq([1, 2])
         expect(engine.turn_ended("wr_1", actor: "agent", pane: "%9")["current"]).to eq("build")
+      end
+
+      describe "the branch-moved flag" do
+        let(:stored_reading) { {"remote" => "origin", "ref" => "refs/heads/feature/x", "sha" => "a" * 40} }
+        let(:tallies) { [] }
+
+        # A tally fake that keeps every hash it answered, so the branch answer the engine set on the last one
+        # afterwards can be read back.
+        def tally_class(outcome, reviews)
+          Class.new do
+            attr_reader :answers
+
+            define_method(:initialize) { @answers = [] }
+
+            define_method(:open_round) { |run:, round:| nil }
+
+            define_method(:ensure_round) { |run:, round:| nil }
+
+            define_method(:call) do |run:, step:, round:|
+              (@answers ||= []).push(outcome: outcome, reviews: reviews)
+              @answers.last
+            end
+          end
+        end
+
+        def branch_answer = tallies.last.answers.last[:branch]
+
+        def flag_engine(outcome, revision_reader = revision)
+          tally = tally_class(outcome, [{"reviewer" => "skeptic", "verdict" => outcome.to_s}]).new
+          tallies << tally
+          build_engine(review_round: round_runner, review_revision: revision_reader, review_tally: tally)
+        end
+
+        def reviewed_with(stored: stored_reading, fresh: stored_reading, outcome: :approved)
+          engine = flag_engine(outcome)
+          start_reviewed(engine)
+          edit_run(store, "wr_1") { |run| run["steps"]["plan"]["attempts"].last["remote"] = stored } if stored
+          allow(guard).to receive(:remote_head).and_return(fresh)
+          now[0] += 60
+          [engine, engine.turn_ended("wr_1", actor: "agent", pane: "%9")]
+        end
+
+        it "passes an approved round whatever a moved head says, and carries the answer on the tally" do
+          _engine, run = reviewed_with(fresh: stored_reading.merge("sha" => "b" * 40))
+
+          expect(run["current"]).to eq("build")
+          expect(run["steps"]["plan"]["state"]).to eq("passed")
+          expect(branch_answer).to include(moved: true, before: "a" * 40, after: "b" * 40, problem: nil)
+        end
+
+        it "retries a rejected round whatever a moved head says, with the retry count an unflagged rejection gets" do
+          _engine, run = reviewed_with(fresh: stored_reading.merge("sha" => "b" * 40), outcome: :rejected)
+
+          plan = run["steps"]["plan"]
+          expect(plan["attempts"].map { |each| each.values_at("n", "outcome") }).to eq([[1, "failed"], [2, nil]])
+          expect(plan["attempts"].last).to include("retry_of" => 1)
+          expect(plan["attempts"].last["context"].first).to start_with("Review round 1 of 6 rejected the plan step: need 1 of 1; got skeptic rejected.")
+          expect(branch_answer).to include(moved: true)
+        end
+
+        it "leaves the round decided and unflagged when the fresh read could not be taken" do
+          _engine, run = reviewed_with(fresh: {"unread" => "unreachable"})
+
+          expect(run["current"]).to eq("build")
+          expect(run["steps"]["plan"]["state"]).to eq("passed")
+          expect(branch_answer).to include(moved: false, problem: "the remote could not be read (unreachable)")
+        end
+
+        it "checks nothing for an attempt with no stored remote reading, and the round passes" do
+          _engine, run = reviewed_with(stored: nil, fresh: stored_reading.merge("sha" => "b" * 40))
+
+          expect(run["steps"]["plan"]["state"]).to eq("passed")
+          expect(branch_answer).to include(moved: false, before: nil, after: "b" * 40)
+        end
+
+        it "leaves an approved round on an unmoved head passing the same way, unflagged" do
+          _engine, run = reviewed_with
+
+          expect(run["current"]).to eq("build")
+          expect(run["steps"]["plan"]["state"]).to eq("passed")
+          expect(branch_answer).to include(moved: false, before: "a" * 40, after: "a" * 40, problem: nil)
+        end
+
+        it "reads the remote not at all without a revision reader" do
+          engine = flag_engine(:approved, nil)
+          start_reviewed(engine)
+          allow(guard).to receive(:remote_head).and_return(stored_reading)
+          now[0] += 60
+
+          run = engine.turn_ended("wr_1", actor: "agent", pane: "%9")
+
+          expect(run["steps"]["plan"]["state"]).to eq("passed")
+          expect(guard).not_to have_received(:remote_head)
+        end
       end
     end
 
