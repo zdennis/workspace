@@ -1,0 +1,167 @@
+require "time"
+
+module Workspace
+  # The reconcile half of a work-queue pass, shared by the per-workspace {WorkQueueAdvance} and
+  # the project-wide {WorkQueueProjectAdvance}: checks the current item's claim, reads its run,
+  # and finishes, holds or resumes the item for what the run says. It also finds the run a claimed
+  # start left behind and answers a claim holder's liveness, the two reads a pass's start half needs.
+  #
+  # The queue-addressing actions its rows carry (resume, skip, status, history show) name the
+  # queue with the flags `queue_flags` builds from the name the pass passes: a workspace pass
+  # passes the workspace and takes the default `--name NAME`, a project pass passes the project
+  # and builds `--project NAME`.
+  class WorkQueueReconcile
+    # The run reasons that mean a step failed: the item is held and the queue paused.
+    FAILURE_REASONS = %w[failed_check budget_spent run_timed_out].freeze
+
+    # @param run_store [WorkflowRunStore]
+    # @param lock_holder [LockHolder] the claiming process's start time and a claim holder's liveness
+    # @param status [WorkflowStatus] a parked run's actions
+    # @param clock [#now]
+    # @param queue_flags [#call] the queue's name to the flags that address it in a next action
+    def initialize(run_store:, lock_holder:, status:, clock: Time, queue_flags: ->(name) { ["--name", name] })
+      @run_store = run_store
+      @lock_holder = lock_holder
+      @status = status
+      @clock = clock
+      @queue_flags = queue_flags
+    end
+
+    # The row a pass ends a held/parked run with: the run's own next actions from {WorkflowStatus},
+    # or a plain status action when the run has none or its status can't be read.
+    #
+    # @param row [Hash] a row of `"outcome"` "held" and `"reason"` "parked"
+    # @return [Hash]
+    def parked_row(row)
+      actions = @status.run(row.fetch("run_id")).dig("runs", 0, "current", "reason", "actions")
+      row.merge("next_actions" => (actions.is_a?(Array) && !actions.empty?) ? actions : [NextAction.build("workflow status", row.fetch("run_id"))])
+    rescue Workspace::Error
+      row.merge("next_actions" => [NextAction.build("workflow status", row.fetch("run_id"))])
+    end
+
+    # Reconciles the queue's current item, appending its row (or, for a `starting` item, one of
+    # two) to +rows+. A `starting` item whose holder died is adopted when its run is found.
+    #
+    # @param queue [WorkQueueStore::Transaction]
+    # @param name [String] the queue's name, for the rows' next actions
+    # @param rows [Array<Hash>] appended to
+    def reconcile(queue, name, rows)
+      item = queue.current
+      return unless item
+      if item["state"] == "starting"
+        return rows << starting_row(item, name) if holder_alive?(item["claimed_by"])
+        run = claimed_run(item)
+        return rows << interrupted(queue, item, name, "interrupted") unless run
+        item = queue.adopt(item["id"], run_id: run.id)
+      end
+      rows << check_run(queue, item, name)
+    end
+
+    # Reads the current item's run and finishes, holds or resumes the item for what it says.
+    #
+    # @param queue [WorkQueueStore::Transaction]
+    # @param item [Hash] the current item
+    # @param name [String] the queue's name, for the row's next actions
+    # @return [Hash] the row
+    def check_run(queue, item, name)
+      run = read_run(item.dig("result", "run_id"))
+      return interrupted(queue, item, name, "unknown_run") unless run
+      id = run.id
+      case run.state
+      when "completed"
+        queue.finish(item["id"], outcome: "succeeded")
+        return row("succeeded", item, run_id: id)
+      when "failed", "cancelled"
+        queue.finish(item["id"], outcome: run.state, reason: run.state)
+        return row(run.state, item, reason: run.state, run_id: id) if item["on_fail"] == "continue"
+        queue.pause(run.state)
+        return row(run.state, item, reason: run.state, run_id: id, next_actions: [resume(name)])
+      end
+      if WorkflowEngine.parked(run.to_h, @clock.now) == :waiting
+        hold(queue, item, "parked")
+        return row("held", item, reason: "parked", run_id: id)
+      end
+      if run.current_step&.gate_waiting?
+        hold(queue, item, "gate")
+        return row("held", item, reason: "gate", run_id: id, next_actions: [NextAction.build("workflow approve", id)])
+      end
+      code = run.reason_for(run.current)&.dig("code")
+      if FAILURE_REASONS.include?(code)
+        queue.pause(code) if hold(queue, item, code)
+        return row("held", item, reason: code, run_id: id,
+          next_actions: [NextAction.build("workflow status", id), NextAction.build("work-queue skip", item["id"], *@queue_flags.call(name))])
+      end
+      queue.unhold(item["id"])
+      row("active", item, run_id: id, next_actions: [NextAction.build("workflow status", id)])
+    end
+
+    # Finds the run a claimed start made, by the `(claim TOKEN)` mark in the run's note.
+    #
+    # @param item [Hash] the claimed item
+    # @return [WorkflowRun, nil] nil when no unarchived or since-claimed run carries the mark
+    def claimed_run(item)
+      mark = "(claim #{item["claim"]})"
+      since = begin
+        Time.iso8601(item["claimed_at"].to_s)
+      rescue ArgumentError
+        Time.at(0)
+      end
+      (@run_store.unarchived + @run_store.finished_since(since)).find { |run| run.note.to_s.include?(mark) }
+    end
+
+    # @param claimed_by [Hash, nil] the item's `claimed_by`
+    # @return [Boolean] whether the claiming process still runs; a `Workspace::Error` counts as alive
+    def holder_alive?(claimed_by)
+      claimed_by = claimed_by.is_a?(Hash) ? claimed_by : {}
+      @lock_holder.holder_alive?(pid: claimed_by["pid"], started: claimed_by["started"])
+    rescue Workspace::Error
+      true
+    end
+
+    # @return [String, nil] the calling process's start time, nil when the process table can't be read
+    def own_start_time
+      @lock_holder.start_time(Process.pid)
+    rescue Workspace::Error
+      nil
+    end
+
+    private
+
+    def read_run(id)
+      return nil unless id
+      @run_store.run(id)
+    rescue Workspace::Error => e
+      raise unless e.code == "unknown_run"
+      nil
+    end
+
+    def interrupted(queue, item, name, reason)
+      queue.finish(item["id"], outcome: "interrupted", reason: reason)
+      queue.pause(reason)
+      row("interrupted", item, reason: reason, run_id: item.dig("result", "run_id"), next_actions: [history_show(item, name), resume(name)])
+    end
+
+    def hold(queue, item, reason)
+      return false if item["state"] == "held" && item["reason"] == reason
+      queue.unhold(item["id"])
+      !queue.hold(item["id"], reason: reason).nil?
+    end
+
+    def starting_row(item, name)
+      why = "Item #{item["id"]} is being started by another pass; run advance again once its start has landed."
+      row("unchanged", item, reason: "starting", next_actions: [NextAction.build("work-queue status", *@queue_flags.call(name), why: why)])
+    end
+
+    def resume(name)
+      NextAction.build("work-queue resume", *@queue_flags.call(name))
+    end
+
+    def history_show(item, name)
+      NextAction.build("work-queue history show", item["id"], *@queue_flags.call(name))
+    end
+
+    def row(outcome, item, reason: nil, run_id: nil, next_actions: [])
+      {"outcome" => outcome, "id" => item&.dig("id"), "kind" => item&.dig("kind"), "reason" => reason, "run_id" => run_id, "next_actions" => next_actions}
+    end
+  end
+end

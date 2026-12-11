@@ -195,13 +195,15 @@ module Workspace
         was
       end
 
-      # Claims the first queued item: it becomes `starting`.
+      # Claims the first queued item: it becomes `starting`. A `where` block narrows which queued
+      # items may be claimed; the first one passing it wins.
       #
       # @param claimed_by [Hash] `{"pid", "started"}` of the claiming process
+      # @param where [Proc, nil] item to whether it may be claimed; nil takes any queued item
       # @return [Hash, nil] the item with its claim, or nil when none is queued or a current item exists
-      def claim_next(claimed_by:)
+      def claim_next(claimed_by:, where: nil)
         return nil if current
-        item = items.find { |i| i["state"] == "queued" }
+        item = items.find { |i| i["state"] == "queued" && (where.nil? || where.call(i)) }
         return nil unless item
         now = @store.now
         item.merge!("state" => "starting", "claim" => @store.claim_token, "claimed_at" => now,

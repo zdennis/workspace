@@ -1,0 +1,211 @@
+require "json"
+require_relative "work_queue_reconcile"
+
+module Workspace
+  # One pass of a project's work queue: like {WorkQueueAdvance} over the project's own store
+  # (`Config#project_work_queue_path`), but a claimed item starts in the first member of the
+  # project that can take it — no going run, no conflicting `uses:` lock, a daemon that
+  # answers — instead of in one fixed workspace. A start is claimed under the store's lock, run
+  # outside it, and recorded under it again, so two passes never start the same item. Rows carry
+  # a `workspace` key naming where an item landed (nil on the rows that name no destination).
+  class WorkQueueProjectAdvance
+    # @param store_factory [#call] project name to its {WorkQueueStore} (over `Config#project_work_queue_path`)
+    # @param run_store [WorkflowRunStore]
+    # @param starters [Hash{String=>#call}] kind to starter, as {WorkQueueStarters#to_h} gives
+    # @param lock_holder [LockHolder] the claiming process's start time and a claim holder's liveness
+    # @param status [WorkflowStatus] a parked run's actions
+    # @param catalog [ProjectCatalog] maps a lock holder's worktree to the member working on it
+    # @param lock_namespace [LockNamespace] resolves the project's shared lock store
+    # @param workflow_catalog [WorkflowCatalog] reads an item's workflow definition, project-aware
+    # @param agent_running [#call] workspace name to whether its daemon answers
+    # @param here [#call] member to the `WorkflowStart::Here` its items start from, built by the caller
+    #   (`build_cli`), which names the {Commands::WorkflowStart::Here} class this file may not
+    # @param lock_names [#call, nil] item and project name to the lock names its workflow's `uses:` name;
+    #   nil collects them from the definition's steps through {RunResources.names}
+    # @param clock [#now]
+    def initialize(store_factory:, run_store:, starters:, lock_holder:, status:, catalog:, lock_namespace:,
+      workflow_catalog:, agent_running:, here:, lock_names: nil, clock: Time)
+      @store_factory = store_factory
+      @run_store = run_store
+      @starters = starters
+      @catalog = catalog
+      @lock_holder = lock_holder
+      @lock_namespace = lock_namespace
+      @workflow_catalog = workflow_catalog
+      @agent_running = agent_running
+      @here = here
+      @lock_names = lock_names
+      @queue_flags = ->(name) { ["--project", name] }
+      @reconcile = WorkQueueReconcile.new(run_store: run_store, lock_holder: lock_holder, status: status, clock: clock,
+        queue_flags: @queue_flags)
+      @clock = clock
+    end
+
+    # Runs one pass. The current item is reconciled whatever the toggle or pause; only a new start
+    # is refused (`disabled`, `paused`, `empty`) or left queued when no member can take it
+    # (`no_destination`, the queue not paused — a member may qualify by the next pass).
+    #
+    # @param project [ProjectCatalog::Project] the project whose queue runs
+    # @param members [Array<ProjectCatalog::Member>] where an item may start, in pick order
+    # @return [Array<Hash>] rows of `"outcome"`, `"id"`, `"kind"`, `"workspace"`, `"reason"`,
+    #   `"run_id"` and `"next_actions"`
+    # @raise [Workspace::Error] when the queue or a run file can't be read
+    def call(project:, members:)
+      store = @store_factory.call(project.name)
+      rows = []
+      picked = nil
+      claimed = store.transaction do |queue|
+        @reconcile.reconcile(queue, project.name, rows)
+        next nil if queue.current
+        refusal = refusal(queue, project)
+        if refusal
+          rows << refusal
+          next nil
+        end
+        candidate = queue.items.find { |item| item["state"] == "queued" && claimable?(item, members) }
+        if candidate
+          destination = destination_for(candidate, project, members)
+          if destination
+            item = queue.claim_next(claimed_by: {"pid" => Process.pid, "started" => @reconcile.own_start_time},
+              where: ->(each) { each["id"] == candidate["id"] })
+            picked = destination
+            item && JSON.parse(JSON.generate(item))
+          else
+            rows << row("unchanged", candidate, reason: "no_destination")
+            nil
+          end
+        else
+          rows << row("unchanged", queue.items.first, reason: "no_destination")
+          nil
+        end
+      end
+      rows << start(store, claimed, project, picked) if claimed
+      rows.map { |each| (each["outcome"] == "held" && each["reason"] == "parked") ? @reconcile.parked_row(each) : each }
+        .map { |each| each.key?("workspace") ? each : each.merge("workspace" => nil) }
+    end
+
+    private
+
+    # The member workspace an item is pinned to, or nil for one that may run anywhere
+    # (no target, blank, or "any" — an item of a project queue has no own workspace).
+    def pinned_target(item)
+      target = item["target"].to_s.strip
+      (target.empty? || target == "any") ? nil : target
+    end
+
+    def claimable?(item, members)
+      pinned = pinned_target(item)
+      pinned.nil? || members.any? { |member| member.workspace == pinned }
+    end
+
+    # The first member in pick order that has no going run, no lock the item's workflow needs,
+    # and a daemon that answers; a pinned item only ever sees its own member.
+    def destination_for(item, project, members)
+      pinned = pinned_target(item)
+      candidates = pinned ? members.select { |member| member.workspace == pinned } : members
+      candidates.find { |member| qualifies?(member, item, project) }
+    end
+
+    def qualifies?(member, item, project)
+      return false unless member.workspace && member.exists
+      return false if @run_store.going.any? { |run| run.workspace == member.workspace }
+      return false if lock_conflict?(member, item, project)
+      @agent_running.call(member.workspace)
+    end
+
+    # True when a live holder in this member's checkout holds a lock the item's workflow names.
+    def lock_conflict?(member, item, project)
+      names = lock_names_for(item, project)
+      return false if names.empty?
+      store = LockStore.new(dir: @lock_namespace.resolve(cwd: project.path)[:dir], liveness: @lock_holder)
+      store.status.any? do |name, entry|
+        next false unless names.include?(name)
+        holder = entry["holder"]
+        holder.is_a?(Hash) && holder["stale"] != true &&
+          @catalog.member_at(project, holder["worktree"])&.workspace == member.workspace
+      end
+    end
+
+    # A `go` item names no workflow until it runs, so only a `workflow` item's locks are known;
+    # a definition that can't be read contributes none (the starter's refusal records it).
+    def lock_names_for(item, project)
+      return @lock_names.call(item, project.name) if @lock_names
+      return [] unless item["kind"] == "workflow"
+      id = item.dig("spec", "workflow")
+      return [] unless id
+      definition = @workflow_catalog.find(id, project: project.name)
+      definition.steps.flat_map do |step|
+        RunResources.names(step["uses"]) + RunResources.names(step.dig("review", "uses"))
+      end.uniq
+    rescue Workspace::Error
+      []
+    end
+
+    def refusal(queue, project)
+      unless queue.enabled == true
+        return row("unchanged", nil, reason: "disabled",
+          next_actions: [NextAction.build("work-queue enable", *@queue_flags.call(project.name))])
+      end
+      return row("unchanged", nil, reason: "paused", next_actions: [resume_queue(project)]) if queue.paused
+      row("unchanged", nil, reason: "empty") if queue.items.empty?
+    end
+
+    def start(store, item, project, member)
+      id = item["id"]
+      claim = item["claim"]
+      unless member.exists
+        return launch_failed(store, item, project, member, "destination_gone",
+          "The destination checkout #{member.path} no longer exists.")
+      end
+      starter = @starters[item["kind"]]
+      return launch_failed(store, item, project, member, "unknown_kind", "No starter for queue items of kind #{item["kind"].inspect}.") unless starter
+      checkout = @here.call(member)
+      begin
+        run_id = starter.call(item, workspace: member.workspace, checkout: checkout,
+          note: "Started by work-queue item #{id} (claim #{claim}) in #{member.workspace}")
+      rescue Workspace::Error => e
+        return launch_failed(store, item, project, member, launch_reason(e), e.message, run: @reconcile.claimed_run(item))
+      end
+      store.transaction do |queue|
+        if queue.record_run(id, claim: claim, run_id: run_id) == :recorded
+          next row("started", item, workspace: member.workspace, run_id: run_id,
+            next_actions: [NextAction.build("workflow status", run_id)])
+        end
+        claim_lost(queue, item, project, member, run_id)
+      end
+    end
+
+    def launch_failed(store, item, project, member, reason, error, run: nil)
+      store.transaction do |queue|
+        next recorded_or_lost(queue, item, project, run.id) if run
+        if queue.finish(item["id"], outcome: "launch_failed", reason: reason, error: error, claim: item["claim"]) == :lost
+          next claim_lost(queue, item, project, member, nil)
+        end
+        queue.pause("launch_failed")
+        row("launch_failed", item, workspace: member.workspace, reason: reason,
+          next_actions: [NextAction.build("work-queue history show", item["id"], *@queue_flags.call(project.name)), resume_queue(project)])
+      end
+    end
+
+    def recorded_or_lost(queue, item, project, run_id)
+      return claim_lost(queue, item, project, nil, run_id) if queue.record_run(item["id"], claim: item["claim"], run_id: run_id) == :lost
+      @reconcile.check_run(queue, queue.items.find { |each| each["id"] == item["id"] }, project.name)
+    end
+
+    def claim_lost(queue, item, project, member, run_id)
+      queue.pause("claim_lost")
+      actions = run_id ? [NextAction.build("workflow status", run_id)] : []
+      row("claim_lost", item, workspace: member&.workspace, reason: "claim_lost", run_id: run_id,
+        next_actions: actions + [resume_queue(project)])
+    end
+
+    def resume_queue(project)
+      NextAction.build("work-queue resume", *@queue_flags.call(project.name))
+    end
+
+    def row(outcome, item, reason: nil, workspace: nil, run_id: nil, next_actions: [])
+      {"outcome" => outcome, "id" => item&.dig("id"), "kind" => item&.dig("kind"), "workspace" => workspace,
+       "reason" => reason, "run_id" => run_id, "next_actions" => next_actions}
+    end
+  end
+end
