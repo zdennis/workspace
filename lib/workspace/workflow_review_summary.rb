@@ -5,7 +5,8 @@ module Workspace
   # What a review round leaves for a person once its verdicts decide it: the engine's own `summary.md` in the
   # round's directory ({#write}: the revision judged, each reviewer's resolved verdict, the rule, the outcome, each
   # counted verdict's kept blocking findings ({ReviewOutputGate}, quoted as data from the rows) and, for a row from
-  # an older run, its {WorkflowReviewTally::NOT_BLOCKING} section, quoted as data), which a
+  # an older run, its {WorkflowReviewTally::NOT_BLOCKING} section, quoted as data), a `## Branch moved` marker when
+  # the round's branch answer ({ReviewBranchMoved}) says the head moved, which a
   # gate after a passing review names as its note ({WorkflowGateNote#find}), and one inbox item per run and step
   # ({#notify}, dedupe key `review:<run>:<step>`), updated and opened again by each round, linking the summary, unless
   # the step's `review.notify` is false. The name `summary` is reserved among reviewers ({WorkflowReviewSpec}) and
@@ -26,6 +27,11 @@ module Workspace
     # How each tally outcome reads in the summary and the inbox item.
     OUTCOME_WORDS = {approved: "approved", rejected: "rejected", incomplete: "not decided", stale: "stale", review_guard: "checkout changed"}.freeze
     private_constant :OUTCOME_WORDS
+
+    # Under the branch-moved marker: the caveat the round's findings carry when the branch's head moved under the
+    # round. The summary's marker and the inbox item's clause say it in the same words.
+    BRANCH_MOVED_NOTE = "each finding is the reviewer's judgment to weigh against the new head: the engine cannot tell which of them the new head already answers"
+    private_constant :BRANCH_MOVED_NOTE
 
     # How long the item of an approved round lasts once the run went on past the step or ended: it asks nothing of a
     # person by then, so it expires rather than wait in the inbox after the run is over. A later round on the same key
@@ -59,10 +65,12 @@ module Workspace
     # @param decided [Hash{String=>Object}] the round's `review_outcome` ("approvals", "need", "must", "revision")
     # @param reviews [Array<Hash>] the verdict rows the round read
     # @param problem [String, nil] why an undecided round could not be decided
+    # @param branch [Hash, nil] the round's branch-moved answer ({ReviewBranchMoved}); a moved one adds a
+    #   `## Branch moved` section above the verdicts, nil or unmoved changes nothing
     # @return [Hash{String=>Object}] "path" and "sha256" of what was written, plus "findings" (the reviewers whose
     #   kept blocking findings it quotes) and "not_blocking" (the reviewers whose {WorkflowReviewTally::NOT_BLOCKING}
     #   section it quotes, rows from an older run) when any; or "problem"
-    def write(run, round:, outcome:, decided:, reviews:, problem: nil)
+    def write(run, round:, outcome:, decided:, reviews:, problem: nil, branch: nil)
       artifacts = run["artifacts_dir"]
       attempt = run["steps"][run["current"]]["attempts"].last["n"]
       return {"problem" => "the run has no artifacts directory"} unless artifacts.is_a?(String) && artifacts.start_with?("/") && round.is_a?(Integer)
@@ -71,7 +79,7 @@ module Workspace
       return {"problem" => "#{File.dirname(path)} is not a plain directory (#{found})"} if found
       findings = kept_findings(reviews)
       quoted = not_blocking(artifacts, reviews)
-      text = summary_text(run, attempt, round, outcome, decided, reviews, problem, findings, quoted)
+      text = summary_text(run, attempt, round, outcome, decided, reviews, problem, findings, quoted, branch)
       begin
         File.open(path, File::WRONLY | File::CREAT | File::EXCL | File::NOFOLLOW, 0o600) { |file| file.write(text) }
       rescue Errno::EEXIST
@@ -97,8 +105,9 @@ module Workspace
     # @param round [Integer]
     # @param outcome [Symbol] see {#write}
     # @param summary [Hash{String=>String}] what {#write} answered
+    # @param branch [Hash, nil] the round's branch-moved answer; a moved one names the move in the body's clause
     # @return [String, nil] the {InboxStore::Upsert} outcome; nil when no item was posted
-    def notify(run, step:, attempt:, round:, outcome:, summary:)
+    def notify(run, step:, attempt:, round:, outcome:, summary:, branch: nil)
       return nil unless @inbox_for
       definition = run["definition"]["steps"].find { |each| each["id"] == step }
       return nil unless WorkflowDefinition.review(definition)&.fetch("notify", true)
@@ -117,11 +126,13 @@ module Workspace
       else
         path
       end
+      body = "#{next_words(run, step, fate)} #{path ? "The round's summary is #{where}." : "The round's summary could not be written: #{summary["problem"]}."}"
+      body += " The branch moved under the round (#{one_line(branch[:before])} → #{one_line(branch[:after])}): #{BRANCH_MOVED_NOTE}." if branch.is_a?(Hash) && branch[:moved]
+      body += " `workspace workflow status #{run["id"]}` shows the run."
       @inbox_for.call(workspace).upsert({
         "type" => "review_request", "scope" => {"kind" => "workspace", "key" => workspace, "name" => workspace},
         "title" => "Workflow run #{run["id"]}: review of #{step}, round #{round}: #{OUTCOME_WORDS.fetch(outcome, outcome.to_s)}",
-        "body" => "#{next_words(run, step, fate)} #{path ? "The round's summary is #{where}." : "The round's summary could not be written: #{summary["problem"]}."} " \
-          "`workspace workflow status #{run["id"]}` shows the run.",
+        "body" => body,
         "source" => {"kind" => "workflow", "ref" => run["id"], "url" => nil},
         "dedupe_key" => "review:#{run["id"]}:#{step}",
         "created_by" => {"kind" => "cli", "pane" => nil, "session_id" => nil, "tmux_server" => nil},
@@ -168,7 +179,7 @@ module Workspace
       end
     end
 
-    def summary_text(run, attempt, round, outcome, decided, reviews, problem, findings, quoted)
+    def summary_text(run, attempt, round, outcome, decided, reviews, problem, findings, quoted, branch)
       need = decided["need"]
       must = Array(decided["must"])
       rule = need ? "#{need} approval#{"s" unless need == 1}#{" including #{must.join(", ")}" unless must.empty?}" : "not counted"
@@ -178,6 +189,13 @@ module Workspace
         "- rule: #{rule}",
         "- approvals: #{decided["approvals"].nil? ? "(not counted)" : decided["approvals"]}"]
       lines << "- problem: #{one_line(problem)}" if problem
+      if branch.is_a?(Hash) && branch[:moved]
+        lines += ["", "## Branch moved", "",
+          "- remote: #{one_line(branch[:remote])}",
+          "- ref: #{one_line(branch[:ref])}",
+          "- head: #{one_line(branch[:before])} → #{one_line(branch[:after])}",
+          "#{BRANCH_MOVED_NOTE}."]
+      end
       lines += ["", "## Verdicts", ""]
       rows = Array(reviews).grep(Hash)
       lines << "(none read)" if rows.empty?

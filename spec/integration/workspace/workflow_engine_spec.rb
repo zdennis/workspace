@@ -6730,12 +6730,20 @@ steps:
           [engine, engine.turn_ended("wr_1", actor: "agent", pane: "%9")]
         end
 
+        # The reading as a run's records carry it, its keys stringified by the run's JSON.
+        def flagged_reading
+          include("moved" => true, "before" => "a" * 40, "after" => "b" * 40, "remote" => "origin", "ref" => "refs/heads/feature/x")
+        end
+
         it "passes an approved round whatever a moved head says, and carries the answer on the tally" do
           _engine, run = reviewed_with(fresh: stored_reading.merge("sha" => "b" * 40))
 
           expect(run["current"]).to eq("build")
           expect(run["steps"]["plan"]["state"]).to eq("passed")
           expect(branch_answer).to include(moved: true, before: "a" * 40, after: "b" * 40, problem: nil)
+          attempt = stored_run(store, "wr_1")["steps"]["plan"]["attempts"].last
+          expect(attempt["review_outcome"]).to include("branch" => flagged_reading)
+          expect(attempt["rounds"].last).to include("branch" => flagged_reading)
         end
 
         it "retries a rejected round whatever a moved head says, with the retry count an unflagged rejection gets" do
@@ -6745,7 +6753,24 @@ steps:
           expect(plan["attempts"].map { |each| each.values_at("n", "outcome") }).to eq([[1, "failed"], [2, nil]])
           expect(plan["attempts"].last).to include("retry_of" => 1)
           expect(plan["attempts"].last["context"].first).to start_with("Review round 1 of 6 rejected the plan step: need 1 of 1; got skeptic rejected.")
+          expect(plan["attempts"].first["review_outcome"]).to include("branch" => flagged_reading)
+          expect(plan["attempts"].first["rounds"].last).to include("branch" => flagged_reading)
           expect(branch_answer).to include(moved: true)
+        end
+
+        it "marks a flagged approved round's summary.md on disk with the Branch moved section above the verdicts" do
+          round = File.join(worktree, ".workflow", "wr_1", "reviews", "plan.1.r1")
+          FileUtils.mkdir_p(round)
+          engine = flag_engine(:approved)
+          start_reviewed(engine)
+          edit_run(store, "wr_1") { |run| run["steps"]["plan"]["attempts"].last["remote"] = stored_reading }
+          allow(guard).to receive(:remote_head).and_return(stored_reading.merge("sha" => "b" * 40))
+          now[0] += 60
+          engine.turn_ended("wr_1", actor: "agent", pane: "%9")
+
+          text = File.read(File.join(round, "summary.md"))
+          expect(text.index("## Branch moved")).to be < text.index("## Verdicts")
+          expect(text).to include("- head: #{"a" * 40} → #{"b" * 40}", "each finding is the reviewer's judgment to weigh against the new head")
         end
 
         it "leaves the round decided and unflagged when the fresh read could not be taken" do
@@ -6769,6 +6794,9 @@ steps:
           expect(run["current"]).to eq("build")
           expect(run["steps"]["plan"]["state"]).to eq("passed")
           expect(branch_answer).to include(moved: false, before: "a" * 40, after: "a" * 40, problem: nil)
+          attempt = stored_run(store, "wr_1")["steps"]["plan"]["attempts"].last
+          expect(attempt["review_outcome"]).to include("branch" => include("moved" => false, "problem" => nil))
+          expect(attempt["rounds"].last).to include("branch" => include("moved" => false))
         end
 
         it "reads the remote not at all without a revision reader" do
