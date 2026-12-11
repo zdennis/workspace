@@ -1616,7 +1616,7 @@ module Workspace
       workflow_project: workflow_project, catalog: workflow_catalog)
     project_work_queue_store_for = lambda do |project|
       WorkQueueStore.new(path: config.project_work_queue_path(project), history: WorkQueueHistory.new(path: config.project_work_queue_history_path(project)),
-        workspace: project, project: project, event_log: event_log)
+        project: project, event_log: event_log)
     end
     work_queue_advance = WorkQueueAdvance.new(store_factory: work_queue_store_for, run_store: workflow_store, starters: work_queue_starters.to_h,
       lock_holder: lock_holder, status: workflow_status)

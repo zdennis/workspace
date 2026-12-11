@@ -320,8 +320,9 @@ RSpec.describe "fake contracts" do
   end
 
   describe RecordingWorkQueueDesk do
-    it "accepts every call WorkQueueDesk accepts" do
+    it "accepts every call WorkQueueDesk and WorkQueueProjectDesk accept" do
       expect(FakeContract.problems(described_class, Workspace::WorkQueueDesk, control: described_class::CONTROL_METHODS)).to be_empty
+      expect(FakeContract.problems(described_class, Workspace::WorkQueueProjectDesk, control: described_class::CONTROL_METHODS)).to be_empty
     end
   end
 

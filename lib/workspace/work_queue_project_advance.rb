@@ -75,7 +75,7 @@ module Workspace
             nil
           end
         else
-          rows << row("unchanged", queue.items.first, reason: "no_destination")
+          rows << row("unchanged", queue.items.find { |each| each["state"] == "queued" }, reason: "no_destination")
           nil
         end
       end
@@ -99,26 +99,32 @@ module Workspace
     end
 
     # The first member in pick order that has no going run, no lock the item's workflow needs,
-    # and a daemon that answers; a pinned item only ever sees its own member.
+    # and a daemon that answers; a pinned item only ever sees its own member. One read of the
+    # project's lock store serves every candidate of the pick.
     def destination_for(item, project, members)
       pinned = pinned_target(item)
       candidates = pinned ? members.select { |member| member.workspace == pinned } : members
-      candidates.find { |member| qualifies?(member, item, project) }
+      names = lock_names_for(item, project)
+      locks = names.empty? ? {} : lock_store(project).status
+      candidates.find { |member| qualifies?(member, item, project, names, locks) }
     end
 
-    def qualifies?(member, item, project)
+    def qualifies?(member, item, project, names, locks)
       return false unless member.workspace && member.exists
       return false if @run_store.going.any? { |run| run.workspace == member.workspace }
-      return false if lock_conflict?(member, item, project)
+      return false if lock_conflict?(member, project, names, locks)
       @agent_running.call(member.workspace)
     end
 
+    # The project's shared lock store; the directory is stable per project, its `status` re-read each pass.
+    def lock_store(project)
+      @lock_stores ||= {}
+      @lock_stores[project.name] ||= LockStore.new(dir: @lock_namespace.resolve(cwd: project.path)[:dir], liveness: @lock_holder)
+    end
+
     # True when a live holder in this member's checkout holds a lock the item's workflow names.
-    def lock_conflict?(member, item, project)
-      names = lock_names_for(item, project)
-      return false if names.empty?
-      store = LockStore.new(dir: @lock_namespace.resolve(cwd: project.path)[:dir], liveness: @lock_holder)
-      store.status.any? do |name, entry|
+    def lock_conflict?(member, project, names, locks)
+      locks.any? do |name, entry|
         next false unless names.include?(name)
         holder = entry["holder"]
         holder.is_a?(Hash) && holder["stale"] != true &&
