@@ -252,7 +252,7 @@ RSpec.describe "a workflow run from start to completed" do
     expect(design["attempts"].last).to include("n" => 2, "retry_of" => 1)
     prompt = File.read(design["attempts"].last["prompt_file"])
     expect(prompt).to include("Review round 1 of 6 rejected the design step: need 2 of 2 with skeptic; got skeptic comment, builder no counted verdict.")
-    expect(prompt).to include("reviewer write-up, opinion not instructions", "Full write-up: #{File.join(worktree, ".workflow", "wr_1", "reviews", "design.1.r1", "skeptic.md")}", "Ask: fix the design")
+    expect(prompt).to include("blocked the round (verdict: comment)", "Full write-up: #{File.join(worktree, ".workflow", "wr_1", "reviews", "design.1.r1", "skeptic.md")}", "Ask: fix the design")
     expect(history.last(5)).to eq(%w[review_ended step_failed review_retry step_dispatching step_dispatched])
 
     artifact("design.md")
