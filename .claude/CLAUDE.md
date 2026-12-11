@@ -269,6 +269,7 @@ New per-file detail goes there, never here.
 - `lib/workspace/work_queue_reconcile.rb` — The reconcile and claim-liveness half of a work-queue pass, shared by the per-workspace and project passes.
 - `lib/workspace/work_queue_project_advance.rb` — `WorkQueueProjectAdvance#call(project:, members:)`: one pass of a project's work queue, starting each item in the first member that can take it.
 - `lib/workspace/work_queue_desk.rb` — The agent daemon's part that starts `work-queue advance` after a turn ends and on its scan.
+- `lib/workspace/work_queue_project_desk.rb` — The agent daemon's sibling desk that starts `work-queue advance --project` for the workspace's project, triggered the same way.
 - `lib/workspace/commands/work_queue.rb` — `work-queue` verbs over a workspace's queue and history: add, list, show, skip, cancel, advance and the rest.
 - `lib/workspace/cli/work_queue.rb` — `CLI::WorkQueue`, the `work-queue` (`wq`) verb family parser: checks each verb's flags, parses dates and wraps results as documents.
 

@@ -207,6 +207,7 @@ require_relative "workspace/work_queue_starters"
 require_relative "workspace/work_queue_advance"
 require_relative "workspace/work_queue_project_advance"
 require_relative "workspace/work_queue_desk"
+require_relative "workspace/work_queue_project_desk"
 require_relative "workspace/pane_locks"
 require_relative "workspace/prompt_queue_desk"
 require_relative "workspace/agent_recovery_store"
@@ -672,9 +673,14 @@ module Workspace
   #   {Workspace::SentinelPoller} that watches a pipeline stage; nil builds the real one
   # @param workflow_nudger [Workspace::WorkflowNudger, nil] the shared nudger, wrapped per workspace in a {Workspace::WorkflowNudge}
   #   subscriber of the {Workspace::HookFanout}, that wakes a workflow run when a turn ends in its pane; nil wakes none
-  # @param workflow_store [Workspace::WorkflowRunStore, nil] the runs the work queue desk reads; nil builds one over the config's run dirs
+  # @param workflow_store [Workspace::WorkflowRunStore, nil] the runs the work queue desks read; nil builds one over the config's run dirs
   # @param work_queue_desk_factory [#call, nil] given +workspace:+, builds the {Workspace::WorkQueueDesk} that starts the
   #   work queue's pass; nil builds the real one
+  # @param work_queue_project_desk_factory [#call, nil] given +workspace:+, builds the {Workspace::WorkQueueProjectDesk}
+  #   that starts the workspace's project's work-queue pass (or answers nil when no project resolves); nil builds the real one
+  # @param project_config [Workspace::ProjectConfig, nil] the tmuxinator configs the project queue desk's project is read
+  #   from, with +git:+; nil builds no project desk
+  # @param git [Workspace::Git, nil] reads the checkouts the project is grouped from, with +project_config:+
   # @param goal_watch_factory [#call, nil] given +workspace:+ and +monitor:+ (its session monitor), builds the
   #   {Workspace::GoalWatch} subscriber of the {Workspace::HookFanout} that records `goal_changed`, or answers nil; nil watches nothing
   # @param work_watch_factory [#call, nil] given +workspace:+ and +monitor:+ (its session monitor), builds the
@@ -696,7 +702,8 @@ module Workspace
     plan_paused_for: nil, hook_event_log_factory: nil, plan_progress_watcher_factory: nil, spine_watcher_factory: nil,
     spine_owner_report_factory: nil, agent_recovery_desk_factory: nil, agent_status_desk_factory: nil, prompt_queue_desk_factory: nil,
     handoff_watcher_factory: nil, restart_runner_factory: nil, pipeline_state: nil, sentinel_poller_factory: nil, workflow_nudger: nil,
-    workflow_store: nil, work_queue_desk_factory: nil, permission_policy_config: nil, ai_restart_worker_factory: nil, goal_watch_factory: nil, work_watch_factory: nil,
+    workflow_store: nil, work_queue_desk_factory: nil, work_queue_project_desk_factory: nil, project_config: nil, git: nil,
+    permission_policy_config: nil, ai_restart_worker_factory: nil, goal_watch_factory: nil, work_watch_factory: nil,
     token_generator: -> { SecureRandom.hex(4) }, epoch_generator: -> { "wa-#{Commands::Agent.ulid}" }, clock: -> { Time.now }, retry_backoff: 0.5,
     logger: Workspace::Logger.new, error_output: $stderr)
     sentinel_poller_factory ||= ->(session_name:, pane:, token:, deadline:) do
@@ -709,6 +716,23 @@ module Workspace
       WorkQueueDesk.new(workspace: workspace, store: store,
         run_store: workflow_store || WorkflowRunStore.new(dir: config.workflow_runs_dir, archive_dir: config.workflow_archive_dir),
         executable: File.expand_path("../bin/workspace", __dir__), log_path: ->(name) { config.agent_log_path(name) }, logger: logger)
+    end
+    # The project the daemon serves a workspace of, read once: a ProjectCatalog built the way build_cli builds
+    # its own, over the project_config and git it was given. Without them (or when the workspace resolves to no
+    # project) there is no project desk.
+    project_catalog = project_config && git && ProjectCatalog.new(project_config: project_config, git: git)
+    work_queue_project_desk_factory ||= lambda do |workspace:|
+      project = project_catalog&.find(workspace)
+      next nil unless project
+      store = WorkQueueStore.new(path: config.project_work_queue_path(project.name),
+        history: WorkQueueHistory.new(path: config.project_work_queue_history_path(project.name)))
+      WorkQueueProjectDesk.new(project: project.name, members: project.members.filter_map(&:workspace), store: store,
+        run_store: workflow_store || WorkflowRunStore.new(dir: config.workflow_runs_dir, archive_dir: config.workflow_archive_dir),
+        executable: File.expand_path("../bin/workspace", __dir__), log_path: ->(_name) { config.agent_log_path(workspace) },
+        logger: logger)
+    rescue Workspace::Error => e
+      logger.debug { "agentd: no project work-queue desk for #{workspace} (#{e.class}: #{e.message})" }
+      nil
     end
     pipeline_desk_for = lambda do |workspace, session_name, delivery_lock|
       PipelineDesk.new(workspace: workspace, session_name: session_name, tmux: tmux, config: config, pipeline_config: pipeline_config,
@@ -798,6 +822,7 @@ module Workspace
         session_monitor: monitor, delivery_lock: delivery_lock, event_log: event_log,
         restarting: ->(pane_id) { restarting.call(pane_id) || recovering.call(pane_id) })
       work_queue_desk = work_queue_desk_factory.call(workspace: workspace)
+      work_queue_project_desk = work_queue_project_desk_factory&.call(workspace: workspace)
       escalation_desk = permission_policy_config && PermissionEscalationDesk.new(
         inbox_store: InboxStore.new(path: config.inbox_path("workspace", workspace), scope: "workspace:#{workspace}", error_output: error_output),
         policy_config: permission_policy_config, workspace: workspace, project: nil, monitor: monitor,
@@ -810,12 +835,14 @@ module Workspace
       goal_watch = goal_watch_factory&.call(workspace: workspace, monitor: monitor)
       work_watch = work_watch_factory&.call(workspace: workspace, monitor: monitor)
       hook_fanout = HookFanout.new(monitor: monitor, hook_log: hook_event_log, logger: logger,
-        subscribers: [handoff_watcher, workflow_nudge, owner_finished, queue_desk, recovery_desk, escalation_desk, work_queue_desk, goal_watch, work_watch])
+        subscribers: [handoff_watcher, workflow_nudge, owner_finished, queue_desk, recovery_desk, escalation_desk, work_queue_desk,
+          work_queue_project_desk, goal_watch, work_watch])
       AgentdParts.new(hook_event_log: hook_event_log, monitor: monitor, restart_runner: restart_runner, restart_desk: restart_desk,
         ai_restart_desk: ai_restart_desk,
         plan_progress_watcher: plan_progress_watcher, spine_owner_report: spine_owner_report, spine_watcher: spine_watcher,
         status_desk: status_desk, queue_desk: queue_desk, recovery_desk: recovery_desk, handoff_watcher: handoff_watcher,
-        pipeline_desk: pipeline_desk, work_queue_desk: work_queue_desk, hook_fanout: hook_fanout).freeze
+        pipeline_desk: pipeline_desk, work_queue_desk: work_queue_desk, work_queue_project_desk: work_queue_project_desk,
+        hook_fanout: hook_fanout).freeze
     end
   end
 
@@ -1487,6 +1514,8 @@ module Workspace
       hook_event_log_factory: ->(name) { HookEventLog.new(dir: config.hook_events_dir, workspace: name, boot_id: Commands::Agent.ulid, rotate_threshold: (events_rotate_size ||= events_config.rotate_size), logger: logger) },
       workflow_nudger: workflow_nudger,
       workflow_store: workflow_store,
+      project_config: project_config,
+      git: git,
       permission_policy_config: permission_policy_config,
       ai_restart_worker_factory: ai_restart_worker_factory,
       goal_watch_factory: goal_watch_factory,

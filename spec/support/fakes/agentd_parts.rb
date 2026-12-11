@@ -362,7 +362,8 @@ class RecordingNudger
   end
 end
 
-# Fake of Workspace::WorkQueueDesk: +turn_ended+ and +scan+.
+# Fake of Workspace::WorkQueueDesk, and of Workspace::WorkQueueProjectDesk (the fan-out calls both desks
+# +turn_ended+ and +scan+ only): +turn_ended+ and +scan+.
 class RecordingWorkQueueDesk
   CONTROL_METHODS = %i[calls].freeze
 
