@@ -725,7 +725,7 @@ module Workspace
       project = project_catalog&.find(workspace)
       next nil unless project
       store = WorkQueueStore.new(path: config.project_work_queue_path(project.name),
-        history: WorkQueueHistory.new(path: config.project_work_queue_history_path(project.name)))
+        history: WorkQueueHistory.new(path: config.project_work_queue_history_path(project.name)), project: project.name)
       WorkQueueProjectDesk.new(project: project.name, members: project.members.filter_map(&:workspace), store: store,
         run_store: workflow_store || WorkflowRunStore.new(dir: config.workflow_runs_dir, archive_dir: config.workflow_archive_dir),
         executable: File.expand_path("../bin/workspace", __dir__), log_path: ->(_name) { config.agent_log_path(workspace) },
@@ -1616,7 +1616,7 @@ module Workspace
       workflow_project: workflow_project, catalog: workflow_catalog)
     project_work_queue_store_for = lambda do |project|
       WorkQueueStore.new(path: config.project_work_queue_path(project), history: WorkQueueHistory.new(path: config.project_work_queue_history_path(project)),
-        workspace: project, event_log: event_log)
+        workspace: project, project: project, event_log: event_log)
     end
     work_queue_advance = WorkQueueAdvance.new(store_factory: work_queue_store_for, run_store: workflow_store, starters: work_queue_starters.to_h,
       lock_holder: lock_holder, status: workflow_status)

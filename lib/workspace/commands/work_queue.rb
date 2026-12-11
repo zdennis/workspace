@@ -10,10 +10,14 @@ module Workspace
     # `active`, `status`, `history_list`, `history_show`) returns a Hash with its
     # payload and `"warnings"`, and prints for a person. The workspace comes from
     # `name`, else the one the working directory is in. `--project` reads never
-    # write, not even a pruned history; `advance --project` runs the project's own queue instead.
+    # write, not even a pruned history; `advance --project` and `add --project`
+    # use the project's own queue instead.
     class WorkQueue
       # What a person is told when a queue is off, where it matters.
       OFF_HINT = "The queue is off; run `workspace work-queue enable` and the agent daemon advances it."
+
+      # What a person is told when a project's queue is off; %s is the project name.
+      PROJECT_OFF_HINT = "The project queue is off; run `workspace work-queue enable --project %s` and a member's agent daemon advances it."
 
       # Characters of an item's summary a list row shows.
       WHAT_LENGTH = 60
@@ -73,16 +77,26 @@ module Workspace
         {"queue" => workspace, "revision" => @store_factory.call(workspace).snapshot["revision"]}
       end
 
-      # Appends an item, and makes sure the workspace's agent daemon runs, as {#enable} does.
+      # Appends an item, and makes sure the workspace's agent daemon runs, as {#enable} does. With
+      # `project`, the item goes to the project's own queue instead ({Workspace::WorkQueueProjectAdvance}
+      # delivers it): `target` defaults to `"any"` and must be `"any"` or a member workspace of the
+      # project, and no daemon is started — a warning says when none of the member daemons answers.
       #
       # @param kind [String] `workflow` or `go`
       # @param spec [Hash] what to run, as {Workspace::WorkQueueStarters} reads it
       # @param position [Symbol, Hash] `:bottom`, `:top`, `:after_current`, `{before: ID}` or `{after: ID}`
-      # @return [Array<Hash>] one row: `added`, or `unchanged` for a repeated `dedupe_key`; with `warnings` when the
-      #   daemon could not be started
+      # @param project [nil, true, String] as {Workspace::StatusScope#resolve}
+      # @param target [String, nil] `"any"` or the member workspace to run the item in; nil means `"any"`
+      # @return [Array<Hash>] one row: `added`, or `unchanged` for a repeated `dedupe_key`; with `warnings` when
+      #   the daemon could not be started (or, for a project add, none of the member daemons answers)
       # @raise [Workspace::Error] `go_here_unavailable` for a `go` item on a checkout that can't run in place,
       #   and the store's `queue_full`, `unknown_queue_item`, `ambiguous_queue_item` and `item_active`
-      def add(kind:, spec:, name: nil, position: :bottom, headless: false, on_fail: "stop", dedupe_key: nil, added_by: "person")
+      def add(kind:, spec:, name: nil, position: :bottom, headless: false, on_fail: "stop", dedupe_key: nil, added_by: "person",
+        project: nil, target: nil)
+        if project
+          return project_add(kind: kind, spec: spec, position: position, headless: headless, on_fail: on_fail,
+            dedupe_key: dedupe_key, added_by: added_by, project: project, target: target)
+        end
         found = @checkout.resolve(name, working_dir: @working_dir, allow_detached: true)
         workspace = found["workspace"]
         if kind == "go" && @go.in_place_checkout(found["path"], workspace: workspace).nil?
@@ -430,6 +444,49 @@ module Workspace
         when "no_destination" then "#{r["id"]} is queued, but no member of '#{project}' can take it yet."
         else pass_sentence(r, project)
         end
+      end
+
+      # One item into a project's own queue, the one {WorkQueueProjectAdvance} delivers: a `go` item is
+      # checked against the checkout it would run in (its pinned member, else the main one), and no daemon
+      # is started.
+      def project_add(kind:, spec:, position:, headless:, on_fail:, dedupe_key:, added_by:, project:, target:)
+        raise Workspace::Error, "work-queue add --project is not available: no project queue was wired" unless @project_store_factory
+        proj = resolve_project(project)
+        target = target.to_s.strip
+        target = "any" if target.empty? || target == "any"
+        members = proj.members.filter_map(&:workspace)
+        unless target == "any" || members.include?(target)
+          raise UsageError, "--target names a member workspace of '#{proj.name}' (#{members.join(", ")}), or any, not '#{target}'."
+        end
+        check_project_go(proj, target) if kind == "go"
+        store = @project_store_factory.call(proj.name)
+        outcome, item, place = store.add(kind: kind, spec: spec, position: position, headless: headless, on_fail: on_fail,
+          dedupe_key: dedupe_key, added_by: added_by, target: target)
+        @output.puts((outcome == :added) ? "Queued #{item["id"]} (#{kind}) at position #{place} in project '#{proj.name}'." : "Item #{item["id"]} is already queued for that key.")
+        @output.puts format(PROJECT_OFF_HINT, proj.name) unless store.snapshot["enabled"] == true
+        [with_project_daemons(row(outcome.to_s, item, place).merge("target" => item["target"]), proj)]
+      end
+
+      # The checkout a `go` item could only run in: its pinned member, else the main checkout, where an
+      # unpinned item lands first (the pass picks members in order).
+      def check_project_go(proj, target)
+        member = (target == "any") ? proj.members.first : proj.members.find { |each| each.workspace == target }
+        return unless member&.workspace
+        if @go.in_place_checkout(member.path, workspace: member.workspace).nil?
+          raise Workspace::Error.new("go can't run in place in '#{member.workspace}' (#{member.path}): it works only in a linked " \
+            "worktree workspace off the default branch, so this item could only fail. Nothing was queued.",
+            code: "go_here_unavailable", details: {"path" => member.path})
+        end
+      end
+
+      # A member's daemon is what runs a project queue's pass; none answering is a warning on the row,
+      # never a failure — a project add starts no daemon.
+      def with_project_daemons(row, proj)
+        return row if proj.members.any? { |member| member.workspace && daemon_running?(member.workspace) }
+        message = "No agent daemon of the members of '#{proj.name}' is answering, so its queue moves only on " \
+          "`workspace work-queue advance --project #{proj.name}`; `workspace agentd --ensure` in a member starts one."
+        @error_output.puts "Warning: #{message}"
+        row.merge("warnings" => [{"code" => "daemon_not_running", "project" => proj.name, "message" => message}])
       end
 
       def toggle(name, value, word)

@@ -2170,15 +2170,20 @@ module Workspace
           "work-queue add workflow ID [--ref REF] [--prompt TEXT] [--input K=V]... [OPTIONS]",
           "work-queue add go ARG [--text] [--workflow ID] [--input K=V]... [OPTIONS]"
         ],
-        summary: "Add an item to the end of a workspace's queue",
+        summary: "Add an item to the end of a workspace's or project's queue",
         about: [
           "A `workflow` item starts a workflow run in the workspace's checkout; a `go` item runs `workspace go",
           "--here` there. It prints the item's id and position. #{WQ_POSITION}",
           "The queue runs items only once it is on (`workspace work-queue enable`); add starts the workspace's agent",
           "daemon if none runs, since the daemon is what advances the queue. Adding the same --dedupe-key",
-          "again changes nothing and says `unchanged`. Anything but `workflow` or `go` is a usage error."
+          "again changes nothing and says `unchanged`. Anything but `workflow` or `go` is a usage error.",
+          "With --project the item goes to the project's own queue, which `work-queue advance --project` and a",
+          "member's agent daemon deliver: a member workspace picks the item when it can take it. --target pins it",
+          "to one member; no daemon is started, and a warning says when none of the member daemons answers."
         ],
         options: [NAME_OPT,
+          ["--project NAME", "The project's own queue (NAME, or the project of the current workspace)"],
+          ["--target WS", "With --project: the member workspace to run the item in, or any (the default)"],
           ["--top", "Put the item first among the queued ones"],
           ["--after-current", "Put the item right after the one that is running"],
           ["--before ID", "Put the item before this item"],
@@ -2197,7 +2202,8 @@ module Workspace
           ["workspace work-queue add workflow pr-feedback --ref 123", "queue a workflow for pull request 123"],
           ["workspace work-queue add go PROJ-42 --top", "queue `go` for a ticket and run it before the others"],
           ["workspace work-queue add go --text \"Fix the flaky login spec\" --on-fail continue", "queue free text; a failure does not pause the queue"],
-          ["workspace work-queue add go PROJ-43 --dedupe-key PROJ-43 --json", "for a script: adding it twice answers `unchanged`"]
+          ["workspace work-queue add go PROJ-43 --dedupe-key PROJ-43 --json", "for a script: adding it twice answers `unchanged`"],
+          ["workspace work-queue add workflow rpiv --project api --target api.wt", "queue a run on the project queue, pinned to one member"]
         ]
       },
       "list" => {

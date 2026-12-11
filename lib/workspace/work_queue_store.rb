@@ -311,11 +311,15 @@ module Workspace
     # @param clock [#now] time source
     # @param id_generator [#call] returns a new item id
     # @param max_items [Integer] most items the queue may hold
-    # @param workspace [String, nil] the queue's workspace, the `project` and `data.workspace` of its events
+    # @param workspace [String, nil] the queue's owner name, the `project` field of its {EventLog#record} calls
+    # @param project [String, nil] the project queue's project, when this is one: stamped onto every history
+    #   entry and carried as the `data.project` of its events instead of a `data.workspace`, so a per-workspace
+    #   reader never claims them
     # @param event_log [Workspace::EventLog, nil] where transitions are recorded; nil records none
-    def initialize(path:, history:, clock: Time, id_generator: -> { SecureRandom.hex(4) }, max_items: MAX_ITEMS, workspace: nil, event_log: nil)
+    def initialize(path:, history:, clock: Time, id_generator: -> { SecureRandom.hex(4) }, max_items: MAX_ITEMS, workspace: nil, project: nil, event_log: nil)
       @path = path
       @workspace = workspace
+      @project = project
       @event_log = event_log
       @history = history
       @clock = clock
@@ -349,9 +353,10 @@ module Workspace
       events = []
       changed = false
       after = lambda do |_|
-        pending.each { |entry| @history.append_locked(entry) }
+        pending.each { |entry| @history.append_locked(@project ? entry.merge("project" => @project) : entry) }
         @history.prune if changed
-        events.each { |type, data| @event_log&.record(type: type, project: @workspace, data: data.merge("workspace" => @workspace)) }
+        identity = @project ? {"project" => @project} : {"workspace" => @workspace}
+        events.each { |type, data| @event_log&.record(type: type, project: @project || @workspace, data: data.merge(identity)) }
       end
       @file.exclusive(write: :if_changed, after: after) do |data|
         before = JSON.generate(data)

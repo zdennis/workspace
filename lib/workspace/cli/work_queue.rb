@@ -12,7 +12,7 @@ module Workspace
     class WorkQueue
       # The flags each verb takes, besides the positional words. `history` has its own table.
       SUBCOMMANDS = {
-        "add" => %i[name json top after_current before after headless on_fail dedupe_key ref prompt input text workflow],
+        "add" => %i[name project target json top after_current before after headless on_fail dedupe_key ref prompt input text workflow],
         "list" => %i[name project json watch interval],
         "show" => %i[name json],
         "active" => %i[name json watch interval],
@@ -132,7 +132,8 @@ module Workspace
           opts.separator "Run `workspace work-queue VERB --help` for a verb's options."
           opts.separator ""
           opts.on("--name NAME", "Workspace whose queue to use (default: detected from the current directory)") { |v| take(options, :name, v) }
-          opts.on("--project [NAME]", "list, status and history list: every workspace of a project (read only); advance: the project's own queue") { |v| take(options, :project, v || true) }
+          opts.on("--project [NAME]", "list, status and history list: every workspace of a project (read only); advance and add: the project's own queue") { |v| take(options, :project, v || true) }
+          opts.on("--target WS", "add --project: the member workspace to run the item in, or any (the default)") { |v| take(options, :target, v) }
           opts.on("--top", "add: put the item first among the queued ones; move: move it there") { take(options, :top, true) }
           opts.on("--bottom", "move: move the item to the end") { take(options, :bottom, true) }
           opts.on("--after-current", "add: put the item right after the one that is running") { take(options, :after_current, true) }
@@ -225,6 +226,7 @@ module Workspace
         kind = args.shift
         raise UsageError, "Missing kind: one of #{KINDS.join(", ")}. Run 'workspace work-queue add --help'." unless kind
         raise UsageError, "Unknown kind: #{kind}. One of #{KINDS.join(", ")}. Run 'workspace work-queue add --help'." unless KINDS.include?(kind)
+        raise UsageError, "--target needs --project: a workspace's own queue runs every item in its workspace." if options[:given].include?(:target) && !options[:project]
 
         positions = {top: options[:top], after_current: options[:after_current], before: options[:before], after: options[:after]}.select { |_, v| v }
         raise UsageError, "Give only one of --top, --after-current, --before and --after." if positions.size > 1
@@ -253,7 +255,7 @@ module Workspace
         end
         action(invocation, "add", options) do
           @command.add(kind: kind, spec: spec, name: options[:name], position: position, headless: options[:headless] || false,
-            on_fail: options[:on_fail] || "stop", dedupe_key: options[:dedupe_key])
+            on_fail: options[:on_fail] || "stop", dedupe_key: options[:dedupe_key], project: options[:project], target: options[:target])
         end
       end
 

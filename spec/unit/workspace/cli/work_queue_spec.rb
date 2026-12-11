@@ -38,7 +38,27 @@ RSpec.describe Workspace::CLI::WorkQueue do
       run("add", "workflow", "rpiv", "--ref", "PROJ-1", "--prompt", "Do it", "--input", "a=1", "--input", "b=x=y")
 
       expect(command).to have_received(:add).with(kind: "workflow", spec: {"workflow" => "rpiv", "ref" => "PROJ-1", "prompt" => "Do it", "inputs" => {"a" => "1", "b" => "x=y"}},
-        name: nil, position: :bottom, headless: false, on_fail: "stop", dedupe_key: nil)
+        name: nil, position: :bottom, headless: false, on_fail: "stop", dedupe_key: nil, project: nil, target: nil)
+    end
+
+    it "passes --project and --target to add" do
+      run("add", "workflow", "rpiv", "--project", "api", "--target", "api.wt")
+
+      expect(command).to have_received(:add).with(hash_including(project: "api", target: "api.wt", name: nil))
+    end
+
+    it "passes a bare --project to add" do
+      run("add", "workflow", "rpiv", "--project")
+
+      expect(command).to have_received(:add).with(hash_including(project: true, target: nil))
+    end
+
+    it "refuses --target without --project" do
+      expect(usage_error("add", "workflow", "rpiv", "--target", "api.wt")).to include("--target needs --project")
+    end
+
+    it "refuses --name with --project" do
+      expect(usage_error("add", "workflow", "rpiv", "--name", "other", "--project", "api")).to include("Give only one of --name and --project")
     end
 
     it "queues a go item with --text and --workflow" do

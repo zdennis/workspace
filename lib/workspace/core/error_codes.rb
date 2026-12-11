@@ -226,6 +226,9 @@ module Workspace
       "pane_waiting" => "agent-run send --when-idle, --clear-first or --interrupt: the pane's agent waits on a person (a permission prompt, a question, AskUserQuestion or ExitPlanMode), so nothing was queued. ai restart: the same wait refuses the restart, and no flag overrides it. details.reason: waiting or question_open.",
       "queue_full" => "agent-run send --when-idle or --clear-first: the pane already has the most prompts queued, so nothing was queued. work-queue add: the workspace's queue already holds the most items. details.limit.",
       "invalid_queue_target" => "work-queue add: an item's target is \"any\" or the name of a workspace. details.target.",
+      # `work-queue` warnings (`warnings[].code`); never an error envelope's code.
+      "daemon_not_started" => "work-queue add or enable: the workspace's agent daemon, which advances the queue, could not be started. workspace, message.",
+      "daemon_not_running" => "work-queue add --project: no member of the project has an agent daemon answering, and a project add starts none. project, message.",
       "item_active" => "work-queue rm or move: the item is active or held, so it can't be removed or moved; use work-queue cancel. details.id, details.state.",
       "item_starting" => "work-queue rm, move, skip or cancel: the item is being started; retry once its start has landed. details.id.",
       "item_not_active" => "work-queue cancel: the item is only queued, or nothing is current, so there is no run to cancel; use work-queue rm for a queued item. details.id, details.state.",

@@ -30,7 +30,7 @@ RSpec.describe Workspace::Commands::WorkQueue do
   let(:go) { double("go", in_place_checkout: Workspace::Commands::WorkflowStart::Here.new(workspace: "api-w", path: "/repo/api-w", caller_pane: nil)) }
   let(:project) do
     Workspace::ProjectCatalog::Project.new(name: "api", members: [
-      Workspace::ProjectCatalog::Member.new(workspace: "api-w"), Workspace::ProjectCatalog::Member.new(workspace: "other")
+      Workspace::ProjectCatalog::Member.new(workspace: "api-w", path: "/repo/api-w"), Workspace::ProjectCatalog::Member.new(workspace: "other", path: "/repo/other")
     ])
   end
   let(:status_scope) { double("status_scope", resolve: Workspace::StatusScope::Scope.new(kind: :project, project: project)) }
@@ -118,6 +118,109 @@ RSpec.describe Workspace::Commands::WorkQueue do
 
     it "queues a go item when it can run in place" do
       expect(command.add(kind: "go", spec: {"text" => "fix it"}).first).to include("outcome" => "added", "kind" => "go")
+    end
+  end
+
+  describe "#add --project" do
+    let(:project_stores) do
+      Hash.new do |hash, name|
+        hash[name] = Workspace::WorkQueueStore.new(path: File.join(dir, "#{name}.json"), history: histories[name], clock: clock,
+          id_generator: -> { ids.next }, project: name)
+      end
+    end
+    let(:project_command) do
+      described_class.new(store_factory: ->(name) { stores[name] }, history_factory: ->(name) { histories[name] },
+        advance: advance, decisions: decisions, run_store: run_store, checkout: checkout, go: go, status_scope: status_scope,
+        agent_ensurer: agent_ensurer, agent_running: agent_running, clock: clock, working_dir: "/repo/api-w",
+        output: output, error_output: error_output, input: input, project_store_factory: ->(name) { project_stores[name] })
+    end
+
+    it "lands the item in the project's own file with target any, and not in the workspace's" do
+      rows = project_command.add(kind: "workflow", spec: {"workflow" => "rpiv"}, project: "api")
+
+      expect(rows.first).to include("outcome" => "added", "kind" => "workflow")
+      expect(project_stores["api"].snapshot["items"].first).to include("kind" => "workflow", "target" => "any", "added_by" => "person")
+      expect(store.snapshot["items"]).to be_empty
+      expect(output.string).to include("Queued aaaa1111 (workflow) at position 1 in project 'api'.")
+    end
+
+    it "resolves the project through the status scope, as advance --project does" do
+      project_command.add(kind: "workflow", spec: {}, project: true)
+
+      expect(status_scope).to have_received(:resolve).with(name: nil, project: true, all: nil, working_dir: "/repo/api-w")
+    end
+
+    it "pins the item with a member target" do
+      project_command.add(kind: "workflow", spec: {}, project: "api", target: "other")
+
+      expect(project_stores["api"].snapshot["items"].first).to include("target" => "other")
+    end
+
+    it "refuses a target that names no member" do
+      expect { project_command.add(kind: "workflow", spec: {}, project: "api", target: "elsewhere") }
+        .to raise_error(Workspace::UsageError, /--target names a member workspace of 'api'/)
+      expect(project_stores["api"].snapshot["items"]).to be_empty
+    end
+
+    it "refuses a go item the project's main checkout can't run in place, and queues nothing" do
+      allow(go).to receive(:in_place_checkout).with("/repo/api-w", workspace: "api-w").and_return(nil)
+
+      expect { project_command.add(kind: "go", spec: {"argument" => "fix it"}, project: "api") }
+        .to raise_error(Workspace::Error) { |e| expect(e.code).to eq("go_here_unavailable") }
+      expect(project_stores["api"].snapshot["items"]).to be_empty
+    end
+
+    it "tells the person how to start an off project queue" do
+      project_command.add(kind: "workflow", spec: {}, project: "api")
+
+      expect(output.string).to include("The project queue is off; run `workspace work-queue enable --project api`")
+      expect(project_stores["api"].snapshot["enabled"]).to be_falsey
+    end
+
+    it "refuses the project queue when none was wired" do
+      expect { command.add(kind: "workflow", spec: {}, project: "api") }
+        .to raise_error(Workspace::Error, /no project queue was wired/)
+      expect(stores).not_to have_key("api")
+    end
+
+    it "checks a go item against the project's main checkout" do
+      project_command.add(kind: "go", spec: {"text" => "x"}, project: "api")
+
+      expect(go).to have_received(:in_place_checkout).with("/repo/api-w", workspace: "api-w")
+    end
+
+    it "starts no daemon and warns on the row and error stream when no member daemon answers" do
+      rows = project_command.add(kind: "workflow", spec: {}, project: "api")
+
+      expect(ensured).to be_empty
+      expect(rows.first["warnings"]).to match([
+        {"code" => "daemon_not_running", "project" => "api",
+         "message" => a_string_including("No agent daemon of the members of 'api' is answering", "work-queue advance --project api")}
+      ])
+      expect(error_output.string).to include("Warning: No agent daemon of the members of 'api' is answering")
+    end
+
+    it "adds no warning when a member daemon answers" do
+      daemons_up["other"] = true
+
+      expect(project_command.add(kind: "workflow", spec: {}, project: "api").first).not_to have_key("warnings")
+    end
+
+    it "sends its finished items to a history stamped with the project, not a workspace" do
+      id = project_command.add(kind: "workflow", spec: {}, project: "api").first["id"]
+
+      project_stores["api"].transaction { |q| q.finish(id, outcome: "skipped") }
+
+      expect(project_stores["api"].history.entries.first).to include("id" => id, "project" => "api")
+      expect(histories["api-w"].entries).to be_empty
+    end
+
+    it "leaves the workspace queue and the status scope alone without --project" do
+      project_command.add(kind: "workflow", spec: {})
+
+      expect(status_scope).not_to have_received(:resolve)
+      expect(stores).not_to have_key("api")
+      expect(store.snapshot["items"].first).to include("kind" => "workflow", "target" => nil)
     end
   end
 
