@@ -306,6 +306,55 @@ RSpec.describe Workspace::Commands::WorkQueue do
       expect(store.snapshot).to include("paused" => nil, "enabled" => true)
       expect(store.snapshot["items"].map { |i| i["id"] }).to eq([id])
     end
+
+    describe "--project" do
+      it "toggles and resumes the project's own queue, not a workspace's, and starts no daemon" do
+        daemons_up["api-w"] = true
+        rows = command.enable(project: "api")
+        expect(rows).to eq([{"outcome" => "enabled", "id" => nil, "position" => nil, "kind" => nil, "project" => "api"}])
+        expect(project_stores["api"].snapshot["enabled"]).to eq(true)
+        expect(ensured).to eq([])
+
+        command.disable(project: "api")
+        expect(project_stores["api"].snapshot["enabled"]).to eq(false)
+
+        project_stores["api"].set_enabled(true)
+        project_stores["api"].pause("failed_check")
+        expect(command.resume(project: "api").first).to include("outcome" => "resumed", "project" => "api")
+        expect(project_stores["api"].snapshot).to include("paused" => nil, "enabled" => true)
+        expect(command.resume(project: "api").first).to include("outcome" => "unchanged")
+      end
+
+      it "names the project in the sentence, and the second enable as unchanged" do
+        command.enable(project: "api")
+        expect(output.string).to include("The queue of project 'api' is enabled.")
+        output.truncate(0)
+        command.enable(project: "api")
+        expect(output.string).to include("The queue of project 'api' is already enabled.")
+      end
+
+      it "warns on enable when no member daemon answers, and not on disable" do
+        rows = command.enable(project: "api")
+        expect(rows.first["warnings"]).to eq([{"code" => "daemon_not_running", "project" => "api",
+                                               "message" => format(described_class::PROJECT_DAEMON_HINT, "api", "api")}])
+        expect(error_output.string).to include("Warning: No agent daemon of the members of 'api' is answering")
+        error_output.truncate(0)
+        expect(command.disable(project: "api").first["warnings"]).to be_nil
+        expect(error_output.string).to be_empty
+      end
+
+      it "warns nothing when a member daemon answers" do
+        daemons_up["api-w"] = true
+        expect(command.enable(project: "api").first["warnings"]).to be_nil
+      end
+
+      it "leaves the workspace queues alone" do
+        command.enable(project: "api")
+        command.disable(project: "api")
+        expect(store.snapshot).not_to have_key("enabled")
+        expect(stores["other"].snapshot).not_to have_key("enabled")
+      end
+    end
   end
 
   describe "#skip" do
@@ -518,7 +567,8 @@ RSpec.describe Workspace::Commands::WorkQueue do
       "disabled" => "The project queue is off; nothing started. Run `workspace work-queue enable --project api`.",
       "paused" => "The project queue is paused; run `workspace work-queue resume --project api`.",
       "empty" => "The project queue is empty.",
-      "no_destination" => "aaaa1111 is queued, but no member of 'api' can take it yet."
+      "no_destination" => "aaaa1111 is queued, but no member of 'api' can take it yet; " \
+        "`workspace work-queue status --project api` shows where each member stands."
     }.each do |reason, sentence|
       it "says #{reason} as a sentence" do
         allow(project_advance).to receive(:call).and_return([project_row("unchanged", reason: reason)])
@@ -767,6 +817,15 @@ RSpec.describe Workspace::Commands::WorkQueue do
       expect(command.history_show(id: "h1")["entry"]).to include("id" => "h1")
     end
 
+    it "shows one entry of the project's own history, with an add-again command naming the project" do
+      histories["api"].append("id" => "hp1", "kind" => "workflow", "spec" => {"workflow" => "rpiv"}, "outcome" => "succeeded",
+        "finished_at" => "2026-01-01T00:00:00.000Z", "target" => "other")
+      doc = command.history_show(id: "hp1", project: "api")
+      expect(doc).to include("project" => "api")
+      expect(doc["entry"]).to include("id" => "hp1")
+      expect(doc["next_actions"].first["args"]).to include("--project", "api", "--target", "other")
+    end
+
     it "clears before a date" do
       expect(command.history_clear(before: Time.utc(2026, 6, 1), yes: true).first).to include("outcome" => "cleared", "count" => 1)
       expect(history.entries.map { |e| e["id"] }).to eq(["h2"])
@@ -836,7 +895,8 @@ RSpec.describe Workspace::Commands::WorkQueue do
       entries = command.history_list(project: true)["entries"]
       expect(entries).to include(hash_including("id" => "p1", "project" => "api"))
       expect(entries.find { |e| e["id"] == "p1" }).not_to have_key("workspace")
-      expect(command.history_list(project: true)["next_actions"].map { |a| a["args"] }).to all(contain_exactly("ID", "--name", String))
+      actions = command.history_list(project: true)["next_actions"]
+      expect(actions.map { |a| a["args"] }).to contain_exactly(["ID", "--name", "api-w"], ["ID", "--project", "api"])
       expect(command.history_list["entries"].map { |e| e["id"] }).not_to include("p1")
       expect(File.read(path)).to eq(before)
     end

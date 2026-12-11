@@ -173,10 +173,14 @@ RSpec.describe Workspace::CLI::WorkQueue do
     end
 
     %w[enable disable resume].each do |verb|
-      it "calls #{verb} for the named workspace" do
+      it "calls #{verb} for the named workspace, or the project's own queue with --project" do
         run(verb, "--name", "other")
+        run(verb, "--project", "api")
+        run(verb, "--project")
 
-        expect(command).to have_received(verb.to_sym).with(name: "other")
+        expect(command).to have_received(verb.to_sym).with(name: "other", project: nil)
+        expect(command).to have_received(verb.to_sym).with(name: nil, project: "api")
+        expect(command).to have_received(verb.to_sym).with(name: nil, project: true)
       end
     end
 
@@ -194,13 +198,12 @@ RSpec.describe Workspace::CLI::WorkQueue do
     it "answers to wq" do
       run("enable", verb: "wq")
 
-      expect(command).to have_received(:enable).with(name: nil)
+      expect(command).to have_received(:enable).with(name: nil, project: nil)
     end
 
     it "refuses a flag that does not belong to the verb" do
       expect(usage_error("enable", "--top")).to include("--top does not apply to 'work-queue enable'")
       expect(usage_error("cancel", "--and-continue", "--project")).to include("does not apply")
-      expect(usage_error("enable", "--project")).to include("--project does not apply to 'work-queue enable'")
       expect(usage_error("bogus")).to include("Unknown work-queue subcommand")
     end
   end
@@ -285,10 +288,12 @@ RSpec.describe Workspace::CLI::WorkQueue do
         before: Time.utc(2026, 2, 3, 4, 5, 6), state: "failed")
     end
 
-    it "shows one finished item" do
+    it "shows one finished item, of a workspace or a project's own history" do
       run("history", "show", "3fa9")
+      run("history", "show", "3fa9", "--project", "api")
 
-      expect(command).to have_received(:history_show).with(id: "3fa9", name: nil)
+      expect(command).to have_received(:history_show).with(id: "3fa9", name: nil, project: nil)
+      expect(command).to have_received(:history_show).with(id: "3fa9", name: nil, project: "api")
     end
 
     it "clears with --before or --all, and --yes" do

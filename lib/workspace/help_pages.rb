@@ -2160,6 +2160,7 @@ module Workspace
     WQ_ID = "ITEM is an item id or a unique start of one (see `workspace work-queue list`)."
     WQ_POSITION = "Give at most one of --top, --after-current, --before and --after."
     WQ_PROJECT_OPT = ["--project [NAME]", "Every workspace of a project (NAME, or the project of the current workspace), read only"]
+    WQ_PROJECT_OPT_ACTION = ["--project [NAME]", "The project's own queue (NAME, a member workspace or a path; bare: the project of the current workspace)"]
     WQ_WATCH_OPT = ["--watch", "Redraw every --interval seconds until Ctrl-C (not with --json)"]
     WQ_INTERVAL_OPT = ["--interval SECONDS", "With --watch: seconds between redraws, above 0 (default 2)"]
     WQ_DATE = "DATE is 2026-01-31 or 2026-01-31T09:00:00Z."
@@ -2182,7 +2183,7 @@ module Workspace
           "to one member; no daemon is started, and a warning says when none of the member daemons answers."
         ],
         options: [NAME_OPT,
-          ["--project NAME", "The project's own queue (NAME, or the project of the current workspace)"],
+          ["--project NAME", "The project's own queue (NAME, a member workspace or a path; bare: the project of the current workspace)"],
           ["--target WS", "With --project: the member workspace to run the item in, or any (the default)"],
           ["--top", "Put the item first among the queued ones"],
           ["--after-current", "Put the item right after the one that is running"],
@@ -2291,40 +2292,44 @@ module Workspace
         ]
       },
       "enable" => {
-        usage: ["work-queue enable [--name WORKSPACE] [--json]"],
-        summary: "Turn the workspace's queue on",
+        usage: ["work-queue enable [--name WORKSPACE | --project [NAME]] [--json]"],
+        summary: "Turn a queue on — a workspace's or a project's own",
         about: [
-          "A queue is off until it is enabled; `work-queue add` alone does not run anything. Enable it and the",
-          "workspace's agent daemon (started now if none runs) advances it: after each turn of an agent ends and on its",
-          "scan. The setting is kept in the queue file. A daemon that can't be started is a warning; then run",
-          "`workspace agentd --ensure` to try again, or `workspace work-queue advance` by hand."
+          "A queue is off until it is enabled; `work-queue add` alone does not run anything. Enable a workspace's and",
+          "its agent daemon (started now if none runs) advances it: after each turn of an agent ends and on its scan.",
+          "Enable a project's own with --project and any member's agent daemon delivers it. The setting is kept in the",
+          "queue file. A daemon that can't be started, or a project whose members' daemons all answer nothing, is a",
+          "warning; then run `workspace agentd --ensure`, or `workspace work-queue advance` by hand."
         ],
-        options: [NAME_OPT, JSON_OPT],
+        options: [NAME_OPT, WQ_PROJECT_OPT_ACTION, JSON_OPT],
         examples: [
           ["workspace work-queue enable", "turn the queue on; the agent daemon starts the first item"],
           ["workspace work-queue enable --name api.worktree-x", "turn on another workspace's queue"],
+          ["workspace work-queue enable --project api", "turn on the project's own queue"],
           ["workspace work-queue enable --json", "one JSON document: `enabled` or `unchanged`"]
         ]
       },
       "disable" => {
-        usage: ["work-queue disable [--name WORKSPACE] [--json]"],
-        summary: "Turn the workspace's queue off",
+        usage: ["work-queue disable [--name WORKSPACE | --project [NAME]] [--json]"],
+        summary: "Turn a queue off — a workspace's or a project's own",
         about: ["The running item keeps going and is still read by a pass; no new item starts."],
-        options: [NAME_OPT, JSON_OPT],
+        options: [NAME_OPT, WQ_PROJECT_OPT_ACTION, JSON_OPT],
         examples: [
           ["workspace work-queue disable", "stop the queue from starting anything new"],
           ["workspace work-queue disable --name api.worktree-x", "the same for another workspace"],
+          ["workspace work-queue disable --project api", "the same for the project's own queue"],
           ["workspace work-queue disable --json", "one JSON document: `disabled` or `unchanged`"]
         ]
       },
       "resume" => {
-        usage: ["work-queue resume [--name WORKSPACE] [--json]"],
-        summary: "Clear the queue's pause",
+        usage: ["work-queue resume [--name WORKSPACE | --project [NAME]] [--json]"],
+        summary: "Clear a queue's pause — a workspace's or a project's own",
         about: ["A failed or cancelled item pauses the queue. Resume changes only the pause; a held item is still held (see `work-queue skip`)."],
-        options: [NAME_OPT, JSON_OPT],
+        options: [NAME_OPT, WQ_PROJECT_OPT_ACTION, JSON_OPT],
         examples: [
           ["workspace work-queue resume", "let the queue go on after a pause"],
           ["workspace work-queue resume --name api.worktree-x", "the same for another workspace"],
+          ["workspace work-queue resume --project api", "the same for the project's own queue"],
           ["workspace work-queue resume --json", "one JSON document: `resumed` or `unchanged`"]
         ]
       },

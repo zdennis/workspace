@@ -19,9 +19,9 @@ module Workspace
         "rm" => %i[name json],
         "move" => %i[name json before after top bottom if_revision],
         "cancel" => %i[name json and_continue],
-        "enable" => %i[name json],
-        "disable" => %i[name json],
-        "resume" => %i[name json],
+        "enable" => %i[name project json],
+        "disable" => %i[name project json],
+        "resume" => %i[name project json],
         "skip" => %i[name json],
         "advance" => %i[name project json],
         "status" => %i[name project json],
@@ -31,7 +31,7 @@ module Workspace
       # The flags each `history` verb takes.
       HISTORY_SUBCOMMANDS = {
         "list" => %i[name project json since before state],
-        "show" => %i[name json],
+        "show" => %i[name project json],
         "clear" => %i[name json before all yes]
       }.freeze
 
@@ -132,7 +132,7 @@ module Workspace
           opts.separator "Run `workspace work-queue VERB --help` for a verb's options."
           opts.separator ""
           opts.on("--name NAME", "Workspace whose queue to use (default: detected from the current directory)") { |v| take(options, :name, v) }
-          opts.on("--project [NAME]", "list, status and history list: every workspace of a project (read only); advance and add: the project's own queue") { |v| take(options, :project, v || true) }
+          opts.on("--project [NAME]", "list, status and history list: every workspace of a project (read only); add, advance, enable, disable and resume: the project's own queue") { |v| take(options, :project, v || true) }
           opts.on("--target WS", "add --project: the member workspace to run the item in, or any (the default)") { |v| take(options, :target, v) }
           opts.on("--top", "add: put the item first among the queued ones; move: move it there") { take(options, :top, true) }
           opts.on("--bottom", "move: move the item to the end") { take(options, :bottom, true) }
@@ -204,7 +204,7 @@ module Workspace
             if label == "advance"
               @command.advance(name: name, project: options[:project])
             else
-              @command.public_send(label, name: name)
+              @command.public_send(label, name: name, project: options[:project])
             end
           end
         when "history list"
@@ -217,7 +217,7 @@ module Workspace
           read(invocation, label, json) { @command.history_list(name: name, project: options[:project], since: since, before: before, state: options[:state]) }
         when "history show"
           id = one_id(args, label)
-          read(invocation, label, json) { @command.history_show(id: id, name: name) }
+          read(invocation, label, json) { @command.history_show(id: id, name: name, project: options[:project]) }
         when "history clear" then history_clear(args, options, invocation)
         end
       end

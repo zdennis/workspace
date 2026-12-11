@@ -146,24 +146,28 @@ module Workspace
         [row(outcome.to_s, item, place)]
       end
 
-      # Turns the queue on for a workspace and makes sure its agent daemon runs, which then advances the queue.
+      # Turns the queue on for a workspace and makes sure its agent daemon runs, which then advances the queue;
+      # for a project's own queue it makes sure no daemon is started, but warns when no member's one answers.
       #
-      # @return [Array<Hash>] one row: `enabled` or `unchanged`; with `warnings` when the daemon could not be started
-      def enable(name: nil)
+      # @return [Array<Hash>] one row: `enabled` or `unchanged`; with `warnings` when a daemon could not be started
+      def enable(name: nil, project: nil)
+        return project_toggle(project, true, "enabled") if project
         [with_daemon(toggle(name, true, "enabled").first, workspace_of(name))]
       end
 
-      # Turns the queue off for a workspace. The current item keeps being read by a pass.
+      # Turns the queue off for a workspace or a project. The current item keeps being read by a pass.
       #
       # @return [Array<Hash>] one row: `disabled` or `unchanged`
-      def disable(name: nil)
+      def disable(name: nil, project: nil)
+        return project_toggle(project, false, "disabled") if project
         toggle(name, false, "disabled")
       end
 
-      # Clears the queue's pause and nothing else.
+      # Clears the queue's pause and nothing else, for a workspace's own or a project's own queue.
       #
       # @return [Array<Hash>] one row: `resumed` or `unchanged`
-      def resume(name: nil)
+      def resume(name: nil, project: nil)
+        return project_resume(project) if project
         workspace = workspace_of(name)
         changed = @store_factory.call(workspace).resume
         @output.puts(changed ? "Resumed the queue of '#{workspace}'." : "The queue of '#{workspace}' is not paused.")
@@ -323,18 +327,20 @@ module Workspace
         entries.concat(project_history_entries(project, since: since, before: before, state: state))
         entries.each { |e| @output.puts "#{e["id"]} #{e["outcome"]} #{e["kind"]} #{e["finished_at"]} #{what(e)}" }
         @output.puts "No finished items." if entries.empty?
-        # A project entry's id is only findable through --project, which `history show` does not take,
-        # so only workspace entries get a show action.
+        # A project entry's id is findable through `history show --project`, so both kinds get a show action.
         actions = entries.filter_map { |e| e["workspace"] }.uniq.map { |w| NextAction.build("work-queue history show", "ID", "--name", w, needs: [NextAction.need("id", nil)]) }
+        projects = entries.filter_map { |e| e["project"] }.uniq
+        actions += projects.map { |p| NextAction.build("work-queue history show", "ID", "--project", p, needs: [NextAction.need("id", nil)]) }
         {"entries" => entries, "next_actions" => actions, "warnings" => []}
       end
 
-      # One finished item with its spec, so it can be added again.
+      # One finished item with its spec, so it can be added again, from a workspace's or a project's own history.
       #
       # @param id [String] an id or unique prefix
-      # @return [Hash] `"workspace"`, `"entry"` and `"next_actions"` (the command that adds it again)
+      # @return [Hash] `"workspace"` or `"project"`, `"entry"` and `"next_actions"` (the command that adds it again)
       # @raise [Workspace::Error] `unknown_queue_item` or `ambiguous_queue_item`
-      def history_show(id:, name: nil)
+      def history_show(id:, name: nil, project: nil)
+        return project_history_show(id, project) if project
         workspace = workspace_of(name)
         entry = @history_factory.call(workspace).find(id)
         @output.puts JSON.pretty_generate(entry)
@@ -455,7 +461,8 @@ module Workspace
         when "disabled" then "The project queue is off; nothing started. Run `workspace work-queue enable --project #{project}`."
         when "paused" then "The project queue is paused; run `workspace work-queue resume --project #{project}`."
         when "empty" then "The project queue is empty."
-        when "no_destination" then "#{r["id"]} is queued, but no member of '#{project}' can take it yet."
+        when "no_destination" then "#{r["id"]} is queued, but no member of '#{project}' can take it yet; " \
+          "`workspace work-queue status --project #{project}` shows where each member stands."
         else pass_sentence(r, project)
         end
       end
@@ -470,7 +477,8 @@ module Workspace
         target = "any" if target.empty? || target == "any"
         members = proj.members.filter_map(&:workspace)
         unless target == "any" || members.include?(target)
-          raise UsageError, "--target names a member workspace of '#{proj.name}' (#{members.join(", ")}), or any, not '#{target}'."
+          list = members.empty? ? "none" : members.join(", ")
+          raise UsageError, "--target names a member workspace of '#{proj.name}' (#{list}), or any, not '#{target}'."
         end
         check_project_go(proj, target) if kind == "go"
         store = @project_store_factory.call(proj.name)
@@ -500,6 +508,26 @@ module Workspace
         message = format(PROJECT_DAEMON_HINT, proj.name, proj.name)
         @error_output.puts "Warning: #{message}"
         row.merge("warnings" => [{"code" => "daemon_not_running", "project" => proj.name, "message" => message}])
+      end
+
+      # Turns a project's own queue on or off. No daemon is started — any member's one runs the pass —
+      # but an enabling that no member's daemon answers warns the way a project add does.
+      def project_toggle(project, value, word)
+        raise Workspace::Error, "work-queue #{word} --project is not available: no project queue was wired" unless @project_store_factory
+        proj = resolve_project(project)
+        changed = @project_store_factory.call(proj.name).set_enabled(value)
+        @output.puts(changed ? "The queue of project '#{proj.name}' is #{word}." : "The queue of project '#{proj.name}' is already #{word}.")
+        rows = [row(changed ? word : "unchanged", nil, nil).merge("project" => proj.name)]
+        value ? rows.map { |each| with_project_daemons(each, proj) } : rows
+      end
+
+      # Clears a project queue's pause and nothing else.
+      def project_resume(project)
+        raise Workspace::Error, "work-queue resume --project is not available: no project queue was wired" unless @project_store_factory
+        proj = resolve_project(project)
+        changed = @project_store_factory.call(proj.name).resume
+        @output.puts(changed ? "Resumed the queue of project '#{proj.name}'." : "The queue of project '#{proj.name}' is not paused.")
+        [row(changed ? "resumed" : "unchanged", nil, nil).merge("project" => proj.name)]
       end
 
       def toggle(name, value, word)
@@ -594,6 +622,15 @@ module Workspace
         return [] unless project && @project_store_factory
         @project_store_factory.call(resolve_project(project).name).history
           .entries(since: since, before: before, state: state, prune: false)
+      end
+
+      # One finished item of a project's own history, so it can be added again with `--project`.
+      def project_history_show(id, project)
+        raise Workspace::Error, "work-queue history show --project is not available: no project queue was wired" unless @project_store_factory
+        proj = resolve_project(project)
+        entry = @project_store_factory.call(proj.name).history.find(id)
+        @output.puts JSON.pretty_generate(entry)
+        {"project" => proj.name, "entry" => entry, "next_actions" => [add_again(entry, nil, project: proj.name)], "warnings" => []}
       end
 
       def read_queues(name, project)
@@ -770,7 +807,7 @@ module Workspace
           retry_with: {"flags" => ["--yes"], "destructive" => true})
       end
 
-      def add_again(entry, workspace)
+      def add_again(entry, workspace, project: nil)
         spec = entry["spec"] || {}
         flags = []
         words = case entry["kind"]
@@ -786,7 +823,9 @@ module Workspace
         (spec["inputs"] || {}).each { |k, v| flags += ["--input", "#{k}=#{v}"] }
         flags << "--headless" if entry["headless"]
         flags += ["--on-fail", entry["on_fail"]] if entry["on_fail"]
-        NextAction.build("work-queue add", entry["kind"], *words.compact, *flags, "--name", workspace)
+        flags += ["--target", entry["target"]] if project && entry["target"].to_s.strip != "" && entry["target"] != "any"
+        tail = project ? ["--project", project] : ["--name", workspace]
+        NextAction.build("work-queue add", entry["kind"], *words.compact, *flags, *tail)
       end
 
       def tty?
