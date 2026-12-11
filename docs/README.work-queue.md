@@ -1,6 +1,6 @@
 # workspace work-queue
 
-Keep a queue of work for a workspace: items that run one at a time, each a workflow run or a `workspace go`. `wq` is another name for `work-queue`. A new queue is off; once it is enabled, the workspace's agent daemon advances it, and `work-queue advance` does the same by hand when the daemon is down.
+Keep a queue of work for a workspace: items that run one at a time, each a workflow run or a `workspace go`. `wq` is another name for `work-queue`. A project can have a queue of its own, whose items may run in any of its member workspaces. A new queue is off; once it is enabled, the workspace's agent daemon advances it, and `work-queue advance` does the same by hand when the daemon is down.
 
 ## Usage
 
@@ -13,14 +13,14 @@ workspace work-queue active [--name WORKSPACE] [--watch [--interval SECONDS]] [-
 workspace work-queue rm ITEM... [--name WORKSPACE] [--json]
 workspace work-queue move ITEM (--before ID | --after ID | --top | --bottom) [--if-revision N] [--name WORKSPACE] [--json]
 workspace work-queue cancel [ITEM] [--and-continue] [--name WORKSPACE] [--json]
-workspace work-queue enable [--name WORKSPACE] [--json]
-workspace work-queue disable [--name WORKSPACE] [--json]
-workspace work-queue resume [--name WORKSPACE] [--json]
+workspace work-queue enable [--name WORKSPACE | --project [NAME]] [--json]
+workspace work-queue disable [--name WORKSPACE | --project [NAME]] [--json]
+workspace work-queue resume [--name WORKSPACE | --project [NAME]] [--json]
 workspace work-queue skip [ITEM] [--name WORKSPACE] [--json]
-workspace work-queue advance [--name WORKSPACE] [--json]
+workspace work-queue advance [--name WORKSPACE | --project [NAME]] [--json]
 workspace work-queue status [--name WORKSPACE | --project [NAME]] [--json]
 workspace work-queue history list [--since DATE] [--before DATE] [--state STATE] [--name WORKSPACE | --project [NAME]] [--json]
-workspace work-queue history show ITEM [--name WORKSPACE] [--json]
+workspace work-queue history show ITEM [--name WORKSPACE | --project [NAME]] [--json]
 workspace work-queue history clear (--before DATE | --all) [--yes] [--name WORKSPACE] [--json]
 ```
 
@@ -33,7 +33,8 @@ A verb takes only the flags its own usage line and the table name; a flag it doe
 | Option | Description |
 |--------|-------------|
 | `--name NAME` | Workspace whose queue to use (default: detected from the current directory) |
-| `--project [NAME]` | `list`, `status` and `history list`: every workspace of a project (NAME, or the project of the current workspace). Read only; excludes `--name` |
+| `--project [NAME]` | `list`, `status` and `history list`: every workspace of a project (NAME, or the project of the current workspace), read only. `add`, `enable`, `disable`, `resume`, `advance` and `history show`: the project's own queue. Excludes `--name` |
+| `--target WS` | `add --project`: the member workspace the item runs in, or `any` (the default) to let the pass pick one |
 | `--top` | `add`: put the item first among the queued ones. `move`: move it there |
 | `--bottom` | `move`: move the item to the end |
 | `--after-current` | `add`: put the item right after the one that is running |
@@ -69,6 +70,12 @@ A queue is off until `work-queue enable`; `add` alone runs nothing. `disable` st
 A pass reads the running item and finishes or holds it, or starts the next one when the queue is on, not paused, and no workflow run is going in the workspace. The workspace's [agent daemon](README.agentd.md) runs a pass for a queue with items: after a coding agent's turn ends in the workspace (once the `workflow advance` that turn started has exited, since a run usually finishes there), and on its scan (`agentd.poll_interval`) whenever the queue file or the run it waits on changed, or at least once a minute while an item is current. It starts each pass as its own `workspace work-queue advance --name WORKSPACE` process, so it does exactly what a person's `advance` does, and writes the pass's output to the daemon's log. `enable` and `add` start the daemon when none answers; one that can't be started is a warning on the row (`daemon_not_started`), never a failure. `list` and `status` say whether the daemon is up and warn (`daemon_not_running`) for an enabled queue whose daemon does not answer.
 
 `work-queue advance` runs the same pass by hand, for when the daemon is down. `advance` works in the workspace's own checkout and needs a branch. Each thing the pass did prints as a sentence. The exit code is 1 when every row of the pass ended badly, 3 when only some did, and 0 otherwise. A row ends badly when a start failed (`launch_failed`), a claim was lost, an item was `interrupted`, or a run `failed` or was `cancelled` and the queue paused for it; a failed or cancelled run under `--on-fail continue` does not count, and neither does an item that is just held. For `cancel --and-continue` the `cancelled` row is not counted. The outcomes and reasons are in [README.json.md](README.json.md#work-queue).
+
+### A project's own queue dispatches work across its workspaces
+
+`--project NAME` (or `--project` alone, for the project of the current workspace) reaches a queue that belongs to the whole project instead of one workspace: one document per project, kept next to the per-workspace ones in the state directory. `add --project` queues into it, `--target WS` pins the item to one member, and the default `target` is `any` — the pass picks. `enable`, `disable`, `resume` and `history show` take the project queue the same way; the action verbs still carry `--name WS` for the workspace whose queue they act on.
+
+`work-queue advance --project` reconciles its current item through the same rules a workspace pass uses, then claims the first queued item whose target is `any` (or a named member) and starts it in the first member, in project order, that exists, has no workflow run going, holds no lock the item's workflow needs, and whose agent daemon answers; none qualifies and the item stays queued, with the reason on the pass's row. A project row names the member an item landed in. Without `--project` nothing changes: a workspace's queue still runs its own items in its own checkout. Every member's daemon starts the project's pass the way it starts its own — after a turn ends, and on its scan when what a pass reads changed — and the queue file's lock lets exactly one pass claim at a time; a person's `advance --project` is one more runner over the same pass.
 
 A pass that cannot start anything says why: the queue is `disabled`, `paused`, `empty`, or a workflow run is going (`run_going`).
 
@@ -113,7 +120,7 @@ A `go` item runs `workspace go --here` in the workspace's checkout. `add go` ref
 
 ### Reading the queue
 
-`list` prints one row per item (position, id, state, kind, what it runs, headless and age) and a footer: on, off or paused, and why. `show` prints one item: a line with its id, state, kind and what it runs, a line with its position, whether it is headless, its `on_fail` and when it was added, and, where set, one line each for its run id, reason, log path and error. A finished item is in `history show`. `active` prints the item that is starting, active or held and what it waits on, or `Nothing is active`. `status` prints one line per queue: on, off or paused, the active item and how many are queued. `--project` reads every workspace of a project and writes nothing.
+`list` prints one row per item (position, id, state, kind, what it runs, headless and age) and a footer: on, off or paused, and why. `show` prints one item: a line with its id, state, kind and what it runs, a line with its position, whether it is headless, its `on_fail` and when it was added, and, where set, one line each for its run id, reason, log path and error. A finished item is in `history show`. `active` prints the item that is starting, active or held and what it waits on, or `Nothing is active`. `status` prints one line per queue: on, off or paused, the active item and how many are queued. With `--project`, `status` reads every workspace's queue of the project plus the project's own, and `history show` finds the item in the project's history when no workspace's has it.
 
 `move` takes exactly one of `--before`, `--after`, `--top` and `--bottom`. The running item cannot move (`item_active`), and moving an item to where it is says `unchanged`. `--if-revision N` guards against someone else changing the queue: it fails with `stale_revision` unless the queue is at revision N. `list --json` gives the revision.
 
@@ -173,6 +180,11 @@ workspace work-queue move 3fa9 --bottom --if-revision 12 --json
 
 # One line per workspace of the project
 workspace wq status --project
+
+# A project queue: review in one workspace, comments in another, the pass picks
+workspace work-queue add workflow rpiv --project workspace --prompt "Rework the review gate" --target any
+workspace work-queue enable --project workspace
+workspace work-queue advance --project workspace
 ```
 
 The first block is a walkthrough. Each step after `enable` happens when the daemon's next pass sees it: right after a turn ends, or on its next scan. A pass reads a run only when it runs, so the item shows `held` at the gate once a pass has seen the gate. The second item starts on the pass that records the first one `succeeded`. See [workflow](README.workflow.md) for `approve` and the gates. `add go` needs a linked worktree workspace (see above).
