@@ -10,7 +10,9 @@ module Workspace
     # `active`, `status`, `history_list`, `history_show`) returns a Hash with its
     # payload and `"warnings"`, and prints for a person. The workspace comes from
     # `name`, else the one the working directory is in. `--project` reads never
-    # write, not even a pruned history; `advance --project` and `add --project`
+    # write, not even a pruned history, and gain the project's own queue as one more row
+    # beside its members' (`"project" => name`, `"scope" => "project"`; the project history's
+    # entries, which carry `project`, join the list); `advance --project` and `add --project`
     # use the project's own queue instead.
     class WorkQueue
       # What a person is told when a queue is off, where it matters.
@@ -18,6 +20,11 @@ module Workspace
 
       # What a person is told when a project's queue is off; %s is the project name.
       PROJECT_OFF_HINT = "The project queue is off; run `workspace work-queue enable --project %s` and a member's agent daemon advances it."
+
+      # What a person is told when no member daemon of a project answers, on a project add's row
+      # and as a project read's `daemon_not_running` warning; both %s are the project name.
+      PROJECT_DAEMON_HINT = "No agent daemon of the members of '%s' is answering, so its queue moves only on " \
+        "`workspace work-queue advance --project %s`; `workspace agentd --ensure` in a member starts one."
 
       # Characters of an item's summary a list row shows.
       WHAT_LENGTH = 60
@@ -229,8 +236,11 @@ module Workspace
       #
       # @param project [nil, true, String] as {Workspace::StatusScope#resolve}
       # @return [Hash] `"queues"`, one per workspace (`workspace`, `state` of on, off or paused, `enabled`,
-      #   `paused_reason`, `daemon_running`, `revision`, `items`, `next_actions`), and `"warnings"`: one
-      #   `daemon_not_running` for each enabled queue whose agent daemon does not answer, also printed to the error stream
+      #   `paused_reason`, `daemon_running`, `revision`, `items`, `next_actions`) and, when a project queue was
+      #   wired, the project's own (`project`, `scope` of `"project"`, the rest the same shape, its item rows
+      #   carrying `target`); and `"warnings"`: one `daemon_not_running` for each enabled queue whose daemon does
+      #   not answer (a workspace row by `workspace`, the project row when no member daemon answers, by `project`),
+      #   also printed to the error stream
       def list(name: nil, project: nil)
         queues, warnings = read_queues(name, project)
         queues.each { |queue| print_list(queue, @output) }
@@ -285,12 +295,12 @@ module Workspace
       #
       # @param project [nil, true, String] as {Workspace::StatusScope#resolve}
       # @return [Hash] `"queues"` (`workspace`, `state`, `paused_reason`, `daemon_running`, `active`, `queued`, `revision`,
-      #   `next_actions`) and `"warnings"`, as {#list} gives them
+      #   `next_actions`, and, for the project's own row, `project` and `scope`) and `"warnings"`, as {#list} gives them
       def status(name: nil, project: nil)
         queues, warnings = read_queues(name, project)
         rows = queues.map do |queue|
           current = queue["items"].find { |i| WorkQueueStore::CURRENT_STATES.include?(i["state"]) }
-          line = queue.slice("workspace", "state", "paused_reason", "daemon_running", "revision", "next_actions")
+          line = queue.slice("workspace", "state", "paused_reason", "daemon_running", "revision", "next_actions", "project", "scope")
           line.merge("active" => current, "queued" => queue["items"].count { |i| i["state"] == "queued" })
         end
         rows.each { |r| @output.puts status_line(r) }
@@ -303,15 +313,19 @@ module Workspace
       # @param before [Time, nil] finished before
       # @param state [String, nil] only this outcome
       # @param project [nil, true, String] as {Workspace::StatusScope#resolve}
-      # @return [Hash] `"entries"` (each with its `workspace`), `"next_actions"` and `"warnings"`; a `project` read never prunes the files
+      # @return [Hash] `"entries"` (each with its `workspace`, and a project read's project entries with their
+      #   `project`), `"next_actions"` and `"warnings"`; a `project` read never prunes the files
       def history_list(name: nil, project: nil, since: nil, before: nil, state: nil)
         workspaces = workspaces_for(name, project)
         entries = workspaces.flat_map do |workspace|
           @history_factory.call(workspace).entries(since: since, before: before, state: state, prune: project.nil?).map { |e| e.merge("workspace" => workspace) }
         end
+        entries.concat(project_history_entries(project, since: since, before: before, state: state))
         entries.each { |e| @output.puts "#{e["id"]} #{e["outcome"]} #{e["kind"]} #{e["finished_at"]} #{what(e)}" }
         @output.puts "No finished items." if entries.empty?
-        actions = entries.map { |e| e["workspace"] }.uniq.map { |w| NextAction.build("work-queue history show", "ID", "--name", w, needs: [NextAction.need("id", nil)]) }
+        # A project entry's id is only findable through --project, which `history show` does not take,
+        # so only workspace entries get a show action.
+        actions = entries.filter_map { |e| e["workspace"] }.uniq.map { |w| NextAction.build("work-queue history show", "ID", "--name", w, needs: [NextAction.need("id", nil)]) }
         {"entries" => entries, "next_actions" => actions, "warnings" => []}
       end
 
@@ -483,8 +497,7 @@ module Workspace
       # never a failure — a project add starts no daemon.
       def with_project_daemons(row, proj)
         return row if proj.members.any? { |member| member.workspace && daemon_running?(member.workspace) }
-        message = "No agent daemon of the members of '#{proj.name}' is answering, so its queue moves only on " \
-          "`workspace work-queue advance --project #{proj.name}`; `workspace agentd --ensure` in a member starts one."
+        message = format(PROJECT_DAEMON_HINT, proj.name, proj.name)
         @error_output.puts "Warning: #{message}"
         row.merge("warnings" => [{"code" => "daemon_not_running", "project" => proj.name, "message" => message}])
       end
@@ -575,6 +588,14 @@ module Workspace
         scope.project.members.filter_map(&:workspace)
       end
 
+      # The project history's own entries for a project read (each carries its `project`), read
+      # without pruning; nothing when no project queue was wired.
+      def project_history_entries(project, since:, before:, state:)
+        return [] unless project && @project_store_factory
+        @project_store_factory.call(resolve_project(project).name).history
+          .entries(since: since, before: before, state: state, prune: false)
+      end
+
       def read_queues(name, project)
         queues, warnings = gather_queues(name, project)
         warnings.each { |w| @error_output.puts "Warning: #{w["message"]}" }
@@ -582,39 +603,65 @@ module Workspace
       end
 
       def gather_queues(name, project)
-        queues = workspaces_for(name, project).map { |workspace| queue_doc(workspace) }
-        warnings = queues.select { |q| q["enabled"] && !q["daemon_running"] }.map do |q|
-          workspace = q["workspace"]
+        workspaces = workspaces_for(name, project)
+        queues = workspaces.map { |workspace| queue_doc(workspace) }
+        queues << project_queue_doc(resolve_project(project), workspaces) if project && @project_store_factory
+        warnings = queues.select { |q| q["enabled"] && !q["daemon_running"] }.map { |q| queue_warning(q) }
+        [queues, warnings]
+      end
+
+      def queue_warning(queue)
+        if queue["scope"] == "project"
+          name = queue["project"]
+          {"code" => "daemon_not_running", "project" => name, "message" => format(PROJECT_DAEMON_HINT, name, name)}
+        else
+          workspace = queue["workspace"]
           {"code" => "daemon_not_running", "workspace" => workspace,
            "message" => "The agent daemon of '#{workspace}' is not answering, so its queue moves only on " \
              "`workspace work-queue advance`; `workspace agentd --ensure --name #{workspace}` starts it."}
         end
-        [queues, warnings]
+      end
+
+      # The project's own queue as one more row of a project read, next to its members' rows:
+      # a member daemon answering is what runs its pass, so `daemon_running` says whether any does.
+      def project_queue_doc(proj, members)
+        data = @project_store_factory.call(proj.name).snapshot
+        name = ["--project", proj.name]
+        actions = []
+        actions << NextAction.build("work-queue resume", *name) if data["paused"]
+        actions << NextAction.build("work-queue enable", *name) if data["enabled"] != true
+        running = members.any? { |workspace| daemon_running?(workspace) }
+        if data["enabled"] == true && !running
+          actions << NextAction.build("work-queue advance", *name) if !data["paused"] && data["items"].any?
+        end
+        {"project" => proj.name, "scope" => "project", "state" => queue_state(data), "enabled" => data["enabled"] == true,
+         "paused_reason" => data["paused"]&.dig("reason"), "daemon_running" => running, "revision" => data["revision"],
+         "items" => data["items"].each_with_index.map { |item, i| item_row(item, i + 1).merge("target" => item["target"]) },
+         "next_actions" => actions}
       end
 
       def queue_doc(workspace)
         data = @store_factory.call(workspace).snapshot
-        paused = data["paused"]
-        state = if paused
-          "paused"
-        elsif data["enabled"] == true
-          "on"
-        else
-          "off"
-        end
+        state = queue_state(data)
         name = ["--name", workspace]
         actions = []
-        actions << NextAction.build("work-queue resume", *name) if paused
+        actions << NextAction.build("work-queue resume", *name) if data["paused"]
         actions << NextAction.build("work-queue enable", *name) if data["enabled"] != true
         running = daemon_running?(workspace)
         # A running daemon advances an enabled queue itself; without one, a person does.
         if data["enabled"] == true && !running
           actions << NextAction.build("agentd --ensure", *name)
-          actions << NextAction.build("work-queue advance", *name) if !paused && data["items"].any?
+          actions << NextAction.build("work-queue advance", *name) if !data["paused"] && data["items"].any?
         end
-        {"workspace" => workspace, "state" => state, "enabled" => data["enabled"] == true, "paused_reason" => paused&.dig("reason"),
+        {"workspace" => workspace, "state" => state, "enabled" => data["enabled"] == true, "paused_reason" => data["paused"]&.dig("reason"),
          "daemon_running" => running, "revision" => data["revision"],
          "items" => data["items"].each_with_index.map { |item, i| item_row(item, i + 1) }, "next_actions" => actions}
+      end
+
+      # The one reading of a queue's state: paused beats the toggle, and an unset toggle is off.
+      def queue_state(data)
+        return "paused" if data["paused"]
+        (data["enabled"] == true) ? "on" : "off"
       end
 
       # A daemon whose socket path can't be made (a state dir too deep) can't be answering either.
@@ -659,15 +706,34 @@ module Workspace
 
       def print_list(queue, io)
         if queue["items"].empty?
-          io.puts "'#{queue["workspace"]}': no items."
+          io.puts "#{queue_label(queue)}: no items."
+        elsif queue["scope"] == "project"
+          io.puts format("%-3s %-8s %-9s %-9s %-8s %-*s %-8s %s", "#", "ID", "STATE", "KIND", "TARGET", WHAT_LENGTH, "WHAT", "HEADLESS", "AGE")
+          queue["items"].each do |i|
+            io.puts format("%-3d %-8s %-9s %-9s %-8s %-*s %-8s %s", i["position"], i["id"], i["state"], i["kind"], i["target"], WHAT_LENGTH, i["what"], i["headless"] ? "yes" : "no", age(i["added_at"]))
+          end
         else
           io.puts format("%-3s %-8s %-9s %-9s %-*s %-8s %s", "#", "ID", "STATE", "KIND", WHAT_LENGTH, "WHAT", "HEADLESS", "AGE")
           queue["items"].each do |i|
             io.puts format("%-3d %-8s %-9s %-9s %-*s %-8s %s", i["position"], i["id"], i["state"], i["kind"], WHAT_LENGTH, i["what"], i["headless"] ? "yes" : "no", age(i["added_at"]))
           end
         end
-        io.puts "#{queue["workspace"]}: #{queue["state"]}#{" (#{queue["paused_reason"]})" if queue["paused_reason"]}, daemon #{queue["daemon_running"] ? "up" : "down"}"
-        io.puts OFF_HINT if queue["state"] == "off"
+        io.puts "#{queue_name(queue)}: #{queue["state"]}#{" (#{queue["paused_reason"]})" if queue["paused_reason"]}, daemon #{queue["daemon_running"] ? "up" : "down"}"
+        if queue["state"] == "off"
+          io.puts (queue["scope"] == "project") ? format(PROJECT_OFF_HINT, queue["project"]) : OFF_HINT
+        end
+      end
+
+      # The one name a row's footer and status line go by: the project's own row by its project.
+      def queue_name(queue)
+        return "project '#{queue["project"]}'" if queue["scope"] == "project"
+        queue["workspace"]
+      end
+
+      # The same, quoted as the "no items" line has always quoted a workspace.
+      def queue_label(queue)
+        return queue_name(queue) if queue["scope"] == "project"
+        "'#{queue["workspace"]}'"
       end
 
       def print_item(workspace, item)
@@ -681,7 +747,7 @@ module Workspace
 
       def status_line(line)
         active = line["active"]
-        text = "#{line["workspace"]}: #{line["state"]}#{" (#{line["paused_reason"]})" if line["paused_reason"]}"
+        text = "#{queue_name(line)}: #{line["state"]}#{" (#{line["paused_reason"]})" if line["paused_reason"]}"
         text += active ? ", active #{active["id"]} (#{active["state"]})" : ", nothing active"
         "#{text}, #{line["queued"]} queued, daemon #{line["daemon_running"] ? "up" : "down"}"
       end
