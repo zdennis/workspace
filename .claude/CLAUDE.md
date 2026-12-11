@@ -69,6 +69,7 @@ New per-file detail goes there, never here.
 - `lib/workspace/workflow_review_round.rb` — Delivers a review round: opens or reuses the review window and types the instructions.
 - `lib/workspace/workflow_review_orphans.rb` — Finds and closes left-over review windows.
 - `lib/workspace/review_verdict_proof.rb` — Proves a verdict file was written by the review pane, from the hook event log.
+- `lib/workspace/review_branch_moved.rb` — Whether a review round's branch head moved since the attempt's stored remote reading; an absent or unread baseline checks nothing, an unread fresh read is a problem, never a move.
 - `lib/workspace/review_output_gate.rb` — Decides what of a review's output is actionable and what its verdict resolves to.
 - `lib/workspace/workflow_guard.rb` — Checks that a `guard:` step left the checkout alone; also review-round snapshots.
 - `lib/workspace/workflow_require.rb` — Checks a step's `require:` proofs.
