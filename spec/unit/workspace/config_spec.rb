@@ -375,6 +375,16 @@ RSpec.describe Workspace::Config, "inbox paths" do
     expect(config.work_queue_history_path("api")).to eq(File.join(config.pipeline_state_dir("api"), "work-queue-history.jsonl"))
   end
 
+  it "puts a project's work queue and its history under projects/<name>" do
+    expect(config.project_work_queue_path("api")).to eq(File.join(config.state_dir, "projects", "api", "work-queue.json"))
+    expect(config.project_work_queue_history_path("api")).to eq(File.join(config.state_dir, "projects", "api", "work-queue-history.jsonl"))
+  end
+
+  it "keeps a project's queue state off the same-named workspace's" do
+    expect(config.project_work_queue_path("api")).not_to eq(config.work_queue_path("api"))
+    expect(File.dirname(config.project_work_queue_path("api"))).not_to eq(config.pipeline_state_dir("api"))
+  end
+
   it "files a workspace under .inbox/workspace and the global list at .inbox/global.json" do
     expect(config.inbox_path("workspace", "api.fix-login")).to eq(File.join(config.inbox_dir, "workspace", "api.fix-login.json"))
     expect(config.inbox_path("global")).to eq(File.join(config.inbox_dir, "global.json"))

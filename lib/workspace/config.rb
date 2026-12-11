@@ -384,6 +384,18 @@ module Workspace
       File.join(pipeline_state_dir(name), "work-queue-history.jsonl")
     end
 
+    # @param name [String] the project name
+    # @return [String] path to the project's queue of pending items
+    def project_work_queue_path(name)
+      File.join(project_queue_dir(name), "work-queue.json")
+    end
+
+    # @param name [String] the project name
+    # @return [String] path to the project's log of finished work queue items
+    def project_work_queue_history_path(name)
+      File.join(project_queue_dir(name), "work-queue-history.jsonl")
+    end
+
     # @param name [String] the workspace name
     # @return [String] path to the workspace's record of panes waiting for an agent recovery
     def agent_recovery_path(name)
@@ -435,6 +447,18 @@ module Workspace
     end
 
     private
+
+    # A project's queue state lives in its own project-namespaced directory,
+    # deliberately not under {#pipeline_state_dir}: a project's name is often
+    # its main member's workspace name, so project `X` and workspace `X` would
+    # share one file. It is keyed by the project's name rather than the opaque
+    # {ProjectCatalog} id so the path stays stable and human-findable.
+    #
+    # @param name [String] the project name
+    # @return [String] path to the project's queue state directory
+    def project_queue_dir(name)
+      File.join(state_dir, "projects", name)
+    end
 
     # Builds the agent's per-name runtime file path ("workspace-<name><ext>")
     # under the socket directory. Short names keep their literal path; long
