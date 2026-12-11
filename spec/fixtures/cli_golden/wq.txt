@@ -28,7 +28,7 @@ Usage: workspace work-queue add workflow ID [--ref REF] [--prompt TEXT] [--input
        workspace work-queue advance [--name WORKSPACE | --project [NAME]] [--json]
        workspace work-queue status [--name WORKSPACE | --project [NAME]] [--json]
        workspace work-queue history list [--since DATE] [--before DATE] [--state STATE] [--name WORKSPACE | --project [NAME]] [--json]
-       workspace work-queue history show ITEM [--name WORKSPACE] [--json]
+       workspace work-queue history show ITEM [--name WORKSPACE | --project [NAME]] [--json]
        workspace work-queue history clear (--before DATE | --all) [--yes] [--name WORKSPACE] [--json]
 
 Each workspace has its own queue of items that run one at a time (`wq` is another name for
@@ -50,7 +50,7 @@ Subcommands:
   advance        Run one pass of the queue by hand
   status         Show one line per queue: on or off, pause, active item
   history list   List finished items, oldest first
-  history show   Show one finished item with its spec
+  history show   Show one finished item with its spec, from a workspace's or a project's own history
   history clear  Delete finished items
 Run `workspace work-queue VERB --help` for a verb's options.
 

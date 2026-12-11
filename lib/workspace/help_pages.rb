@@ -2400,13 +2400,14 @@ module Workspace
         ]
       },
       "history show" => {
-        usage: ["work-queue history show ITEM [--name WORKSPACE] [--json]"],
-        summary: "Show one finished item with its spec",
+        usage: ["work-queue history show ITEM [--name WORKSPACE | --project [NAME]] [--json]"],
+        summary: "Show one finished item with its spec, from a workspace's or a project's own history",
         about: ["ITEM is an item id or a unique start of one. The next action is the `work-queue add` that queues it again."],
-        options: [NAME_OPT, JSON_OPT],
+        options: [NAME_OPT, WQ_PROJECT_OPT_ACTION, JSON_OPT],
         examples: [
           ["workspace work-queue history show 3fa9", "what ran, how it ended and its run id"],
           ["workspace work-queue history show 3fa9 --name api.worktree-x", "the same in another workspace"],
+          ["workspace work-queue history show 3fa9 --project api", "the same in a project's own history"],
           ["workspace work-queue history show 3fa9 --json", "one JSON document, with the command that adds it again"]
         ]
       },
