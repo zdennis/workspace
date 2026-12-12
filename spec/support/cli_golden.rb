@@ -33,7 +33,7 @@ module HelpExamplesSpec
     "library", "library list", "library show", "library info", "library add", "library update", "library remove",
     "library install", "library uninstall", "library installed",
     "list", "lock", "lock acquire", "lock release", "lock status", "lock clear", "lock instructions",
-    "lookup", "notes", "notes dir", "parent",
+    "lookup", "next", "notes", "notes dir", "parent",
     "pipeline", "pipeline start", "pipeline advance", "pipeline status", "pipeline reset",
     "plan", "plan status", "plan path", "plan show", "plan init", "plan start", "plan pause", "plan delete",
     "plan task add", "plan task set-state", "plan task set-title", "plan task move",

@@ -81,6 +81,7 @@ module Workspace
         "project_defaults" => 1,
         "goal" => 3,
         "work" => 1,
+        "next" => 1,
         "work_queue" => 3,
         "spine" => 3,
         "spine_eval" => 3,

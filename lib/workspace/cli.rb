@@ -19,7 +19,7 @@ module Workspace
       template capabilities daemon sessions review snapshot ask inbox hooks session-event agent-run handoff pipeline run library lib instructions workflow step work-queue wq
       ai
       run-and-report report-run-status layout config tmux statusline current
-      list-projects list status repair cleanup prune set-command event-log events digest work cockpit
+      list-projects list status repair cleanup prune set-command event-log events digest next work cockpit
       whereis lookup dir alfred self-update shell-init version help
     ].freeze
 
@@ -109,7 +109,7 @@ module Workspace
     # @param launcher [CLI::Launcher] what every launching verb shares
     # @param relauncher [CLI::Relauncher] stops and relaunches workspaces for `relaunch`
     # @param families [Hash{Symbol=>#call}] the family parser of each {ROUTES} key, called with the verb, its arguments and the {Invocation}
-    def initialize(config:, state:, project_config:, git:, window_manager:, doctor:, project_settings:, hook_runner:, project_detector:, launch_command:, kill_command:, finish_command:, start_command:, stop_command:, focus_command:, tile_command:, layout_command:, resize_command:, init_command:, repair_command:, cleanup_command:, prune_command:, claude_command:, lookup_command:, update_pane_command:, run_command:, run_result_store:, run_and_report_command:, capture_command:, wait_until_content_command:, lock_command:, dev_command:, parent_command:, session_event_command:, config_command:, statusline_command:, ask_command:, common:, names:, launcher:, relauncher:, families:, hooks_command: nil, agent_hook_setup: nil, name_migration: nil, notes_command: nil, notes_setup: nil, claude_trust: nil, project_defaults: nil, ticket_command: nil, skills_command: nil, pull_request_command: nil, rebase_command: nil, push_command: nil, pr_feedback_command: nil, promote_command: nil, rename_command: nil, projects_command: nil, groups_command: nil, capabilities_command: nil, ui_command: nil, binding_command: nil, library_command: nil, library: nil, instructions_command: nil, instruction_composer: nil, workflow_start_command: nil, go_command: nil, restore_command: nil, snapshot_command: nil, events_command: nil, digest_command: nil, work_command: nil, fan_out_command: nil, self_update_command: nil, cockpit_command: nil, project_actions_command: nil, remove_command: nil, inbox_command: nil, config_report: nil, tmuxinator_report: nil, exit_handler: Kernel, logger: Workspace::Logger.new, output: $stdout, error_output: $stderr, input: $stdin, working_dir: Dir.pwd, launch_mode: nil, liveness: nil, window_liveness: nil, env: ENV, workspace_name: nil)
+    def initialize(config:, state:, project_config:, git:, window_manager:, doctor:, project_settings:, hook_runner:, project_detector:, launch_command:, kill_command:, finish_command:, start_command:, stop_command:, focus_command:, tile_command:, layout_command:, resize_command:, init_command:, repair_command:, cleanup_command:, prune_command:, claude_command:, lookup_command:, update_pane_command:, run_command:, run_result_store:, run_and_report_command:, capture_command:, wait_until_content_command:, lock_command:, dev_command:, parent_command:, session_event_command:, config_command:, statusline_command:, ask_command:, common:, names:, launcher:, relauncher:, families:, hooks_command: nil, agent_hook_setup: nil, name_migration: nil, notes_command: nil, notes_setup: nil, claude_trust: nil, project_defaults: nil, ticket_command: nil, skills_command: nil, pull_request_command: nil, rebase_command: nil, push_command: nil, pr_feedback_command: nil, promote_command: nil, rename_command: nil, projects_command: nil, groups_command: nil, capabilities_command: nil, ui_command: nil, binding_command: nil, library_command: nil, library: nil, instructions_command: nil, instruction_composer: nil, workflow_start_command: nil, go_command: nil, restore_command: nil, snapshot_command: nil, events_command: nil, digest_command: nil, work_command: nil, next_command: nil, fan_out_command: nil, self_update_command: nil, cockpit_command: nil, project_actions_command: nil, remove_command: nil, inbox_command: nil, config_report: nil, tmuxinator_report: nil, exit_handler: Kernel, logger: Workspace::Logger.new, output: $stdout, error_output: $stderr, input: $stdin, working_dir: Dir.pwd, launch_mode: nil, liveness: nil, window_liveness: nil, env: ENV, workspace_name: nil)
       @config = config
       @state = state
       @project_config = project_config
@@ -181,6 +181,7 @@ module Workspace
       @events_command = events_command
       @digest_command = digest_command
       @work_command = work_command
+      @next_command = next_command
       @fan_out_command = fan_out_command
       @self_update_command = self_update_command
       @cockpit_command = cockpit_command
@@ -347,6 +348,8 @@ module Workspace
         cmd_digest(args)
       when "work"
         cmd_work(args)
+      when "next"
+        cmd_next(args)
       when "cockpit"
         cmd_cockpit(args)
       when "whereis"
@@ -591,6 +594,7 @@ module Workspace
           list            List currently active (launched) projects (--all for all available)
           lock            Acquire, release, inspect, or clear a shared repo-wide lock
           lookup          Find a workspace project by worktree path, branch, or project name
+          next            What to do next, as one rollup over the workspaces in scope: each one's items that wait for you first
           notes           Print where a workspace's notes are kept (dir)
           parent          Print the parent workspace of the current (or given: NAME or --name) workspace
           plan            Show and run a workspace's plan (IMPLEMENTATION_PLAN.md): status, path, show, init, start, pause, delete
@@ -5205,6 +5209,36 @@ module Workspace
       raise UsageError, "Unexpected argument: #{args.first}\n\n#{parser.help}" unless args.empty?
 
       @work_command.call(**options, working_dir: @working_dir)
+    end
+
+    def cmd_next(args)
+      options = {json: false, project: nil, name: nil, all: false}
+      help = false
+      parser = OptionParser.new do |opts|
+        opts.banner = "Usage: workspace next [--name WORKSPACE] [--project NAME] [--all] [--json]"
+        opts.separator ""
+        opts.separator "What to do next, as one rollup over the workspaces in scope: one block per workspace, its items"
+        opts.separator "that wait for you first, each row its state, id, title, reason code and the next action's command"
+        opts.separator "line. It reads the saved state through the same reads as `work`, never takes the digest lock and"
+        opts.separator "runs no git. See docs/README.next.md."
+        opts.separator ""
+        opts.separator "Options:"
+        opts.on("--name WORKSPACE", "Only this workspace") { |value| options[:name] = value }
+        opts.on("--project NAME", "Only the workspaces of this project (default: the current workspace's project)") { |value| options[:project] = value }
+        opts.on("--all", "Every workspace, even one whose project cannot be found") { options[:all] = true }
+        opts.on("--json", "JSON: one {schema_version, ok, workspaces, dormant, warnings, complete} document") { options[:json] = true }
+        opts.on("-h", "--help", "Show this help") { help = true }
+        opts.separator ""
+        opts.separator "Examples:"
+        opts.separator "  workspace next    # what to do next in this workspace's project"
+        opts.separator "  workspace next --all    # every workspace, even one no project owns"
+        opts.separator "  workspace next --json    # for a program: the whole rollup as one document"
+      end
+      parser.parse!(args)
+      return @output.puts(parser.help) if help
+      raise UsageError, "Unexpected argument: #{args.first}\n\n#{parser.help}" unless args.empty?
+
+      @next_command.call(**options, working_dir: @working_dir)
     end
 
     def cmd_cockpit(args)
