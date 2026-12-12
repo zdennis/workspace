@@ -327,16 +327,35 @@ module Workspace
       read = @store.run(run_id)
       step = read.definition["steps"].find { |each| each["id"] == pending["step"] }
       answer = @review_revision.call(run: read, step: step, stop_when: -> { !round_still_wanted?(run_id, pending) })
+      fresh = branch_reading(run_id, pending, read, answer)
       follow = nil
       run = @change.call(run_id, actor: actor, cause: cause) do |current, ctx|
         next unless WorkflowTransitions.round_recompute_wanted?(current, pending)
         follow = ctx
-        judge_round(current, answer, ctx)
+        judge_round(current, answer, fresh, ctx)
       end
       finish_follow_ups(run_id, follow, run)
     rescue Workspace::Error => e
       raise unless e.code == "run_not_active"
       @store.run(run_id)
+    end
+
+    # The fresh remote reading the branch-moved comparison compares with ({WorkflowGuard#remote_head}), taken beside
+    # the revision recompute in the same outside-lock window, in the run's worktree and gated, before it starts, by
+    # the same round-still-wanted liveness the recompute is bounded by (the read's own bound is
+    # {WorkflowGuard::REMOTE_READ_LIMIT}): only a round that is still wanted and still standing on the revision it was
+    # delivered with is read — a stale or uncomputable one stops or goes incomplete and posts nothing, so it spends
+    # no read. It is a read-only `ls-remote`, never a `git fetch`. A read that cannot be taken leaves the round
+    # decided; nil when no read happened.
+    #
+    # @return [Hash{String=>String, nil}, nil] a `{"remote" =>, "ref" =>, "sha" =>}` or `{"unread" => reason}` answer
+    def branch_reading(run_id, pending, read, answer)
+      return nil unless answer[:problem].nil? && round_still_wanted?(run_id, pending)
+      delivered = read.to_h.dig("steps", pending["step"], "review", "revision")
+      return nil unless delivered.is_a?(String) && !delivered.empty? && answer[:revision] == delivered
+      @guard.remote_head(read.worktree)
+    rescue
+      nil
     end
 
     # The checkout against the snapshot the round began with, before anything is recomputed or tallied (a round with no
@@ -358,7 +377,7 @@ module Workspace
       @progress.decide_review(read, tally, ctx: ctx)
     end
 
-    def judge_round(read, answer, ctx)
+    def judge_round(read, answer, fresh, ctx)
       work = read.thawed
       round = step_state(work)["review"]
       round.delete("recompute")
@@ -369,12 +388,22 @@ module Workspace
       if delivered.is_a?(String) && !delivered.empty? && answer[:revision] != delivered
         return @progress.decide_review(work, {outcome: :stale, reviews: [], revision: delivered, revision_now: answer[:revision]}, ctx: ctx)
       end
-      tally_round(WorkflowRun.from_h(work), ctx)
+      tally_round(WorkflowRun.from_h(work), ctx, branch: branch_answer(work, fresh))
     end
 
-    def tally_round(read, ctx)
+    # The branch-moved answer ({ReviewBranchMoved}) for the round being tallied, under the lock: the baseline is the
+    # current attempt's stored remote reading (what `record_remote` wrote at delivery), the fresh one was read beside
+    # the recompute. nil when no fresh reading came back — no read, no answer, no key on the tally. An answer is never
+    # a flag on its own: the tallied outcome stands whatever it says.
+    def branch_answer(work, fresh)
+      return nil unless fresh.is_a?(Hash)
+      ReviewBranchMoved.call(stored: step_state(work)["attempts"].last&.fetch("remote", nil), fresh: fresh)
+    end
+
+    def tally_round(read, ctx, branch: nil)
       stored = read.to_h
       tally = @review_tally.call(run: read, step: step_def(stored), round: step_state(stored)["review"])
+      tally[:branch] = branch if branch
       @progress.decide_review(read, tally, ctx: ctx)
     end
 

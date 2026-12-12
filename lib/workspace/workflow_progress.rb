@@ -442,15 +442,18 @@ module Workspace
       decided = {"round" => round["round"], "approvals" => tally[:approvals], "need" => tally[:need], "must" => tally[:must], "passed" => tally[:outcome] == :approved}
       # The revision judged, so the next round can tell an author's retry that changed nothing ({WorkflowRoundRerun#stop_no_change}).
       decided["revision"] = round["revision"] if round["revision"].is_a?(String)
+      # The branch-moved answer when a fresh remote reading came back ({ReviewBranchMoved}): it flags the round,
+      # changes nothing about the outcome.
+      decided["branch"] = tally[:branch] if tally[:branch]
       summary = if @review_summary && round["round"].is_a?(Integer)
-        @review_summary.write(run, round: round["round"], outcome: tally[:outcome], decided: decided, reviews: Array(tally[:reviews]), problem: tally[:problem])
+        @review_summary.write(run, round: round["round"], outcome: tally[:outcome], decided: decided, reviews: Array(tally[:reviews]), problem: tally[:problem], branch: tally[:branch])
       end
       # A gate after a passing round names the summary as its note ({WorkflowGateNote#find}).
       decided["summary"] = summary["path"] if summary&.key?("path")
       decide_round(run, tally, ctx, decided, summary)
       return unless summary
       # Posted once the run's lock is given up, from the run as stored: the item says what the run does now.
-      ctx.after_lock { |stored| @review_summary.notify(stored.to_h, step: step, attempt: attempt, round: round["round"], outcome: tally[:outcome], summary: summary) }
+      ctx.after_lock { |stored| @review_summary.notify(stored.to_h, step: step, attempt: attempt, round: round["round"], outcome: tally[:outcome], summary: summary, branch: tally[:branch]) }
     end
 
     def decide_round(run, tally, ctx, decided, summary)
@@ -465,6 +468,8 @@ module Workspace
       ended = round.merge("delivery" => nil, "ended_at" => ended_iso, "reviews" => reviews)
       attempt = @rounds.with_round(run, attempt, ended, outcome.to_s)
       attempt["rounds"].last["summary"] = summary if summary
+      # The branch-moved answer when a fresh remote reading came back, so `workflow status` shows the round was flagged.
+      attempt["rounds"].last["branch"] = tally[:branch] if tally[:branch]
       # The rows as recorded, each with its `isolation`.
       reviews = attempt["rounds"].last.fetch("reviews", reviews)
       case outcome

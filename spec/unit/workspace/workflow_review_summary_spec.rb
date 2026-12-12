@@ -179,6 +179,60 @@ RSpec.describe Workspace::WorkflowReviewSummary do
       expect(summary.write(run.merge("artifacts_dir" => nil), round: 3, outcome: :approved, decided: decided, reviews: [])).to include("problem")
       expect(summary.write(run, round: nil, outcome: :approved, decided: decided, reviews: [])).to include("problem")
     end
+
+    describe "with a branch-moved answer" do
+      let(:branch) { {moved: true, before: "a" * 40, after: "b" * 40, remote: "origin", ref: "refs/heads/feature/x", problem: nil} }
+
+      it "puts a Branch moved section between the header and the verdicts: the heads, the remote and ref, the caveat" do
+        summary.write(run, round: 3, outcome: :rejected, decided: decided, reviews: rows, branch: branch)
+
+        expect(File.read(File.join(round_dir, "summary.md"))).to eq(<<~TEXT)
+          # Review of step plan, attempt 2, round 3
+
+          - outcome: rejected
+          - revision: rev9
+          - rule: 2 approvals including skeptic
+          - approvals: 1
+
+          ## Branch moved
+
+          - remote: origin
+          - ref: refs/heads/feature/x
+          - head: #{"a" * 40} → #{"b" * 40}
+          each finding is the reviewer's judgment to weigh against the new head: the engine cannot tell which of them the new head already answers.
+
+          ## Verdicts
+
+          - skeptic: comment, counted (reviews/plan.2.r3/skeptic.md)
+          - tester: no verdict, not counted (bad_verdict) (reviews/plan.2.r3/tester.md)
+        TEXT
+      end
+
+      it "escapes the remote and ref the answer names" do
+        summary.write(run, round: 3, outcome: :rejected, decided: decided, reviews: rows, branch: branch.merge(ref: "refs/heads/a\e[31mb"))
+
+        expect(File.read(File.join(round_dir, "summary.md"))).to include("- ref: refs/heads/a\\e[31mb")
+      end
+
+      it "writes the very bytes a summary without an answer carries when the answer is nil or says not moved" do
+        plain = summary.write(run, round: 3, outcome: :rejected, decided: decided, reviews: rows)
+        FileUtils.rm(plain["path"])
+        unmoved = {moved: false, before: "a" * 40, after: "a" * 40, remote: "origin", ref: "refs/heads/feature/x", problem: nil}
+
+        expect(summary.write(run, round: 3, outcome: :rejected, decided: decided, reviews: rows, branch: unmoved)).to eq(plain)
+        expect(File.read(plain["path"])).not_to include("Branch moved")
+
+        FileUtils.rm(plain["path"])
+        expect(summary.write(run, round: 3, outcome: :rejected, decided: decided, reviews: rows, branch: nil)).to eq(plain)
+      end
+
+      it "accepts the file a decision made again finds, marker included, when it holds the very bytes it would write" do
+        first = summary.write(run, round: 3, outcome: :rejected, decided: decided, reviews: rows, branch: branch)
+
+        expect(summary.write(run, round: 3, outcome: :rejected, decided: decided, reviews: rows, branch: branch)).to eq(first)
+        expect(File.read(first["path"])).to include("## Branch moved")
+      end
+    end
   end
 
   describe "#notify" do
@@ -283,6 +337,22 @@ RSpec.describe Workspace::WorkflowReviewSummary do
 
       expect(item["body"]).to include("could not be written: disk full")
       expect(item["links"]["summary"]).to be_nil
+    end
+
+    it "names the branch move in the body when the round was flagged, and nothing new when it was not" do
+      branch = {moved: true, before: "a" * 40, after: "b" * 40, remote: "origin", ref: "refs/heads/feature/x", problem: nil}
+      summary.notify(run, step: "plan", attempt: 2, round: 3, outcome: :rejected, summary: written, branch: branch)
+
+      expect(item["body"]).to include("The round's summary is #{written["path"]}. The branch moved under the round " \
+        "(#{"a" * 40} → #{"b" * 40}): each finding is the reviewer's judgment to weigh against the new head: " \
+        "the engine cannot tell which of them the new head already answers.")
+
+      unmoved = branch.merge(moved: false, after: "a" * 40)
+      summary.notify(run, step: "plan", attempt: 2, round: 3, outcome: :rejected, summary: written, branch: unmoved)
+      expect(item["body"]).not_to include("branch")
+
+      summary.notify(run, step: "plan", attempt: 2, round: 3, outcome: :rejected, summary: written)
+      expect(item["body"]).not_to include("branch")
     end
 
     it "posts nothing when the step's review.notify is false or there is no inbox" do

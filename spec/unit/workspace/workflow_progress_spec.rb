@@ -1285,7 +1285,7 @@ RSpec.describe Workspace::WorkflowProgress do
         expect(summary.calls.map(&:first)).to eq(%i[write notify])
         expect(@registered).to eq(1)
         expect(summary.calls.first[2]).to include(round: 1, outcome: :approved, decided: include("revision" => "rev1", "need" => 2))
-        expect(summary.calls.last).to eq([:notify, "plan", {attempt: 1, round: 1, outcome: :approved, summary: {"path" => "/runs/wr_1/reviews/plan.1.r1/summary.md", "sha256" => "s" * 64}, reason: nil}])
+        expect(summary.calls.last).to eq([:notify, "plan", {attempt: 1, round: 1, outcome: :approved, summary: {"path" => "/runs/wr_1/reviews/plan.1.r1/summary.md", "sha256" => "s" * 64}, branch: nil, reason: nil}])
       end
 
       it "names the summary on the gate a passing round waits at, and the item sees the gate" do

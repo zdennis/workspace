@@ -768,13 +768,13 @@ class RecordingReviewSummary
     @calls = []
   end
 
-  def write(run, round:, outcome:, decided:, reviews:, problem: nil)
-    @calls << [:write, run["current"], {round: round, outcome: outcome, decided: decided, reviews: reviews, problem: problem}]
+  def write(run, round:, outcome:, decided:, reviews:, problem: nil, branch: nil)
+    @calls << [:write, run["current"], {round: round, outcome: outcome, decided: decided, reviews: reviews, problem: problem, branch: branch}]
     @written
   end
 
-  def notify(run, step:, attempt:, round:, outcome:, summary:)
-    @calls << [:notify, step, {attempt: attempt, round: round, outcome: outcome, summary: summary, reason: run.dig("reason", "code")}]
+  def notify(run, step:, attempt:, round:, outcome:, summary:, branch: nil)
+    @calls << [:notify, step, {attempt: attempt, round: round, outcome: outcome, summary: summary, branch: branch, reason: run.dig("reason", "code")}]
     "created"
   end
 end
