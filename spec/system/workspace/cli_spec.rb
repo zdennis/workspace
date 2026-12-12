@@ -10263,7 +10263,7 @@ RSpec.describe Workspace::CLI do
 
         def chain_cli
           action_cli(state: state, hook_runner: hooks) do |out|
-            focus_config = double("focus_config", read: config_reading)
+            focus_config = double("focus_config", read: config_reading, detached_wait: Workspace::FocusConfig::Wait.new(Workspace::WindowManager::DETACHED_WAIT, nil))
             {focus_command: Workspace::Commands::Focus.new(state: state, window_manager: windows, focus_config: focus_config, output: out, error_output: StringIO.new)}
           end
         end
@@ -10286,7 +10286,7 @@ RSpec.describe Workspace::CLI do
           liveness = double("liveness", call: {"api" => true})
           allow(windows).to receive(:window_ids_front_to_back).and_return([])
           cli, raw, = action_cli(state: state, hook_runner: hooks) do |out|
-            focus_config = double("focus_config", read: config_reading)
+            focus_config = double("focus_config", read: config_reading, detached_wait: Workspace::FocusConfig::Wait.new(Workspace::WindowManager::DETACHED_WAIT, nil))
             {focus_command: Workspace::Commands::Focus.new(state: state, window_manager: windows, window_liveness: liveness, focus_config: focus_config, output: out, error_output: StringIO.new)}
           end
 
@@ -10298,7 +10298,7 @@ RSpec.describe Workspace::CLI do
         it "prints the warnings to stderr in text mode" do
           raw = StringIO.new
           err = StringIO.new
-          focus_config = double("focus_config", read: config_reading)
+          focus_config = double("focus_config", read: config_reading, detached_wait: Workspace::FocusConfig::Wait.new(Workspace::WindowManager::DETACHED_WAIT, nil))
           focus = Workspace::Commands::Focus.new(state: state, window_manager: windows, focus_config: focus_config, output: raw, error_output: err)
           cli, = build_test_cli(output: raw, error_output: err, state: state, focus_command: focus, hook_runner: hooks)
 
@@ -10336,7 +10336,7 @@ RSpec.describe Workspace::CLI do
             File.write(File.join(dir, ".workspace-state.json"), JSON.generate("api" => {"unique_id" => "u", "iterm_window_id" => 77}))
             config_dir = File.join(dir, ".config", "workspace")
             FileUtils.mkdir_p(config_dir)
-            File.write(File.join(config_dir, "config.yml"), "focus:\n  chain: \"focus + center + dim --opacity 0.5 --duration 3\"\n")
+            File.write(File.join(config_dir, "config.yml"), "focus:\n  chain: \"focus + center + dim --opacity 0.5 --duration 3\"\n  detached_wait: 5\n")
             saved = ENV.to_h
             raw = StringIO.new
             err = StringIO.new

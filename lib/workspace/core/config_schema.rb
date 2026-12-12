@@ -503,6 +503,9 @@ module Workspace
     # The `focus.chain` default: a bare `focus`, with no extra window-tool steps.
     DEFAULT_FOCUS_CHAIN = "focus"
 
+    # The `focus.detached_wait` default: how long a background chain step is watched.
+    DEFAULT_FOCUS_DETACHED_WAIT = 0.25
+
     FOCUS_CHAIN = lambda do |value|
       unless value.is_a?(String) || value.is_a?(Array)
         raise ArgumentError, "must be window-tool steps joined by +, e.g. \"#{DEFAULT_FOCUS_CHAIN}\""
@@ -714,6 +717,10 @@ module Workspace
           "The first step is a bare `focus`; the others are `center`, `dim`, `highlight`, `flash`, `shake`, `snap` or `maximize` with their options. " \
           "`dim` and `highlight` run in the background, so they must be last. " \
           "Set `focus + center + dim --opacity 0.5 --duration 3` to also center the window and dim the others for three seconds"),
+      Key.new(name: "focus.detached_wait", scope: :global, type: :duration, settable: true, examples: ["1s", "5s"], default: DEFAULT_FOCUS_DETACHED_WAIT, parser: POSITIVE_DURATION,
+        doc: "How long `focus` watches a background `dim` or `highlight` step of `focus.chain` before it counts the step as started and stops waiting (default `0.25s`). " \
+          "A step still running then is left in the background, and a failure it meets later is not reported; raising this reports more of those failures, " \
+          "but makes `focus` wait that long whenever the step keeps running, as `dim --duration 3` always does"),
       # Packs suit projects differently, and compose already knows the cwd.
       Key.new(name: "workflows.defaults.include", scope: :global, resolve: :layered, overridable_in: [:global, :project, :worktree], type: :text, settable: true, examples: ["binding, commits"], default: DEFAULT_PACKS, parser: PACK_LIST,
         doc: "Instruction packs every workflow step and [`workspace instructions compose`](README.instructions.md) start with, " \

@@ -127,7 +127,9 @@ module Workspace
         return unless @focus_config
         reading = @focus_config.read
         warn_step(reading.warning) if reading.warning
-        failure = @window_manager.run_focus_steps(window_id, reading.steps)
+        wait = @focus_config.detached_wait
+        warn_step(wait.warning) if wait.warning
+        failure = @window_manager.run_focus_steps(window_id, reading.steps, wait: wait.seconds)
         warn_step(failure_message(failure)) if failure
       end
 
