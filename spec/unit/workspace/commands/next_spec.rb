@@ -140,6 +140,11 @@ RSpec.describe Workspace::Commands::Next do
       expect(document["dormant"]).to eq(2)
     end
 
+    it "sorts an unknown state last and breaks a tie within one state by id" do
+      results["alpha"] = result(item("z", "queued"), item("a", "mystery"), item("b", "queued"))
+      expect(command.document["workspaces"].first["items"].map { |each| each["id"] }).to eq(%w[b z a])
+    end
+
     it "carries a needs_you item's needs-me actions through unchanged" do
       actions = Workspace::WorkItems.actions([Workspace::NextAction.build("workflow approve", "r1", why: "A step waits for approval")])
       results["alpha"] = result(item("c", "needs_you", actions: actions))

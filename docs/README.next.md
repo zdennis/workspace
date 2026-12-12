@@ -17,7 +17,7 @@ workspace next [--name WORKSPACE] [--project NAME] [--all] [--json]
 | `--all` | Every workspace: each project's members and in-project going-run workspaces, plus every going run's workspace, even one whose workspace belongs to no project, so a run waiting on a person cannot vanish |
 | `--json` | One document (below) |
 
-An empty `--project`, more than one scope flag or a leftover argument is a usage error (exit 1, code `usage`). An unknown project or workspace is `unknown_workspace`.
+An empty `--project`, more than one scope flag or a leftover argument is a usage error (exit 1, code `usage`). An unknown project or workspace is `unknown_workspace`; the default scope — and a bare `--project` — run from a directory that belongs to no workspace is `not_in_workspace`.
 
 ## Default scope
 
