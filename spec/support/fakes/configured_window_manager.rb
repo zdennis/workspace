@@ -16,7 +16,7 @@ class ConfiguredWindowManager < CLITestHelpers::FakeWindowManager
     true
   end
 
-  def run_focus_steps(wid, steps)
+  def run_focus_steps(wid, steps, wait: nil)
     raise "tile must not run focus steps" if @forbid_focus_steps
 
     super
