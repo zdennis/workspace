@@ -561,6 +561,7 @@ New per-file detail goes there, never here.
 - `lib/workspace/work_items.rb` — Builds one workspace's work items (goal, runs, queue items) with a state, reason and actions as argv, from existing outputs only.
 - `lib/workspace/work_reader.rb` — Reads one workspace's runs, goal, queue and tmux block, skipping any source that fails, and builds its work items; holds the CLI's daemon-snapshot adapter.
 - `lib/workspace/commands/work.rb` — `workspace work`: lists every work item over all workspaces or one project, counts dormant ones, and adds the digest counts.
+- `lib/workspace/commands/next.rb` — `workspace next`: the cross-workspace what's-next rollup over the work reader, one document of per-workspace items and next actions.
 
 ## Key Details
 
