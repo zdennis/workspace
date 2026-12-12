@@ -16,7 +16,9 @@ module Workspace
     # item's `actions` array is its suggested next actions, the first entry the next one; an item with none
     # lists `actions: []`. Items whose state is `dormant` are counted in `dormant` and left out of the entries.
     # `warnings` and `complete` follow {Commands::Work}: a source a workspace's read skipped yields a warning
-    # and `complete: false`, never a crash.
+    # and `complete: false`, never a crash. The text table prints one block per workspace in the same order,
+    # each row its state, id, title, reason code and first action's command line, all through {TerminalText};
+    # a workspace with nothing in flight gets one clear line rather than being dropped.
     class Next
       # Version of the `--json` document.
       SCHEMA_VERSION = 1
@@ -36,8 +38,9 @@ module Workspace
         @output = output
       end
 
-      # Prints the rollup as one JSON line. The text table is wired with the CLI (`call` takes the flags now
-      # so the wiring needs no change when it lands).
+      # Prints the rollup as one JSON line, or as its table: one block per workspace, its name on its own
+      # line and its rows indented, its items that wait for the person first and marked as such, each row's
+      # next action rendered from its `argv` and `needs`.
       #
       # @param json [Boolean]
       # @param project [String, nil] a project name
@@ -49,8 +52,7 @@ module Workspace
       # @raise [Workspace::Error] `unknown_workspace` for an unknown project or workspace
       def call(json:, project: nil, name: nil, all: nil, working_dir: nil)
         document = document(project: project, name: name, all: all, working_dir: working_dir)
-        raise NotImplementedError, "workspace next prints only --json for now." unless json
-        @output.puts(JSON.generate(document))
+        json ? @output.puts(JSON.generate(document)) : print_table(document)
       end
 
       # @param project [String, nil]
@@ -114,10 +116,52 @@ module Workspace
 
       SHARED_SOURCES = %w[runs marks].freeze
 
+      STATE_WIDTH = 9
+
       def warnings(results)
         shared = results.values.flat_map(&:skipped).select { |source| SHARED_SOURCES.include?(source) }.uniq
         own = results.flat_map { |workspace, result| (result.skipped - SHARED_SOURCES).map { |source| {"workspace" => workspace, "source" => source} } }
         shared.map { |source| {"source" => source} } + own
+      end
+
+      def print_table(document)
+        print_blocks(document)
+        document["warnings"].each do |warning|
+          where = warning["workspace"] ? "#{TerminalText.escape(warning["workspace"])}: " : ""
+          @output.puts("Warning: #{where}could not read #{warning["source"]}; its work may be missing or partial.")
+        end
+        summary = document["complete"] ? "all clear" : "the listing is incomplete"
+        @output.puts("#{document["dormant"]} dormant. #{summary}.")
+      end
+
+      def print_blocks(document)
+        if document["workspaces"].all? { |entry| entry["items"].empty? }
+          @output.puts("Nothing in flight.")
+          return
+        end
+        document["workspaces"].each do |entry|
+          if entry["items"].empty?
+            @output.puts("#{TerminalText.escape(entry["workspace"])}: nothing in flight.")
+          else
+            @output.puts(TerminalText.escape(entry["workspace"]))
+            entry["items"].each { |item| @output.puts(item_line(item)) }
+          end
+        end
+      end
+
+      # One indented row: the state (`needs_you` reads `needs you`, so a person-waiting row stands out), the
+      # id and title, the reason code and the first action's command line, each need shown as the flag a
+      # person supplies and an upper-case placeholder where its value goes.
+      def item_line(item)
+        state = (item["state"] == "needs_you") ? "needs you" : item["state"]
+        cells = [state.ljust(STATE_WIDTH), item["id"], item["title"], item.dig("reason", "code"), action_line(item)]
+        "  " + cells.map { |text| TerminalText.escape(text) }.join("  ")
+      end
+
+      def action_line(item)
+        action = item["actions"].first
+        return "-" unless action
+        (Array(action["argv"]) + action["needs"].flat_map { |need| [need["flag"] || "--", need["name"].to_s.upcase] }).join(" ")
       end
     end
   end

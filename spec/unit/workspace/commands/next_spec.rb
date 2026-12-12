@@ -209,4 +209,89 @@ RSpec.describe Workspace::Commands::Next do
       expect(parsed["workspaces"].first["items"].first).to eq(item("c", "needs_you"))
     end
   end
+
+  describe "table" do
+    before do
+      allow(scope).to receive(:resolve).and_return(scope_kind(:workspace, workspace: "alpha"))
+    end
+
+    def call_text
+      command.call(json: false, project: nil, name: nil, all: nil, working_dir: nil)
+      output.string
+    end
+
+    it "prints one block per workspace, the name on its own line and its rows indented" do
+      allow(scope).to receive(:resolve).and_return(scope_kind(:all))
+      allow(status).to receive(:in_project?).and_return(false)
+      allow(run_store).to receive(:going).and_return([run("alpha"), run("beta")])
+      results["alpha"] = result(item("a1", "running"))
+      results["beta"] = result(item("b1", "queued"))
+
+      lines = call_text.lines.map(&:chomp)
+
+      expect(lines[0]).to eq("alpha")
+      expect(lines[1]).to start_with("  running").and include("a1")
+      expect(lines[2]).to eq("beta")
+      expect(lines[3]).to start_with("  queued").and include("b1")
+    end
+
+    it "lists a workspace's needs-you rows first, shown as `needs you`" do
+      results["alpha"] = result(item("q1", "queued"), item("n1", "needs_you"))
+
+      rows = call_text.lines.map(&:chomp).grep(/^  /)
+
+      expect(rows.first).to start_with("  needs you")
+      expect(rows.first).to include("n1")
+      expect(rows.last).to start_with("  queued")
+    end
+
+    it "renders the next action from the first action's argv and its needs flags" do
+      actions = Workspace::WorkItems.actions([Workspace::NextAction.build("workflow approve", "r1",
+        needs: [Workspace::NextAction.need("note", "--note"), Workspace::NextAction.need("reason", nil)], why: "A step waits for approval")])
+      results["alpha"] = result(item("n1", "needs_you", actions: actions))
+
+      rows = call_text.lines.map(&:chomp).grep(/^  /)
+
+      expect(rows.first).to include("workspace workflow approve r1 --note NOTE -- REASON")
+    end
+
+    it "shows - for an item with no actions" do
+      results["alpha"] = result(item("d1", "running"))
+
+      expect(call_text.lines.map(&:chomp).grep(/^  /).last).to end_with("  -")
+    end
+
+    it "gives a workspace with nothing in flight one clear line instead of dropping it" do
+      allow(scope).to receive(:resolve).and_return(scope_kind(:all))
+      allow(status).to receive(:in_project?).and_return(false)
+      allow(run_store).to receive(:going).and_return([run("alpha"), run("beta")])
+      results["alpha"] = result(item("a1", "running"))
+
+      lines = call_text.lines.map(&:chomp)
+
+      expect(lines).to include("beta: nothing in flight.")
+    end
+
+    it "prints Nothing in flight. when no workspace has any listed item" do
+      expect(call_text.lines.first).to eq("Nothing in flight.\n")
+    end
+
+    it "prints a warning per skipped source with the workspace named" do
+      results["alpha"] = result(item("a1", "running"), skipped: ["queue"])
+
+      expect(call_text).to include("Warning: alpha: could not read queue; its work may be missing or partial.")
+    end
+
+    it "prints the dormant count and the completeness in one summary line" do
+      results["alpha"] = result(item("a1", "running"), item("d1", "dormant"), item("d2", "dormant"))
+
+      expect(call_text).to include("2 dormant. all clear.")
+    end
+
+    it "marks the summary incomplete when a read was skipped" do
+      results["alpha"] = result(skipped: ["queue"])
+
+      expect(call_text).to include("0 dormant. the listing is incomplete.")
+    end
+  end
 end
