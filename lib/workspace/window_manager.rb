@@ -12,7 +12,7 @@ module Workspace
     StepFailure = Struct.new(:step, :exit_status, :stderr)
 
     DETACHED_STEPS = %w[dim highlight].freeze
-    DETACHED_WAIT = 0.25
+    DETACHED_WAIT = ConfigSchema::DEFAULT_FOCUS_DETACHED_WAIT
 
     # @param config [Workspace::Config] configuration for window_tool path
     # @param logger [Workspace::Logger] debug logger
@@ -94,16 +94,18 @@ module Workspace
 
     # Runs window-tool steps on a window, in order, stopping at the first failure.
     # `dim` and `highlight` start detached and are counted as started once they
-    # have run 0.25s or exited 0; every other step runs to its end.
+    # have run past the given wait or exited 0; every other step runs to its end.
     #
     # @param window_id [String, Integer] window ID (CGWindowID)
     # @param steps [Array<Array<String>>] token arrays, e.g. `[["center"], ["dim", "--duration", "3"]]`
+    # @param wait [Numeric] seconds a detached step is watched before it counts as started;
+    #   the `focus.detached_wait` config when `focus` passes one, else {DETACHED_WAIT}
     # @return [StepFailure, nil] the first failure, nil when every step ran
-    def run_focus_steps(window_id, steps)
+    def run_focus_steps(window_id, steps, wait: @detached_wait)
       steps.each do |tokens|
         args = [tokens.first, "id=#{window_id}", *tokens.drop(1)]
         @logger.debug { "window_manager: step #{args.join(" ")}" }
-        failure = DETACHED_STEPS.include?(tokens.first) ? run_detached(tokens.first, args) : run_foreground(tokens.first, args)
+        failure = DETACHED_STEPS.include?(tokens.first) ? run_detached(tokens.first, args, wait: wait) : run_foreground(tokens.first, args)
         return failure if failure
       end
       nil
@@ -279,11 +281,11 @@ module Workspace
       StepFailure.new(step, status.exitstatus, err.to_s.scrub)
     end
 
-    def run_detached(step, args)
+    def run_detached(step, args, wait: @detached_wait)
       errfile = Tempfile.new("window-tool-err")
       pid = Process.spawn(@config.window_tool, *args, pgroup: true, in: File::NULL,
         out: File::NULL, err: errfile.path, chdir: "/")
-      status = wait_briefly(pid)
+      status = wait_briefly(pid, wait)
       if status.nil?
         Process.detach(pid)
         return nil
@@ -297,8 +299,8 @@ module Workspace
       errfile&.close!
     end
 
-    def wait_briefly(pid)
-      deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + @detached_wait
+    def wait_briefly(pid, wait)
+      deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + wait
       loop do
         reaped = Process.wait2(pid, Process::WNOHANG)
         return reaped[1] if reaped

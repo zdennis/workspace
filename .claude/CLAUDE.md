@@ -403,7 +403,7 @@ New per-file detail goes there, never here.
 - `lib/workspace/ui_app_probe.rb` — The read-only macOS question behind `ui status`: which app takes `workspace-ui://` links.
 - `lib/workspace/commands/ui.rb` — `ui open` and `ui status`: build and open `workspace-ui://` links.
 - `lib/workspace/iterm.rb` — iTerm2 session and pane lifecycle via AppleScript.
-- `lib/workspace/focus_config.rb` — Reads the global `focus.chain` into window-tool steps.
+- `lib/workspace/focus_config.rb` — Reads the global `focus.chain` into window-tool steps, and `focus.detached_wait` into the seconds a background step is watched.
 - `lib/workspace/shell_init.rb` — The fixed text `shell-init zsh|bash` prints for an rc file.
 - `lib/workspace/window_manager.rb` — iTerm2 window operations: find, focus, position, close.
 - `lib/workspace/window_liveness.rb` — Whether iTerm still has each tracked workspace's recorded window.
@@ -561,6 +561,7 @@ New per-file detail goes there, never here.
 - `lib/workspace/work_items.rb` — Builds one workspace's work items (goal, runs, queue items) with a state, reason and actions as argv, from existing outputs only.
 - `lib/workspace/work_reader.rb` — Reads one workspace's runs, goal, queue and tmux block, skipping any source that fails, and builds its work items; holds the CLI's daemon-snapshot adapter.
 - `lib/workspace/commands/work.rb` — `workspace work`: lists every work item over all workspaces or one project, counts dormant ones, and adds the digest counts.
+- `lib/workspace/commands/next.rb` — `workspace next`: the cross-workspace what's-next rollup over the work reader, one document of per-workspace items and next actions.
 
 ## Key Details
 

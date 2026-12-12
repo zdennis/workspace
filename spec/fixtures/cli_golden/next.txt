@@ -1,0 +1,47 @@
+### workspace next --help
+--- exit 0
+--- stdout
+Usage: workspace next [--name WORKSPACE] [--project NAME] [--all] [--json]
+
+What to do next, as one rollup over the workspaces in scope: one block per workspace, its items
+that wait for you first, each row its state, id, title, reason code and the next action's command
+line. It reads the saved state through the same reads as `work`, never takes the digest lock and
+runs no git. See docs/README.next.md.
+
+Options:
+        --name WORKSPACE             Only this workspace
+        --project NAME               Only the workspaces of this project (default: the current workspace's project)
+        --all                        Every workspace, even one whose project cannot be found
+        --json                       JSON: one {schema_version, ok, workspaces, dormant, warnings, complete} document
+    -h, --help                       Show this help
+
+Examples:
+  workspace next    # what to do next in this workspace's project
+  workspace next --all    # every workspace, even one no project owns
+  workspace next --json    # for a program: the whole rollup as one document
+--- stderr
+--- end
+### workspace next --help --json
+--- exit 0
+--- stdout
+{"usage":["workspace next [--name WORKSPACE] [--project NAME] [--all] [--json]"],"description":"What to do next, as one rollup over the workspaces in scope: one block per workspace, its items\nthat wait for you first, each row its state, id, title, reason code and the next action's command\nline. It reads the saved state through the same reads as `work`, never takes the digest lock and\nruns no git. See docs/README.next.md.","options":[{"flags":"--name WORKSPACE","description":"Only this workspace"},{"flags":"--project NAME","description":"Only the workspaces of this project (default: the current workspace's project)"},{"flags":"--all","description":"Every workspace, even one whose project cannot be found"},{"flags":"--json","description":"JSON: one {schema_version, ok, workspaces, dormant, warnings, complete} document"},{"flags":"-h, --help","description":"Show this help"}],"examples":[{"command":"workspace next","scenario":"what to do next in this workspace's project"},{"command":"workspace next --all","scenario":"every workspace, even one no project owns"},{"command":"workspace next --json","scenario":"for a program: the whole rollup as one document"}]}
+--- stderr
+--- end
+### workspace next --bogus
+--- exit 1
+--- stdout
+--- stderr
+invalid option: --bogus
+--- end
+### workspace next --bogus --json
+--- exit 1
+--- stdout
+{"schema_version":1,"ok":false,"error":"invalid option: --bogus","code":"usage"}
+--- stderr
+--- end
+### workspace next
+--- exit 1
+--- stdout
+--- stderr
+Error: Not in a workspace. Run from a workspace checkout, or pass --name WORKSPACE, --project NAME or --all.
+--- end

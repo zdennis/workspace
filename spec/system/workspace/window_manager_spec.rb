@@ -146,6 +146,16 @@ RSpec.describe Workspace::WindowManager do
         expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started).to be < 2
       end
 
+      it "watches a detached step for the wait a caller passes, past the constructor's" do
+        manager = described_class.new(config: config, detached_wait: 0.01)
+        install(%(sleep 1\necho "Unknown command 'dim'" >&2\nexit 2))
+
+        failure = manager.run_focus_steps(42, [["dim"]], wait: 30)
+
+        expect(failure.exit_status).to eq(2)
+        expect(failure.stderr).to include("Unknown command 'dim'")
+      end
+
       it "reads a wait that cannot observe the child as started" do
         install("exit 0")
         allow(Process).to receive(:wait2).and_raise(Errno::ECHILD)

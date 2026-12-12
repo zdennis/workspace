@@ -156,7 +156,8 @@ RSpec.describe Workspace::Commands::Focus do
     let(:error_output) { StringIO.new }
     let(:steps) { [["center"], ["dim", "--duration", "3"]] }
     let(:reading) { Workspace::FocusConfig::Reading.new(steps, nil) }
-    let(:focus_config) { double("focus_config", read: reading) }
+    let(:wait) { Workspace::FocusConfig::Wait.new(Workspace::WindowManager::DETACHED_WAIT, nil) }
+    let(:focus_config) { double("focus_config", read: reading, detached_wait: wait) }
     let(:failure) { nil }
     let(:command) do
       described_class.new(state: state, window_manager: window_manager, focus_config: focus_config, output: output, error_output: error_output)
@@ -180,7 +181,7 @@ RSpec.describe Workspace::Commands::Focus do
       command.call("myproject", highlight: "red", shake: true, center: true)
 
       expect(window_manager).to have_received(:focus_by_id).with(42).ordered
-      expect(window_manager).to have_received(:run_focus_steps).with(42, steps).ordered
+      expect(window_manager).to have_received(:run_focus_steps).with(42, steps, wait: wait.seconds).ordered
       expect(window_manager).to have_received(:highlight_by_id).with(42, "red").ordered
       expect(window_manager).to have_received(:shake_by_id).with(42).ordered
       expect(window_manager).to have_received(:center_window).with(42).ordered
@@ -266,6 +267,16 @@ RSpec.describe Workspace::Commands::Focus do
       expect(error_output.string).to eq("Warning: focus.chain is bad; using the default focus.chain.\n")
     end
 
+    it "adds a bad detached_wait's warning and still runs the chain with the default's seconds" do
+      allow(focus_config).to receive(:detached_wait).and_return(Workspace::FocusConfig::Wait.new(0.25, "focus.detached_wait must be greater than 0; using 0.25s."))
+      allow(window_manager).to receive(:run_focus_steps).and_return(nil)
+
+      command.call("myproject")
+
+      expect(command.warnings).to eq(["focus.detached_wait must be greater than 0; using 0.25s."])
+      expect(window_manager).to have_received(:run_focus_steps).with(42, steps, wait: 0.25)
+    end
+
     it "resets warnings on each call" do
       allow(window_manager).to receive(:run_focus_steps).and_return(step_failure("dim", 1, "boom"), nil)
 
@@ -315,7 +326,7 @@ RSpec.describe Workspace::Commands::Focus do
 
       cycler.cycle
 
-      expect(window_manager).to have_received(:run_focus_steps).with(42, steps)
+      expect(window_manager).to have_received(:run_focus_steps).with(42, steps, wait: wait.seconds)
     end
   end
 

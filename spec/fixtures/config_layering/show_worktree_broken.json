@@ -1978,6 +1978,36 @@
       "problems": []
     },
     {
+      "key": "focus.detached_wait",
+      "scope": "global",
+      "type": "duration",
+      "value": null,
+      "masked": false,
+      "default": 0.25,
+      "effective": 0.25,
+      "source": "default",
+      "source_file": null,
+      "line": null,
+      "column": null,
+      "resolve": "global",
+      "target_layer": "global",
+      "affects": [
+        "main",
+        "main.worktree-a",
+        "main.worktree-b"
+      ],
+      "applies": "next_call",
+      "settable": true,
+      "sensitive": false,
+      "overridable_in": [
+        "global"
+      ],
+      "layers": [],
+      "doc": "How long `focus` watches a background `dim` or `highlight` step of `focus.chain` before it counts the step as started and stops waiting (default `0.25s`). A step still running then is left in the background, and a failure it meets later is not reported; raising this reports more of those failures, but makes `focus` wait that long whenever the step keeps running, as `dim --duration 3` always does",
+      "problems": [],
+      "unit": "seconds"
+    },
+    {
       "key": "workflows.defaults.include",
       "scope": "global",
       "type": "text",

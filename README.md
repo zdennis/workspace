@@ -125,6 +125,7 @@ workspace <subcommand> [options]
 | list-projects | [README](docs/README.list-projects.md) | Alias for `list --all` |
 | lock | [README](docs/README.lock.md) | Acquire, release, inspect, or clear a shared repo-wide lock; print agent instructions |
 | lookup | [README](docs/README.lookup.md) | Find a workspace project by worktree path, branch, or project name |
+| next | [README](docs/README.next.md) | What to do next, as one rollup over the workspaces in scope: each one's items that wait for you first, each with its state, reason code and next action's command line; `--name`, `--project`, `--all`, `--json` |
 | notes | [README](docs/README.notes.md) | Print where a workspace's notes are kept (`dir`; `--create` makes the directory and keeps it out of git) |
 | parent | [README](docs/README.parent.md) | Print the parent workspace of the current (or given) workspace |
 | pipeline | [README](docs/README.pipeline.md) | Deprecated (use `workflow`): inspect and drive a project's agent pipeline |

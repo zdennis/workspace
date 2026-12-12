@@ -74,7 +74,7 @@ workspace config unset focus.chain
 
 ### The dim runs detached
 
-`dim` and `highlight` block in window-tool until they end. `focus` starts them in the background with none of its pipes open, so it can return at once. It waits 0.25 seconds to catch a window-tool that refuses the command, and counts the step as started after that.
+`dim` and `highlight` block in window-tool until they end. `focus` starts them in the background with none of its pipes open, so it can return at once. It waits `focus.detached_wait` (0.25 seconds by default) to catch a window-tool that refuses the command, and counts the step as started after that.
 
 `dim --duration 0` never ends on its own. The dim holds until `window-tool undim`, the next dim, or the window closing.
 
@@ -85,7 +85,7 @@ Once the window is in front the person has what they asked for, so a failed step
 A bad stored `focus.chain`, or a global config that cannot be read, gives the same warning and runs the default chain.
 
 - Foreground steps have no time limit. `flash --count 100000` or a large `shake --count` holds `focus`, and workspace-ui's button, until it ends.
-- A detached step that fails after the first 0.25 seconds is not reported.
+- A detached step that fails after `focus.detached_wait` has passed is not reported.
 - `focus_by_id`, the call that brings a window forward, has other callers: `tile` and `run --focus`. They stay plain and ignore `focus.chain`. So does the Alfred workflow, which calls window-tool directly (see [`alfred`](README.alfred.md)).
 
 ### Side effects

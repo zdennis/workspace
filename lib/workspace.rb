@@ -446,6 +446,7 @@ require_relative "workspace/goal_watch"
 require_relative "workspace/work_watch"
 require_relative "workspace/commands/goal"
 require_relative "workspace/commands/work"
+require_relative "workspace/commands/next"
 require_relative "workspace/commands/template"
 require_relative "workspace/commands/template_backups"
 require_relative "workspace/commands/spine"
@@ -1668,6 +1669,7 @@ module Workspace
         end
       end,
       digest_store: DigestStore.new(path: File.join(config.digest_dir, "situations.json")), output: output)
+    next_command = Commands::Next.new(reader: work_reader, run_store: workflow_store, status: workflow_status, scope: status_scope, catalog: project_catalog, output: output)
     # The cockpit gets its own Focus, Workflow, Inbox and Ask with captured output, built through the same
     # build_*_command lambdas as the shared ones, and only when `cockpit` runs.
     cockpit_command = Deferred.new do
@@ -1771,6 +1773,7 @@ module Workspace
       events_command: events_command,
       digest_command: digest_command,
       work_command: work_command,
+      next_command: next_command,
       fan_out_command: fan_out_command,
       self_update_command: self_update_command,
       cockpit_command: cockpit_command,

@@ -126,4 +126,43 @@ RSpec.describe Workspace::FocusConfig do
       expect { chain("focus + dim + center") }.not_to output.to_stdout
     end
   end
+
+  describe "#detached_wait" do
+    it "gives the schema default when unset" do
+      expect(config.detached_wait.seconds).to eq(Workspace::ConfigSchema::DEFAULT_FOCUS_DETACHED_WAIT)
+      expect(config.detached_wait.warning).to be_nil
+      expect(Workspace::ConfigSchema.default("focus.detached_wait")).to eq(0.25)
+      expect(Workspace::WindowManager::DETACHED_WAIT).to eq(0.25)
+    end
+
+    it "parses the stored duration" do
+      global["focus"] = {"detached_wait" => "5s"}
+
+      expect(config.detached_wait).to have_attributes(seconds: 5, warning: nil)
+    end
+
+    it "falls back to the default with a warning for a value config set would refuse" do
+      ["0", "nope", -1].each do |bad|
+        global["focus"] = {"detached_wait" => bad}
+        wait = config.detached_wait
+
+        expect(wait.seconds).to eq(Workspace::ConfigSchema::DEFAULT_FOCUS_DETACHED_WAIT)
+        expect(wait.warning).to start_with("focus.detached_wait ").and end_with("using 0.25s.")
+      end
+    end
+
+    it "falls back to the default with no warning when the global file can't be read, since #read warns about that once" do
+      allow(project_settings).to receive(:load_global).and_raise(Workspace::ConfigParseError.new("/c/config.yml", "bad"))
+      wait = config.detached_wait
+
+      expect(wait.seconds).to eq(Workspace::ConfigSchema::DEFAULT_FOCUS_DETACHED_WAIT)
+      expect(wait.warning).to be_nil
+    end
+
+    it "prints nothing" do
+      global["focus"] = {"detached_wait" => "nope"}
+
+      expect { config.detached_wait }.not_to output.to_stdout
+    end
+  end
 end
