@@ -605,6 +605,27 @@ RSpec.describe Workspace::WorkflowTransitions do
       expect(described_class.redelivery(run, now)).to include(state: :waiting, wait: 60, retries: 0)
     end
 
+    it "retries an unconfirmed clear, which proves the line was not typed, after the first backoff" do
+      run["reason"]["details"]["error"] = "clear_not_confirmed"
+      expect(described_class.redelivery(run, now)).to include(state: :waiting, wait: 60, retries: 0, limit: 2)
+      expect(described_class.redelivery(run, now + 60)).to include(state: :due)
+      expect(described_class.wakeable?(run, now + 60)).to eq(:redeliver)
+      run["steps"]["a"]["attempts"].last["redelivery"] = 2
+      expect(described_class.redelivery(run, now)).to include(state: :exhausted)
+    end
+
+    it "does not retry an unconfirmed clear whose /clear may still be in the input box" do
+      run["reason"]["details"].merge!("error" => "clear_not_confirmed", "reason" => "clear_unsubmitted")
+      expect(described_class.redelivery(run, now)).to be_nil
+    end
+
+    it "is nil for a context_unknown refusal and for a prompt the daemon could not confirm" do
+      run["reason"]["details"]["error"] = "context_unknown"
+      expect(described_class.redelivery(run, now)).to be_nil
+      run["reason"]["details"].merge!("error" => "not_delivered", "reason" => "prompt_unconfirmed")
+      expect(described_class.redelivery(run, now)).to be_nil
+    end
+
     it "wakes the tick once the retry is due, not while it waits" do
       expect(described_class.wakeable?(run, now)).to be_nil
       expect(described_class.wakeable?(run, now + 15)).to eq(:redeliver)

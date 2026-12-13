@@ -17,14 +17,18 @@ module Workspace
     # busy pane is most often a turn that ends within seconds, and {WorkflowRecovery#tick} types the line once it is idle.
     PANE_BUSY_FIRST_BACKOFF = 15
 
-    # Delivery failures that prove the line never reached the pane, so typing it again cannot type it twice: the
-    # pane was busy or the screen refused before anything was typed, a restart was already under way, or no daemon
-    # socket could be opened. Not among them: `not_delivered` (a paste may have landed slowly), `connection_failed`
-    # and `unreadable_reply` (the daemon may have typed it), a gone pane, a missing checkout or an unreadable pack.
-    REDELIVER_CODES = %w[pane_busy restart_in_progress no_daemon].freeze
+    # Delivery failures that prove the step line was not typed, so typing it again cannot type it twice: the pane was
+    # busy or the screen refused before anything was typed, a restart was already under way, no daemon socket could
+    # be opened, or a `/clear` was typed but not seen to take effect, which stops the restart before the line (a retry
+    # clears again). Not among them: `not_delivered` (a paste may have landed slowly), `connection_failed` and
+    # `unreadable_reply` (the daemon may have typed it), `context_unknown`, a gone pane, a missing checkout or an
+    # unreadable pack.
+    REDELIVER_CODES = %w[pane_busy restart_in_progress no_daemon clear_not_confirmed].freeze
 
-    # The daemon's `reason` for a failure that may have left the line in the input box; retrying could type it twice.
-    REDELIVER_NEVER_REASONS = %w[prompt_unconfirmed].freeze
+    # The daemon's `reason` for a failure that may have left text in the input box; retrying could type it twice:
+    # `prompt_unconfirmed` (the line) and `clear_unsubmitted` (a `/clear` on a pane that is not Claude Code, whose
+    # input box is not read before it).
+    REDELIVER_NEVER_REASONS = %w[prompt_unconfirmed clear_unsubmitted].freeze
 
     # Seconds a pending interrupt claim holds before another sweep may take it over: the process that took it died
     # between the claim and the press. Past it a pending mark no longer counts as a press under way.

@@ -39,9 +39,9 @@ RSpec.describe Workspace::WorkflowRecovery do
     {"until" => until_at, "to" => "build", "text" => "try again", "context" => []}
   end
 
-  def undelivered
+  def undelivered(code = "pane_busy")
     run_hash(state: "waiting", step_state: "waiting",
-      reason: {"code" => "waiting_you", "since" => "2026-11-10T11:00:05Z", "details" => {"kind" => "dispatch", "error" => "pane_busy"}},
+      reason: {"code" => "waiting_you", "since" => "2026-11-10T11:00:05Z", "details" => {"kind" => "dispatch", "error" => code}},
       attempt: {"outcome" => "not_delivered", "ended_at" => "2026-11-10T11:00:05Z"})
   end
 
@@ -868,6 +868,18 @@ RSpec.describe Workspace::WorkflowRecovery do
       expect(dispatch.calls).to eq([[:dispatch, "wr_1", {cause: "tick", context: nil, budgeted: false, retry_of: nil}]])
       expect(event_types).to eq([["step_stalled", {"step" => "build", "attempt" => 1, "cause" => "undelivered", "code" => "pane_busy", "retry" => 1, "of" => 2}]])
       expect(store.events).to eq([["wr_1", "step_recovered", {"step" => "build", "attempt" => 1, "action" => "redelivered", "actor" => "daemon", "cause" => "tick", "from_state" => nil, "to_state" => nil}]])
+    end
+
+    it "types the line again after an unconfirmed clear on a settled pane, and nothing on a working one" do
+      clock_at.replace([Time.utc(2026, 11, 10, 11, 1, 5)])
+      stored(undelivered("clear_not_confirmed"))
+
+      expect(with_panes(pane("working", 30)).tick("wr_1", actor: "daemon")).to be_nil
+      expect(dispatch.calls).to be_empty
+
+      expect(with_panes(pane("idle", 10)).tick("wr_1", actor: "daemon")).to be_a(Workspace::WorkflowRun)
+      expect(dispatch.calls.size).to eq(1)
+      expect(store.runs["wr_1"]["steps"]["build"]["attempts"].first).to include("redelivered" => true)
     end
 
     it "leaves nothing for a sweep that comes after it to type again" do

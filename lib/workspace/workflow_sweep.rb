@@ -103,11 +103,11 @@ module Workspace
   # makes any other's row `already_interrupted`, and an `on_timeout: fail` step after any sent press is failed
   # without pressing again
   #
-  # For a run whose step waits on a line that was never delivered (`not_delivered`, a failure a later try can
-  # get past), see {WorkflowEngine.redelivery}: once the backoff (1, 5, then 15 minutes after the failed attempt
-  # ended) is over, the daemon is running and the pane shows an idle agent, the line is typed again
-  # (`step_stalled` cause `undelivered`, `step_recovered` action `redelivered`, `redeliver` times at most, the
-  # definition's key). A retried attempt does not count against `max_attempts`. When the retries run out the
+  # For a run whose step waits on a line that was never typed (`not_delivered`, a failure a later try can
+  # get past), see {WorkflowEngine.redelivery}: once the backoff (15 seconds for `pane_busy`, else 1 minute, then
+  # 5, then 15 minutes after the failed attempt ended) is over, the daemon is running and the pane shows an idle
+  # agent, the line is typed again (`step_stalled` cause `undelivered`, `step_recovered` action `redelivered`,
+  # `redeliver` times at most, the definition's key). A retried attempt does not count against `max_attempts`. When the retries run out the
   # run stays as it was, waiting for a person, and the sweep records `redelivery_exhausted` once.
   #
   # For a run whose failed step waits out an `on_fail` `backoff` ({WorkflowEngine.backoff}): before the time, nothing

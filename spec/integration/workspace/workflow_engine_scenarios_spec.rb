@@ -445,32 +445,40 @@ RSpec.describe "engine scenarios on a throwaway definition" do
       expect(pressed).to be_empty
     end
 
-    it "types an undelivered line again at each backoff until redeliver is spent, then records the exhaustion once" do
-      backoff = Workspace::WorkflowTransitions::REDELIVER_BACKOFF
-      code = Workspace::WorkflowTransitions::REDELIVER_CODES.first
-      panes.kick_result = {ok: false, code: code, message: "the pane is busy"}
-      begin_run(flow(top: "redeliver: 2"))
-      expect(run_file["reason"]["details"]).to include("kind" => "dispatch", "error" => code)
-      pane_shows("idle", idle_seconds: 600)
+    %w[pane_busy clear_not_confirmed].each do |code|
+      it "types an undelivered line again at each backoff until redeliver is spent, then records the exhaustion once, after #{code}" do
+        backoff = Workspace::WorkflowTransitions::REDELIVER_BACKOFF
+        panes.kick_result = {ok: false, code: code, message: "the pane is busy"}
+        begin_run(flow(top: "redeliver: 2"))
+        expect(run_file["reason"]["details"]).to include("kind" => "dispatch", "error" => code)
+        pane_shows("idle", idle_seconds: 600)
 
-      expect(only_row(sweep.call)).to include("outcome" => "nothing", "reason" => "backoff", "cause" => "undelivered")
-      advance(backoff[0])
-      kicks = panes.kicks.size
-      expect(only_row(sweep.call)).to include("outcome" => "nothing", "reason" => "not_delivered", "action" => "redeliver")
-      expect(panes.kicks.size).to eq(kicks + 1)
-      advance(backoff[1] - 1)
-      expect(only_row(sweep.call)).to include("reason" => "backoff")
-      expect(panes.kicks.size).to eq(kicks + 1)
-      advance(1)
-      expect(only_row(sweep.call)).to include("reason" => "not_delivered")
-      expect(panes.kicks.size).to eq(kicks + 2)
-      kicks = panes.kicks.size
+        expect(only_row(sweep.call)).to include("outcome" => "nothing", "reason" => "backoff", "cause" => "undelivered")
+        if code == "clear_not_confirmed"
+          advance(backoff[0] - 1)
+          expect(only_row(sweep.call)).to include("reason" => "backoff")
+          expect(panes.kicks.size).to eq(1)
+          advance(1)
+        else
+          advance(backoff[0])
+        end
+        kicks = panes.kicks.size
+        expect(only_row(sweep.call)).to include("outcome" => "nothing", "reason" => "not_delivered", "action" => "redeliver")
+        expect(panes.kicks.size).to eq(kicks + 1)
+        advance(backoff[1] - 1)
+        expect(only_row(sweep.call)).to include("reason" => "backoff")
+        expect(panes.kicks.size).to eq(kicks + 1)
+        advance(1)
+        expect(only_row(sweep.call)).to include("reason" => "not_delivered")
+        expect(panes.kicks.size).to eq(kicks + 2)
+        kicks = panes.kicks.size
 
-      advance(backoff[2])
-      expect(only_row(sweep.call)).to include("outcome" => "recorded", "cause" => "redelivery_exhausted")
-      expect(panes.kicks.size).to eq(kicks)
-      expect(events.select { |each| each["type"] == "step_stalled" && each["cause"] == "undelivered" }).not_to be_empty
-      expect(run_file["state"]).to eq("waiting")
+        advance(backoff[2])
+        expect(only_row(sweep.call)).to include("outcome" => "recorded", "cause" => "redelivery_exhausted")
+        expect(panes.kicks.size).to eq(kicks)
+        expect(events.select { |each| each["type"] == "step_stalled" && each["cause"] == "undelivered" }).not_to be_empty
+        expect(run_file["state"]).to eq("waiting")
+      end
     end
 
     # Every phase that starts a step (the start, a resume, a gate's reject) goes through WorkflowProgress#dispatch, so a

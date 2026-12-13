@@ -1188,7 +1188,7 @@ RSpec.describe Workspace::WorkflowSweep do
 
     it "does not retry a gone pane, a daemon's unconfirmed prompt, or a code a retry cannot help" do
       advance(61)
-      %w[pane_gone run_unbound error not_delivered connection_failed unreadable_reply].each do |code|
+      %w[pane_gone run_unbound error not_delivered connection_failed unreadable_reply context_unknown].each do |code|
         edit_run(store, "wr_1") { |stored| stored["reason"]["details"]["error"] = code }
         run = stored_run(store, "wr_1")
         expect(Workspace::WorkflowEngine.redelivery(run, now.first)).to be_nil
@@ -1196,6 +1196,31 @@ RSpec.describe Workspace::WorkflowSweep do
       edit_run(store, "wr_1") { |stored| stored["reason"]["details"].merge!("error" => "pane_busy", "reason" => "prompt_unconfirmed") }
       run = stored_run(store, "wr_1")
       expect(Workspace::WorkflowEngine.redelivery(run, now.first)).to be_nil
+    end
+
+    it "types the line again after an unconfirmed /clear, from one minute on and up to the limit" do
+      edit_run(store, "wr_1") { |stored| stored["reason"]["details"]["error"] = "clear_not_confirmed" }
+      expect(only_row(sweep.call)).to include("outcome" => "nothing", "reason" => "backoff")
+      advance(59)
+      expect(only_row(sweep.call)).to include("reason" => "backoff")
+      advance(1)
+      panes.kick_result = {ok: false, code: "clear_not_confirmed", message: "no change"}
+      expect(only_row(sweep.call)).to include("reason" => "not_delivered", "action" => "redeliver")
+      [300, 900].each do |wait|
+        advance(wait)
+        expect(only_row(sweep.call)).to include("reason" => "not_delivered")
+      end
+      advance(10_000)
+
+      expect(only_row(sweep.call)).to include("outcome" => "recorded", "cause" => "redelivery_exhausted")
+      expect(panes.kicks.size).to eq(4)
+    end
+
+    it "does not retry an unconfirmed /clear that may still be in the input box" do
+      advance(61)
+      edit_run(store, "wr_1") { |stored| stored["reason"]["details"].merge!("error" => "clear_not_confirmed", "reason" => "clear_unsubmitted") }
+
+      expect(Workspace::WorkflowEngine.redelivery(stored_run(store, "wr_1"), now.first)).to be_nil
     end
 
     it "retries a no_daemon failure, which is raised before anything is sent" do
