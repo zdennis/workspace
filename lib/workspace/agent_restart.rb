@@ -171,7 +171,8 @@ module Workspace
     #   "warning" when background work may have been lost (a moving screen, or a
     #   running sub-agent at the moment of /clear), joined with any
     #   warning from the prompt's delivery; a failed wait has
-    #   "details" => {"proof_missing" => name}
+    #   "details" => {"proof_missing" => name}; an unconfirmed clear on a pane that is not
+    #   Claude Code, when its delivery was not seen to submit, has "reason" => "clear_unsubmitted"
     def call(pane_id:, prompt:, force: false, confirm_timeout: CONFIRM_TIMEOUT, run_id: nil, waiting: false)
       reply = {"pane_id" => pane_id}
       started_at = @clock.call
@@ -211,9 +212,7 @@ module Workspace
       after = wait_for_clear(pane_id, before, cleared_at, confirm_timeout)
       unless after
         last = read_context(pane_id)
-        return reply.merge(failure("clear_not_confirmed",
-          "typed /clear into pane #{pane_id}, but no status-line reading from a new conversation and no SessionStart with source clear arrived " \
-          "within #{confirm_timeout}s (before: #{describe(before)}; last reading: #{describe(last)}); the prompt was not sent"))
+        return reply.merge(clear_not_confirmed(pane_id, clear["delivery"], confirm_timeout, before, last))
       end
       reply["context_after"] = after[:pct]
       # When the new conversation was confirmed: a turn that began before it was not the prompt's.
@@ -270,6 +269,20 @@ module Workspace
 
     def failure(error, message)
       {"ok" => false, "error" => error, "message" => message}
+    end
+
+    # The failure for a clear no reading confirmed. When the text may still be in
+    # the input box (the delivery was not seen to submit it) and the pane is not
+    # Claude Code, whose next try reads its input box, it carries the reason
+    # `clear_unsubmitted`. The kind is read now: a pane the monitor had not
+    # identified at the clear often is by the end of the wait.
+    def clear_not_confirmed(pane_id, delivery, confirm_timeout, before, last)
+      message = "typed #{@clear_command} into pane #{pane_id}, but no status-line reading from a new conversation and no SessionStart with source clear arrived " \
+        "within #{confirm_timeout}s (before: #{describe(before)}; last reading: #{describe(last)}); the prompt was not sent"
+      failed = failure("clear_not_confirmed", message)
+      return failed unless ["unsubmitted", "unverified"].include?(delivery) && @pane_kind.call(pane_id) != "claude"
+
+      failed.merge("message" => "#{message}; the #{@clear_command} command may still be in the input box", "reason" => "clear_unsubmitted")
     end
 
     def busy_failure(reason, message)
