@@ -300,6 +300,10 @@ New per-file detail goes there, never here.
 - `lib/workspace/commands/work_queue.rb` — `work-queue` verbs over a workspace's queue and history: add, list, show, skip, cancel, advance and the rest.
 - `lib/workspace/cli/work_queue.rb` — `CLI::WorkQueue`, the `work-queue` (`wq`) verb family parser: checks each verb's flags, parses dates and wraps results as documents.
 
+### Bundles (`docs/architecture/bundle.md`)
+
+- `lib/workspace/bundle_store.rb` — The record of installed bundles, their snapshots and the install lock.
+
 ### Locks, plan, spine, inbox (`docs/architecture/locks-plan-spine-inbox.md`)
 
 - `lib/workspace/spine_file.rb` — Reads one spine file (a stage or `goal.md`) without ever failing.
