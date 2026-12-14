@@ -148,6 +148,20 @@ RSpec.describe Workspace::BundleContents do
         .to eq([forbidden(defaults, "library.install.skills_dir"), forbidden(defaults, "library.install.agents_dir")])
     end
 
+    it "refuses an install directory outside a hidden one, where a test runner could load a skill's files" do
+      %w[tests/skills skills ./skills ../skills].each do |dir|
+        expect(rows_of(defaults, "library: {install: {skills_dir: #{dir}}}")).to eq([forbidden(defaults, "library.install.skills_dir")]), dir
+      end
+      expect(rows_of(defaults, "library: {install: {skills_dir: .claude/skills, agents_dir: web/.agents/agents}}")).to eq([])
+    end
+
+    it "refuses a handoff prompt with control characters, which could end the paste and press keys" do
+      ['hello\e[201~\r!touch x\r', '\b!touch x', '\0!touch x', '\x9b201~'].each do |text|
+        expect(rows_of(defaults, "handoff: {resume_prompt: \"#{text}\"}")).to eq([forbidden(defaults, "handoff.resume_prompt")]), text
+      end
+      expect(rows_of(defaults, "handoff:\n  resume_prompt: |\n    Read it.\n    \tThen go on.\n")).to eq([])
+    end
+
     it "refuses a notes directory where a spine template could become a skill with hooks" do
       %w[.claude/skills ./.claude/skills ~/.claude/skills /Users/me/.agents/{workspace}].each do |dir|
         expect(rows_of(defaults, "notes: {default_dir: \"#{dir}\"}")).to eq([forbidden(defaults, "notes.default_dir")]), dir

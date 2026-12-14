@@ -123,14 +123,15 @@ One fault refuses the whole bundle, and the error names every fault found. Links
 | Permission rules, and settings that loosen a permission: `agent.permissions.rules`, a default other than `ask` or `deny`, a `hang_guard` other than `deny_with_hint`, `allowed-tools`, `permissionMode`, `mcpServers` and the like in a skill or agent | What an agent may do without asking is your choice |
 | `notes.dir` or `notes.default_dir` in a hidden directory, such as `.claude/skills` | A spine template copied there could be a skill with hooks |
 | A file in a spine template that isn't Markdown | It is copied into your project, where a tool such as a test runner could run it |
-| A `handoff.*_prompt` that starts with `!`, or has a `%` outside a placeholder such as `%{doc}` | An agent can run a line with `!` in front as a shell command |
+| A `handoff.*_prompt` that starts with `!`, has a `%` outside a placeholder such as `%{doc}`, or holds a control character | An agent can run a line with `!` in front as a shell command, and control characters can press keys |
+| `library.install.skills_dir` or `agents_dir` that isn't a `skills` or `agents` directory in a hidden one, such as `.claude/skills` | A skill is a whole directory of files, which another tool could load |
 | `settings.json` and `settings.local.json` | Coding agents read hooks and permissions from them |
 | Links, git submodules and names that start with a dot | They can point outside the bundle, or go unseen |
 | Files in a place nothing reads, such as `workflows/ship.yaml`, `library/play/notes.txt` or an unknown kind in `library/`. Files in `workflows/` and `project-defaults/` that aren't YAML, such as a README, are fine and do nothing | You would think they were installed |
 | A workflow or library prompt with `prompt_file:` (use `prompt:`) | It would read a file outside the bundle |
 | A workflow, library entry or setting that is not valid | It would fail later, in a run |
 
-The first seven rows are `bundle_forbidden`, the others `bundle_invalid`.
+The first eight rows are `bundle_forbidden`, the others `bundle_invalid`.
 
 Two more cases are refused because of what is there already:
 

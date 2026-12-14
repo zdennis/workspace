@@ -48,7 +48,7 @@ module Workspace
     NOT_FRONTMATTER = "if this is not frontmatter, don't start the file with ---".freeze
 
     # Where a bundle may say library entries are installed, by the last directory of the path. A skill is a
-    # whole directory, so one put in `.claude` or `.github` could add agents or hooks there.
+    # whole directory, so one put in `.claude` or `.github` could add agents or hooks there, and one in `tests` could add code a test runner loads.
     INSTALL_DIRS = {"library.install.skills_dir" => "skills", "library.install.agents_dir" => "agents"}.freeze
 
     # Where spine templates are copied to. A file copied into a hidden directory such as `.claude/skills` could be a skill with hooks.
@@ -202,7 +202,9 @@ module Workspace
 
     def install_dir_problem(name, value)
       last = INSTALL_DIRS[name]
-      "may only be a directory named #{last} in a bundle, such as .claude/#{last}" if last && File.basename(value.to_s) != last
+      return unless last
+      parent, base = value.to_s.split("/").last(2)
+      "may only be a directory named #{last} in a hidden one in a bundle, such as .claude/#{last}" unless base == last && parent.match?(/\A\.[^.]/)
     end
 
     def notes_dir_problem(name, value)
@@ -213,6 +215,8 @@ module Workspace
     # The prompt is filled in by `format`, where a directive such as `%<doc>.0s` prints nothing and could hide a `!` behind it.
     def typed_prompt_problem(name, value)
       return unless TYPED_PROMPTS.include?(name)
+      # An escape sequence can end the paste early, and what follows is then typed as keys.
+      return "may not hold a control character in a bundle" if value.to_s.match?(/[[:cntrl:]&&[^\n\t]]/)
       return "may not start with ! in a bundle, since an agent can run the rest as a shell command" if value.to_s.match?(/\A(?:[[:space:]\p{Cf}]|%\{\w+\})*!/)
       "may hold % only in a placeholder such as %{doc}, or as %%, in a bundle" if value.to_s.gsub(/%\{\w+\}|%%/, "").include?("%")
     end
