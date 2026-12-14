@@ -6,6 +6,9 @@ inputs:
 steps:
   plan:
     - reviews: {skeptical: approve}
+  code_review:
+    - reviews: {correctness: approve, tests: approve, maintainability: approve}
+    - reviews: {correctness: approve, tests: approve, maintainability: approve}
   acceptance:
     - {require: {exec: fail}, log: "goal not met: 2 of 5 checks failed"}
     - {}

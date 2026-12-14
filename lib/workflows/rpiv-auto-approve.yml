@@ -1,8 +1,13 @@
 schema_version: 0.1
 id: rpiv-auto-approve
-title: Research, Plan, Implement, Verify (auto-approve)
+title: Research, Plan, Implement, Verify, Code review (auto-approve)
 description: One feature end to end with no person, three isolated reviewer conversations
-  the engine runs in parallel on the plan, and a test-backed verify loop.
+  the engine runs in parallel on the plan, a test-backed verify loop, and a code review of the
+  built branch by three reviewers the engine runs. The code review runs the project's test command
+  once more and adds an author turn and a review round, up to 3. One measured run, of
+  rpiv-auto-approve-v2 on a small two-file change with a 2-second test command, spent about
+  310k tokens (cache reads not counted) and 1.6 minutes on it, so add your own test time; a larger
+  change or a rejected round costs more too.
 
 use_when: A feature or change to build end to end when no person will review the plan.
 
@@ -24,10 +29,11 @@ instructions: |
 # approving round is 5, and plan_review's nine loops back to plan are 45 more. The reviewers
 # group's two loops back to plan (a reviewer that times out or reports a failure) cost four
 # each (plan and the three reviewers): 8. Research adds 1; implement and verify add 2, and
-# verify's three trips back to implement 6. 1 + 5 + 45 + 8 + 2 + 6 = 67. A reviewer that
-# fails its guard stops the group at the join for a person. Attempts a redelivery re-runs do
-# not count.
-max_attempts: 67
+# verify's three trips back to implement 6. 1 + 5 + 45 + 8 + 2 + 6 = 67. code_review adds its 3
+# review rounds (3) and 2 loops back to implement of 3 steps each (implement, verify and
+# code_review: 6), 9 more: 76. A reviewer that fails its guard stops the group at the join for a
+# person. Attempts a redelivery re-runs do not count.
+max_attempts: 76
 
 steps:
   research:
@@ -218,3 +224,26 @@ steps:
 
   verify:
     import: verify
+
+  # The engine, not the agent, runs the code review: three reviewers judge the built branch
+  # once verify has passed. Keys the host adds to the library step:
+  #   uses: the test command takes the test-db lock, as verify does.
+  #   status: each attempt's tests must pass before a review round opens.
+  #   require tracked_clean: the check tests the working tree, so a fix commit that breaks the
+  #     tests must not pass on an uncommitted repair. Untracked files are not seen.
+  #   on_fail: a failing check goes back through implement at most twice (not for a guard or a
+  #     check error). With on_fail set, an unmet tracked_clean goes back through implement
+  #     too and spends one of those 2 loops.
+  code_review:
+    import: code_review
+    uses: [test-db]
+    status:
+      command: test
+      timeout: 40m
+    require:
+      - tracked_clean: true
+    on_fail:
+      goto: implement
+      max: 2
+      context: continue
+      except: [guard, check_error]

@@ -1,6 +1,7 @@
 # deliver-goal with a lean research step and no test-db lock on verify, for the wall-clock demo.
 # Everything else, plan and its review included, is deliver-goal's. A replace is whole, so verify
-# restates deliver-goal's verify without `uses: [test-db]` (calculator2's tests use no database).
+# restates deliver-goal's verify without `uses: [test-db]` (calculator2's tests use no database); the inherited
+# code_review takes that lock too, so it is restated the same way.
 schema_version: 0.1
 id: deliver-goal-fast
 title: Deliver a goal, lean research and no test-db lock
@@ -55,3 +56,18 @@ replace:
       goto: implement
       max: 3
       context: continue
+
+  # Keep in sync with the parent's code_review (rpiv-auto-approve-v2); only `uses` differs. The prompt and review
+  # come from the import.
+  code_review:
+    import: code_review
+    status:
+      command: test
+      timeout: 40m
+    require:
+      - tracked_clean: true
+    on_fail:
+      goto: implement
+      max: 2
+      context: continue
+      except: [guard, check_error]

@@ -1,8 +1,9 @@
 # Delivers one goal document end to end with no person: research, a fresh plan, implement, verify,
-# then a final step whose only job is to run the project's own acceptance program over the result.
+# the engine's code review, then a final step whose only job is to run the project's own
+# acceptance program over the result.
 # It extends rpiv-auto-approve-v2; it replaces `plan` (a plan left by an earlier goal must go first, and one
 # skeptical reviewer checks it), `implement` and `verify` (only the prompt and the dropped review pack differ;
-# the parent's check, proofs and loop are restated), and adds `acceptance` after `verify`.
+# the parent's check, proofs and loop are restated), and adds `acceptance` after the parent's `code_review`.
 # The plan step has one reviewer, skeptical, and it names `model: sonnet`, so the plan review is a direct round: the
 # review pane starts on Sonnet and writes the verdict itself, and the Opus pane no longer sits over a Sonnet
 # sub-agent for it.
@@ -34,11 +35,12 @@ instructions: |
   Every artifact for this run goes under {{artifacts}}/. Earlier steps' artifacts are
   inputs; read them before you start.
 
-# Parent's 21 attempts plus up to 4 for the acceptance step and the second pass through
-# implement and verify that its one loop back can cause.
-max_attempts: 25
-# The parent's 8h plus the acceptance step's 15 minutes and a second pass of implement.
-timeout: 9h
+# Parent's 30 attempts plus 1 for the acceptance step and 4 for the second pass through
+# implement, verify, code_review and acceptance that its one loop back can cause.
+max_attempts: 35
+# The parent's 10h, the acceptance step's 15 minutes, and 1h45m for the second pass through
+# implement, verify, code_review and acceptance. A run that uses it all is held, not failed.
+timeout: 12h
 # Keeps the agents off the acceptance program (a tripwire, see docs/README.workflow.md).
 deny:
   - "*calculator2/acceptance/*"
@@ -172,9 +174,11 @@ replace:
 
 steps:
   acceptance:
-    after: verify
+    after: code_review
     title: Acceptance
-    # Resumes verify's session instead of opening a fresh one for a step that changes nothing.
+    # Resumes the session of the step before it instead of opening a fresh one for a step that changes nothing.
+    # code_review's 3 review rounds are counted over the whole run, so the pass after a failed acceptance uses one of them;
+    # with none left the run stops there as review_rounds_spent.
     context: continue
     prompt: "Change nothing; end your turn."
     guard: config

@@ -422,11 +422,11 @@ RSpec.describe "workflow extends" do
     let(:v2) { real.find("rpiv-auto-approve-v2") }
     let(:rpiv) { real.find("rpiv") }
 
-    it "is rpiv with its plan step replaced by a reviewed one, and no steps added" do
+    it "is rpiv with its plan step replaced by a reviewed one, and a code_review step added" do
       steps = v2.to_h["steps"].to_h { |step| [step["id"], step] }
       base = rpiv.to_h["steps"].to_h { |step| [step["id"], step] }
 
-      expect(v2.to_h["steps"].map { |s| s["id"] }).to eq(%w[research plan implement verify])
+      expect(v2.to_h["steps"].map { |s| s["id"] }).to eq(%w[research plan implement verify code_review])
       %w[research implement verify].each { |id| expect(steps[id]).to eq(base[id]) }
       expect(steps["plan"]["gate"]).to be_nil
       expect(base["plan"]["gate"]).to eq("approve")
@@ -438,9 +438,9 @@ RSpec.describe "workflow extends" do
     it "carries its own caps, budget and reviewers over rpiv's inputs" do
       data = v2.to_h
 
-      expect(data).to include("max_attempts" => 21, "timeout" => 28_800.0, "timeout_action" => "hold", "budget" => {"action" => "stop", "tokens" => 40_000_000})
+      expect(data).to include("max_attempts" => 30, "timeout" => 36_000.0, "timeout_action" => "hold", "budget" => {"action" => "stop", "tokens" => 40_000_000})
       expect(data["inputs"]).to eq(rpiv.to_h["inputs"])
-      expect(data["reviewers"].keys).to eq(%w[supportive skeptical implementer])
+      expect(data["reviewers"].keys).to eq(%w[supportive skeptical implementer correctness tests maintainability])
       expect(v2.warnings).to eq([])
     end
 

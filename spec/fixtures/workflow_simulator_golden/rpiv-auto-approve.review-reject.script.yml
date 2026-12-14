@@ -1,0 +1,6 @@
+# The script the rpiv-auto-approve review-reject golden plays: correctness turns the code_review round 1 down, attempt 2
+# is a changed tree and all three reviewers approve its round, and the run goes on to the end.
+steps:
+  code_review:
+    - reviews: {correctness: comment, tests: approve, maintainability: approve}
+    - reviews: {correctness: approve, tests: approve, maintainability: approve}

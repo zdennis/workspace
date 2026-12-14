@@ -5,3 +5,5 @@ steps:
     - {check: fail, log: "2 failures in spec/models"}
     - {check: fail, log: "1 failure in spec/models"}
     - {}
+  code_review:
+    - reviews: {correctness: approve, tests: approve, maintainability: approve}

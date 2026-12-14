@@ -96,6 +96,18 @@ RSpec.describe "the shipped step library" do
       expect(definition.to_h["reviewers"]["tests"]["prompt"]).to eq(library["tests"]["prompt"])
       expect(definition.steps.find { |step| step["id"] == "code_review" }["review"]["from"]).to eq(%w[correctness tests maintainability])
     end
+
+    it "names the three requirement sources in order in all three reviewer prompts and the step prompt" do
+      library = YAML.safe_load_file(File.join(steps_dir, "code_review.yml"))
+      prompts = library["reviewers"].values.map { |reviewer| reviewer["prompt"] } + [library["steps"]["code_review"]["prompt"]]
+      expect(prompts.size).to eq(4)
+      prompts.each do |prompt|
+        positions = ["acceptance.md", "requirements.md", "the plan's tasks"].map { |source| prompt.index(source) }
+        expect(positions).to all(be_a(Integer))
+        expect(positions).to eq(positions.sort)
+        expect(prompt).to include("Read the first one that exists, not all of them")
+      end
+    end
   end
 
   describe "goals' acceptance check" do

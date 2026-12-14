@@ -9,7 +9,6 @@ module WorkflowSimulatorScenarios
   NOT_APPLICABLE = {
     ["rpiv", "review-reject"] => "no step has a review:",
     ["rpiv-auto-approve", "gate-reject"] => "no step has a gate",
-    ["rpiv-auto-approve", "review-reject"] => "its reviews are plain steps, not review: rounds",
     ["rpiv-auto-approve-v2", "gate-reject"] => "no step has a gate",
     ["pr-feedback", "check-retry"] => "no step has a status: check",
     ["pr-feedback", "review-reject"] => "no step has a review:",

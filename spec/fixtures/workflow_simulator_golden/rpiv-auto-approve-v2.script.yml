@@ -9,3 +9,5 @@ steps:
   verify:
     - {check: fail, log: "1 failure"}
     - {}
+  code_review:
+    - reviews: {correctness: approve, tests: approve, maintainability: approve}

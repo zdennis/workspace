@@ -68,7 +68,7 @@ RSpec.describe "the shipped workflow presets" do
 
     it "runs rpiv's steps with three isolated reviewers in one fan_out group and a tally, and no gate" do
       expect(steps.map { |step| step["id"] })
-        .to eq(%w[research plan review_supportive review_skeptical review_implementer plan_review implement verify])
+        .to eq(%w[research plan review_supportive review_skeptical review_implementer plan_review implement verify code_review])
       expect(steps.map { |step| step["gate"] }.compact).to be_empty
       # plan_review is the single path back to plan; a reviewer that ends without its verdict file
       # fails the group join and the run stops for a person (deliberate, recorded behavior change).
@@ -134,8 +134,8 @@ RSpec.describe "the shipped workflow presets" do
       expect(passes?(rejected + "\n## Reasons\nskeptical: approve\n", verdicts: verdicts(skeptical: "reject"))).to be(false)
     end
 
-    it "allows 67 attempts, enough for every rejection round and reviewer loop the definition allows" do
-      expect(catalog.find("rpiv-auto-approve").to_h["max_attempts"]).to eq(67)
+    it "allows 76 attempts, enough for every rejection round and reviewer loop the definition allows" do
+      expect(catalog.find("rpiv-auto-approve").to_h["max_attempts"]).to eq(76)
     end
   end
 

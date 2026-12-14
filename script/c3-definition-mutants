@@ -53,19 +53,19 @@ module C3
   # Each edit is [old, new, count]: old must occur exactly count times in the pristine file.
   MUTANTS = [
     Mutant.new(id: "D1", file: "deliver-goal", description: "drop verify `uses: [test-db]`",
-      edits: [["    produces: [verify.md]\n    uses: [test-db]\n", "    produces: [verify.md]\n", 1]], prediction: "killed, spec :53"),
+      edits: [["    produces: [verify.md]\n    uses: [test-db]\n", "    produces: [verify.md]\n", 1]], prediction: "killed, spec :63"),
     Mutant.new(id: "D2", file: "deliver-goal", description: "verify on_fail goto implement -> plan",
-      edits: [["    on_fail:\n      goto: implement\n      max: 3\n", "    on_fail:\n      goto: plan\n      max: 3\n", 1]], prediction: "killed, spec :53"),
+      edits: [["    on_fail:\n      goto: implement\n      max: 3\n", "    on_fail:\n      goto: plan\n      max: 3\n", 1]], prediction: "killed, spec :63"),
     Mutant.new(id: "D3", file: "deliver-goal", description: "drop verify `require: lint`",
-      edits: [["    require:\n      - command: lint\n        optional: true\n", "", 1]], prediction: "killed, spec :53"),
+      edits: [["    require:\n      - command: lint\n        optional: true\n", "", 1]], prediction: "killed, spec :63"),
     Mutant.new(id: "D4", file: "deliver-goal", description: "acceptance `guard: config` -> `unchanged`",
-      edits: [["    prompt: \"Change nothing; end your turn.\"\n    guard: config\n", "    prompt: \"Change nothing; end your turn.\"\n    guard: unchanged\n", 1]], prediction: "killed, simulator and spec :140"),
+      edits: [["    prompt: \"Change nothing; end your turn.\"\n    guard: config\n", "    prompt: \"Change nothing; end your turn.\"\n    guard: unchanged\n", 1]], prediction: "killed, simulator and spec :150"),
     Mutant.new(id: "D5", file: "deliver-goal", description: "drop verify on_fail `max: 3`",
-      edits: [["      goto: implement\n      max: 3\n", "      goto: implement\n", 1]], prediction: "killed, spec :53"),
+      edits: [["      goto: implement\n      max: 3\n", "      goto: implement\n", 1]], prediction: "killed, spec :63"),
     Mutant.new(id: "D6", file: "deliver-goal", description: "drop deny `*refs/demo-calc2*`",
       edits: [["  - \"*refs/demo-calc2*\"\n", "", 1]], prediction: "killed, spec :45"),
     Mutant.new(id: "D7", file: "deliver-goal", description: "acceptance on_fail context fresh -> continue",
-      edits: [["log_tail: 40, context: fresh}", "log_tail: 40, context: continue}", 1]], prediction: "killed, spec :134 and :176"),
+      edits: [["log_tail: 40, context: fresh}", "log_tail: 40, context: continue}", 1]], prediction: "killed, spec :144 and :186"),
     Mutant.new(id: "D8", file: "deliver-goal", description: "drop plan `produces: [plan.md]`",
       edits: [["    produces: [plan.md]\n", "", 1]], prediction: "survives"),
     Mutant.new(id: "I1", file: "integrate-branch", description: "drop verify `uses: [test-db]`",
@@ -124,9 +124,23 @@ module C3
     end
   end
 
+  # What a bare-name `import:` finds: the copy's own step library first, then the presets', as {WorkflowCatalog#import_step}
+  # answers. The inherited code_review step has its `review:` from here.
+  def import_lookup(copy)
+    lambda do |name, layer:|
+      searched = []
+      [["global", File.join(copy, WORKFLOWS, "steps")], ["builtin", File.join(copy, "lib", "workflows", "steps")]].each do |each, dir|
+        path = File.join(dir, "#{name}.yml")
+        searched << {"layer" => each, "path" => path}
+        return {"path" => path, "layer" => each, "searched" => searched, "shadows" => []} if File.file?(path)
+      end
+      {"path" => nil, "layer" => nil, "searched" => searched, "shadows" => []}
+    end
+  end
+
   def parse(copy, id)
     path = yaml_path(copy, id)
-    Workspace::WorkflowDefinition.parse(File.read(path), id: id, source: "global", path: path, parent_lookup: lookup(copy))
+    Workspace::WorkflowDefinition.parse(File.read(path), id: id, source: "global", path: path, parent_lookup: lookup(copy), import_lookup: import_lookup(copy))
   end
 
   def validate(copy)
