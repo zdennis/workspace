@@ -244,6 +244,8 @@ wr_2611...ef   workspace     implement  21m      stalled (agent_gone) workflow r
 
 When the pane refuses a line as `pane_busy` (the first line of a step, a continue line, or a review round's line), the run keeps what the pane looked like, best effort: a run or a daemon from before has none of it. The attempt gets `refusal` (`error`, `message`, `reason` and `seen`), the dispatch reason's `details` carry the same `reason` and `seen`, a refused review round keeps `reason` and `seen` in its `failure`, and `step_dispatched`, `step_continued` and `review_delivery_failed` lines carry `reason` and one `seen_*` key per thing seen (`seen_state`, `seen_state_since`, `seen_changed_by`, `seen_turn_failed`, `seen_turn_failed_kind`, ...). `seen_read_after: true` says the pane was read after the refusal, so it may have moved on. Needs `workflow` 46.
 
+When the agent daemon has marked the pane's turn as hung (`turn_stuck` in [`sessions --json`](README.sessions.md), needs `sessions` 8), the code stays `pane_busy` and the `reason` is `turn_stuck`, whichever check refused the line. The message names the pane, says how long its agent has sent no events, and says to press Escape in that pane or stop its agent, then resume the run. `seen` carries `turn_stuck` and `turn_stuck_since`. A pane that is waiting on a person keeps its own reason, since Escape there would answer the question. While the mark stands the agent daemon's own retries of an undelivered line wait, so they don't run out on a pane that can't take it; they go on once the mark clears.
+
 The three commands say it in the same words:
 
 - `workflow attempts` prints a line under a refused attempt: `  refused: the next line was not typed because the pane looked busy: working since 12:01:02, judged from the pane's screen`. The attempt keeps its `refusal` even when a later retry of the line succeeded.
@@ -2288,7 +2290,7 @@ The pane is chosen in this order: the pane named with `--pane`; else the run's b
 | `step_still_working` | the agent is still working (a busy bound pane gives this, `details.reason` `working` or `unknown`), or the step's line is still being typed; wait and run it again |
 | `pane_ambiguous` | several idle Claude Code panes could take it; name one with `--pane` (`details.panes`) |
 | `no_agent_pane` | no idle Claude Code pane is free, or the pane named with `--pane` is not Claude Code; start one or name one |
-| `pane_busy` | a pane named with `--pane` is mid-turn, the caller's, or a review pane |
+| `pane_busy` | a pane named with `--pane` is mid-turn (`details.reason` `turn_stuck` when its turn is marked as hung), the caller's, or a review pane |
 | `pane_has_run` | the chosen pane was bound to another run |
 | `restart_not_closed` | the open attempt could not be closed, so no attempt was started; run it again |
 | `attempts_spent`, `step_attempts_spent`, `budget_spent`, `run_timed_out` | a limit is spent; add `--extra-attempts`, `--extra-tokens` or `--extra-time` |

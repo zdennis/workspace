@@ -927,6 +927,93 @@ RSpec.describe Workspace::AgentRestart do
     end
   end
 
+  describe "a pane whose turn is marked as hung" do
+    let(:row) { {"pane_id" => "%18", "turn_stuck" => true, "last_event_at" => (wall[0] - 2400).iso8601} }
+    let(:marked) { [row] }
+    let(:kinds) { {} }
+    let(:screen_refusal) { [nil] }
+
+    def hung(**opts)
+      described_class.new(panes: panes, context_reader: context_reader, session_name: "workspace-wt-app",
+        delivery_lock: Mutex.new, pipeline_ref: ->(_) {}, pane_state: ->(id) { pane_states[id] }, pane_kind: ->(id) { kinds[id] },
+        screen_ready: ->(_id) { screen_refusal[0] }, run_bound: ->(_id, _run) { true }, turn_stuck: ->(_id) { marked[0] },
+        clock: -> { now[0] }, wall_clock: -> { wall[0] },
+        sleeper: ->(seconds) {
+          now[0] += seconds
+          wall[0] += seconds
+        },
+        quiet_timeout: 10, quiet_for: 1, poll_interval: 0.5).call(pane_id: "%18", prompt: "Read HANDOFF.md", **opts)
+    end
+
+    def moving_screen
+      frame = 0
+      tmux.screen_script = -> { "⠋ working #{frame += 1}" }
+    end
+
+    before { readings.push(reading(42)) }
+
+    ["working", "idle", nil].each do |state|
+      it "says so instead of reading as a busy one when the monitor's state is #{state.inspect}" do
+        moving_screen
+        pane_states["%18"] = state
+
+        result = hung(run_id: "wr_1")
+
+        expect(result).to include("ok" => false, "error" => "pane_busy", "reason" => "turn_stuck", "details" => {"proof_missing" => "not_claude"})
+        expect(result["message"]).to eq("the agent in pane %18 looks hung: its screen shows a running turn, but it has sent no events for 40m; " \
+          "/clear was not typed. Press Escape in pane %18 or stop its agent, then resume the run")
+        expect(tmux.delivered).to be_empty
+      end
+    end
+
+    it "says so when the last check before the clear is what refuses" do
+      kinds["%18"] = "claude"
+      pane_states["%18"] = "idle"
+      screen_refusal[0] = {reason: "turn_started", message: "a spinner"}
+
+      expect(hung).to include("error" => "pane_busy", "reason" => "turn_stuck", "message" => a_string_ending_with("stop its agent, then try again"))
+      expect(tmux.delivered).to be_empty
+    end
+
+    ["state", "activity_state"].each do |field|
+      it "keeps an earlier refusal when the marked pane waits on a person by now, by its #{field}" do
+        kinds["%18"] = "claude"
+        pane_states["%18"] = "idle"
+        screen_refusal[0] = {reason: "turn_started", message: "a spinner"}
+        row.merge!("state" => "working", "activity_state" => "working", field => "waiting")
+
+        result = hung
+
+        expect(result).to include("error" => "pane_busy", "reason" => "turn_started")
+        expect(result["message"]).not_to include("Escape")
+      end
+    end
+
+    it "leaves out how long when the pane has no last event" do
+      moving_screen
+      row.delete("last_event_at")
+
+      expect(hung["message"]).to include("it has sent no events; /clear was not typed")
+    end
+
+    it "keeps the reason of a pane waiting on a person, where Escape would answer the question" do
+      pane_states["%18"] = "waiting"
+
+      result = hung
+
+      expect(result).to include("error" => "pane_busy", "reason" => "waiting")
+      expect(result["message"]).not_to include("Escape")
+    end
+
+    it "keeps today's reason while the pane is not marked" do
+      moving_screen
+      marked[0] = false
+      pane_states["%18"] = "working"
+
+      expect(hung).to include("error" => "pane_busy", "reason" => "working", "message" => a_string_including("was still working within 10s"))
+    end
+  end
+
   it "does not type /clear into a pane waiting on a person" do
     pane_states["%18"] = "waiting"
     readings.push(reading(42))

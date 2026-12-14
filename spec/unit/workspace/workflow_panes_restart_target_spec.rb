@@ -118,6 +118,15 @@ RSpec.describe Workspace::WorkflowPanes, "#restart_target" do
       expect(error.message).to include("Nothing was changed")
     end
 
+    it "says a named pane looks hung when its turn is marked so, and not that its turn will end" do
+      rows << row("%7", working.merge("turn_stuck" => true, "last_event_at" => (now - 3600).iso8601))
+      error = error_of { target(named: "%7") }
+      expect(error.code).to eq("pane_busy")
+      expect(error.details).to include("pane" => "%7", "reason" => "turn_stuck")
+      expect(error.message).to eq("The agent in pane %7 looks hung: its screen shows a running turn, but it has sent no events for 1h 0m; " \
+        "nothing was changed. Press Escape in pane %7 or stop its agent, then run the command again.")
+    end
+
     it "is busy for a done row still inside the grace period" do
       rows << row("%5", "kind" => "claude", "state" => "done", "state_since" => (now - 3).iso8601)
       expect(target["bound"]).to eq("busy")

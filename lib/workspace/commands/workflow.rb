@@ -2688,10 +2688,11 @@ module Workspace
 
       # A pane_busy refusal in plain words, the same in attempts and status:
       # `the next line was not typed because pane %3 looked busy: working since 12:01:02, judged from the pane's screen`.
+      # A pane whose turn was marked as hung (reason `turn_stuck`) `looked hung` instead.
       # Every value comes from a stored run, so the text is escaped for a terminal.
       def refusal_text(refusal, pane: nil)
         facts = refusal_facts(refusal)
-        head = "the next line was not typed because #{pane ? "pane #{pane}" : "the pane"} looked busy"
+        head = "the next line was not typed because #{pane ? "pane #{pane}" : "the pane"} looked #{(refusal["reason"] == "turn_stuck") ? "hung" : "busy"}"
         TerminalText.escape(facts ? "#{head}: #{facts}" : head)
       end
 
@@ -2702,6 +2703,10 @@ module Workspace
         facts << [seen["state"], ("since #{clock_time(seen["state_since"])}" if seen["state_since"])].compact.join(" ") if seen["state"]
         facts << (CHANGED_BY_WORDS[seen["changed_by"]] || "reported by the agent's #{seen["changed_by"]} hook") if seen["changed_by"]
         facts << "its last turn failed#{" (#{seen["turn_failed_kind"]})" if seen["turn_failed_kind"]}" if seen["turn_failed"]
+        if seen["turn_stuck"]
+          facts << "marked as hung#{" at #{clock_time(seen["turn_stuck_since"])}" if seen["turn_stuck_since"]}"
+          facts << "no events since #{clock_time(seen["last_event_at"])}" if seen["last_event_at"]
+        end
         facts << "read after the refusal" if seen["read_after"]
         facts << refusal["reason"].to_s if facts.empty? && refusal["reason"]
         facts.uniq.join(", ") unless facts.empty?

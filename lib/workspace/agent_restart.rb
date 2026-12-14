@@ -96,6 +96,9 @@ module Workspace
     #   /clear is typed on a Claude Code pane, to warn that they may be lost
     # @param run_bound [#call] given a pane id and a run id, says whether the pane
     #   is still bound to that run
+    # @param turn_stuck [#call] given a pane id, the pane's `sessions` row when the
+    #   session monitor has marked its turn as hung, else false; asked when the
+    #   restart gives up on a busy pane, to say so
     # @param clock [#call] monotonic seconds, for the bounded waits
     # @param wall_clock [#call] the current Time, compared with when a reading
     #   was recorded and with the monitor's hook times; the session monitor's clock
@@ -119,6 +122,7 @@ module Workspace
       screen_ready: ->(_pane_id) {},
       subagents_running: ->(_pane_id) {},
       run_bound: ->(_pane_id, _run_id) { false },
+      turn_stuck: ->(_pane_id) { false },
       clock: -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) },
       wall_clock: -> { Time.now },
       sleeper: ->(seconds) { sleep(seconds) },
@@ -139,6 +143,7 @@ module Workspace
       @screen_ready = screen_ready
       @subagents_running = subagents_running
       @run_bound = run_bound
+      @turn_stuck = turn_stuck
       @clock = clock
       @wall_clock = wall_clock
       @sleeper = sleeper
@@ -179,7 +184,7 @@ module Workspace
       deadline = started_at + @quiet_timeout
 
       quiet = wait_until_quiet(pane_id, deadline)
-      return reply.merge(quiet) unless quiet["ok"]
+      return reply.merge(named_hung(pane_id, quiet, run_id)) unless quiet["ok"]
 
       moving = quiet["moving"] == true
 
@@ -201,7 +206,7 @@ module Workspace
         subagents = kind == "claude" && @subagents_running.call(pane_id).to_i > 0
         @cleared = true
       end
-      return reply.merge(clear) if clear.key?("error")
+      return reply.merge(named_hung(pane_id, clear, run_id)) if clear.key?("error")
 
       if subagents
         reply["warning"] = "a sub-agent was still running in pane #{pane_id} when #{@clear_command} was typed and may be lost"
@@ -259,6 +264,37 @@ module Workspace
       facts&.dig(:hooks) == true
     end
 
+    # Whether a refusal may call the pane hung, here and in {Workspace::WorkflowPanes}:
+    # its turn is marked so and it waits on no person, since Escape would answer the
+    # question there.
+    #
+    # @param row [Hash{String=>Object}, false, nil] the pane's `sessions` row
+    # @return [Boolean]
+    def self.hung?(row)
+      return false unless row
+      row["turn_stuck"] == true && [row["state"], row["activity_state"]].none?("waiting")
+    end
+
+    # What a refusal says of a pane whose turn is marked as hung, here and in
+    # {Workspace::WorkflowPanes}. It does not say that Escape frees the agent, since
+    # nothing shows that it does.
+    #
+    # @param pane_id [String]
+    # @param row [Hash{String=>Object}] the pane's `sessions` row
+    # @param now [Time]
+    # @param untouched [String] what was not done, e.g. "/clear was not typed"
+    # @param after [String] what to do once the pane is free
+    # @return [String]
+    def self.hung_message(pane_id, row, now, untouched:, after:)
+      silent = begin
+        " for #{Duration.humanize([now - Time.iso8601(row["last_event_at"]), 0].max)}" if row["last_event_at"]
+      rescue ArgumentError
+        nil
+      end
+      "the agent in pane #{pane_id} looks hung: its screen shows a running turn, but it has sent no events#{silent}; #{untouched}. " \
+        "Press Escape in pane #{pane_id} or stop its agent, then #{after}"
+    end
+
     private
 
     # Looks the reading up by pane id, then by the agent's pid, as the
@@ -287,6 +323,17 @@ module Workspace
 
     def busy_failure(reason, message)
       failure("pane_busy", message).merge("reason" => reason)
+    end
+
+    # A refusal of a busy pane, saying that the pane is hung when the monitor has
+    # marked it. One that waits on a person, then or by now, stays as it is ({.hung?}).
+    def named_hung(pane_id, failed, run_id)
+      return failed if failed["error"] != "pane_busy" || failed["reason"] == "waiting"
+      row = @turn_stuck.call(pane_id)
+      return failed unless self.class.hung?(row)
+
+      failed.merge("reason" => "turn_stuck", "message" => self.class.hung_message(pane_id, row, @wall_clock.call,
+        untouched: "#{@clear_command} was not typed", after: run_id ? "resume the run" : "try again"))
     end
 
     # Waits until the pane has stopped changing for QUIET_FOR and the agent

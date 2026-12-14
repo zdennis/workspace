@@ -62,7 +62,8 @@ module Workspace
           turn_over: method(:main_turn_missing),
           screen_ready: ->(id) { @idle_prompt_check.refusal(@monitor&.typing_facts(id), styled_screen(id)) },
           subagents_running: ->(id) { @monitor&.background_subagents(id) },
-          run_bound: method(:pane_bound_to_run?)
+          run_bound: method(:pane_bound_to_run?),
+          turn_stuck: method(:hung_row)
         )
         restart.call(pane_id: pane_id, prompt: prompt, force: force, confirm_timeout: timeout, run_id: run_id, waiting: !client.nil?)
       rescue => e
@@ -96,6 +97,12 @@ module Workspace
 
       found = @transcript_summary.main_activity_after?(evidence[:transcript_path], evidence[:since])
       found && "transcript_activity:#{found}"
+    end
+
+    # The pane's `sessions` row when its turn is marked as hung, else false.
+    def hung_row(pane_id)
+      return false unless @monitor&.turn_stuck?(pane_id)
+      @monitor.snapshot["panes"].find { |row| row["pane_id"] == pane_id && row["turn_stuck"] } || false
     end
 
     def styled_screen(pane_id)

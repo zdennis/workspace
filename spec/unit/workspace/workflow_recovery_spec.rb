@@ -855,7 +855,7 @@ RSpec.describe Workspace::WorkflowRecovery do
       described_class.new(change: change, store: store, dispatch: dispatch, progress: progress, evaluation: evaluation, panes: panes, clock: -> { clock_at.first })
     end
 
-    def pane(state, idle_seconds) = RecordingWorkflowPanes.new(rows: {"%3" => {"kind" => "claude", "state" => state, "idle_seconds" => idle_seconds}})
+    def pane(state, idle_seconds, **rest) = RecordingWorkflowPanes.new(rows: {"%3" => {"kind" => "claude", "state" => state, "idle_seconds" => idle_seconds, **rest}})
 
     it "types the line again once its retry is due and the pane is settled, as the sweep's redelivery does" do
       stored(undelivered)
@@ -897,6 +897,17 @@ RSpec.describe Workspace::WorkflowRecovery do
       expect(with_panes(pane("idle", 2)).tick("wr_1", actor: "daemon")).to be_nil
       expect(dispatch.calls).to be_empty
       expect(store.runs["wr_1"]["steps"]["build"]["attempts"].first).not_to have_key("redelivered")
+    end
+
+    it "spends no retry on a pane whose turn is marked as hung, and goes on once the mark clears" do
+      stored(undelivered)
+
+      expect(with_panes(pane("idle", 10, "turn_stuck" => true)).tick("wr_1", actor: "daemon")).to be_nil
+      expect(dispatch.calls).to be_empty
+      expect(store.runs["wr_1"]["steps"]["build"]["attempts"].first).not_to have_key("redelivered")
+
+      expect(with_panes(pane("idle", 10, "turn_stuck" => false)).tick("wr_1", actor: "daemon")).to be_a(Workspace::WorkflowRun)
+      expect(dispatch.calls.size).to eq(1)
     end
 
     it "types nothing before the retry is due or with no reader of the pane" do

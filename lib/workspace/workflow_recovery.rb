@@ -721,13 +721,15 @@ module Workspace
 
     # Before the lock: the step and failed attempt whose undelivered line may be typed again now, because its retry is
     # due ({WorkflowTransitions.redelivery}) and its pane is settled ({WorkflowPanes.settled?}, the sweep's own test).
-    # Nil otherwise, or when the daemon does not answer: the sweep then handles a gone pane or a stopped daemon.
+    # Nil otherwise, or when the daemon does not answer: the sweep then handles a gone pane or a stopped daemon. Nil too
+    # while the pane's turn is marked as hung (`turn_stuck`), so a pane that can't take the line uses up no retry.
     def undelivered_ready(run_id)
       return nil unless @panes
       run = @store.run(run_id)
       return nil unless WorkflowTransitions.redelivery(run.to_h, @clock.call)&.fetch(:state) == :due
       pane = WorkflowRun.step_scoped?(run.to_h, run.current) ? run.pane_for(run.current) : run.pane
-      return nil unless pane && WorkflowPanes.settled?(@panes.pane_row(run.workspace, pane), @clock.call)
+      row = pane && @panes.pane_row(run.workspace, pane)
+      return nil if row.nil? || row["turn_stuck"] || !WorkflowPanes.settled?(row, @clock.call)
       [run.current, run.step(run.current).last_attempt&.n]
     rescue Workspace::Error, SystemCallError
       nil

@@ -1414,6 +1414,17 @@ RSpec.describe Workspace::Commands::Workflow do
       expect(output.string).to include("  refused: the next line was not typed because pane %5 looked busy: working since 12:01:02, judged from the pane's screen\n")
     end
 
+    it "says a pane marked as hung looked hung, since when and how long it has been silent" do
+      refused = shown("pane" => "%5", "current" => {"step" => "plan", "attempt" => 1, "state" => "running", "reason" => nil, "flags" => [],
+                                                    "refusal" => {"error" => "pane_busy", "reason" => "turn_stuck",
+                                                                  "seen" => {"state" => "working", "turn_stuck" => true, "turn_stuck_since" => "2026-10-04T12:31:02.000Z", "last_event_at" => "2026-10-04T12:01:02Z"}}})
+      allow(status).to receive(:runs).with(workspace: "app", all: false, going: false, since: nil).and_return("runs" => [refused], "warnings" => [])
+
+      command.status(scope: workspace_scope("app"))
+
+      expect(output.string).to include("  refused: the next line was not typed because pane %5 looked hung: working, marked as hung at 12:31:02, no events since 12:01:02\n")
+    end
+
     it "names an agent hook as what set a refused pane's state, and leaves out a since it does not have" do
       refused = shown("current" => {"step" => "plan", "attempt" => 1, "state" => "running", "reason" => nil, "flags" => [],
                                     "refusal" => {"error" => "pane_busy", "seen" => {"state" => "working", "changed_by" => "UserPromptSubmit"}}})
@@ -2114,6 +2125,13 @@ RSpec.describe Workspace::Commands::Workflow do
         expect(output.string.scan("looked busy").size).to eq(1)
         expect(row["waits"]).to include("kind" => "pane_busy", "pane" => "%5",
           "text" => "The run waits for its pane: the next line was not typed because pane %5 looked busy: working.")
+      end
+
+      it "says the run waits for a pane that looks hung, under the same kind" do
+        waiting("refusal" => {"error" => "pane_busy", "reason" => "turn_stuck", "seen" => {"state" => "working", "turn_stuck" => true}})
+
+        expect(command.resume(run: "wr_1")["waits"]).to include("kind" => "pane_busy", "pane" => "%5",
+          "text" => "The run waits for its pane: the next line was not typed because pane %5 looked hung: working, marked as hung.")
       end
 
       it "still shows a refusal that a pending park comes before" do
