@@ -1763,16 +1763,19 @@ module Workspace
       end
     end
     work_reader = work_reader_over.call(status: workflow_status, monitor_for: ->(workspace) { WorkReader::DaemonMonitor.new(workspace: workspace, client: agent_snapshot_client) }, project_of: ->(workspace) { work_project_names_of.call[workspace] })
-    work_command = Commands::Work.new(reader: work_reader, run_store: workflow_store, status: workflow_status, scope: status_scope, task_store: task_store,
-      queue_workspaces: -> { Dir.glob(config.work_queue_path("*")).map { |path| File.basename(File.dirname(path)) } & project_config.available_projects },
-      plan_workspaces: lambda do
-        project_config.available_projects.select do |workspace|
-          File.file?(plan_command.path_for(workspace))
-        rescue Workspace::Error, SystemCallError
-          false
-        end
-      end,
-      digest_store: DigestStore.new(path: File.join(config.digest_dir, "situations.json")), output: output)
+    build_work_command = lambda do |reader:|
+      Commands::Work.new(reader: reader, run_store: workflow_store, status: workflow_status, scope: status_scope, task_store: task_store,
+        queue_workspaces: -> { Dir.glob(config.work_queue_path("*")).map { |path| File.basename(File.dirname(path)) } & project_config.available_projects },
+        plan_workspaces: lambda do
+          project_config.available_projects.select do |workspace|
+            File.file?(plan_command.path_for(workspace))
+          rescue Workspace::Error, SystemCallError
+            false
+          end
+        end,
+        digest_store: DigestStore.new(path: File.join(config.digest_dir, "situations.json")), output: output)
+    end
+    work_command = build_work_command.call(reader: work_reader)
     next_command = Commands::Next.new(reader: work_reader, run_store: workflow_store, status: workflow_status, scope: status_scope, catalog: project_catalog, output: output)
     # The cockpit gets its own Focus, Workflow, Inbox and Ask with captured output, built through the same
     # build_*_command lambdas as the shared ones, and only when `cockpit` runs.
@@ -1784,8 +1787,11 @@ module Workspace
       cockpit_inbox_error_output = StringIO.new
       cockpit_ask_output = StringIO.new
       cockpit_ask_error_output = StringIO.new
+      # The cockpit's own reader builds no run marks (dots, loops), which its rows never show, so a reread stays light.
+      cockpit_work = build_work_command.call(reader: work_reader_over.call(status: workflow_status, monitor_for: ->(workspace) { WorkReader::DaemonMonitor.new(workspace: workspace, client: agent_snapshot_client) }, project_of: ->(workspace) { work_project_names_of.call[workspace] }, marks: false))
       Commands::Cockpit.new(
         digest_factory: digest_factory,
+        work_items: -> { cockpit_work.document.fetch("items") },
         view: CockpitView.new,
         terminal_factory: -> { CockpitTerminal.new(input: terminal_input, output: output) },
         output: output,

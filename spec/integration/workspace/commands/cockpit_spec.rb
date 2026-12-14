@@ -222,4 +222,38 @@ RSpec.describe Workspace::Commands::Cockpit do
       expect(answer_terminal.frames.last).to include("Typed the answer into pane %7")
     end
   end
+
+  context "with --once over a workspace queue and a project queue" do
+    def queue_store(file, **owner)
+      Workspace::WorkQueueStore.new(path: File.join(dir, file), history: Workspace::WorkQueueHistory.new(path: File.join(dir, "#{file}.history.jsonl")), **owner)
+    end
+
+    it "shows both with their queue and position" do
+      ws = queue_store("ws.json", workspace: "alpha")
+      ws.add(kind: "go", spec: {"text" => "first task"})
+      ws.add(kind: "go", spec: {"text" => "second task"})
+      pj = queue_store("pj.json", project: "proj")
+      pj.add(kind: "go", spec: {"text" => "project task"})
+      goal_reader = instance_double(Workspace::GoalReader, read: {"state" => "none"})
+      reader = Workspace::WorkReader.new(status: instance_double(Workspace::WorkflowStatus, runs: {"runs" => []}),
+        goal_reader_for: ->(_) { goal_reader }, queue_store_for: ->(_) { ws },
+        run_store: instance_double(Workspace::WorkflowRunStore, going: []),
+        socket_block: instance_double(Workspace::TmuxSocketBlock, for: {"socket" => nil, "session" => "alpha"}),
+        project_queue_names: -> { ["proj"] }, project_queue_store_for: ->(_) { pj })
+      work = Workspace::Commands::Work.new(reader: reader, run_store: instance_double(Workspace::WorkflowRunStore, going: []),
+        status: instance_double(Workspace::WorkflowStatus), scope: instance_double(Workspace::StatusScope),
+        task_store: instance_double(Workspace::TaskStore, latest_by_workspace: {}), queue_workspaces: -> { ["alpha"] },
+        plan_workspaces: -> { [] }, digest_store: store, output: StringIO.new)
+      out = StringIO.new
+      cockpit = described_class.new(digest_factory: digest_factory, view: Workspace::CockpitView.new,
+        terminal_factory: -> { raise "--once opens no terminal" }, output: out, work_items: -> { work.document.fetch("items") })
+
+      cockpit.call(once: true, width: 100, height: 30)
+
+      expect(out.string).to include("WORK (3)")
+      expect(out.string).to include("first task").and include("alpha#1")
+      expect(out.string).to include("second task").and include("alpha#2")
+      expect(out.string).to include("project task").and include("@proj#1")
+    end
+  end
 end

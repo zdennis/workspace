@@ -876,4 +876,241 @@ RSpec.describe Workspace::Commands::Cockpit do
       follow_thread_ended
     end
   end
+
+  describe "the Work section" do
+    def work_item(id, title, queue: {"workspace" => "ws"}, position: 1)
+      {"id" => id, "kind" => "queue", "state" => "queued", "title" => title, "workspace" => "ws", "project" => "proj",
+       "queue" => queue, "position" => position, "tmux" => {},
+       "reason" => {"code" => "queued", "text" => "waiting", "since" => "2026-12-06T11:00:00Z"}}
+    end
+
+    let(:first_items) { [work_item("queue:ws:1", "first job")] }
+    let(:work_reads) { [] }
+    let(:work_items) do
+      reads = work_reads
+      items = first_items
+      lambda do
+        reads << 1
+        items
+      end
+    end
+
+    it "once draws the work rows with their queue and position" do
+      bare = described_class.new(digest_factory: digest_factory, view: view, terminal_factory: terminal_factory,
+        output: output, clock: clock, work_items: work_items)
+
+      bare.call(once: true, height: 30)
+
+      expect(work_reads.size).to eq(1)
+      expect(output.string).to include("WORK (1)").and include("first job").and include("ws#1")
+    end
+
+    it "once shows a failing read on the status line and no rows" do
+      bare = described_class.new(digest_factory: digest_factory, view: view, terminal_factory: terminal_factory,
+        output: output, clock: clock, work_items: -> { raise Workspace::Error, "queue file unreadable" })
+
+      bare.call(once: true, height: 30)
+
+      expect(output.string).to include("Could not read work: queue file unreadable")
+      expect(output.string).not_to include("WORK (")
+    end
+
+    context "while live, after a digest change" do
+      let(:release) { Queue.new }
+      let(:reads) { Queue.new }
+      let(:follow) do
+        gate = release
+        lambda do |out, sleeper|
+          out.puts JSON.generate({"type" => "follow_started", "cursor" => "d1.5", "counts" => {}})
+          gate.pop
+          out.puts JSON.generate({"type" => "situation_updated", "cursor" => "d1.6", "situation" => stuck.merge("rev" => 2)})
+          loop { sleeper.call(0.25) }
+        rescue Interrupt
+          nil
+        end
+      end
+      let(:command) do
+        queue = reads
+        described_class.new(digest_factory: digest_factory, view: view, terminal_factory: terminal_factory,
+          output: output, clock: clock, work_interval: 60, work_items: -> { queue.pop })
+      end
+
+      it "rereads the items and shows a new queued item" do
+        reads << [work_item("queue:ws:1", "first job")]
+        reads << [work_item("queue:ws:1", "first job"), work_item("queue:ws:2", "second job", position: 2)]
+        keys.replace([{until: -> {
+          release << :go if release.empty? && release.num_waiting > 0
+          last_frame.include?("first job")
+        }, key: :down}, {until: -> { last_frame.include?("second job") }, key: "q"}])
+
+        run_cockpit
+
+        expect(last_frame).to include("WORK (2)").and include("second job").and include("ws#2")
+        follow_thread_ended
+      end
+
+      it "keeps the old rows and shows the error when a reread fails" do
+        reads << [work_item("queue:ws:1", "first job")]
+        reads << StandardError.new("boom")
+        failing = Class.new do
+          def initialize(queue) = @queue = queue
+
+          def call
+            item = @queue.pop
+            raise item if item.is_a?(Exception)
+            item
+          end
+        end.new(reads)
+        failing_command = described_class.new(digest_factory: digest_factory, view: view, terminal_factory: terminal_factory,
+          output: output, clock: clock, work_interval: 60, work_items: failing)
+        keys.replace([{until: -> {
+          release << :go if release.empty? && release.num_waiting > 0
+          last_frame.include?("Could not read work: boom")
+        }, key: "q"}])
+
+        runner = Thread.new { failing_command.call(tty: true) }
+        runner.report_on_exception = false
+        expect(runner.join(3)).not_to be_nil
+        expect(last_frame).to include("first job").and include("Could not read work: boom")
+        follow_thread_ended
+      end
+    end
+
+    context "when digest changes come while a reread is running" do
+      let(:lines) { Queue.new }
+      let(:read_gate) { Queue.new }
+      let(:work_threads) { [] }
+      let(:follow) do
+        gate = lines
+        lambda do |out, sleeper|
+          out.puts JSON.generate({"type" => "follow_started", "cursor" => "d1.5", "counts" => {}})
+          (1..5).each do |n|
+            gate.pop
+            out.puts JSON.generate({"type" => "situation_updated", "cursor" => "d1.#{5 + n}",
+                                    "situation" => stuck.merge("rev" => 1 + n, "reason" => "change #{n}")})
+          end
+          loop { sleeper.call(0.25) }
+        rescue Interrupt
+          nil
+        end
+      end
+      let(:command) do
+        reads = work_reads
+        gate = read_gate
+        threads = work_threads
+        source = lambda do
+          reads << 1
+          case reads.size
+          when 1 then [work_item("queue:ws:1", "first job")]
+          when 2
+            threads << Thread.current
+            gate.pop
+            [work_item("queue:ws:1", "second read")]
+          else [work_item("queue:ws:1", "read #{reads.size}")]
+          end
+        end
+        described_class.new(digest_factory: digest_factory, view: view, terminal_factory: terminal_factory,
+          output: output, clock: clock, work_interval: 60, work_items: source)
+      end
+
+      it "makes one reread for the whole burst, not one per change" do
+        keys.replace([
+          {until: -> { lines.num_waiting > 0 }, key: nil},
+          {until: -> {
+            lines << :go if lines.empty? && lines.num_waiting > 0 && work_reads.size == 1
+            read_gate.num_waiting > 0
+          }, key: nil},
+          {until: -> {
+            lines << :go if lines.empty? && lines.num_waiting > 0
+            last_frame.include?("change 5")
+          }, key: nil},
+          {until: -> {
+            read_gate << :go if read_gate.num_waiting > 0
+            last_frame.include?("read 3") && work_threads.first.status == "sleep"
+          }, key: "q"}
+        ])
+
+        run_cockpit
+
+        expect(last_frame).to include("read 3")
+        expect(work_reads.size).to eq(3)
+        expect(work_threads.first.join(1)).not_to be_nil
+        follow_thread_ended
+      end
+    end
+
+    context "when the work source raises something other than a StandardError" do
+      let(:command) do
+        reads = work_reads
+        source = lambda do
+          reads << 1
+          raise NotImplementedError, "loader broke" if reads.size > 1
+          [work_item("queue:ws:1", "first job")]
+        end
+        described_class.new(digest_factory: digest_factory, view: view, terminal_factory: terminal_factory,
+          output: output, clock: clock, work_interval: 0.01, work_items: source)
+      end
+
+      it "says the work feed stopped, keeps the rows and makes no more reads" do
+        keys.replace([{until: -> { last_frame.include?("Work feed stopped") }, key: "q"}])
+
+        run_cockpit
+
+        expect(last_frame).to include("Work feed stopped: loader broke").and include("first job")
+        expect(work_reads.size).to eq(2)
+        follow_thread_ended
+      end
+    end
+
+    context "when a reread hangs at quit" do
+      let(:blocked) { Queue.new }
+      let(:work_threads) { [] }
+      let(:command) do
+        reads = work_reads
+        hang = blocked
+        threads = work_threads
+        source = lambda do
+          reads << 1
+          return [work_item("queue:ws:1", "first job")] if reads.size == 1
+          threads << Thread.current
+          hang.pop
+        end
+        described_class.new(digest_factory: digest_factory, view: view, terminal_factory: terminal_factory,
+          output: output, clock: clock, work_interval: 0.01, join_timeout: 0.05, work_items: source)
+      end
+
+      it "returns within the join limit and leaves no work thread behind" do
+        quit_at = nil
+        keys.replace([{until: -> {
+          next false unless blocked.num_waiting > 0
+          quit_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        }, key: "q"}])
+
+        run_cockpit
+
+        expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - quit_at).to be < 0.9
+        expect(work_threads.first.alive?).to be(false)
+        expect(work_reads.size).to eq(2)
+        follow_thread_ended
+      end
+    end
+  end
+
+  context "when the follow thread raises something other than a StandardError" do
+    let(:follow) do
+      lambda do |out, _sleeper|
+        out.puts JSON.generate({"type" => "follow_started", "cursor" => "d1.5", "counts" => {}})
+        raise NotImplementedError, "digest loader broke"
+      end
+    end
+
+    it "shows the live feed stopped on the status line" do
+      keys.replace([{until: -> { last_frame.include?("Live feed stopped") }, key: "q"}])
+
+      run_cockpit
+
+      expect(last_frame).to include("Live feed stopped: digest loader broke")
+      follow_thread_ended
+    end
+  end
 end

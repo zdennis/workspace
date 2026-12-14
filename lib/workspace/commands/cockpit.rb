@@ -17,7 +17,10 @@ module Workspace
       # Seconds a key read waits before the loop drains the follow queue and redraws.
       KEY_TIMEOUT = 0.25
 
-      # Seconds quit waits for the follow thread to end before it stops waiting.
+      # Seconds between two rereads of the work items while live; a digest change rereads at once.
+      WORK_INTERVAL = 3
+
+      # Seconds quit waits for the follow and work threads to end, together, before it kills them.
       JOIN_TIMEOUT = 1
 
       # The status line text for a key the selected situation does not offer.
@@ -75,6 +78,10 @@ module Workspace
 
       # @param digest_factory [#call] `call(output:, sleeper:)` builds a {DigestCommand} that prints into
       #   +output+ and waits between follow batches through +sleeper+
+      # @param work_items [#call, nil] `call` gives the work items ({WorkItems} shape); nil shows no Work section.
+      #   It runs on the key loop's thread for the first read and on a background thread for every reread.
+      # @param work_interval [Numeric] seconds between rereads while live
+      # @param join_timeout [Numeric] seconds quit waits for both background threads, together, before killing them
       # @param view [Workspace::CockpitView] draws a frame
       # @param terminal_factory [#call] builds a {Workspace::CockpitTerminal}
       # @param output [IO] where `once:` prints its frame
@@ -98,10 +105,13 @@ module Workspace
       # @param workspace_root [#call, nil] `call(name)` gives a workspace's checkout path, or nil when it is gone
       # @param project_detector [Workspace::ProjectDetector, nil] names the workspace a checkout path belongs to
       # @param env [Hash{String=>String}] the environment the cockpit reads (`TMUX_PANE`), never `ENV`
-      def initialize(digest_factory:, view:, terminal_factory:, output: $stdout, clock: Time, focus: nil, focus_output: nil, tmux: nil,
+      def initialize(digest_factory:, view:, terminal_factory:, work_items: nil, work_interval: WORK_INTERVAL, join_timeout: JOIN_TIMEOUT, output: $stdout, clock: Time, focus: nil, focus_output: nil, tmux: nil,
         workflow: nil, workflow_output: nil, workflow_error_output: nil, inbox: nil, inbox_output: nil, inbox_error_output: nil,
         ask: nil, ask_output: nil, ask_error_output: nil, workspace_root: nil, project_detector: nil, env: {})
         @digest_factory = digest_factory
+        @work_items = work_items
+        @work_interval = work_interval
+        @join_timeout = join_timeout
         @view = view
         @terminal_factory = terminal_factory
         @output = output
@@ -143,9 +153,10 @@ module Workspace
       private
 
       def print_once(width, height, only, color)
-        model = CockpitModel.new(read_document(only))
+        @work_error = nil
+        model = CockpitModel.new(read_document(only), work: first_work)
         @output.puts @view.render(model, width: width || DEFAULT_WIDTH, height: height || DEFAULT_HEIGHT,
-          color: color == true, now: @clock.now)
+          color: color == true, now: @clock.now, status: @work_error)
       end
 
       # The key loop. The status line, the overlay and the detail switch live for one call; the actions keys
@@ -153,17 +164,20 @@ module Workspace
       def run(terminal, width, height, only, color)
         @status = nil
         @feed_error = nil
+        @work_error = nil
         @overlay = nil
         @redraw = false
         @detail = true
         @size = [height, width]
-        model = CockpitModel.new(read_document(only))
+        model = CockpitModel.new(read_document(only), work: first_work)
         feed = Queue.new
         stop = Queue.new
+        work_wake = Queue.new
         thread = start_follow(model.cursor, only, feed, stop)
+        work_thread = start_work(feed, work_wake)
         drawn = nil
         loop do
-          drain(feed, model, only)
+          drain(feed, model, only, work_thread && work_wake)
           frame = render(model, terminal, width, height, color)
           terminal.draw(frame) unless frame == drawn && !@redraw
           @redraw = false
@@ -171,13 +185,13 @@ module Workspace
           break if key(terminal.read_key(timeout: KEY_TIMEOUT), model, terminal) == :quit
         end
       ensure
-        stop_follow(thread, stop)
+        stop_threads(thread, stop, work_thread, work_wake)
       end
 
       def render(model, terminal, width, height, color)
         rows, cols = terminal.size
         @view.render(model, width: width || cols, height: height || rows, color: color, overlay: @overlay,
-          status: @status || @feed_error, now: @clock.now, detail: @detail)
+          status: @status || @feed_error || @work_error, now: @clock.now, detail: @detail)
       end
 
       # What one key does. An overlay takes the keys first: Esc closes it and Ctrl-C quits.
@@ -441,32 +455,48 @@ module Workspace
           digest.call(follow: true, json: true, only: only, since: cursor)
         rescue Interrupt
           nil
-        rescue => e
+        rescue Exception => e # rubocop:disable Lint/RescueException
           feed << [:error, "Live feed stopped: #{e.message}"]
         end
         thread.report_on_exception = false
         thread
       end
 
-      # Asks the follow thread to stop and waits a bounded time for it, so a batch that hangs can't hold quit.
-      def stop_follow(thread, stop)
-        return unless thread
-        stop << :stop
-        return if thread.join(JOIN_TIMEOUT)
-        thread.kill
-        thread.join(1)
+      # Signals both background threads first, then waits for them against one shared deadline and kills what
+      # is still going, so a hung batch or read can't hold quit much past +join_timeout+.
+      def stop_threads(follow, stop, work, wake)
+        stop&.push(:stop)
+        wake&.close
+        deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + @join_timeout
+        [follow, work].compact.each do |thread|
+          next if thread.join([deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC), 0].max)
+          thread.kill
+          thread.join(@join_timeout)
+        end
       end
 
-      def drain(feed, model, only)
+      # Applies what the threads queued. Of several work results only the last is applied.
+      def drain(feed, model, only, work_wake)
+        changed = false
+        work = nil
         until feed.empty?
           kind, value = feed.pop
-          if kind == :error
+          case kind
+          when :error
             @feed_error = value
+          when :work
+            @work_error = nil
+            work = value
+          when :work_error
+            @work_error = value
           else
             @feed_error = nil
+            changed = true
             model.apply_line(value)
           end
         end
+        model.replace_work(work) if work
+        work_wake << :wake if changed && work_wake
         reload(model, only) if model.reload_needed?
       end
 
@@ -475,6 +505,47 @@ module Workspace
         @feed_error = nil
       rescue Workspace::Error, JSON::ParserError => e
         @status = "Could not read the digest again: #{e.message}"
+      end
+
+      # The work items, or none when no source was given.
+      def read_work
+        @work_items ? @work_items.call : []
+      end
+
+      # The first read, on the key loop's thread: a failure shows on the status line and leaves the section empty.
+      def first_work
+        read_work
+      rescue => e
+        @work_error = "Could not read work: #{e.message}"
+        []
+      end
+
+      # Rereads the work items every +work_interval+ seconds and whenever the key loop wakes it, and hands each
+      # result to the key loop through +feed+. Hold and release write no event, so only a reread sees them.
+      # Wakes queued before a read starts are dropped, so a burst of changes makes one read. Closing +wake+ stops
+      # the thread, and a read that ends after that is dropped. A failed read sends its message and keeps the
+      # last items; anything worse than a StandardError ends the thread with a message.
+      def start_work(feed, wake)
+        return nil unless @work_items
+        interval = @work_interval
+        thread = Thread.new do
+          loop do
+            wake.pop(timeout: interval)
+            break if wake.closed?
+            wake.clear
+            begin
+              items = @work_items.call
+              break if wake.closed?
+              feed << [:work, items]
+            rescue => e
+              feed << [:work_error, "Could not read work: #{e.message}"]
+            end
+          end
+        rescue Exception => e # rubocop:disable Lint/RescueException
+          feed << [:work_error, "Work feed stopped: #{e.message}"]
+        end
+        thread.report_on_exception = false
+        thread
       end
 
       def read_document(only)
