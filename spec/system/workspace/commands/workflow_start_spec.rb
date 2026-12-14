@@ -573,6 +573,48 @@ RSpec.describe Workspace::Commands::WorkflowStart do
     end
   end
 
+  describe "an own branch from the caller" do
+    it "keeps a prompt with one ticket key as free text on the given branch" do
+      row = command.call(id: "flow", prompt: "Fix PROJ-1 today", own_branch: "item-1", dry_run: true)
+
+      expect(row).to include("branch" => "item-1", "would_create" => true, "ticket" => nil)
+      expect(row["inputs"]["task"]).to eq("Fix PROJ-1 today")
+      expect(ticket_source).not_to have_received(:fetch)
+    end
+
+    it "keeps a prompt with two ticket keys as free text, with no refusal" do
+      row = command.call(id: "flow", prompt: "PROJ-1 and PROJ-2, pick one", own_branch: "item-2", dry_run: true)
+
+      expect(row).to include("branch" => "item-2")
+      expect(row["warnings"]).to eq([])
+    end
+
+    it "reuses an existing worktree of that name" do
+      branches << "item-1"
+      worktrees << "/src/app/.worktrees/item-1"
+
+      row = command.call(id: "flow", prompt: "x", own_branch: "item-1", dry_run: true)
+
+      expect(row).to include("branch" => "item-1", "would_create" => false)
+    end
+
+    it "starts with only a workflow id" do
+      row = command.call(id: "flow", own_branch: "item-3", dry_run: true)
+
+      expect(row).to include("outcome" => "dry_run", "branch" => "item-3", "would_create" => true)
+    end
+
+    it "is refused with a ref" do
+      expect { command.call(id: "flow", ref: "PROJ-1", own_branch: "item-1", dry_run: true) }.to raise_error(Workspace::UsageError, /own_branch/)
+    end
+
+    it "leaves the --branch refusal beside a prompt that names a ref as it was" do
+      expect { command.call(id: "flow", prompt: "see PROJ-1", branch: "mine", dry_run: true) }.to raise_error(
+        Workspace::UsageError, "--branch names the branch for a --prompt; with a REF, even one the prompt names, the branch comes from the ref."
+      )
+    end
+  end
+
   it "asks for --branch when the prompt has no letters or digits" do
     expect { command.call(id: "flow", prompt: "!!!") }.to raise_error(Workspace::UsageError, /--branch/)
   end

@@ -100,6 +100,7 @@ module Workspace
       # @param here [Here, nil] run in this checkout instead of making one; the ref's checkout must be the same directory
       # @param force [Boolean] start although the workflow's `applies_to:` leaves out the ref's kind
       # @param derived_branch [String, nil] the branch name for a prompt start, picked by the caller (`go`); unlike +branch+ it is still a derived name, so an existing branch of that name is refused with `branch_exists`
+      # @param own_branch [String, nil] a branch the caller names for a prompt start (the work queue's worktree items, through `go` or directly): used like +branch+, an existing branch or worktree of that name is reused, but the prompt is never read for a ref and it needs no prompt or inputs; with +ref+ it is a usage error
       # @param file [String, nil] a workflow definition file to run instead of an installed one (`--file`); read through
       #   {Workspace::WorkflowCatalog#load_file}, so it names no id, ref router or positional workflow
       # @param root [String, nil] the checkout to read the project, catalog and branches from; nil reads the process's own (`@git.root`)
@@ -115,34 +116,36 @@ module Workspace
       #   `branch_exists` when the ref's checkout is not the one it runs in; for a workflow that needs files and a new
       #   branch, `unknown_base` when git can't find +base+ or the default branch
       def call(id: nil, ref: nil, positional: nil, prompt: nil, branch: nil, slug: false, inputs: {}, note: nil, base: nil, headless: false,
-        agent_kind: nil, prompt_timeout: nil, dry_run: false, here: nil, force: false, route: false, derived_branch: nil, file: nil, root: nil)
+        agent_kind: nil, prompt_timeout: nil, dry_run: false, here: nil, force: false, route: false, derived_branch: nil, own_branch: nil, file: nil, root: nil)
         prompt = prompt.to_s.strip
         prompt = nil if prompt.empty?
         root ||= @git.root
         project = catalog_project(root)
         raise Workspace::UsageError, "--file takes the place of the workflow ID: use `workflow start --file PATH REF`." if file && (id || positional || route)
         id, ref = split(id, ref, positional, prompt, project) unless file
+        raise Workspace::UsageError, "own_branch names the branch for a prompt; with a REF the branch comes from the ref." if ref && own_branch
+        branch ||= own_branch
         warnings = []
         routed = nil
-        ref = ref_from_prompt(prompt, root, warnings, id: id, file: file) if ref.nil? && prompt
+        ref = ref_from_prompt(prompt, root, warnings, id: id, file: file) if ref.nil? && prompt && !own_branch
         # A named id's unknown_workflow outranks the usage errors of the chain below; a default is
         # read only after they pass. The prompt's own refusals above (two refs) outrank it all.
         if file
           definition = load_file!(file, project, warnings)
           id = definition.id
-          check_usage!(ref, prompt, branch, definition: definition, inputs: inputs)
+          check_usage!(ref, prompt, branch, definition: definition, inputs: inputs, own: own_branch)
           where = locate_project(root)
         elsif route
-          check_usage!(ref, prompt, branch)
+          check_usage!(ref, prompt, branch, own: own_branch)
           where = locate_project(root)
           id, routed = route_ref(ref, root: root, force: force, dry_run: dry_run)
           definition = @catalog.find(id, project: project)
         elsif id
           definition = @catalog.find(id, project: project)
-          check_usage!(ref, prompt, branch, definition: definition, inputs: inputs)
+          check_usage!(ref, prompt, branch, definition: definition, inputs: inputs, own: own_branch)
           where = locate_project(root)
         else
-          check_usage!(ref, prompt, branch)
+          check_usage!(ref, prompt, branch, own: own_branch)
           where = locate_project(root)
           id = default_id(ref, project)
           definition = @catalog.find(id, project: project)
@@ -279,12 +282,12 @@ module Workspace
         [route["workflow"], route.merge("ref" => ref).slice("ref", "kind", "workflow", "source", "scope", "key", "definition_source")]
       end
 
-      def check_usage!(ref, prompt, branch, definition: nil, inputs: {})
+      def check_usage!(ref, prompt, branch, definition: nil, inputs: {}, own: nil)
         # An input-only start (no REF, no prompt) is the person's intent when they named the
         # workflow and passed inputs; the required ones are judged later, by preflight, whose
         # `input_required` names what is missing. Without a named workflow there is no kind to
         # route by, so the bare shape keeps today's refusal.
-        raise Workspace::UsageError, "workflow start needs a REF (a ticket, pull request, issue or branch) or --prompt TEXT." if !ref && !prompt && !(definition && !inputs.empty?)
+        raise Workspace::UsageError, "workflow start needs a REF (a ticket, pull request, issue or branch) or --prompt TEXT." if !ref && !prompt && !(definition && !inputs.empty?) && !own
         raise Workspace::UsageError, "--branch names the branch for a --prompt; with a REF, even one the prompt names, the branch comes from the ref." if ref && branch
       end
 

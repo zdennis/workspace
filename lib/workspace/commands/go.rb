@@ -93,11 +93,13 @@ module Workspace
       # @param note [String, nil] added to every step's instructions of the run `go` starts
       # @param project [String, nil] a project name, member workspace name or path (`--project`), read as `projects show` reads it: go starts a
       #   new worktree workspace in that project's main checkout, whatever the working directory. It needs a ref or free text, and is refused with +here+ or +checkout+
+      # @param branch [String, nil] the branch a new workspace started from free text works on; it takes the place of the branch namer and the combined name,
+      #   goes through {#refuse_slug!} and reaches {WorkflowStart#call} as +own_branch+, so the text is never read for a ref there. A ref read out of the text still wins, with its own branch
       # @return [Hash{String=>Object}] the row of `workflow run` or `workflow start` (of `plan task add` on the task path, route `task`), plus "decision" (+workflow+, +source+,
       #   +kind+, +route+, +reason+, +extracted+: the token read out of the text, else nil) and "warnings"
       # @raise [Workspace::UsageError] an empty argument, +project+ with +here+, +checkout+ or no argument, an ambiguous +project+, no argument where `go` can't run in place, `--here` with a ref for another branch, or free text with no letters or digits for a new branch, or `--text` with no argument or one holding no whitespace
       # @raise [Workspace::Error] outside a git repository; code `go_here_unavailable` (`--here` where this checkout can't run in place), `unknown_project`, `unknown_ref`, `unknown_base`, `branch_not_allowed`, `branch_exists`, `workflow_needs_claude`, or any of {WorkflowStart#call} and {Workflow#run}
-      def call(argument: nil, workflow: nil, inputs: {}, headless: false, dry_run: false, caller_pane: nil, here: false, base: nil, text: false, file: nil, checkout: nil, note: nil, project: nil)
+      def call(argument: nil, workflow: nil, inputs: {}, headless: false, dry_run: false, caller_pane: nil, here: false, base: nil, text: false, file: nil, checkout: nil, note: nil, project: nil, branch: nil)
         raise Workspace::UsageError, "--file takes the place of --workflow: use one." if file && workflow
         argument = argument&.gsub(/\A[[:space:]]+|[[:space:]]+\z/, "")
         raise Workspace::UsageError, "go was given an empty argument. Name a ref, or quote free text." if argument == ""
@@ -155,13 +157,17 @@ module Workspace
         derived_branch, pick_warnings = nil, []
         if reading.text && !reading.ref && !in_place
           @workflow_start.check_agent_kind!(nil, project_workspace: project_workspace)
-          refuse_slug!(StartRef.slug(reading.text), project_ref)
-          if reading.combined_branch
-            derived_branch = reading.combined_branch
+          if branch
+            refuse_slug!(branch, project_ref)
           else
-            derived_branch, pick_warnings = pick_branch(reading.text, project_ref, project_workspace, root)
+            refuse_slug!(StartRef.slug(reading.text), project_ref)
+            if reading.combined_branch
+              derived_branch = reading.combined_branch
+            else
+              derived_branch, pick_warnings = pick_branch(reading.text, project_ref, project_workspace, root)
+            end
+            refuse_slug!(derived_branch || StartRef.slug(reading.text), project_ref)
           end
-          refuse_slug!(derived_branch || StartRef.slug(reading.text), project_ref)
         end
         route = in_place ? "run" : "start"
         reason = reason_for(source, reading.kind)
@@ -179,7 +185,7 @@ module Workspace
         elsif in_place
           run_here(reading.text, definition, checkout, project_workspace, root, **shared)
         else
-          start_from_text(reading.text, project_ref, definition, headless: headless, derived_branch: derived_branch, root: root, project_name: project, **shared)
+          start_from_text(reading.text, project_ref, definition, headless: headless, derived_branch: derived_branch, own_branch: branch, root: root, project_name: project, **shared)
         end
         decision = {"workflow" => id, "source" => source, "kind" => reading.kind, "route" => route, "reason" => reason, "extracted" => reading.extracted}
         row.merge("decision" => decision, "warnings" => Array(row["warnings"]) + warnings + pick_warnings)
@@ -542,8 +548,8 @@ module Workspace
         @workflow.run(**(file ? {definition: definition} : {id: id}), workspace: here.workspace, worktree: here.path, inputs: inputs, dry_run: dry_run, caller_pane: here.caller_pane, note: note, project: @workflow_start.catalog_project(root))
       end
 
-      def start_from_text(text, project, definition, derived_branch: nil, project_name: nil, **options)
-        @workflow_start.call(prompt: text, derived_branch: derived_branch, **options)
+      def start_from_text(text, project, definition, derived_branch: nil, own_branch: nil, project_name: nil, **options)
+        @workflow_start.call(prompt: text, derived_branch: derived_branch, **{own_branch: own_branch}.compact, **options)
       rescue Workspace::Error => e
         raise unless e.code == "branch_exists"
 

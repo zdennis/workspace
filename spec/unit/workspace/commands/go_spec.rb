@@ -196,6 +196,41 @@ RSpec.describe Workspace::Commands::Go do
     end
   end
 
+  describe "a branch given for free text" do
+    it "replaces the namer and the text's own slug, and reaches WorkflowStart as own_branch" do
+      row = command.call(argument: "fix the bug", branch: "item-1", dry_run: true)
+
+      expect(picker).not_to have_received(:call)
+      expect(workflow_start).to have_received(:call).with(id: "rpiv", prompt: "fix the bug", headless: false, inputs: {}, derived_branch: nil, own_branch: "item-1", dry_run: true, root: root, note: nil)
+      expect(row["decision"]["route"]).to eq("start")
+    end
+
+    it "refuses a protected branch" do
+      expect(refusal(argument: "fix the bug", branch: "main").code).to eq("branch_not_allowed")
+      expect_nothing_ran
+    end
+
+    it "does not check the text's own slug" do
+      expect(refusal(argument: "! ! !", branch: "item-1")).to be_nil
+      expect(workflow_start).to have_received(:call).with(hash_including(own_branch: "item-1"))
+    end
+
+    it "still answers a ref the text names, with the ref's own branch" do
+      command.call(argument: "fix PROJ-1 login", branch: "item-1")
+
+      expect(workflow_start).to have_received(:call).with(hash_including(ref: "PROJ-1"))
+      expect(workflow_start).not_to have_received(:call).with(hash_including(own_branch: anything))
+    end
+
+    it "takes two refs in the text as free text on the branch" do
+      row = command.call(argument: "PROJ-1 and PROJ-2 clash", branch: "item-1")
+
+      expect(row["decision"]["kind"]).to eq("prompt")
+      expect(picker).not_to have_received(:call)
+      expect(workflow_start).to have_received(:call).with(hash_including(own_branch: "item-1"))
+    end
+  end
+
   describe "the branch namer for free text" do
     context "with a picked name" do
       let(:picked) { Workspace::BranchNamePicker::Result.new(name: "fix-login-bug") }
