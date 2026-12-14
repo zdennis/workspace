@@ -1985,6 +1985,27 @@ RSpec.describe Workspace::Git, "reads for the workflow needs check" do
       expect(in_commit?("dir/a.txt/deeper")).to be(false)
     end
 
+    it "judges a link to an absolute path on this machine, and passes one that leaves by a relative path" do
+      File.write(File.join(@root, "outside.txt"), "o")
+      File.symlink(File.join(@root, "outside.txt"), File.join(repo, "abs"))
+      File.symlink(File.join(@root, "gone.txt"), File.join(repo, "abs-gone"))
+      File.symlink("../outside.txt", File.join(repo, "rel"))
+      sh(repo, "add", "-A")
+      sh(repo, "commit", "-q", "-m", "links")
+
+      expect(in_commit?("abs")).to be(true)
+      expect(in_commit?("abs-gone")).to be(false)
+      expect(in_commit?("rel")).to be(true)
+    end
+
+    it "is true for a submodule, and false for a path inside it" do
+      sh(repo, "update-index", "--add", "--cacheinfo", "160000,#{"1" * 40},vendor")
+      sh(repo, "commit", "-q", "-m", "submodule")
+
+      expect(in_commit?("vendor")).to be(true)
+      expect(in_commit?("vendor/a.txt")).to be(false)
+    end
+
     it "is false for a path of the wrong case" do
       expect(in_commit?("DIR/a.txt")).to be(false)
     end
@@ -2036,6 +2057,8 @@ RSpec.describe Workspace::Git, "reads for the workflow needs check" do
     end
 
     it "is nil for a ref the remote does not have" do
+      expect(git.fetch_commit(repo, "origin", "refs/pull/8/head")).to be_nil
+      sh(repo, "push", "-q", "origin", "main:refs/heads/refs/pull/8/head")
       expect(git.fetch_commit(repo, "origin", "refs/pull/8/head")).to be_nil
     end
   end

@@ -138,11 +138,13 @@ module Workspace
       rescue Workspace::UsageError => e
         unmet << pack_item(name, "is not a valid pack name: #{e.message.lines.first.strip}", "Correct the name in needs.")
       rescue Workspace::Error => e
-        raise unless e.code == "unknown_library_entry"
-        if cwd.nil?
+        raise unless %w[unknown_library_entry library_source_missing].include?(e.code)
+        if e.code == "library_source_missing"
+          unmet << pack_item(name, e.message.lines.first.strip.delete_suffix("."), "Restore the file or the link's target, or add the pack to the library again.")
+        elsif cwd.nil?
           not_checked << "pack" unless not_checked.include?("pack")
         else
-          unmet << pack_item(name, e.message.lines.first.strip, "Add the pack to the library, or take it out of needs.")
+          unmet << pack_item(name, e.message.lines.first.strip.delete_suffix("."), "Add the pack to the library, or take it out of needs.")
         end
       end
     end

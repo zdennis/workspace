@@ -212,6 +212,22 @@ RSpec.describe Workspace::StartRef do
     end
   end
 
+  describe "#reused_slug_branch" do
+    it "finds the slugged name, then the plain one, then an older title's" do
+      jira = resolver.call("PROJ-123")
+      all = %w[PROJ-123-old-words PROJ-123 PROJ-123-fix-login]
+
+      expect(resolver.reused_slug_branch(jira, "Fix login", all)).to eq("PROJ-123-fix-login")
+      expect(resolver.reused_slug_branch(jira, "Fix login", all.first(2))).to eq("PROJ-123")
+      expect(resolver.reused_slug_branch(jira, "Fix login", all.first(1))).to eq("PROJ-123-old-words")
+      expect(resolver.reused_slug_branch(jira, "Fix login", %w[main PROJ-1234-other])).to be_nil
+    end
+
+    it "is nil for a ref that takes no slug, even when its branch has a worktree" do
+      expect(resolver.reused_slug_branch(resolver.call("feature/x"), "Fix", %w[feature/x])).to be_nil
+    end
+  end
+
   describe "#slugged" do
     it "adds the slug to a JIRA key and to an issue branch, leaving the original ref alone" do
       jira = resolver.call("PROJ-123")

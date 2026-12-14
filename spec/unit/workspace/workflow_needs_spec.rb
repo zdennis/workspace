@@ -113,10 +113,10 @@ RSpec.describe Workspace::WorkflowNeeds do
       expect(library).to have_received(:pack).with("commits", cwd: dir)
     end
 
-    it "is unmet for an unknown entry, with the library's message" do
+    it "is unmet for an unknown entry, with the library's message less its full stop" do
       allow(library).to receive(:pack).and_raise(Workspace::Error.new("No library entry 'play/x'.", code: "unknown_library_entry"))
       item = check({"packs" => %w[x]}).unmet.first
-      expect(item).to include("kind" => "pack", "name" => "x", "problem" => "No library entry 'play/x'.")
+      expect(item).to include("kind" => "pack", "name" => "x", "problem" => "No library entry 'play/x'")
     end
 
     it "is unmet for a bad name" do
@@ -124,8 +124,18 @@ RSpec.describe Workspace::WorkflowNeeds do
       expect(check({"packs" => %w[X]}).unmet.first["problem"]).to include("not a valid pack name")
     end
 
+    it "is unmet for an entry that can't be read, with or without a cwd, and still judges the rest" do
+      allow(library).to receive(:pack).and_raise(Workspace::Error.new("Can't read play/x at /p: gone.", code: "library_source_missing"))
+      result = check({"packs" => %w[x], "workspace" => {"nonesuch" => 1}})
+      expect(result.unmet.map { |item| item["kind"] }).to eq(%w[pack workspace])
+      expect(result.unmet.first).to include("name" => "x", "problem" => "Can't read play/x at /p: gone", "fix" => /Restore the file/)
+      without_cwd = check({"packs" => %w[x]}, cwd: nil, place: nil)
+      expect(without_cwd.unmet.size).to eq(1)
+      expect(without_cwd.not_checked).to be_empty
+    end
+
     it "lets any other error through" do
-      allow(library).to receive(:pack).and_raise(Workspace::Error.new("cannot read", code: "library_source_missing"))
+      allow(library).to receive(:pack).and_raise(Workspace::Error.new("cannot read", code: "config_parse"))
       expect { check({"packs" => %w[x]}) }.to raise_error(Workspace::Error, "cannot read")
     end
   end

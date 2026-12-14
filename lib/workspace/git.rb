@@ -666,7 +666,9 @@ module Workspace
 
     # Whether +file+ is in +commit+, following symlinks inside the repository (a committed symlinked
     # directory included) as `git cat-file --batch-check --follow-symlinks` does. `cat-file -e` is not
-    # used: it does not follow a symlinked directory.
+    # used: it does not follow a symlinked directory. A submodule counts as present. A link to an absolute
+    # path is judged on this machine; one that leaves the repository by a relative path counts as present,
+    # since its target depends on where the checkout will be.
     #
     # @param path [String] any checkout of the repository
     # @param commit [String] a commit id or full ref
@@ -684,7 +686,15 @@ module Workspace
       answer = answer.chomp
       return nil if answer.empty?
       return false if answer.start_with?("dangling", "loop", "notdir")
-      !answer.end_with?(" missing")
+      # A link that leaves the repository is answered `symlink SIZE` and its target on the next line.
+      if answer.start_with?("symlink ")
+        target = answer.split("\n", 2).last
+        return !target.start_with?("/") || File.exist?(target)
+      end
+      return true unless answer.end_with?(" missing")
+      # A submodule is an entry of the tree, but its commit is in another repository, so it is answered `missing`.
+      _, _, status = capture_git("-C", path, "rev-parse", "--verify", "--quiet", request)
+      status.success?
     end
 
     # Brings +ref+ of +remote+ in and gives its commit id, asked of the remote first so the answer does
@@ -699,7 +709,7 @@ module Workspace
       stdout, _, success = run_git(path, "ls-remote", remote, ref, timeout: FETCH_TIMEOUT)
       return nil unless success
       rows = stdout.scrub.lines.map { |line| line.strip.split(/\s+/, 2) }
-      row = rows.find { |_, name| name == ref } || rows.first
+      row = rows.find { |_, name| name == ref }
       id = row&.first
       return nil unless id&.match?(/\A\h{40,64}\z/)
       fetch(path, ref, remote: remote)
