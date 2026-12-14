@@ -21,13 +21,61 @@ module Workspace
     # @return [String, nil] the id of the selected situation
     attr_reader :selected_id
 
+    # The classes listed before the Work section; the others come after it.
+    BEFORE_WORK = %w[stuck need].freeze
+
+    # The work item states the Work section lists, and the one kind of `needs_you` item it adds.
+    WORK_STATES = %w[running queued].freeze
+
     # @param document [Hash, nil] a digest document to start from
-    def initialize(document = nil)
+    # @param work [Array<Hash>] work items ({WorkItems} shape) for the Work section
+    def initialize(document = nil, work: [])
       @situations = {}
+      @work = []
       @cursor = nil
       @selected_id = nil
       @reload_needed = false
       apply_document(document) if document
+      replace_work(work)
+    end
+
+    # Replaces the work items. The Work section keeps `running` and `queued` items, and `needs_you` queue items
+    # that no `queue-held:` situation shows (a project queue's held item). A selected work row that is still
+    # listed stays selected, else the selection moves to the row now at its place.
+    #
+    # @param items [Array<Hash>] work items, string or symbol keys
+    # @return [self]
+    def replace_work(items)
+      before = selection_ids
+      index = before.index(@selected_id)
+      @work = Array(items).map { |item| stringify(item) }
+      settle_selection(index)
+      self
+    end
+
+    # The Work section's rows: each item with `row_id` (`work:<item id>`, the selection id) added. Running items
+    # come first, then by queue (workspace or project name, items with no queue last) and position.
+    #
+    # @return [Array<Hash>]
+    def work_rows
+      shown = @work.select { |item| work_shown?(item) }
+      shown.sort_by { |item| [(item["state"] == "running") ? 0 : 1, queue_name(item).empty? ? 1 : 0, queue_name(item), item["position"].to_i, item["id"].to_s] }
+        .map { |item| item.merge("row_id" => "work:#{item["id"]}") }
+    end
+
+    # @return [Hash, nil] the selected work row, nil when a situation or nothing is selected
+    def selected_work
+      work_rows.find { |row| row["row_id"] == @selected_id }
+    end
+
+    # The selection ids in the order the cockpit draws them: stuck, need, work, then the other classes.
+    #
+    # @return [Array<String>]
+    def selection_ids
+      grouped = groups.to_h { |group| [group[:class], group[:situations].map { |s| s["id"] }] }
+      before = BEFORE_WORK.flat_map { |name| grouped.fetch(name, []) }
+      after = (DigestDocument::CLASSES - BEFORE_WORK).flat_map { |name| grouped.fetch(name, []) }
+      before + work_rows.map { |row| row["row_id"] } + after
     end
 
     # Replaces everything with the document's situations and cursor; the counts follow from them. A selected
@@ -37,8 +85,7 @@ module Workspace
     # @return [self]
     def apply_document(document)
       doc = stringify(document)
-      before = rows
-      index = before.index { |s| s["id"] == @selected_id }
+      index = selection_ids.index(@selected_id)
       @situations = {}
       Array(doc["situations"]).each { |s| store(s) if open?(s) }
       @cursor = doc["cursor"] if doc["cursor"]
@@ -84,9 +131,9 @@ module Workspace
       tally
     end
 
-    # @return [Boolean] true when no open situation is held
+    # @return [Boolean] true when no open situation and no work row is held
     def empty?
-      @situations.empty?
+      @situations.empty? && work_rows.empty?
     end
 
     # The open situations by class, in {DigestDocument::CLASSES} order, newest `last_seen` first. Classes
@@ -105,7 +152,7 @@ module Workspace
       groups.flat_map { |group| group[:situations] }
     end
 
-    # @return [Hash, nil] the selected situation
+    # @return [Hash, nil] the selected situation; nil when a work row or nothing is selected
     def selected
       @situations[@selected_id]
     end
@@ -116,16 +163,15 @@ module Workspace
       @situations[id]
     end
 
-    # Moves the selection along the rows and stops at either end.
+    # Moves the selection along {#selection_ids} (situations and work rows) and stops at either end.
     #
     # @param delta [Integer] +1 for the next row, -1 for the previous
-    # @return [Hash, nil] the situation now selected
+    # @return [Hash, nil] the situation now selected, or nil when a work row is
     def move(delta)
-      list = rows
+      list = selection_ids
       return nil if list.empty?
-      index = list.index { |s| s["id"] == @selected_id } || -1
-      target = (index + delta).clamp(0, list.size - 1)
-      @selected_id = list[target]["id"]
+      index = list.index(@selected_id) || -1
+      @selected_id = list[(index + delta).clamp(0, list.size - 1)]
       selected
     end
 
@@ -138,11 +184,14 @@ module Workspace
     # - `d` (inbox done) needs `refs.inbox`.
     # - `i` (answer) needs `refs.ask`.
     #
+    # A work row (one with `row_id`, from {#work_rows}) answers {#work_actions_for}.
+    #
     # @param situation [Hash, nil]
     # @return [Array<String>] keys from {ACTION_KEYS}, in that order
     def actions_for(situation)
       return [] unless situation
       situation = stringify(situation)
+      return work_actions_for(situation) if situation.key?("row_id")
       refs = situation["refs"] || {}
       key = situation["key"].to_s
       keys = []
@@ -155,7 +204,31 @@ module Workspace
       keys
     end
 
+    # The action keys that apply to a work row: `f` when the item has a tmux pane and a workspace. The item keys
+    # of a queue or run row are added with the commands that run them.
+    #
+    # @param item [Hash, nil] a work item or {#work_rows} row
+    # @return [Array<String>]
+    def work_actions_for(item)
+      return [] unless item
+      item = stringify(item)
+      (present?(item.dig("tmux", "pane")) && present?(item["workspace"])) ? ["f"] : []
+    end
+
     private
+
+    def work_shown?(item)
+      return true if WORK_STATES.include?(item["state"])
+      return false unless item["state"] == "needs_you" && item["kind"] == "queue"
+      workspace = item["workspace"]
+      id = item["id"].to_s.split(":", 3)[2]
+      @situations.values.none? { |s| s["key"] == "queue-held:#{workspace}:#{id}" }
+    end
+
+    def queue_name(item)
+      queue = item["queue"] || {}
+      (queue["workspace"] || queue["project"]).to_s
+    end
 
     def upsert(situation)
       return unless situation.is_a?(Hash)
@@ -173,7 +246,7 @@ module Workspace
       return unless situation.is_a?(Hash)
       id = stringify(situation)["id"]
       return unless @situations.key?(id)
-      index = rows.index { |s| s["id"] == id }
+      index = selection_ids.index(id)
       @situations.delete(id)
       settle_selection(index) if id == @selected_id
     end
@@ -190,13 +263,9 @@ module Workspace
     # Keeps the selection on a listed situation: the first row when none is selected, else the row now at the
     # place the old selection held.
     def settle_selection(index)
-      return if @selected_id && @situations.key?(@selected_id)
-      list = rows
-      @selected_id = if list.empty?
-        nil
-      else
-        list[(index || 0).clamp(0, list.size - 1)]["id"]
-      end
+      list = selection_ids
+      return if @selected_id && list.include?(@selected_id)
+      @selected_id = list.empty? ? nil : list[(index || 0).clamp(0, list.size - 1)]
     end
 
     def note_cursor(text)
