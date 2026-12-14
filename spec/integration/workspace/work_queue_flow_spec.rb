@@ -61,11 +61,12 @@ RSpec.describe "a work queue from add to history over real runs" do
     end
   end
   let(:evidence) { Workspace::WorkflowEvidence.new(dir: File.join(state_dir, ".workflows", "evidence"), clock: clock) }
+  let(:attempt_record) { Workspace::WorkflowAttemptRecord.new(guard: guard, clock: clock, evidence: evidence) }
   let(:engine) do
     Workspace.build_workflow_engine(store: store, resources: resources, composer: FakeStepComposer.new, panes: panes, checker: checker,
       commands_config: instance_double(Workspace::CommandsConfig, for_project: {test: "bin/test", lint: nil}),
       lineage: instance_double(Workspace::WorkspaceLineage, resolve: Workspace::WorkspaceLineage::Lineage.new(name: "app")), git: git,
-      guard: guard, attempt_record: Workspace::WorkflowAttemptRecord.new(guard: guard, clock: clock, evidence: evidence), excludes: Workspace::GitExclude.new(git: git), gate_note: gate_note, env_stopper: ->(**) {},
+      guard: guard, attempt_record: attempt_record, excludes: Workspace::GitExclude.new(git: git), gate_note: gate_note, env_stopper: ->(**) {},
       workspace_known: ->(_name) { false }, event_log: instance_double(Workspace::EventLog, record: nil),
       task_store: instance_double(Workspace::TaskStore, active_for: {"id" => "t1"}), transcript: transcript, review_round: review_round,
       review_tally: RecordingReviewTally.new(outcome: :rejected, reviews: [{"reviewer" => "skeptic", "verdict" => "rejected"}]), clock: clock)
@@ -152,10 +153,7 @@ RSpec.describe "a work queue from add to history over real runs" do
   let(:snapshot_client) { instance_double(Workspace::AgentSnapshotClient) }
   let(:asks) { [] }
   let(:ask_store) { instance_double(Workspace::AskStore) }
-  let(:status) do
-    Workspace::WorkflowStatus.new(store: store, panes: panes, snapshot_client: snapshot_client, ask_store_for: ->(_workspace) { ask_store },
-      gate_note: gate_note, clock: clock)
-  end
+  let(:status) { status_over(store) }
   let(:workflow_command) do
     Workspace::Commands::Workflow.new(lint: nil, catalog: catalog, engine: engine, status: status, store: store, panes: panes, files: nil, run_files: nil,
       attempts: Workspace::WorkflowAttempts.new, trace: Workspace::WorkflowTrace.new,
@@ -176,25 +174,11 @@ RSpec.describe "a work queue from add to history over real runs" do
   end
   # The queue's checkout as the branch check reads it: untouched, at the head the engine's guard records, until a spec changes it.
   let(:checkout_git) { instance_double(Workspace::Git, rev_parse: "1" * 40, head_name: "feature/x", status_entries: {}, commits_since: []) }
-  let(:look) do
-    Workspace::WorkQueueLook.new(run_store: store, status: status, needs_me: Workspace::WorkflowNeedsMe.new(clock: clock),
-      engine: engine, branch_check: Workspace::WorkQueueBranchCheck.new(git: checkout_git, guard: guard),
-      daemon_running: ->(_workspace) { true }, default_stall: -> { 600 }, downtime: nil, clock: clock)
-  end
-  let(:advance) do
-    Workspace::WorkQueueAdvance.new(store_factory: store_for, run_store: store, starters: starters.to_h, lock_holder: lock_holder, status: status,
-      look: look, branch_of: ->(path) { checkout_git.head_name(path) }, clock: queue_clock)
-  end
   let(:project_config) { instance_double(Workspace::ProjectConfig) }
   let(:checkout) do
     Workspace::WorkspaceCheckout.new(git: git, project_config: project_config, project_detector: instance_double(Workspace::ProjectDetector, detect: nil))
   end
-  let(:queue_command) do
-    Workspace::Commands::WorkQueue.new(store_factory: store_for, history_factory: history_for, advance: advance, decisions: engine, run_store: store,
-      checkout: checkout, go: go, status_scope: instance_double(Workspace::StatusScope), agent_ensurer: ->(name:) { Workspace::Commands::EnsureAgent::Result.new(:running) },
-      agent_running: ->(_workspace) { false }, clock: queue_clock, working_dir: elsewhere, output: gate, error_output: err)
-  end
-  let(:cli) { Workspace::CLI::WorkQueue.new(work_queue_command: queue_command, common: Workspace::CLI::Common.new) }
+  let(:cli) { queue_cli_over(store, status) }
 
   before do
     FileUtils.mkdir_p([File.join(worktree, ".git"), elsewhere, notes_dir, state_dir])
@@ -202,6 +186,24 @@ RSpec.describe "a work queue from add to history over real runs" do
     allow(snapshot_client).to receive(:fetch) { {"panes" => panes.rows.values} }
     allow(ask_store).to receive(:list).with(open_only: true) { asks }
     allow(transcript).to receive(:last_assistant_message) { {"text" => last_message.first} }
+  end
+
+  def status_over(runs)
+    Workspace::WorkflowStatus.new(store: runs, panes: panes, snapshot_client: snapshot_client, ask_store_for: ->(_workspace) { ask_store },
+      gate_note: gate_note, clock: clock)
+  end
+
+  # The `work-queue` family over its command and pass, which read runs from +runs+.
+  def queue_cli_over(runs, status)
+    look = Workspace::WorkQueueLook.new(run_store: runs, status: status, needs_me: Workspace::WorkflowNeedsMe.new(clock: clock),
+      engine: engine, branch_check: Workspace::WorkQueueBranchCheck.new(git: checkout_git, guard: guard),
+      daemon_running: ->(_workspace) { true }, default_stall: -> { 600 }, downtime: nil, clock: clock)
+    advance = Workspace::WorkQueueAdvance.new(store_factory: store_for, run_store: runs, starters: starters.to_h, lock_holder: lock_holder, status: status,
+      look: look, branch_of: ->(path) { checkout_git.head_name(path) }, clock: queue_clock)
+    command = Workspace::Commands::WorkQueue.new(store_factory: store_for, history_factory: history_for, advance: advance, decisions: engine, run_store: runs,
+      checkout: checkout, go: go, status_scope: instance_double(Workspace::StatusScope), agent_ensurer: ->(name:) { Workspace::Commands::EnsureAgent::Result.new(:running) },
+      agent_running: ->(_workspace) { false }, clock: queue_clock, working_dir: elsewhere, output: gate, error_output: err)
+    Workspace::CLI::WorkQueue.new(work_queue_command: command, common: Workspace::CLI::Common.new)
   end
 
   # Runs one `wq` command line for the workspace; returns what it printed and its exit status.
@@ -783,6 +785,253 @@ RSpec.describe "a work queue from add to history over real runs" do
 
       pane("working")
       expect_active
+    end
+  end
+
+  describe "a queue with limits" do
+    let(:usages) { [] }
+    let(:attempt_record) { UsageAttemptRecord.new(usages: usages, guard: guard, clock: clock, evidence: evidence) }
+    let(:event_file) { File.join(state_dir, "events.jsonl") }
+    let(:event_log) { Workspace::EventLog.new(config: instance_double(Workspace::Config, event_log_file: event_file), clock: queue_clock, error_output: err) }
+    let(:store_for) do
+      ids = item_ids
+      lambda do |name|
+        Workspace::WorkQueueStore.new(path: File.join(state_dir, name, "work-queue.json"), history: history_for.call(name), clock: queue_clock,
+          id_generator: -> { ids.shift }, workspace: name, event_log: event_log)
+      end
+    end
+
+    # The CLI in use: the shared one until {#restart_daemon} builds another.
+    def cli = @restarted || super
+
+    # New run store, queue store, pass and command objects, which know only what the files say.
+    def restart_daemon
+      runs = Workspace::WorkflowRunStore.new(dir: runs_dir, archive_dir: archive_dir, clock: clock)
+      @restarted = queue_cli_over(runs, status_over(runs))
+    end
+
+    def add_items(count)
+      count.times { |n| wq_json("add", "workflow", "checked", "--prompt", "Task #{n + 1}") }
+    end
+
+    def advance_rows = wq_json("advance")["results"]
+
+    def outcomes(rows) = rows.map { |row| row.values_at("outcome", "id", "reason") }
+
+    def finish(run_id) = expect(turn_ended(run_id)["state"]).to(eq("completed"))
+
+    def queue_file = JSON.parse(File.read(File.join(state_dir, workspace, "work-queue.json")))
+
+    def counted = queue_file.dig("limits", "runs").map { |entry| entry["run_id"] }
+
+    def waiting_items = queue["items"].map { |item| item.values_at("id", "state") }
+
+    def finished = wq_json("history", "list")["entries"].map { |entry| entry.values_at("id", "outcome") }
+
+    def tokens(count) = {"input_tokens" => count - 10, "output_tokens" => 10, "cache_read_input_tokens" => 50_000}
+
+    def pause_events
+      File.readlines(event_file).map { |line| JSON.parse(line) }.select { |event| event["type"] == "work_queue_paused" }
+    end
+
+    # Every `work-queue enable` action anywhere in the --json documents of `status` and `advance`, by verb.
+    def offered_enables
+      %w[status advance].to_h { |verb| [verb, enables_in(wq_json(verb))] }
+    end
+
+    def enables_in(value)
+      case value
+      when Array then value.flat_map { |each| enables_in(each) }
+      when Hash then ((value["action"] == "work-queue enable") ? [value] : []) + enables_in(value.values)
+      else []
+      end
+    end
+
+    it "starts two items with --max-runs 2, then pauses with the third still queued until a new limit is given" do
+      add_items(3)
+      wq_json("enable", "--max-runs", "2")
+      expect(outcomes(advance_rows)).to eq([["started", "aaaa1111", nil]])
+      finish("wr_1")
+      expect(outcomes(advance_rows)).to eq([["succeeded", "aaaa1111", nil], ["started", "bbbb2222", nil]])
+      expect(outcomes(advance_rows)).to eq([["active", "bbbb2222", nil]])
+      expect(queue["state"]).to eq("on")
+      finish("wr_2")
+
+      rows = advance_rows
+      expect(outcomes(rows)).to eq([["succeeded", "bbbb2222", nil], ["unchanged", nil, "queue_limit_reached"]])
+      expect(rows.last["limits"]).to include("runs" => {"used" => 2, "allowed" => 2}, "reached" => true)
+      expect(queue).to include("state" => "paused", "paused_reason" => "queue_limit_reached")
+      expect(waiting_items).to eq([%w[cccc3333 queued]])
+      expect(finished).to eq([%w[aaaa1111 succeeded], %w[bbbb2222 succeeded]])
+      expect(store.going).to be_empty
+
+      before = queue_file
+      expect { wq("resume") }.to raise_error(Workspace::Error, /--max-runs N/) { |e| expect(e.code).to eq("queue_limit_reached") }
+      expect(outcomes(advance_rows)).to eq([["unchanged", nil, "queue_limit_reached"]])
+      expect(queue_file).to eq(before)
+
+      wq_json("enable", "--max-runs", "1")
+      expect(outcomes(advance_rows)).to eq([["started", "cccc3333", nil]])
+    end
+
+    describe "with --max-tokens 1000" do
+      before do
+        add_items(3)
+        wq_json("enable", "--max-tokens", "1000")
+        advance_rows
+      end
+
+      it "pauses before the next start once the stored total reaches the limit" do
+        usages.push(tokens(600), tokens(400))
+        finish("wr_1")
+        expect(outcomes(advance_rows).last).to eq(["started", "bbbb2222", nil])
+        finish("wr_2")
+
+        rows = advance_rows
+        expect(outcomes(rows)).to eq([["succeeded", "bbbb2222", nil], ["unchanged", nil, "queue_limit_reached"]])
+        expect(rows.last["limits"]).to include("tokens" => {"used" => 1000, "allowed" => 1000, "uncounted" => 0}, "reached" => true)
+        expect(queue).to include("state" => "paused", "paused_reason" => "queue_limit_reached")
+        expect(waiting_items).to eq([%w[cccc3333 queued]])
+      end
+
+      it "starts the next item while the stored total is one token below the limit" do
+        usages.push(tokens(600), tokens(399))
+        finish("wr_1")
+        advance_rows
+        finish("wr_2")
+
+        expect(outcomes(advance_rows)).to eq([["succeeded", "bbbb2222", nil], ["started", "cccc3333", nil]])
+        expect(queue["state"]).to eq("on")
+      end
+
+      it "shows how many attempts recorded no tokens beside the total" do
+        usages.push(nil, tokens(1000))
+        finish("wr_1")
+        expect(outcomes(advance_rows).last).to eq(["started", "bbbb2222", nil])
+        finish("wr_2")
+
+        expect(advance_rows.last["limits"]["tokens"]).to eq("used" => 1000, "allowed" => 1000, "uncounted" => 1)
+        expect(wq("advance").first).to include("at least 1000 of 1000 tokens (1 attempt with no recorded tokens)")
+      end
+    end
+
+    it "keeps the count of runs and tokens over a daemon restart" do
+      usages.push(tokens(600), tokens(300))
+      add_items(3)
+      wq_json("enable", "--max-runs", "2", "--max-tokens", "5000")
+      advance_rows
+      finish("wr_1")
+      advance_rows
+      restart_daemon
+      expect(counted).to eq(%w[wr_1 wr_2])
+      finish("wr_2")
+
+      rows = advance_rows
+      expect(outcomes(rows)).to eq([["succeeded", "bbbb2222", nil], ["unchanged", nil, "queue_limit_reached"]])
+      expect(rows.last["limits"]).to include("runs" => {"used" => 2, "allowed" => 2}, "tokens" => {"used" => 900, "allowed" => 5000, "uncounted" => 0})
+      restart_daemon
+      expect(outcomes(advance_rows)).to eq([["unchanged", nil, "queue_limit_reached"]])
+      expect(waiting_items).to eq([%w[cccc3333 queued]])
+    end
+
+    it "records a limit pause as the event a failure pause records, plus detail, after a daemon restart" do
+      add_items(2)
+      wq_json("enable", "--max-runs", "1")
+      advance_rows
+      check_results << {exit_code: 1, timed_out: false}
+      expect(turn_ended("wr_1")["reason"]).to include("code" => "failed_check")
+      expect(outcomes(advance_rows)).to eq([%w[held aaaa1111 failed_check]])
+      engine.resume("wr_1", actor: "person")
+      finish("wr_1")
+      wq_json("resume")
+      restart_daemon
+      limited = advance_rows.last
+      expect(limited["reason"]).to eq("queue_limit_reached")
+      advance_rows
+
+      expect(pause_events.size).to eq(2)
+      failure, limit = pause_events
+      expect(failure["data"]).to include("reason" => "failed_check", "id" => "aaaa1111")
+      expect(limit.keys).to eq(failure.keys)
+      expect(limit.values_at("type", "project")).to eq(failure.values_at("type", "project"))
+      expect(limit["data"].keys).to match_array(failure["data"].keys + ["detail"])
+      expect(limit["data"]).to eq("reason" => "queue_limit_reached", "id" => nil, "workspace" => failure["data"]["workspace"], "detail" => limited["limits"])
+    end
+
+    it "runs every item and stores no limits when enabled without any" do
+      add_items(3)
+      files = []
+      note = -> { files << queue_file }
+      wq_json("enable")
+      note.call
+      %w[wr_1 wr_2 wr_3].each do |run_id|
+        expect(advance_rows.last).to include("outcome" => "started", "run_id" => run_id)
+        note.call
+        finish(run_id)
+      end
+      expect(outcomes(advance_rows)).to eq([["succeeded", "cccc3333", nil], ["unchanged", nil, "empty"]])
+      note.call
+
+      expect(files).to all(satisfy("have no limits key") { |file| !file.key?("limits") })
+      expect(finished).to eq([%w[aaaa1111 succeeded], %w[bbbb2222 succeeded], %w[cccc3333 succeeded]])
+      expect(pause_events).to be_empty
+    end
+
+    it "keeps its limits and count when enabled again without flags while it is on" do
+      add_items(3)
+      wq_json("enable", "--max-runs", "2")
+      advance_rows
+      finish("wr_1")
+      advance_rows
+      before = queue_file
+
+      now[0] += 60
+      expect(wq_json("enable").dig("results", 0)).to include("outcome" => "unchanged", "limits" => include("runs" => {"used" => 2, "allowed" => 2}))
+      expect(queue_file).to eq(before)
+      finish("wr_2")
+      expect(outcomes(advance_rows).last).to eq(["unchanged", nil, "queue_limit_reached"])
+
+      expect(wq_json("enable").dig("results", 0, "outcome")).to eq("unchanged")
+      expect(outcomes(advance_rows)).to eq([["unchanged", nil, "queue_limit_reached"]])
+      expect(waiting_items).to eq([%w[cccc3333 queued]])
+    end
+
+    it "has no limits after disable and then enable without flags, and runs every item" do
+      add_items(3)
+      wq_json("enable", "--max-runs", "1")
+      advance_rows
+      finish("wr_1")
+      expect(outcomes(advance_rows).last).to eq(["unchanged", nil, "queue_limit_reached"])
+
+      wq_json("disable")
+      expect(wq_json("enable").dig("results", 0)).to include("outcome" => "enabled", "limits_removed" => {"max_runs" => 1, "max_tokens" => nil})
+      expect(queue_file).not_to have_key("limits")
+      expect(outcomes(advance_rows)).to eq([["started", "bbbb2222", nil]])
+      finish("wr_2")
+      expect(outcomes(advance_rows).last).to eq(["started", "cccc3333", nil])
+      finish("wr_3")
+      expect(outcomes(advance_rows)).to eq([["succeeded", "cccc3333", nil], ["unchanged", nil, "empty"]])
+    end
+
+    it "asks for a number in every enable it offers while it has limits, on or off, below its limit or at it" do
+      add_items(2)
+      plain = offered_enables
+      expect(plain.values).to all(contain_exactly(include("needs" => [])))
+      wq_json("enable", "--max-runs", "1", "--max-tokens", "1000")
+      wq_json("disable")
+      off = offered_enables
+      wq_json("enable", "--max-runs", "1", "--max-tokens", "1000")
+      on = offered_enables
+      finish("wr_1")
+      advance_rows
+      at_limit = offered_enables
+      wq_json("disable")
+      off_at_limit = offered_enables
+
+      expect(on.values).to all(be_empty)
+      [off, at_limit, off_at_limit].flat_map(&:values).each do |actions|
+        expect(actions.map { |action| action["needs"].map { |need| need["flag"] } }).to eq([%w[--max-runs --max-tokens]])
+      end
     end
   end
 end
