@@ -71,7 +71,7 @@ A situation is one cause that needs, or tells, a person something. The fold keep
 
 | Class | Meaning |
 |---|---|
-| `stuck` | Something stopped and won't move without help: a failed check, a held queue item |
+| `stuck` | Something stopped and won't move without help: a stopped run, a held queue item |
 | `need` | An agent or run is blocked on a person: a permission, a gate, a waiting pane, an alert |
 | `default` | Work to review or answer: an ask, a review request |
 | `fyi` | Worth knowing; nobody is blocked: a todo, a note, a short lock wait |
@@ -83,7 +83,8 @@ A situation is one cause that needs, or tells, a person something. The fold keep
 | Key | Class | Opens | Resolves |
 |---|---|---|---|
 | `perm:<pane>:<seq>` | `need` | `permission_requested` for that pane | `permission_resolved` for the same pane and agent; an `agent_state` that is not waiting; `session_ended`; a request from a new `boot_id` |
-| `run-stuck:<run>:<reason>` | `stuck` | a run whose reason is `failed_check`, `run_timed_out`, `budget_spent`, `pane_gone`, `agent_gone` or `step_timed_out` | the reason changes, or the run ends |
+| `run-stuck:<run>:<reason>` | `stuck` | a going run with any stored stop reason that waits for a person, by the rule [`workflow status --needs-me`](README.workflow.md) uses. Left out: reasons that clear by themselves (`turn_ended_background`, `retry_backoff`), `waiting_lock` (its `lock-wait:` situation shows it, and turns `stuck` after 30 minutes) and a gate wait (its `gate:` situation shows it) | the reason changes, or the run ends |
+| `run-paused:<run>` | `need` | a going run that is paused (reason `paused`). While it is open the run has no `run-stuck:` situation | the run is unpaused or ends. After an unpause, a stop reason shows again as `run-stuck:` |
 | `gate:<run>:<step>` | `need` | a run's re-read shows a gate waiting | the gate is no longer waiting, the step changes or the run ends |
 | `ask:<ws>:<id>` | `default` | an open ask in that workspace | the ask is answered or withdrawn |
 | `waiting:<pane>` | `need` | a notification or `agent_alert` for a waiting pane that has no open permission | the pane is no longer waiting, its session ends, or a permission for it opens |
@@ -112,7 +113,7 @@ Inbox items come from the stored items of each scope (global, project and worksp
 | `review_request` | `default` |
 | `todo`, `note`, any other type | `fyi` |
 
-A `review_request` whose run has ended, or is unknown, is not counted: the review it asked for is no longer wanted. Asks are `default`, one situation for each open ask.
+A `review_request` whose run has ended, or is unknown, is not counted: the review it asked for is no longer wanted. Asks are `default`, one situation for each open ask. An ask's `first_seen` is the time it was asked, so its age counts from then, not from when the digest first saw it. Every other class keeps `first_seen` as the time the digest first saw it.
 
 ### States
 
@@ -194,6 +195,10 @@ The state is one file, `~/.local/state/workspace/.digest/situations.json` (under
 The file is derived data. A file that is missing or can't be parsed reads as empty, and the next run rebuilds it from the stores.
 
 Each run reads the lines written since the stored position and folds them in. For each line it re-reads the thing the line names (the run, the workspace's asks, the inbox scope, the queue or the pane), so a situation reflects the stores and not only the event. Pane states come from the workspace's agent daemon and are left out when a daemon can't answer.
+
+A pause writes no event when the run's state fingerprint does not change, so a `run-paused:` situation can first appear at a full re-read.
+
+`workspace cockpit` reads the saved file without folding for its first frame, then folds on a thread; see [`cockpit`](README.cockpit.md#how-it-stays-live).
 
 A run does one full re-read of everything the digest watches, resolving situations the stores no longer back, when:
 

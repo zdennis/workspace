@@ -2,6 +2,8 @@
 
 List every piece of work in progress as one list of items: a workspace's goal (with its newest going workflow run), further runs and queued work items. Each item has a state, the reason for it, its tmux pane and the actions that move it on. The list is read from saved state and the agent daemons' sockets; it never takes the digest lock, never folds the event streams and runs no git.
 
+To watch this list live on one screen and act on it, use [`cockpit`](README.cockpit.md). `--json` stays the document for programs.
+
 ## Usage
 
 ```sh
@@ -72,10 +74,19 @@ States come from the rules that already exist ([`workflow status`](README.workfl
 |------|----|------------|
 | `goal` | `goal:<workspace>` | A workspace's goal. When the workspace has a going run, its newest run is part of this item (`run` block) |
 | `run` | `run:<run id>` | A further going run in the same workspace |
-| `queue` | `queue:<workspace>:<item id>` | A work queue item. One whose run is already shown as an item is not listed twice |
+| `queue` | `queue:<workspace>:<item id>` or `queue:@<project>:<item id>` | A work queue item of a workspace's queue, or of a project's queue (`work-queue --project`). One whose run is already shown as an item is not listed twice |
 | `task` | | Reserved for a future backlog. No item has this kind yet |
 
-`project` is the project's name, or null when it can't be found. `run` is null for an item with no run; a queue item with a run carries only `run.id`. `holds` is reserved and always empty. `blocked_by` lists what an item waits for, each entry with a `kind`: `lock` (`resource`, `holder`) for a run waiting on a lock, and `queue_item` (`id`, `title`, `until`, `state`, and `commit` when it waits for that commit to reach the default branch) for a queued item that needs another item; `state` is as in the `blocked_by` of [`work-queue list --json`](README.json.md#work-queue), `on_hold` for a needed item that is on hold. See [Queue items with needs](#queue-items-with-needs).
+`project` is the project's name, or null when it can't be found. An item of a project's queue has `project` set and `workspace` null.
+
+Every queue item also carries these fields, which a program can use to act on the queue (they are additive; no other item has them):
+
+- `queue`: `{"workspace": NAME}` or `{"project": NAME}`, the queue the item sits in.
+- `position`: its 1-based place in that queue, the current item counted, as [`work-queue list`](README.work-queue.md) counts.
+- `queued_ahead`: how many queued items come before it. `work-queue move --top` changes something only when this is above 0.
+- `queue_revision`: the queue's revision, for `work-queue move --if-revision`.
+
+`run` is null for an item with no run; a queue item with a run carries only `run.id`. `holds` is reserved and always empty. `blocked_by` lists what an item waits for, each entry with a `kind`: `lock` (`resource`, `holder`) for a run waiting on a lock, and `queue_item` (`id`, `title`, `until`, `state`, and `commit` when it waits for that commit to reach the default branch) for a queued item that needs another item; `state` is as in the `blocked_by` of [`work-queue list --json`](README.json.md#work-queue), `on_hold` for a needed item that is on hold. See [Queue items with needs](#queue-items-with-needs).
 
 ### Queue items with needs
 
