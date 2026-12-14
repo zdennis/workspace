@@ -202,7 +202,50 @@ RSpec.describe Workspace::WorkQueueLimits do
     end
   end
 
+  describe ".next_enable" do
+    def next_enable(enabled:, limits: nil, paused: nil)
+      described_class.next_enable(["--name", "x"], enabled: enabled, limits: limits, paused: paused)
+    end
+
+    it "is nothing for a queue that is on and not paused at its limit" do
+      expect(next_enable(enabled: true, limits: stored(max_runs: 3))).to be_nil
+      expect(next_enable(enabled: true, limits: stored(max_runs: 3), paused: {"reason" => "failed"})).to be_nil
+    end
+
+    it "is the plain action only for an off queue with no limits and no pause at one" do
+      plain = {"action" => "work-queue enable", "args" => ["--name", "x"], "needs" => []}
+
+      expect(next_enable(enabled: false)).to eq(plain)
+      expect(next_enable(enabled: nil, paused: {"reason" => "failed"})).to eq(plain)
+    end
+
+    it "asks for each limit, with the reason of the state the queue is in" do
+      limits = stored(max_runs: 3)
+
+      expect(next_enable(enabled: true, limits: limits, paused: {"reason" => reason})).to eq(described_class.enable_action(limits, ["--name", "x"], why: reason))
+      expect(next_enable(enabled: false, limits: limits)).to eq(described_class.enable_action(limits, ["--name", "x"], why: "queue_off_with_limits"))
+    end
+
+    it "falls back to the pause's figures, then to max_runs alone, when the file holds no limits" do
+      detail = {"runs" => {"used" => 1, "allowed" => nil}, "tokens" => {"used" => 9, "allowed" => 5, "uncounted" => 0}}
+
+      [true, false].each do |enabled|
+        expect(next_enable(enabled: enabled, paused: {"reason" => reason, "detail" => detail})["needs"])
+          .to eq([{"name" => "max_tokens", "flag" => "--max-tokens", "min" => 1, "suggested" => 5}])
+        expect(next_enable(enabled: enabled, paused: {"reason" => reason})["needs"]).to eq([{"name" => "max_runs", "flag" => "--max-runs", "min" => 1}])
+      end
+    end
+  end
+
   describe ".enable_hint" do
+    it "puts the sentence of a block in the command's place" do
+      on = described_class.enable_action(stored(max_runs: 3), ["--name", "x"], why: reason)
+      off = described_class.enable_action(stored(max_runs: 3), ["--name", "x"], why: described_class::OFF_WITH_LIMITS)
+
+      expect(described_class.enable_hint(on) { |c| "Run `#{c}`" }).to eq("Run `workspace work-queue enable --max-runs N --name x`.")
+      expect(described_class.enable_hint(off) { |c| "Run `#{c}`" }).to eq("Run `workspace work-queue enable --max-runs N --name x`. Without the limit flags its limits are removed.")
+    end
+
     it "names each flag, and says the limits are removed for an off queue" do
       action = described_class.enable_action(stored(max_runs: 3, max_tokens: 500), ["--name", "x"], why: reason)
       off = described_class.enable_action(stored(max_runs: 3), ["--name", "x"], why: described_class::OFF_WITH_LIMITS)

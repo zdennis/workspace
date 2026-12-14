@@ -93,13 +93,15 @@ Running `enable` again on a queue that is already on, without limit flags, keeps
 
 Giving either flag replaces both limits: `enable --max-runs 5` on a queue that also had a token limit leaves it with the run limit only. A pause with another cause, such as a failed item, stays whatever the flags; `enable` then says to run `work-queue resume`.
 
+`work-queue resume` does not lift a limit. On a queue paused at its limit it fails with `queue_limit_reached`, changes nothing, and gives the figures and the `enable` command to go on. `work-queue skip` with no held item names the same command there. While an off queue has limits, `add`, `list` and `advance` give the `enable` command with its limit flags and say that without them the limits are removed.
+
 ### A project's own queue dispatches work across its workspaces
 
 `--project NAME` (or `--project` alone, for the project of the current workspace) reaches a queue that belongs to the whole project instead of one workspace: one document per project, kept next to the per-workspace ones in the state directory. `add --project` queues into it, `--target WS` pins the item to one member, and the default `target` is `any` — the pass picks. `enable`, `disable`, `resume` and `history show` take the project queue the same way; the action verbs still carry `--name WS` for the workspace whose queue they act on.
 
 `work-queue advance --project` reconciles its current item through the same rules a workspace pass uses, then claims the first queued item whose target is `any` (or a named member) and starts it in the first member, in project order, that exists, has no workflow run going, holds no lock the item's workflow needs, and whose agent daemon answers; none qualifies and the item stays queued, with the reason on the pass's row. A project row names the member an item landed in. Without `--project` nothing changes: a workspace's queue still runs its own items in its own checkout. Every member's daemon starts the project's pass the way it starts its own — after a turn ends, and on its scan when what a pass reads changed — and the queue file's lock lets exactly one pass claim at a time; a person's `advance --project` is one more runner over the same pass.
 
-A pass that cannot start anything says why: the queue is `disabled`, `paused`, `empty`, or a workflow run is going (`run_going`).
+A pass that cannot start anything says why: the queue is `disabled`, `paused`, `empty` or at its limit (`queue_limit_reached`), or a workflow run is going (`run_going`).
 
 ### Restarts and reboots
 
@@ -116,7 +118,7 @@ An item is `queued`, `starting`, `active` or `held`. At most one item is not `qu
 
 ### Failure pauses the queue and outlives the run
 
-When an item fails or is cancelled, the queue pauses with that reason, unless the item was added with `--on-fail continue`. The pause is kept in the queue file, not in the run: it stays until `work-queue resume`, even after the run has ended and its item is in history, and even after what caused it has cleared. `resume` clears only the pause. A held item stays held; use `skip` for that.
+When an item fails or is cancelled, the queue pauses with that reason, unless the item was added with `--on-fail continue`. The pause is kept in the queue file, not in the run: it stays until `work-queue resume` (a pause at a [limit](#limits-on-runs-and-tokens) stays until `work-queue enable`), even after the run has ended and its item is in history, and even after what caused it has cleared. `resume` clears only the pause. A held item stays held; use `skip` for that.
 
 #### `--on-fail continue`
 

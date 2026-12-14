@@ -854,6 +854,13 @@ RSpec.describe Workspace::WorkQueueAdvance do
       expect(pass.first["next_actions"].first["why"]).to eq("queue_off_with_limits")
     end
 
+    it "offers no plain enable for an off queue paused at a limit its file no longer holds" do
+      add
+      store.pause("queue_limit_reached")
+      expect(pass.first).to include("reason" => "disabled",
+        "next_actions" => [Workspace::WorkQueueLimits.enable_action(nil, ["--name", "api-w"], why: "queue_off_with_limits")])
+    end
+
     it "keeps the plain enable action for an off queue without limits" do
       add
       expect(actions(pass.first)).to eq([["work-queue enable", "--name", "api-w"]])

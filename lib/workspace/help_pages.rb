@@ -2343,7 +2343,11 @@ module Workspace
       "resume" => {
         usage: ["work-queue resume [--name WORKSPACE | --project [NAME]] [--json]"],
         summary: "Clear a queue's pause — a workspace's or a project's own",
-        about: ["A failed or cancelled item pauses the queue. Resume changes only the pause; a held item is still held (see `work-queue skip`)."],
+        about: [
+          "A failed or cancelled item pauses the queue. Resume changes only the pause; a held item is still held (see `work-queue skip`).",
+          "A queue paused at its run or token limit is refused with `queue_limit_reached`: give it new limits with",
+          "`work-queue enable --max-runs N` or `--max-tokens N`."
+        ],
         options: [NAME_OPT, WQ_PROJECT_OPT_ACTION, JSON_OPT],
         examples: [
           ["workspace work-queue resume", "let the queue go on after a pause"],

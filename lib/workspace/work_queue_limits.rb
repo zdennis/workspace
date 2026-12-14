@@ -56,6 +56,13 @@ module Workspace
       }.any?
     end
 
+    # @param paused [Hash] a queue's pause at its limit
+    # @param limits [Hash, nil] the queue's stored limits
+    # @return [Hash, nil] the reading stored with the pause, else one made now; nil when the file holds neither
+    def paused_reading(paused, limits)
+      paused["detail"].is_a?(Hash) ? paused["detail"] : reading(limits)
+    end
+
     # Pauses the queue when it has reached a limit, and answers for a queue that is already paused at one
     # from the detail stored with the pause.
     #
@@ -67,8 +74,8 @@ module Workspace
       limits = queue.limits
       paused = queue.paused
       if paused
-        return nil unless paused["reason"] == WorkQueueStore::LIMIT_REASON
-        detail = paused["detail"].is_a?(Hash) ? paused["detail"] : reading(limits)
+        return nil unless self.class.at_limit?(paused)
+        detail = paused_reading(paused, limits)
         return row(detail, self.class.enable_action(limits || detail, flags, why: WorkQueueStore::LIMIT_REASON))
       end
       return nil unless limits
@@ -76,6 +83,30 @@ module Workspace
       return nil unless current["reached"]
       queue.pause(WorkQueueStore::LIMIT_REASON, detail: current)
       row(current, self.class.enable_action(limits, flags, why: WorkQueueStore::LIMIT_REASON))
+    end
+
+    # The one `work-queue enable` action a queue offers in the state it is in. The plain one, which a script
+    # can run as it stands, is only for an off queue it takes nothing from: turning a queue on drops its
+    # limits and a pause at them, so a queue with either gets {.enable_action}. A limit pause whose file no
+    # longer holds `limits` (an older version wrote it) counts too, with the figures of its `paused.detail`.
+    #
+    # @param flags [Array<String>] the flags that address the queue
+    # @param enabled [Boolean, nil] the queue's toggle
+    # @param limits [Hash, nil] its stored limits
+    # @param paused [Hash, nil] its pause
+    # @return [Hash, nil] the next action; nil for a queue that is on and not paused at its limit
+    def self.next_enable(flags, enabled:, limits:, paused:)
+      at_limit = at_limit?(paused)
+      return nil if enabled == true && !at_limit
+      return NextAction.build(ENABLE, *flags) unless limits || at_limit
+      why = (enabled == true) ? WorkQueueStore::LIMIT_REASON : OFF_WITH_LIMITS
+      enable_action(limits || paused["detail"], flags, why: why)
+    end
+
+    # @param paused [Hash, nil] a queue's pause
+    # @return [Boolean] whether the queue is paused at its limit
+    def self.at_limit?(paused)
+      paused&.dig("reason") == WorkQueueStore::LIMIT_REASON
     end
 
     # The `work-queue enable` action that asks for new limits: one `needs` entry per limit set, each
@@ -98,12 +129,16 @@ module Workspace
 
     # @param action [Hash] an action from {.enable_action}
     # @return [String] the action as a command, such as `workspace work-queue enable --max-runs N --name x`;
-    #   for an off queue it adds that without the flags the limits are removed
+    #   for an off queue it adds that without the flags the limits are removed. With a block, what the block
+    #   makes of the command, ended by a full stop, takes the command's place
+    # @yieldparam command [String] the command
+    # @yieldreturn [String] a sentence with the command in it, without its full stop
     def self.enable_hint(action)
       flags = action["needs"].map { |need| "#{need["flag"]} N" }
       command = ["workspace", action["action"], *flags, *action["args"]].join(" ")
-      return command unless action["why"] == OFF_WITH_LIMITS
-      "#{command}. Without the limit flags its limits are removed."
+      off = action["why"] == OFF_WITH_LIMITS
+      return command unless off || block_given?
+      "#{block_given? ? yield(command) : command}.#{" Without the limit flags its limits are removed." if off}"
     end
 
     # @param reading [Hash] a reading

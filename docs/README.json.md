@@ -179,6 +179,8 @@ The same pane list carries `waits` per pane: every open wait as `agent_id`, `too
   - `next_actions`: how to go on when the queue is still paused. For a pause at its limit it is `work-queue enable` with one `needs` entry per limit (`flag`, `min`, and `suggested` with the old figure); for any other pause it is `work-queue resume`. A queue paused at its limit by an older version may offer it with no `limits`.
 - `history clear` adds `count`.
 
+A `work-queue enable` action never lifts or removes a limit by itself. For an off queue with limits (`why` is `queue_off_with_limits`) and for a queue paused at its limit (`why` is `queue_limit_reached`), in any row, read or error, `needs` has one entry per limit, so a person must give the new figure. When the old limits are not known, `needs` holds `max_runs` alone. Only an off queue with no limits offers `work-queue enable` with empty `needs`.
+
 `outcome` by verb: `add` gives `added` or `unchanged`; `rm` `removed`; `move` `moved` or `unchanged`; `enable` `enabled` or `unchanged`; `disable` `disabled` or `unchanged`; `resume` `resumed` or `unchanged`; `skip` `skipped`; `cancel` `cancelled`; `history clear` `cleared`, `unchanged` or `cancelled` (the question was answered no). For `advance`:
 
 | Outcome | `reason` |
@@ -188,7 +190,7 @@ The same pane list carries `waits` per pane: every open wait as `agent_id`, `too
 | `active` | none; the run goes on |
 | `held` | what the run waits on a person for. `gate`, `parked` and `paused` (a person's `workflow pause`) hold the item and leave the queue on. Any other value is the code `workflow status` gives the stop (such as `failed_check`, `budget_spent`, `run_timed_out`, `waiting_agent_input`, `turn_ended_incomplete`, `review_rounds_spent`, `waiting_you`, `pane_gone`, `stalled` or `idle`), and the queue pauses too, whatever `--on-fail` says. `failed_work_on_branch` is the queue's own: under `--on-fail continue` the run failed with no retry left, but its checkout is not as the item found it, so the run is left `waiting` and the item's `detail` says what is in the way. The list is open: treat a value you don't know as a stop. `next_actions` are the run's own from `workflow status`, plus `work-queue skip` when the hold pauses the queue, and first `work-queue resume` once the `detail` of a `failed_work_on_branch` is `cleared`. A project's queue has no `skip`: its rows offer `workflow cancel RUN`, after which the next pass finishes the item as `cancelled`, and `work-queue resume --project NAME` clears the pause |
 | `failed`, `cancelled` | the run's state; the queue paused unless the item had `--on-fail continue` |
-| `unchanged` | `disabled`, `paused`, `empty`, `run_going` or `starting` |
+| `unchanged` | `disabled`, `paused`, `empty`, `run_going`, `starting` or `queue_limit_reached` (the queue is paused at its limit; the row adds `limits`, as on an `enable` row) |
 | `launch_failed` | `unknown_kind`, `usage_error`, `start_failed`, or the error code of the failed start |
 | `interrupted` | `interrupted` (a start whose process died, with no run found) or `unknown_run` (the item's run is gone) |
 | `claim_lost` | `claim_lost` |
@@ -205,7 +207,7 @@ The reading verbs print a success document with a `warnings` list and their payl
 
 | Verb | Keys |
 |------|------|
-| `list`, `status` | `queues`: one per workspace, each with `workspace`, `state` (`on`, `off` or `paused`), `paused_reason`, `daemon_running` (whether its agent daemon answers; `false` on an off queue is no fault), `revision` and `next_actions` (`agentd --ensure` and `work-queue advance` only for an enabled queue whose daemon is down); `warnings` has a `daemon_not_running` `{code, workspace, message}` for each such queue; `list` adds `enabled` and `items` (item rows), `status` adds `active` (an item row or null) and `queued` (a count) |
+| `list`, `status` | `queues`: one per workspace, each with `workspace`, `state` (`on`, `off` or `paused`), `paused_reason`, `daemon_running` (whether its agent daemon answers; `false` on an off queue is no fault), `revision` and `next_actions` (`agentd --ensure` and `work-queue advance` only for an enabled queue whose daemon is down; `work-queue enable` for an off queue or one paused at its limit, and `work-queue resume` for any other pause); `warnings` has a `daemon_not_running` `{code, workspace, message}` for each such queue; `list` adds `enabled` and `items` (item rows), `status` adds `active` (an item row or null) and `queued` (a count) |
 | `show` | `workspace`, `item` (the full item: its `spec`, `result` and the rest, plus `position`, `what` and `run_id`) and `next_actions` |
 | `active` | `workspace`, `item` (an item row, or null when nothing is active), `waiting_on` (`on`, `reason`, `run_id`, `run_state`, `step`; null with no item) and `next_actions` |
 | `history list` | `entries`, each a finished item with `outcome`, `reason`, `finished_at` and `workspace`, and `next_actions` |
@@ -560,6 +562,7 @@ The plan (`rename --dry-run --json`, from `RenamePlan::Plan#to_h`) has these fie
 | `item_not_active` | `work-queue cancel`: the item is only queued, or nothing is current, so there is no run to cancel; use `work-queue rm` for a queued item. `details.id`, `details.state`. |
 | `item_not_held` | `work-queue skip`: the item is not held, or no item is held; a failed run that ended has already moved to history. `details.id`, `details.state`, `details.next_actions`. |
 | `run_going` | `work-queue advance`: a `go` item took the task route because a run is going, so nothing was started and the item is `launch_failed`. `details.workspace`. |
+| `queue_limit_reached` | `work-queue resume`: the queue is paused at its run or token limit, which `resume` does not lift, so nothing changed; set new limits with `work-queue enable` and `--max-runs` or `--max-tokens`. `details.limits` (as on an `enable` row; absent when the queue file holds no figures), `details.next_actions`. |
 | `item_starting` | `work-queue rm`, `move`, `skip` or `cancel`: the item is being started; retry once its start has landed. `details.id`. |
 | `unknown_id` | `agent-run queue cancel --id ID`: no prompt with that id is queued (it was typed, dropped or never made), or the delivery has started pasting it, so its text may already be in the pane (`details.state: "delivering"`; check the pane). `details.id`; `details.workspace` when `--name` was given; `details.unreadable` lists workspaces whose queue file could not be read while searching (the id may be in one of them). |
 | `context_unavailable` | The agent can't report context usage, so /clear can't be confirmed. |

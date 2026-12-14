@@ -231,6 +231,13 @@ RSpec.describe Workspace::WorkQueueProjectAdvance do
       expect(limit_action(row)["needs"]).not_to be_empty
     end
 
+    it "offers no plain enable for an off queue paused at a limit its file no longer holds" do
+      add
+      store.pause("queue_limit_reached")
+      expect(pass.first).to include("reason" => "disabled",
+        "next_actions" => [Workspace::WorkQueueLimits.enable_action(nil, ["--project", "app"], why: "queue_off_with_limits")])
+    end
+
     it "records the pause event under the project, with no workspace" do
       events = []
       event_log = double("event_log")

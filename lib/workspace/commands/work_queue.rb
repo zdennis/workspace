@@ -114,7 +114,7 @@ module Workspace
         outcome, item, place = @store_factory.call(workspace).add(kind: kind, spec: spec, position: position, headless: headless,
           on_fail: on_fail, dedupe_key: dedupe_key, added_by: added_by)
         @output.puts((outcome == :added) ? "Queued #{item["id"]} (#{kind}) at position #{place} in '#{workspace}'." : "Item #{item["id"]} is already queued for that key.")
-        @output.puts OFF_HINT unless @store_factory.call(workspace).snapshot["enabled"] == true
+        print_off_hint(@store_factory.call(workspace).snapshot, queue_flags(workspace, false))
         [with_daemon(row(outcome.to_s, item, place), workspace)]
       end
 
@@ -180,15 +180,16 @@ module Workspace
         [disable_queue(@store_factory.call(workspace), "'#{workspace}'")]
       end
 
-      # Clears the queue's pause and nothing else, for a workspace's own or a project's own queue.
+      # Clears the queue's pause and nothing else, for a workspace's own or a project's own queue. A pause at
+      # the queue's limit is refused: only a new limit (or none, on purpose) lets the queue spend more.
       #
       # @return [Array<Hash>] one row: `resumed` or `unchanged`
+      # @raise [Workspace::Error] `queue_limit_reached` for a queue paused at its limit, with the figures in
+      #   `details.limits` and the `work-queue enable` action in `details.next_actions`; nothing is written
       def resume(name: nil, project: nil)
         return project_resume(project) if project
         workspace = workspace_of(name)
-        changed = @store_factory.call(workspace).resume
-        @output.puts(changed ? "Resumed the queue of '#{workspace}'." : "The queue of '#{workspace}' is not paused.")
-        [row(changed ? "resumed" : "unchanged", nil, nil)]
+        [resume_queue(@store_factory.call(workspace), "'#{workspace}'", queue_flags(workspace, false))]
       end
 
       # Records the held item as `skipped`, clears the pause and leaves its run alone.
@@ -463,15 +464,25 @@ module Workspace
 
       def unchanged_sentence(r, workspace)
         case r["reason"]
-        when "disabled" then "Queue is off; nothing started. Run `workspace work-queue enable`."
+        when "disabled" then "Queue is off; nothing started. #{run_enable(r, "workspace work-queue enable")}"
         when "paused"
           why = @store_factory.call(workspace).snapshot.dig("paused", "reason")
           "Queue is paused#{" (#{why})" if why}; run `workspace work-queue resume`."
+        when WorkQueueStore::LIMIT_REASON then "Queue is #{limit_sentence(r)}"
         when "empty" then "Queue is empty."
         when "run_going" then "A run is going in this workspace (run #{r["run_id"]}); nothing started."
         when "starting" then "#{r["id"]} is being started by another pass; run advance again once it has landed."
         else "Nothing changed#{" (#{r["reason"]})" if r["reason"]}."
         end
+      end
+
+      def run_enable(r, plain)
+        action = limits_action(r["next_actions"])
+        action ? WorkQueueLimits.enable_hint(action) { |command| "Run `#{command}`" } : "Run `#{plain}`."
+      end
+
+      def limit_sentence(r)
+        "paused at its limit#{limit_figures(r["limits"])}; nothing started. #{go_on(r["next_actions"].first)}"
       end
 
       def pass_rows(found)
@@ -498,8 +509,9 @@ module Workspace
 
       def project_pass_sentence(r, project)
         case r["reason"]
-        when "disabled" then "The project queue is off; nothing started. Run `workspace work-queue enable --project #{project}`."
+        when "disabled" then "The project queue is off; nothing started. #{run_enable(r, "workspace work-queue enable --project #{project}")}"
         when "paused" then "The project queue is paused; run `workspace work-queue resume --project #{project}`."
+        when WorkQueueStore::LIMIT_REASON then "The project queue is #{limit_sentence(r)}"
         when "empty" then "The project queue is empty."
         when "no_destination" then "#{r["id"]} is queued, but no member of '#{project}' can take it yet; " \
           "`workspace work-queue status --project #{project}` shows where each member stands."
@@ -525,7 +537,7 @@ module Workspace
         outcome, item, place = store.add(kind: kind, spec: spec, position: position, headless: headless, on_fail: on_fail,
           dedupe_key: dedupe_key, added_by: added_by, target: target)
         @output.puts((outcome == :added) ? "Queued #{item["id"]} (#{kind}) at position #{place} in project '#{proj.name}'." : "Item #{item["id"]} is already queued for that key.")
-        @output.puts format(PROJECT_OFF_HINT, proj.name) unless store.snapshot["enabled"] == true
+        print_off_hint(store.snapshot, queue_flags(proj.name, true), project: proj.name)
         [with_project_daemons(row(outcome.to_s, item, place).merge("target" => item["target"]), proj)]
       end
 
@@ -561,9 +573,60 @@ module Workspace
       def project_resume(project)
         raise Workspace::Error, "work-queue resume --project is not available: no project queue was wired" unless @project_store_factory
         proj = resolve_project(project)
-        changed = @project_store_factory.call(proj.name).resume
-        @output.puts(changed ? "Resumed the queue of project '#{proj.name}'." : "The queue of project '#{proj.name}' is not paused.")
-        [row(changed ? "resumed" : "unchanged", nil, nil).merge("project" => proj.name)]
+        [resume_queue(@project_store_factory.call(proj.name), "project '#{proj.name}'", queue_flags(proj.name, true)).merge("project" => proj.name)]
+      end
+
+      def resume_queue(store, label, flags)
+        changed = store.transaction do |queue|
+          refuse_at_limit(queue, label, flags) if WorkQueueLimits.at_limit?(queue.paused)
+          queue.resume
+        end
+        @output.puts(changed ? "Resumed the queue of #{label}." : "The queue of #{label} is not paused.")
+        row(changed ? "resumed" : "unchanged", nil, nil)
+      end
+
+      def refuse_at_limit(queue, label, flags)
+        reading = @limits.paused_reading(queue.paused, queue.limits)
+        action = enable_action_of(queue, flags)
+        raise Workspace::Error.new("The queue of #{label} is paused at its limit#{limit_figures(reading)}. Resume does not lift a limit. #{go_on(action)}",
+          code: WorkQueueStore::LIMIT_REASON, details: {"limits" => reading, "next_actions" => [action]}.compact)
+      end
+
+      # The actions about a queue's pause and toggle, from its snapshot. A pause at its limit has no
+      # `work-queue resume`, which refuses it; the enable action answers for both.
+      def queue_actions(queue, flags)
+        resume = NextAction.build("work-queue resume", *flags) if queue["paused"] && !WorkQueueLimits.at_limit?(queue["paused"])
+        [resume, WorkQueueLimits.next_enable(flags, enabled: queue["enabled"], limits: queue["limits"], paused: queue["paused"])].compact
+      end
+
+      def enable_action_of(queue, flags)
+        WorkQueueLimits.next_enable(flags, enabled: queue.enabled, limits: queue.limits, paused: queue.paused)
+      end
+
+      def go_on(action)
+        WorkQueueLimits.enable_hint(action) { |command| "To go on, run `#{command}`" }
+      end
+
+      def limit_figures(reading)
+        ": #{WorkQueueLimits.text(reading)}" if reading
+      end
+
+      def print_off_hint(snapshot, flags, project: nil)
+        @output.puts off_hint(queue_actions(snapshot, flags), project) unless snapshot["enabled"] == true
+      end
+
+      # What a person is told about an off queue, from its next actions.
+      def off_hint(actions, project)
+        action = limits_action(actions)
+        return (project ? format(PROJECT_OFF_HINT, project) : OFF_HINT) unless action
+        WorkQueueLimits.enable_hint(action) do |command|
+          project ? "The project queue is off; run `#{command}` and a member's agent daemon advances it" : "The queue is off; run `#{command}` and the agent daemon advances it"
+        end
+      end
+
+      # The enable action that asks for limits; nil when the actions hold the plain one or none.
+      def limits_action(actions)
+        (actions || []).find { |a| a["action"] == "work-queue enable" && a["needs"].any? }
       end
 
       def enable_queue(store, label, flags, max_runs:, max_tokens:)
@@ -609,9 +672,7 @@ module Workspace
 
       def still_at_limit(queue, flags)
         extra = @limits.refuse(queue, flags).slice("limits", "next_actions")
-        figures = ": #{WorkQueueLimits.text(extra["limits"])}" if extra["limits"]
-        hint = WorkQueueLimits.enable_hint(extra["next_actions"].first)
-        ["unchanged", extra, ["It is still paused at its limit#{figures}. To go on, run `#{hint}`."]]
+        ["unchanged", extra, ["It is still paused at its limit#{limit_figures(extra["limits"])}. #{go_on(extra["next_actions"].first)}"]]
       end
 
       # Adds what a pause with another cause needs said: it outlives a change of limits.
@@ -647,17 +708,21 @@ module Workspace
       end
 
       def skippable(queue, id, workspace)
-        resume_action = [NextAction.build("work-queue resume", "--name", workspace)]
+        flags = queue_flags(workspace, false)
+        at_limit = WorkQueueLimits.at_limit?(queue.paused)
+        action = at_limit ? enable_action_of(queue, flags) : NextAction.build("work-queue resume", *flags)
         item = id ? queue.find(id) : queue.items.find { |i| i["state"] == "held" }
         item ||= queue.current
         raise starting(item) if item&.dig("state") == "starting"
         return item if item&.dig("state") == "held"
         message = if item
           "Item #{item["id"]} is #{item["state"]}, not held; skip takes the held item. Use rm for a queued one."
+        elsif at_limit
+          "No item is held in '#{workspace}'; its queue is paused at its limit#{limit_figures(@limits.paused_reading(queue.paused, queue.limits))}. #{go_on(action)}"
         else
           "No item is held in '#{workspace}'; a failed run that ended has already gone to history. Use work-queue resume to clear a pause."
         end
-        raise Workspace::Error.new(message, code: "item_not_held", details: {"id" => item&.dig("id"), "state" => item&.dig("state"), "next_actions" => resume_action})
+        raise Workspace::Error.new(message, code: "item_not_held", details: {"id" => item&.dig("id"), "state" => item&.dig("state"), "next_actions" => [action]})
       end
 
       def cancellable(queue, id, workspace)
@@ -754,9 +819,7 @@ module Workspace
       def project_queue_doc(proj, members)
         data = @project_store_factory.call(proj.name).snapshot
         name = ["--project", proj.name]
-        actions = []
-        actions << NextAction.build("work-queue resume", *name) if data["paused"]
-        actions << NextAction.build("work-queue enable", *name) if data["enabled"] != true
+        actions = queue_actions(data, name)
         running = members.any? { |workspace| daemon_running?(workspace) }
         if data["enabled"] == true && !running
           actions << NextAction.build("work-queue advance", *name) if !data["paused"] && data["items"].any?
@@ -771,9 +834,7 @@ module Workspace
         data = @store_factory.call(workspace).snapshot
         state = queue_state(data)
         name = ["--name", workspace]
-        actions = []
-        actions << NextAction.build("work-queue resume", *name) if data["paused"]
-        actions << NextAction.build("work-queue enable", *name) if data["enabled"] != true
+        actions = queue_actions(data, name)
         running = daemon_running?(workspace)
         # A running daemon advances an enabled queue itself; without one, a person does.
         if data["enabled"] == true && !running
@@ -854,9 +915,7 @@ module Workspace
           io.puts "  #{i["id"]}: #{note}" if note
         end
         io.puts "#{queue_name(queue)}: #{queue["state"]}#{" (#{queue["paused_reason"]})" if queue["paused_reason"]}, daemon #{queue["daemon_running"] ? "up" : "down"}"
-        if queue["state"] == "off"
-          io.puts (queue["scope"] == "project") ? format(PROJECT_OFF_HINT, queue["project"]) : OFF_HINT
-        end
+        io.puts off_hint(queue["next_actions"], (queue["project"] if queue["scope"] == "project")) if queue["state"] == "off"
       end
 
       # The one name a row's footer and status line go by: the project's own row by its project.

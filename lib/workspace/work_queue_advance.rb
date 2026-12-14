@@ -59,11 +59,11 @@ module Workspace
     def refusal(queue, workspace)
       flags = ["--name", workspace]
       unless queue.enabled == true
-        action = queue.limits ? WorkQueueLimits.enable_action(queue.limits, flags, why: WorkQueueLimits::OFF_WITH_LIMITS) : NextAction.build("work-queue enable", *flags)
+        action = WorkQueueLimits.next_enable(flags, enabled: queue.enabled, limits: queue.limits, paused: queue.paused)
         return row("unchanged", nil, reason: "disabled", next_actions: [action])
       end
       if queue.paused
-        return row("unchanged", nil, reason: "paused", next_actions: [resume(workspace)]) unless queue.paused["reason"] == WorkQueueStore::LIMIT_REASON
+        return row("unchanged", nil, reason: "paused", next_actions: [resume(workspace)]) unless WorkQueueLimits.at_limit?(queue.paused)
         return limit_row(queue, flags)
       end
       return row("unchanged", nil, reason: "empty") if queue.items.empty?
