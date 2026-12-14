@@ -221,6 +221,34 @@ RSpec.describe Workspace::Commands::Kill, "ending a killed workspace's work queu
     expect(out.string.lines.grep(/#{Regexp.escape(app.path)}/)).to match([/\AWarning: Could not end the items of #{Regexp.escape(name)} in the queue of project app/])
   end
 
+  # `finish` over this kill, its git saying the branch is clean and pushed.
+  def finish(**options)
+    allow(git).to receive_messages(changed_files_count: 0, worktree_branch: "fix", upstream_branch: "origin/fix", commits_ahead_of_upstream: 0, merged_into_base?: false)
+    Workspace::Commands::Finish.new(git: git, project_config: double("project_config", config_path_for: config_path), kill_command: command, project_detector: double("detector"),
+      output: out, error_output: StringIO.new).call(name, **options)
+  end
+
+  it "is refused by finish over a run in an item's own worktree, which finish --force skips and names" do
+    id, run_id = start(own, workspace: "app.worktree-own")
+
+    expect { finish }.to raise_error(Workspace::Error, /its run #{run_id} is going in 'app.worktree-own'/)
+
+    finish(force: true, json: true)
+
+    expect(history(own)).to eq([[id, "skipped", "workspace_gone", run_id]])
+    expect(run_store.run(run_id).state).to eq("running")
+    expect(JSON.parse(out.string)).to include("ok" => true, "queue_cancelled" => [include("id" => id, "outcome" => "skipped")],
+      "next_actions" => [include("action" => "workflow cancel", "args" => [run_id])])
+  end
+
+  it "lets finish go ahead over an item whose run goes in the workspace itself" do
+    id, run_id = start(own, workspace: name)
+
+    finish
+
+    expect(history(own)).to eq([[id, "cancelled", "workspace_gone", run_id]])
+  end
+
   it "ends and names an item added while git removed the worktree" do
     late = nil
     allow(git).to receive(:remove_worktree) { late = add(own) }

@@ -414,6 +414,8 @@ path), so a group removal never depends on the current directory.
 | The checkout directory is gone (`unsaved: "missing"`) | `missing` | `--force` |
 | The worktree runs the dev environment (it holds the `devenv` lock, or a workflow run's dev environment runs in it) | `dev_env` | nothing: run `workspace dev down` first |
 | The repository's lock store can't be read, so a running dev env can't be ruled out | `lock_store` | nothing: remove worktrees one at a time with `workspace kill NAME` |
+| Its [work queue](README.work-queue.md) holds items that would never start, or can't be read; a project's queue holds one pinned to it; or the run of a current item is going in another workspace (the table is on [`kill`](README.kill.md#work-queue-items)'s page) | `queued_work` | `--force`, which ends the items |
+| One of those items is being started right now | `item_starting` | nothing: retry once the start has landed |
 
 If any worktree has a check that isn't overridden, nothing is removed: those
 worktrees report `refused` with every reason listed, the rest `not_attempted`,
@@ -422,10 +424,22 @@ and the command exits 1. Other locks a worktree holds are listed under
 workflow run holds is the run's, not the session's: it is not listed, and only a
 dev environment running under it counts as `dev_env`.
 
+An item whose run is going in a sibling worktree refuses too, even when this
+command would remove that worktree as well. With `--force` the run then ends with
+its worktree. When the item's own worktree goes first, its history says `skipped`,
+though the run was cancelled a moment later. The refusal names each item and
+prints the `work-queue` commands that take them out of their queue. A project's
+queue that can't be read is a warning, not a refusal.
+
 The dev environment is checked only here, before the prompt. A `workspace dev
 up` started in a worktree while the prompt waits is not caught.
 
-**Overrides.** `--force` covers only `missing` and `unknown`. A missing
+**Overrides.** `--force` covers only `missing`, `unknown` and `queued_work`. It
+ends the work queue items of every worktree it removes, as `workspace kill
+--force` does: queued ones are `cancelled`, and one whose run is going in a
+workspace that stays is `skipped`, its run left going. The plan says so for each
+item. It never discards unsaved work, and without it an item added after the
+checks fails that worktree (`failed`, reason `queued_work`) with the item named. A missing
 checkout's config, settings, state entry and session are still removed; git's
 own record of the gone directory is left for `git worktree prune`. Unsaved work
 needs `--discard-unsaved`, and only those worktrees are removed with
@@ -489,8 +503,17 @@ nothing is read from stdin. Answering no prints `Cancelled.` and exits 0.
 `outcome` is `removed`, `would_remove` (dry run), `refused`, `not_attempted`,
 `failed` or `kept` (the main checkout). On `refused`, `reason` is the first
 check that wasn't overridden and `blockers` lists them all; on `failed` it is
-`unsaved`, `unknown` or `error` (any other failure removing it), with the detail
-in `message`. A `failed` row whose failure came after its worktree was already
+`unsaved`, `unknown`, `queued_work` or `item_starting` (an item added, or a start
+made, since the checks; `next_actions` has the commands that clear the way) or
+`error` (any other failure removing it), with the detail
+in `message`. A `queued_work` or `item_starting` entry of `blockers` also has
+`items`, `next_actions` (the commands that clear the way) and, for `queued_work`,
+`unreadable`, as in the `details` of [`kill`](README.kill.md#json-output)'s
+refusal. On a dry run with `--force`, a `would_remove` row has `queue_items`, the
+items that stand in the way and would be ended. A row whose worktree's items were ended has
+`queue_cancelled`, and for a run left going `warnings` (`run_still_going`) and
+`next_actions` (`workflow cancel RUN`), as on `kill`'s row; each key is absent
+otherwise. A `failed` row whose failure came after its worktree was already
 removed (its `post_kill` hook or config removal failed) also has
 `"worktree_removed": true`; the config, settings or session may be left behind,
 so finish with `workspace kill NAME` or by hand. Every worktree row
@@ -582,7 +605,7 @@ $ workspace projects group list --json
 $ workspace projects kill app --dry-run
 $ workspace projects kill app                    # asks first
 $ workspace projects kill app --yes --json
-$ workspace projects kill app --force --yes      # also clear out worktrees whose checkout is gone
+$ workspace projects kill app --force --yes      # also clear out worktrees whose checkout is gone, and end work queue items
 
 $ workspace projects stop app --dry-run
 $ workspace projects stop            # the project for the current directory

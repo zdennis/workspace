@@ -100,7 +100,7 @@ Before touching anything, `kill` refuses to remove a worktree that has:
 - **uncommitted changes** to tracked files (staged or unstaged; untracked files never count), or
 - **unpushed commits** — commits reachable from the worktree's HEAD that aren't reachable from any remote-tracking ref, or (if the repo has no remotes) from any other local branch
 
-If git itself can't answer (an error running the check), `kill` also refuses rather than guess. The error names the worktree path, the counts, and the branch. The check runs before the prompt and again right before the removal; if the second check refuses, nothing has been removed. The way out is to commit/push the work, or rerun with `--force`, which skips this check along with the confirmation prompt.
+If git itself can't answer (an error running the check), `kill` also refuses rather than guess. The error names the worktree path, the counts, and the branch. The check runs before the prompt and again right before the removal; if the second check refuses, nothing has been removed. The way out is to commit/push the work, or rerun with `--force`, which skips this check along with the confirmation prompt. When the workspace has [work queue items](#work-queue-items) that `--force` would end too, the error names them.
 
 A non-worktree project has nothing to check — `kill` already refuses it for not being a worktree project (see above).
 

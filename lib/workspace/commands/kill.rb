@@ -103,6 +103,9 @@ module Workspace
       ADVANCE_WHY = "It settles the item whose start died, and may start the next item of the queue."
       private_constant :ADVANCE_WHY
 
+      # What `kill --force` skips besides the queue check; another command gives its own words.
+      FORCE_SKIPS = "the unsaved-work check"
+
       # @param held [Hash] a {#notes_inside_worktree} answer
       # @return [String] the sentence for `warnings` and the text warning
       def self.notes_sentence(held)
@@ -117,27 +120,68 @@ module Workspace
       # @param project [String] the workspace to be removed
       # @param found [Hash] a {Workspace::WorkspaceLeftovers#queued_work} answer
       # @param force [Boolean] refuse only over a start under way
+      # @param force_skips [String] what else the command's `--force` skips, ending "--force also skips ..."
       # @return [Workspace::Error, nil] `item_starting` (`details.id`, `items`, `next_actions`) or `queued_work`
       #   (`details.items`, `unreadable`, `next_actions`), to be raised; nil when nothing stands in the way. A project's
       #   queue that can't be read does not refuse, see {.queue_warnings}.
-      def self.queued_work_error(project, found, force: false)
-        return starting_error(project, found[:starting]) if found[:starting].any?
-        own = found[:unreadable].find { |each| each["queue"]["workspace"] }
+      def self.queued_work_error(project, found, force: false, force_skips: FORCE_SKIPS)
+        return starting_error(project, found) if found[:starting].any?
+        own = unreadable_own(found)
         items = found[:items]
         return if force || (items.empty? && own.nil?)
         actions = queued_work_actions(items)
+        lines = queued_work_lines(project, found)
+        lines << "Nothing was removed. To clear the way, run:" if actions.any?
+        lines.concat(command_lines(actions))
+        lines << "#{actions.any? ? "Or rerun" : "Rerun"} with --force: queued items are cancelled, and a run that is going in another workspace goes on. " \
+          "--force also skips #{force_skips}."
+        Workspace::Error.new(lines.join("\n"), code: "queued_work", retry_with: {"flags" => ["--force"], "destructive" => true},
+          details: {"workspace" => project, "items" => items, "unreadable" => [own].compact, "next_actions" => actions})
+      end
+
+      # What stands in the way, without the ways out: the first lines of {.queued_work_error}'s message.
+      #
+      # @param project [String] the workspace to be removed
+      # @param found [Hash] a {Workspace::WorkspaceLeftovers#queued_work} answer that refuses
+      # @return [Array<String>] a line that stands alone, then one for each item, safe to print
+      def self.queued_work_lines(project, found)
+        if (starting = found[:starting]).any?
+          ids = starting.map { |item| item["id"] }
+          first = "Work queue #{(ids.size == 1) ? "item" : "items"} #{ids.join(", ")} of '#{project}' #{(ids.size == 1) ? "is" : "are"} being started by another process, so the workspace can't be removed now."
+          return [first, *starting.map { |item| "  #{item_sentence(item)}" }]
+        end
+        items = found[:items]
         lines = []
         if items.any?
           lines << "'#{project}' still has #{items.size} work queue #{(items.size == 1) ? "item" : "items"}: #{items.map { |item| item["id"] }.join(", ")}."
           lines.concat(items.map { |item| "  #{item_sentence(item, dead_start: true)}" })
         end
+        own = unreadable_own(found)
         lines << "The work queue of '#{project}' can't be read, so what it holds is unknown: #{unreadable_text(own)}" if own
-        lines << "Nothing was removed. To clear the way, run:" if actions.any?
-        lines.concat(actions.map { |action| "  workspace #{[action["action"], *action["args"]].join(" ")}" })
-        lines << "#{actions.any? ? "Or rerun" : "Rerun"} with --force: queued items are cancelled, and a run that is going in another workspace goes on. " \
-          "--force also skips the unsaved-work check."
-        Workspace::Error.new(lines.join("\n"), code: "queued_work", retry_with: {"flags" => ["--force"], "destructive" => true},
-          details: {"workspace" => project, "items" => items, "unreadable" => [own].compact, "next_actions" => actions})
+        lines
+      end
+
+      # @param actions [Array<Hash>] {NextAction} entries
+      # @return [Array<String>] an indented command line for each
+      def self.command_lines(actions)
+        actions.map { |action| "  workspace #{[action["action"], *action["args"]].join(" ")}" }
+      end
+
+      # What a removal that goes ahead would do with the items that stand in its way.
+      #
+      # @param items [Array<Hash>] the `:items` of a {Workspace::WorkspaceLeftovers#queued_work} answer
+      # @param removed [Array<String>] the workspaces the same command removes, whose runs end with them
+      # @return [Array<String>] a sentence for each item, safe to print
+      def self.queue_plan_lines(items, removed: [])
+        items.map do |item|
+          name = "work queue item #{item["id"]} (#{TerminalText.escape(item["what"])})"
+          run, workspace = item.values_at("run_id", "run_workspace")
+          if run.nil? then (item["state"] == "queued") ? "cancels #{name}" : "ends #{name}, whose start died"
+          elsif workspace.nil? then "skips #{name}; its run #{run} can't be read, so it may still be going"
+          elsif removed.include?(workspace) then "ends #{name}; its run #{run} ends with '#{workspace}', which is removed too"
+          else "skips #{name}; its run #{run} goes on in '#{workspace}'"
+          end
+        end
       end
 
       # @param project [String] the workspace to be removed
@@ -150,11 +194,16 @@ module Workspace
         end
       end
 
-      # @param result [Hash] a {Workspace::WorkspaceLeftovers#cancel_queued} answer
+      # @param result [Hash] a {Workspace::WorkspaceLeftovers#cancel_queued} answer, or the `:queue` of
+      #   {#leftovers_result}
+      # @param also_removed [Array<String>] the workspaces the caller goes on to remove, whose runs end then
       # @return [Array<String>] the lines of text output that say what became of each item, safe to print
-      def self.queue_lines(result)
+      def self.queue_lines(result, also_removed: [])
+        ending, going = result[:runs_going].partition { |run| also_removed.include?(run["workspace"]) }
         result[:items].map { |item| "Ended work queue item #{item["id"]} (#{TerminalText.escape(item["what"])}) as #{item["outcome"]}." } +
-          result[:runs_going].map { |run| "Warning: #{run_going_sentence(run)} End it with: workspace workflow cancel #{run["run_id"]}" } +
+          ending.map { |run| "Run #{run["run_id"]} of work queue item #{run["id"]} ends with '#{run["workspace"]}', which is removed next." } +
+          going.map { |run| "Warning: #{run_going_sentence(run)} End it with: workspace workflow cancel #{run["run_id"]}" } +
+          result.fetch(:runs_failed, []).map { |run| "Warning: #{run_failed_sentence(run)} End it with: workspace workflow cancel #{run["run_id"]}" } +
           result[:warnings].map { |warning| "Warning: #{TerminalText.escape(warning)}" }
       end
 
@@ -166,22 +215,21 @@ module Workspace
       def self.queue_row(result)
         return {} unless result && result[:items].any?
         row = {queue_cancelled: result[:items].map { |item| item.slice("id", "outcome", "reason", "run_id", "queue") }}
-        told = result[:runs_going].map { |run| [run, run_going_sentence(run)] } + result.fetch(:runs_failed, []).map do |run|
-          [run, "Run #{run["run_id"]} could not be ended and may still be going, though its work queue item #{run["id"]} is recorded as cancelled."]
-        end
+        told = result[:runs_going].map { |run| [run, run_going_sentence(run)] } + result.fetch(:runs_failed, []).map { |run| [run, run_failed_sentence(run)] }
         return row if told.empty?
         row.merge(warnings: told.map { |_run, message| {"code" => "run_still_going", "message" => message} },
           next_actions: told.map { |run, _message| NextAction.build("workflow cancel", run["run_id"]) })
       end
 
-      def self.starting_error(project, starting)
-        ids = starting.map { |item| item["id"] }
-        first = "Work queue #{(ids.size == 1) ? "item" : "items"} #{ids.join(", ")} of '#{project}' #{(ids.size == 1) ? "is" : "are"} being started by another process, so the workspace can't be removed now."
-        lines = [first, *starting.map { |item| "  #{item_sentence(item)}" }, "Retry once the start has landed. --force does not skip this."]
+      def self.starting_error(project, found)
+        starting = found[:starting]
+        lines = [*queued_work_lines(project, found), "Retry once the start has landed. --force does not skip this."]
         actions = starting.map { |item| NextAction.build("work-queue status", *WorkspaceLeftovers.queue_flags(item["queue"])) }
         Workspace::Error.new(lines.join("\n"), code: "item_starting", retry_with: {"flags" => [], "destructive" => false},
-          details: {"workspace" => project, "id" => ids.first, "items" => starting, "next_actions" => actions})
+          details: {"workspace" => project, "id" => starting.first["id"], "items" => starting, "next_actions" => actions})
       end
+
+      def self.unreadable_own(found) = found[:unreadable].find { |each| each["queue"]["workspace"] }
 
       # One `rm` for the queued items of each queue, then what moves each other item on. `rm` and `cancel` both refuse
       # an item marked as starting; a pass settles one whose claimant died.
@@ -214,25 +262,48 @@ module Workspace
         "Run #{run["run_id"]} of work queue item #{run["id"]} is still going in '#{run["workspace"]}'; it was left alone."
       end
 
+      def self.run_failed_sentence(run)
+        "Run #{run["run_id"]} could not be ended and may still be going, though its work queue item #{run["id"]} is recorded as cancelled."
+      end
+
       def self.unreadable_text(each)
         message = TerminalText.escape(each["message"])
         message.include?(each["path"]) ? message : "#{each["path"]}: #{message}"
       end
-      private_class_method :starting_error, :queued_work_actions, :item_sentence, :run_going_sentence, :unreadable_text
+      private_class_method :starting_error, :unreadable_own, :queued_work_actions, :item_sentence, :run_going_sentence, :run_failed_sentence, :unreadable_text
 
       # Refuses to remove a workspace whose work queue items would never start, or whose current item's run the kill
       # would leave going ({Workspace::WorkspaceLeftovers#queued_work}). It changes nothing.
       #
       # @param project [String] the workspace to be removed
       # @param force [Boolean] go on over all but a start that is under way
+      # @param force_skips [String] see {.queued_work_error}
       # @return [Array<String>] warnings, safe to print: the queues that can't be read, and so were not looked at
       # @raise [Workspace::Error] `queued_work`, or `item_starting` with +force+ too; see {.queued_work_error}
-      def refuse_queued_work!(project, force: false)
-        return [] unless @leftovers
-        found = @leftovers.queued_work(project, ends_runs: true)
-        error = self.class.queued_work_error(project, found, force: force)
+      def refuse_queued_work!(project, force: false, force_skips: FORCE_SKIPS)
+        found = queued_work(project)
+        error = self.class.queued_work_error(project, found, force: force, force_skips: force_skips)
         raise error if error
         self.class.queue_warnings(project, found)
+      end
+
+      # The work queue items {#refuse_queued_work!} judges, for a caller that reports them with checks of its own.
+      #
+      # @param project [String] the workspace to be removed
+      # @return [Hash] a {Workspace::WorkspaceLeftovers#queued_work} answer, empty with no leftovers collaborator
+      def queued_work(project)
+        @leftovers ? @leftovers.queued_work(project, ends_runs: true) : {items: [], starting: [], unreadable: []}
+      end
+
+      # What a refusal over anything else has to add where it offers `--force`.
+      #
+      # @param project [String] the workspace to be removed
+      # @return [String] a sentence with a space before it that names the work queue items `--force` ends too; empty
+      #   when it has none
+      def force_ends_items(project)
+        ids = queued_work(project)[:items].map { |item| item["id"] }
+        return "" if ids.empty?
+        " That also ends its work queue #{(ids.size == 1) ? "item" : "items"}: #{ids.join(", ")}."
       end
 
       # Kills a worktree project. The order is chosen so nothing is lost and
@@ -282,13 +353,15 @@ module Workspace
       #   run. A remote that cannot delete it is a warning, never a failed kill.
       # @param cancel_queued [Boolean] end the project's work queue items instead of refusing over them; a start that is
       #   under way refuses all the same. Apart from +force+ for a caller that discards one and not the other.
+      # @param also_removed [Array<String>] the workspaces the caller removes after this one, so that the output does
+      #   not call a run in one of them left going
       # @yieldparam project [String] the project, after its worktree is removed and
       #   before its config, settings and session go
       # @return [String, nil] the project name, or nil if the user cancelled
       # @raise [Workspace::UnsavedWorkError] if it has unsaved work and force is false
       # @raise [Workspace::Error] `not_in_workspace` when no project is given and none holds +working_dir+,
       #   `queued_work` or `item_starting` ({#refuse_queued_work!}), or when the project config is not a worktree project
-      def call(project = nil, force: false, confirm: true, quiet: false, working_dir: Dir.pwd, missing_ok: false, warn_inactive: true, outcome: nil, delete_branch: false, delete_remote: false, cancel_queued: force)
+      def call(project = nil, force: false, confirm: true, quiet: false, working_dir: Dir.pwd, missing_ok: false, warn_inactive: true, outcome: nil, delete_branch: false, delete_remote: false, cancel_queued: force, also_removed: [])
         out = quiet ? StringIO.new : @output
         @notes_inside_worktree = nil
         @dev_stopped = false
@@ -353,7 +426,7 @@ module Workspace
 
         # Nothing that can fail or take long comes between these two: the items are recorded as cancelled for runs that
         # the second one ends.
-        end_queue_items(project, out)
+        end_queue_items(project, also_removed, out)
         end_workflow_runs(project, out)
         finish_branch(branch_plan, force, out) if branch_plan
         finish_remote_branch(remote_plan, out) if remote_plan
@@ -550,10 +623,10 @@ module Workspace
       end
 
       # Also without `cancel_queued`: the item of a run that ends here, and one added while git removed the worktree.
-      def end_queue_items(project, out)
+      def end_queue_items(project, also_removed, out)
         return unless @leftovers
         @queue_result = @leftovers.cancel_queued(project, ends_runs: true)
-        self.class.queue_lines(@queue_result).each { |line| out.puts line }
+        self.class.queue_lines(@queue_result, also_removed: also_removed).each { |line| out.puts line }
       end
 
       # The worktree is already gone, so a task store that can't be written
@@ -611,7 +684,7 @@ module Workspace
         else
           "'#{project}' has unsaved work at #{worktree_path}: #{Workspace::UnsavedWorkError.describe(unsaved)}.\n"
         end
-        raise Workspace::UnsavedWorkError.new("#{message}Commit/push, or rerun with --force.", unsaved: unsaved)
+        raise Workspace::UnsavedWorkError.new("#{message}Commit/push, or rerun with --force.#{force_ends_items(project)}", unsaved: unsaved)
       end
 
       def read_worktree_path(config_path)

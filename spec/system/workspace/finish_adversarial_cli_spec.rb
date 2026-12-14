@@ -49,7 +49,7 @@ RSpec.describe "T4 finish/kill/prune adversarial findings" do
 
         real_git = Workspace::Git.new(output: StringIO.new, input: StringIO.new)
         project_config = double("project_config")
-        kill_command = double("kill_command")
+        kill_command = double("kill_command", force_ends_items: "")
         config_path = File.join(root, "workspace.myproject.yml")
         File.write(config_path, YAML.dump("root" => wt_path))
         allow(project_config).to receive(:config_path_for).with("myproject").and_return(config_path)

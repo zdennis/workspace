@@ -540,17 +540,26 @@ RSpec.describe Workspace::Commands::ProjectActions do
     let(:kill_errors) { {} }
     let(:late_errors) { {} }
     let(:after_kill_block) { ->(_project) {} }
+    # Per workspace: what `Kill#queued_work` finds, and what its kill then did with the queue.
+    let(:queued) { {} }
+    let(:ended) { {} }
     let(:kill_command) do
+      finds = queued
+      ends = ended
       out = output
       log = kill_calls
       errors = kill_errors
       late = late_errors
       after_block = after_kill_block
       Class.new do
-        define_method(:call) do |project, force: false, confirm: true, quiet: false, missing_ok: false, warn_inactive: true, &block|
+        attr_reader :leftovers_result
+        define_method(:queued_work) { |project| {items: [], starting: [], unreadable: []}.merge(finds.fetch(project, {})) }
+        define_method(:call) do |project, force: false, confirm: true, quiet: false, missing_ok: false, warn_inactive: true, cancel_queued: force, also_removed: [], &block|
           log << {project: project, force: force, confirm: confirm, quiet: quiet, missing_ok: missing_ok, warn_inactive: warn_inactive,
-                  output_so_far: out.string.dup}
+                  cancel_queued: cancel_queued, also_removed: also_removed, output_so_far: out.string.dup}
+          @leftovers_result = nil
           raise errors[project] if errors[project]
+          @leftovers_result = {inbox: 0, asks: 0, warnings: [], queue: {items: [], runs_going: [], warnings: []}.merge(ends.fetch(project, {}))}
           block&.call(project)
           after_block.call(project)
           raise late[project] if late[project]
@@ -1018,6 +1027,277 @@ RSpec.describe Workspace::Commands::ProjectActions do
       end
     end
 
+    describe "work queue items" do
+      before { drop_old }
+
+      let(:own_queue) { {"workspace" => "app.worktree-login"} }
+      let(:waiting) { {"id" => "aaaa1111", "state" => "queued", "what" => "rpiv", "queue" => own_queue} }
+      let(:running) { {"id" => "bbbb2222", "state" => "active", "what" => "bugfix", "queue" => {"project" => "app"}, "run_id" => "wr_1", "run_workspace" => "app.worktree-y"} }
+
+      def skipped_with(run_workspace)
+        {items: [running.slice("id", "what", "queue", "run_id").merge("outcome" => "skipped", "reason" => "workspace_gone")],
+         runs_going: [{"run_id" => "wr_1", "workspace" => run_workspace, "id" => "bbbb2222", "queue" => {"project" => "app"}}]}
+      end
+
+      it "refuses over them and removes nothing, naming each and what clears the way" do
+        add_wip
+        queued["app.worktree-login"] = {items: [waiting, running]}
+
+        result, payload = kill_json
+
+        expect(result).to eq({exit_code: 1})
+        expect(kill_calls).to be_empty
+        expect(outcomes(payload)).to include("app.worktree-login" => "refused", "app.worktree-wip" => "not_attempted")
+        expect(row(payload, "app.worktree-login")).to include("reason" => "queued_work", "message" => "'app.worktree-login' still has 2 work queue items: aaaa1111, bbbb2222",
+          "blockers" => [include("reason" => "queued_work", "items" => [waiting, running], "next_actions" => [
+            {"action" => "work-queue rm", "args" => %w[aaaa1111 --name app.worktree-login], "needs" => []},
+            {"action" => "work-queue cancel", "args" => %w[bbbb2222 --project app], "needs" => []}
+          ])])
+      end
+
+      it "prints the refusal with the run that would go on, the flag and the commands" do
+        queued["app.worktree-login"] = {items: [waiting, running]}
+
+        expect(command.kill(name: "app", yes: true)).to eq({exit_code: 1})
+        expect(output.string).to eq(<<~TEXT)
+          Not killing project 'app'; nothing was removed:
+            app.worktree-login: 'app.worktree-login' still has 2 work queue items: aaaa1111, bbbb2222 (--force ends its items, leaving a run that is going in another workspace; it never discards unsaved work)
+              aaaa1111 (rpiv) is queued
+              bbbb2222 (bugfix) is active in the queue of project app; its run wr_1 is going in 'app.worktree-y' and would go on (cancel ends it)
+              To take them out first, run:
+                workspace work-queue rm aaaa1111 --name app.worktree-login
+                workspace work-queue cancel bbbb2222 --project app
+        TEXT
+      end
+
+      it "ends them with --force and keeps Kill's unsaved-work check" do
+        queued["app.worktree-login"] = {items: [waiting]}
+
+        result, payload = kill_json(force: true)
+
+        expect(result).to eq({exit_code: 0})
+        expect(kill_calls.first).to include(force: false, missing_ok: false, cancel_queued: true)
+        expect(row(payload, "app.worktree-login")).to include("outcome" => "removed", "forced" => true, "overridden_reason" => "queued_work")
+      end
+
+      it "still refuses over unsaved work with --force" do
+        queued["app.worktree-login"] = {items: [waiting]}
+        git_answers[login] = {unsaved: unsaved_hash}
+
+        _, payload = kill_json(force: true)
+
+        expect(row(payload, "app.worktree-login")).to include("outcome" => "refused", "reason" => "unsaved")
+        expect(row(payload, "app.worktree-login")["blockers"].map { |b| b["reason"] }).to eq(["unsaved"])
+        expect(kill_calls).to be_empty
+      end
+
+      it "is not overridden by --discard-unsaved alone, whose kill never ends items" do
+        queued["app.worktree-login"] = {items: [waiting]}
+        git_answers[login] = {unsaved: unsaved_hash}
+
+        _, payload = kill_json(discard_unsaved: true)
+        expect(row(payload, "app.worktree-login")).to include("outcome" => "refused", "reason" => "queued_work")
+
+        queued.clear
+        command.kill(name: "app", yes: true, discard_unsaved: true)
+        expect(kill_calls.last).to include(force: true, cancel_queued: false)
+      end
+
+      it "kills a member with both as one with unsaved work when both flags are given" do
+        queued["app.worktree-login"] = {items: [waiting]}
+        git_answers[login] = {unsaved: unsaved_hash}
+
+        _, payload = kill_json(force: true, discard_unsaved: true)
+
+        expect(kill_calls.first).to include(force: true, cancel_queued: true)
+        expect(row(payload, "app.worktree-login")).to include("overridden_reason" => "unsaved")
+      end
+
+      it "never overrides a start under way, and lists the other items beside it" do
+        queued["app.worktree-login"] = {items: [waiting], starting: [running.slice("id", "what", "queue").merge("state" => "starting")]}
+
+        result, payload = kill_json(force: true, discard_unsaved: true)
+
+        expect(result).to eq({exit_code: 1})
+        expect(kill_calls).to be_empty
+        expect(row(payload, "app.worktree-login")).to include("outcome" => "refused", "reason" => "item_starting")
+
+        output.truncate(0)
+        output.rewind
+        command.kill(name: "app", yes: true)
+        expect(output.string).to include("is being started by another process, so the workspace can't be removed now (retry once the start has landed; --force does not override this)\n",
+          "still has 1 work queue item: aaaa1111 (--force")
+      end
+
+      it "says in the plan what would become of each item and which run goes on" do
+        queued["app.worktree-login"] = {items: [waiting, running]}
+
+        command.kill(name: "app", dry_run: true, force: true)
+
+        expect(output.string).to include("  remove  app.worktree-login  #{login}  (branch login)\n          cancels work queue item aaaa1111 (rpiv)\n" \
+          "          skips work queue item bbbb2222 (bugfix); its run wr_1 goes on in 'app.worktree-y'\n")
+        output.truncate(0)
+        output.rewind
+        _, payload = kill_json(dry_run: true, force: true)
+        expect(row(payload, "app.worktree-login")["queue_items"]).to eq([waiting, running])
+      end
+
+      it "names in the row what was ended and the run left going, and gives the queue's warnings" do
+        queued["app.worktree-login"] = {items: [running]}
+        ended["app.worktree-login"] = skipped_with("app.worktree-y").merge(warnings: ["left one"])
+
+        _, payload = kill_json(force: true)
+
+        expect(row(payload, "app.worktree-login")).to include(
+          "queue_cancelled" => [{"id" => "bbbb2222", "outcome" => "skipped", "reason" => "workspace_gone", "run_id" => "wr_1", "queue" => {"project" => "app"}}],
+          "warnings" => [include("code" => "run_still_going")], "next_actions" => [{"action" => "workflow cancel", "args" => ["wr_1"], "needs" => []}]
+        )
+        expect(payload["warnings"]).to eq(["left one"])
+      end
+
+      it "refuses over a run in a sibling too, and does not call it going once that sibling is removed" do
+        add_wip
+        queued["app.worktree-login"] = {items: [running.merge("run_workspace" => "app.worktree-wip")]}
+        ended["app.worktree-login"] = skipped_with("app.worktree-wip")
+
+        _, payload = kill_json
+        expect(row(payload, "app.worktree-login")["reason"]).to eq("queued_work")
+
+        output.truncate(0)
+        output.rewind
+        _, payload = kill_json(force: true)
+        expect(row(payload, "app.worktree-login")).to include("queue_cancelled")
+        expect(row(payload, "app.worktree-login")).not_to include("warnings", "next_actions")
+      end
+
+      it "gives item_starting as the reason when a start was made since the checks" do
+        found = {items: [], starting: [waiting.merge("state" => "starting")], unreadable: []}
+        kill_errors["app.worktree-login"] = Workspace::Commands::Kill.queued_work_error("app.worktree-login", found)
+
+        _, payload = kill_json(force: true)
+
+        expect(row(payload, "app.worktree-login")).to include("outcome" => "failed", "reason" => "item_starting",
+          "next_actions" => [include("action" => "work-queue status")])
+      end
+
+      it "tells each kill what is removed after it, and names a run whose workspace then could not be removed" do
+        add_wip
+        queued["app.worktree-login"] = {items: [running.merge("run_workspace" => "app.worktree-wip")]}
+        ended["app.worktree-login"] = skipped_with("app.worktree-wip")
+
+        command.kill(name: "app", yes: true, force: true)
+        expect(kill_calls.map { |c| c[:also_removed] }).to eq([["app.worktree-wip"], []])
+        expect(output.string).not_to include("still going")
+
+        kill_errors["app.worktree-wip"] = Workspace::Error.new("locked")
+        command.kill(name: "app", yes: true, force: true)
+        expect(output.string).to include("Failed to remove app.worktree-wip: locked\n", "Warning: Run wr_1 of work queue item bbbb2222 is still going in 'app.worktree-wip'")
+      end
+
+      it "names the worktree's own queue that can't be read once, and says what --force does about it" do
+        queued["app.worktree-login"] = {unreadable: [{"queue" => own_queue, "path" => "/state/q.json", "message" => "boom"}]}
+
+        command.kill(name: "app", yes: true)
+
+        expect(output.string).to eq("Not killing project 'app'; nothing was removed:\n  app.worktree-login: The work queue of 'app.worktree-login' can't be read, so what it holds is unknown: /state/q.json: boom " \
+          "(--force goes on without looking at that queue; it never discards unsaved work)\n")
+
+        output.truncate(0)
+        output.rewind
+        command.kill(name: "app", dry_run: true, force: true)
+        expect(output.string.scan("/state/q.json").size).to eq(1)
+      end
+
+      it "goes on over a project's queue that can't be read, and says so before anything is removed" do
+        queued["app.worktree-login"] = {unreadable: [{"queue" => {"project" => "app"}, "path" => "/state/q.json", "message" => "boom"}]}
+
+        expect(command.kill(name: "app", dry_run: true)).to eq({exit_code: 0})
+        expect(output.string).to include("Warning: The work queue of project app can't be read, so any item it holds for 'app.worktree-login' is not looked at: /state/q.json: boom\n")
+      end
+
+      context "when the caller runs inside the worktree" do
+        let(:own_session) { "app-worktree-login" }
+
+        it "prints what its quiet kill did with the items" do
+          queued["app.worktree-login"] = {items: [running]}
+          ended["app.worktree-login"] = skipped_with("app.worktree-y")
+
+          command.kill(name: "app", yes: true, force: true)
+
+          expect(output.string).to include("Ended work queue item bbbb2222 (bugfix) as skipped.\n", "Warning: Run wr_1 of work queue item bbbb2222 is still going in 'app.worktree-y'")
+        end
+
+        it "has them in the JSON row written before its session ends" do
+          queued["app.worktree-login"] = {items: [running]}
+          ended["app.worktree-login"] = skipped_with("app.worktree-y")
+
+          _, payload = kill_json(force: true)
+
+          expect(row(payload, "app.worktree-login")).to include("queue_cancelled", "next_actions")
+        end
+      end
+    end
+
+    describe "over a real Kill, queues and runs" do
+      let(:run_store) { Workspace::WorkflowRunStore.new(dir: File.join(@root, "runs"), archive_dir: File.join(@root, "archive"), id_generator: -> { "wr_1" }) }
+      let(:queues) do
+        Hash.new do |hash, name|
+          history = Workspace::WorkQueueHistory.new(path: File.join(@root, "#{name}-history.jsonl"))
+          hash[name] = Workspace::WorkQueueStore.new(path: File.join(@root, "#{name}-queue.json"), history: history, workspace: name)
+        end
+      end
+      let(:leftovers) do
+        reconcile = Workspace::WorkQueueReconcile.new(run_store: run_store, lock_holder: double("lock_holder", holder_alive?: false), status: double("status"))
+        Workspace::WorkspaceLeftovers.new(inbox_for: ->(_) { double("inbox", resolve_all: []) }, ask_store_for: ->(_) { double("asks", withdraw_all: []) },
+          queue_store_for: ->(name) { queues[name] }, reconcile: reconcile, run_store: run_store)
+      end
+      # Ends the runs of a killed workspace, as the engine does.
+      let(:workflow_runs) do
+        double("workflow_runs").tap do |engine|
+          allow(engine).to receive(:workspace_killed) do |workspace, **|
+            ids = run_store.going.select { |run| run.workspace == workspace }.map(&:id)
+            ids.each { |id| edit_run(run_store, id) { |run| run["state"] = "cancelled" } }
+            {"cancelled" => ids, "failed" => []}
+          end
+        end
+      end
+      let(:kill_command) do
+        root = @root
+        config = double("project_config", remove: nil)
+        allow(config).to receive(:config_path_for) { |name| File.join(root, "#{name}.yml").tap { |path| File.write(path, YAML.dump("root" => roots[name])) } }
+        Workspace::Commands::Kill.new(git: double("git", worktree_exists?: true, unsaved_work: nil, remove_worktree: nil), project_config: config, project_settings: double("settings", remove: nil),
+          stop_command: double("stop", call: []), project_detector: double("detector"), workflow_runs: workflow_runs, leftovers: leftovers, output: output, input: StringIO.new)
+      end
+
+      before do
+        drop_old
+        add_wip
+      end
+
+      it "refuses over an item whose run is in a sibling, and with --force ends the run with that sibling" do
+        store = queues["app.worktree-login"]
+        id = store.add(kind: "workflow", spec: {"workflow" => "rpiv"})[1]["id"]
+        token = store.transaction { |queue| queue.claim_next(claimed_by: {"pid" => 1, "started" => "t0"}, where: ->(_) { true })["claim"] }
+        run_store.create("state" => "running", "workspace" => "app.worktree-wip", "current" => "build", "definition" => {"steps" => [{"id" => "build", "title" => "Build"}]},
+          "steps" => {"build" => {"state" => "running", "attempts" => []}})
+        store.transaction { |queue| queue.record_run(id, claim: token, run_id: "wr_1") }
+
+        expect(command.kill(name: "app", yes: true)).to eq({exit_code: 1})
+        expect(output.string).to include("its run wr_1 is going in 'app.worktree-wip'")
+        expect(run_store.run("wr_1").state).to eq("running")
+
+        output.truncate(0)
+        output.rewind
+        expect(command.kill(name: "app", yes: true, force: true)).to eq({exit_code: 0})
+
+        expect(output.string).to include("Ended work queue item #{id} (rpiv) as skipped.\nRun wr_1 of work queue item #{id} ends with 'app.worktree-wip', which is removed next.\n",
+          "Cancelled workflow run wr_1.\n", "Removed 2 worktree(s)")
+        expect(output.string).not_to include("still going")
+        expect(run_store.run("wr_1").state).to eq("cancelled")
+        expect(store.history.entries.map { |entry| entry.values_at("id", "outcome", "reason") }).to eq([[id, "skipped", "workspace_gone"]])
+      end
+    end
+
     context "when Kill's re-check finds new work during the run" do
       before do
         drop_old
@@ -1060,8 +1340,9 @@ RSpec.describe Workspace::Commands::ProjectActions do
         result, payload = kill_json
 
         expect(result).to eq({exit_code: 3})
-        expect(row(payload, "app.worktree-login")).to include("outcome" => "failed", "reason" => "error",
-          "message" => "'app.worktree-login' still has 1 work queue item: aaaa1111.")
+        expect(row(payload, "app.worktree-login")).to include("outcome" => "failed", "reason" => "queued_work",
+          "message" => "'app.worktree-login' still has 1 work queue item: aaaa1111.",
+          "next_actions" => [{"action" => "work-queue rm", "args" => %w[aaaa1111 --name app.worktree-login], "needs" => []}])
         expect(row(payload, "app.worktree-wip")["outcome"]).to eq("removed")
       end
 

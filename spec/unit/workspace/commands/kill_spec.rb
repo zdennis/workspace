@@ -1502,6 +1502,10 @@ RSpec.describe Workspace::Commands::Kill, "work queue items" do
     allow(git).to receive(:unsaved_work).and_return(changed_files: 1, unpushed_commits: 0, branch: "x")
 
     expect(refusal(confirm: false)).to be_a(Workspace::UnsavedWorkError)
+      .and have_attributes(message: end_with("Commit/push, or rerun with --force. That also ends its work queue item: aaaa1111."))
+
+    found[:items] = []
+    expect(refusal(confirm: false).message).to end_with("Commit/push, or rerun with --force.")
   end
 
   it "names the run and workspace of a current item whose run would go on, and offers to cancel it in its own queue" do
@@ -1652,6 +1656,15 @@ RSpec.describe Workspace::Commands::Kill, "work queue items" do
       "Warning: Item bbbb2222 is still being started by another process, so it was left in the queue of #{name}.\n", "Warning: second\n")
   end
 
+  it "does not call a run left going whose workspace the caller removes next" do
+    ended[:runs_going] = [{"run_id" => "wr_1", "workspace" => "app.worktree-y", "id" => "aaaa1111", "queue" => own}]
+
+    command.call(name, force: true, also_removed: ["app.worktree-y"])
+
+    expect(out.string).to include("Run wr_1 of work queue item aaaa1111 ends with 'app.worktree-y', which is removed next.\n")
+    expect(out.string).not_to include("left alone")
+  end
+
   it "names the item, recorded as cancelled, of a run that could not be ended" do
     ended[:items] = [{"id" => "aaaa1111", "what" => "rpiv", "outcome" => "cancelled", "reason" => "workspace_gone", "run_id" => "wr_1", "queue" => own}]
     allow(runs).to receive(:workspace_killed).and_return("cancelled" => [], "failed" => %w[wr_1 wr_2])
@@ -1714,6 +1727,27 @@ RSpec.describe Workspace::Commands::Kill, "work queue items" do
 
       expect(bare.refuse_queued_work!(name)).to eq([])
     end
+  end
+
+  describe ".queue_plan_lines" do
+    it "says what would become of each item, and of its run" do
+      items = [queued("aaaa1111", what: "rpiv \e[31m"), queued("bbbb2222", state: "starting"), queued("cccc3333", state: "active", run_id: "wr_1", run_workspace: "app.worktree-y"),
+        queued("dddd4444", state: "active", run_id: "wr_2", run_workspace: "app.worktree-z"), queued("eeee5555", state: "held", run_id: "wr_3", run_workspace: nil)]
+
+      expect(described_class.queue_plan_lines(items, removed: ["app.worktree-z"])).to eq([
+        "cancels work queue item aaaa1111 (rpiv \\e[31m)", "ends work queue item bbbb2222 (rpiv fix login), whose start died",
+        "skips work queue item cccc3333 (rpiv fix login); its run wr_1 goes on in 'app.worktree-y'",
+        "ends work queue item dddd4444 (rpiv fix login); its run wr_2 ends with 'app.worktree-z', which is removed too",
+        "skips work queue item eeee5555 (rpiv fix login); its run wr_3 can't be read, so it may still be going"
+      ])
+    end
+  end
+
+  it "names in .queue_lines a run that could not be ended, for a caller whose kill was quiet" do
+    ended[:runs_failed] = [{"run_id" => "wr_1", "id" => "aaaa1111"}]
+
+    expect(described_class.queue_lines(ended)).to eq(["Warning: Run wr_1 could not be ended and may still be going, though its work queue item aaaa1111 is recorded as cancelled. " \
+      "End it with: workspace workflow cancel wr_1"])
   end
 
   describe ".queue_row" do

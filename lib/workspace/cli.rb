@@ -1257,6 +1257,12 @@ module Workspace
         opts.separator "upstream. --force skips these checks and finishes anyway; the changed"
         opts.separator "or unpushed work is removed with the worktree."
         opts.separator ""
+        opts.separator "Refuses too, before it opens a PR, while its work queue holds items that would"
+        opts.separator "never start, while a project's queue holds one pinned to it, or while the run of"
+        opts.separator "a current item is going in another workspace (queued_work). --force ends the"
+        opts.separator "items instead, as 'workspace kill --force' does. An item being started right now"
+        opts.separator "refuses even with --force (item_starting); retry once its start has landed."
+        opts.separator ""
         opts.separator "Options:"
         opts.on("--name NAME", "The worktree workspace to finish (default: the one detected from the current directory)") { |v| name = v }
         opts.on("--pr", "Open a PR with `gh pr create --fill` (or reuse an existing one) first;",
@@ -1264,7 +1270,8 @@ module Workspace
           pr = true
         end
         opts.on("-f", "--force", "Skip the clean-and-pushed checks and finish even with changed or",
-          "unpushed work; it is removed with the worktree") do
+          "unpushed work; it is removed with the worktree. Also ends its",
+          "work queue items") do
           force = true
         end
         opts.on("--json", "Emit the documented JSON schema instead of plain text (see docs/README.finish.md)") do
@@ -1274,7 +1281,7 @@ module Workspace
         opts.separator "Examples:"
         opts.separator "  workspace finish    # remove the worktree workspace you are in (session, worktree, config), once it is clean and pushed; the branch is kept"
         opts.separator "  workspace finish --pr    # open (or reuse) a PR for the branch first, then remove the workspace"
-        opts.separator "  workspace finish -f    # finish despite changed or unpushed work; it is removed with the worktree"
+        opts.separator "  workspace finish -f    # finish despite changed or unpushed work, which is removed with the worktree, and end its queue items"
         opts.separator "  workspace finish --name myproject.worktree-PROJ-123    # finish a named worktree workspace, from anywhere"
         opts.separator "  workspace finish myproject.worktree-PROJ-123 --json    # the same, scripted; JSON on stdout"
       end
@@ -5576,8 +5583,9 @@ module Workspace
                             run it from is stopped last. Same NAME rules as show.
           kill NAME|PATH    Remove every worktree workspace of the project (session, worktree, config,
                             state), never the main checkout. Checks every worktree first and removes
-                            nothing if any has unsaved work, can't be checked, is gone, or runs the dev
-                            env. Asks first; NAME is required. See 'workspace projects kill --help'.
+                            nothing if any has unsaved work, can't be checked, is gone, runs the dev
+                            env, or has work queue items that would be stranded. Asks first; NAME is
+                            required. See 'workspace projects kill --help'.
 
           group create|add|list|show
                             Named groups of repositories (ids like group:billing), kept in
@@ -5588,7 +5596,8 @@ module Workspace
           --dry-run   stop, kill: show what would happen and change nothing
           --yes       kill only: don't ask for confirmation (required with --json or without a terminal)
           --force     kill only: let worktrees whose checkout is gone or that git can't check through
-                      preflight (the last-moment unsaved-work re-check still applies)
+                      preflight (the last-moment unsaved-work re-check still applies), and end
+                      their work queue items
           --discard-unsaved
                       kill only: remove worktrees that have unsaved work, losing it
           --running   list only: projects with at least one running workspace

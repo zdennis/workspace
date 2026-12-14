@@ -20,7 +20,7 @@ RSpec.describe Workspace::Commands::Finish, "with a real repository" do
   let(:output) { StringIO.new }
   let(:real_git) { Workspace::Git.new(output: StringIO.new, input: StringIO.new) }
   let(:project_config) { double("project_config", config_path_for: config_path) }
-  let(:kill_command) { double("kill_command", notes_inside_worktree: nil, dev_stopped: false, call: nil) }
+  let(:kill_command) { double("kill_command", notes_inside_worktree: nil, dev_stopped: false, call: nil, refuse_queued_work!: [], force_ends_items: "", leftovers_result: nil) }
   let(:project_detector) { instance_double(Workspace::ProjectDetector) }
 
   subject(:command) do

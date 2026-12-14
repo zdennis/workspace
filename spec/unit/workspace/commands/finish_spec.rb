@@ -33,6 +33,9 @@ RSpec.describe Workspace::Commands::Finish do
     allow(git).to receive(:merged_into_base?).and_return(false)
     allow(kill_command).to receive(:notes_inside_worktree).and_return(nil)
     allow(kill_command).to receive(:dev_stopped).and_return(false)
+    allow(kill_command).to receive(:refuse_queued_work!).and_return([])
+    allow(kill_command).to receive(:force_ends_items).and_return("")
+    allow(kill_command).to receive(:leftovers_result).and_return(nil)
     allow(project_config).to receive(:config_path_for)
       .with("myproject.worktree-PROJ-123")
       .and_return(config_path)
@@ -547,6 +550,43 @@ RSpec.describe Workspace::Commands::Finish do
         end
       end
 
+      context "when kill ended work queue items" do
+        let(:own) { {"workspace" => "myproject.worktree-PROJ-123"} }
+        let(:queue) do
+          {items: [{"id" => "aaaa1111", "what" => "rpiv", "outcome" => "skipped", "reason" => "workspace_gone", "run_id" => "wr_1", "queue" => own}],
+           runs_going: [{"run_id" => "wr_1", "workspace" => "myproject.worktree-y", "id" => "aaaa1111", "queue" => own}], warnings: ["left one"]}
+        end
+
+        before do
+          allow(git).to receive_messages(changed_files_count: 0, worktree_branch: "main", upstream_branch: "origin/main", commits_ahead_of_upstream: 0)
+          allow(kill_command).to receive(:call)
+          allow(kill_command).to receive(:leftovers_result).and_return({inbox: 0, asks: 0, warnings: [], queue: queue})
+        end
+
+        it "adds them, the run left going and the queue's warnings at the top level, every warning a sentence" do
+          held = {"dir" => "/notes", "files" => 1}
+          allow(kill_command).to receive(:notes_inside_worktree).and_return(held)
+
+          command.call("myproject.worktree-PROJ-123", json: true, force: true, working_dir: tmpdir)
+
+          document = JSON.parse(output.string)
+          expect(document["queue_cancelled"]).to eq([{"id" => "aaaa1111", "outcome" => "skipped", "reason" => "workspace_gone", "run_id" => "wr_1", "queue" => own}])
+          expect(document["next_actions"]).to eq([{"action" => "workflow cancel", "args" => ["wr_1"], "needs" => []}])
+          expect(document["warnings"]).to eq([Workspace::Commands::Kill.notes_sentence(held),
+            "Run wr_1 of work queue item aaaa1111 is still going in 'myproject.worktree-y'; it was left alone.", "left one"])
+        end
+
+        it "still gives the queue's warnings when no item was ended, and no other key" do
+          queue.merge!(items: [], runs_going: [])
+
+          command.call("myproject.worktree-PROJ-123", json: true, working_dir: tmpdir)
+
+          document = JSON.parse(output.string)
+          expect(document["warnings"]).to eq(["left one"])
+          expect(document).not_to include("queue_cancelled", "next_actions")
+        end
+      end
+
       it "emits an error envelope on stdout and exit_code 1, without raising" do
         allow(git).to receive(:changed_files_count).with(worktree_path).and_return(1)
 
@@ -558,5 +598,130 @@ RSpec.describe Workspace::Commands::Finish do
         expect(parsed["error"]).to match(/changed file\(s\)/)
       end
     end
+  end
+end
+
+RSpec.describe Workspace::Commands::Finish, "work queue items" do
+  let(:tmpdir) { Dir.mktmpdir }
+  let(:name) { "app.worktree-x" }
+  let(:config_path) { File.join(tmpdir, "workspace.#{name}.yml") }
+  let(:project_config) { double("project_config", remove: nil, config_path_for: config_path) }
+  let(:git) do
+    double("git", worktree_exists?: true, unsaved_work: nil, remove_worktree: nil, changed_files_count: 0, worktree_branch: "x",
+      upstream_branch: "origin/x", commits_ahead_of_upstream: 0, merged_into_base?: false)
+  end
+  let(:own) { {"workspace" => name} }
+  let(:found) { {items: [], starting: [], unreadable: []} }
+  let(:ended) { {items: [], runs_going: [], warnings: []} }
+  let(:leftovers) { double("leftovers", clear: {inbox: 0, asks: 0, warnings: []}, queued_work: found, cancel_queued: ended) }
+  let(:pull_request) { double("pull_request", find_or_create: {"outcome" => "created", "url" => "https://example.test/pull/1"}) }
+  let(:out) { StringIO.new }
+
+  subject(:command) do
+    kill = Workspace::Commands::Kill.new(git: git, project_config: project_config, project_settings: double("settings", remove: nil), stop_command: double("stop", call: []),
+      project_detector: double("detector"), leftovers: leftovers, output: out, input: StringIO.new)
+    described_class.new(git: git, project_config: project_config, kill_command: kill, project_detector: double("detector"), pull_request: pull_request, output: out, error_output: StringIO.new)
+  end
+
+  before { File.write(config_path, YAML.dump("root" => "/path/to/worktree")) }
+
+  after { FileUtils.remove_entry(tmpdir) }
+
+  def item(id, state: "queued", **extra) = {"id" => id, "state" => state, "what" => "rpiv", "queue" => own}.merge(extra.transform_keys(&:to_s))
+
+  def refusal(**options)
+    command.call(name, **options)
+    nil
+  rescue Workspace::Error => e
+    e
+  end
+
+  it "refuses before any pull request is made, and says what finish --force skips" do
+    found[:items] = [item("aaaa1111")]
+    error = refusal(pr: true)
+
+    expect(error).to have_attributes(code: "queued_work", retry: {"flags" => ["--force"], "destructive" => true})
+    expect(error.message).to include("aaaa1111 (rpiv) is queued", "  workspace work-queue rm aaaa1111 --name #{name}\n")
+    expect(error.message).to end_with("--force also skips the clean-and-pushed checks, so changed or unpushed work is removed with the worktree.")
+    expect(pull_request).not_to have_received(:find_or_create)
+    expect(git).not_to have_received(:remove_worktree)
+    expect(out.string).to eq("")
+  end
+
+  {"changed files" => {changed_files_count: 1}, "a detached HEAD" => {worktree_branch: nil}, "no upstream" => {upstream_branch: nil}, "unpushed commits" => {commits_ahead_of_upstream: 1}}.each do |what, answer|
+    it "refuses over #{what} first, and says that --force would end the items too only when there are any" do
+      allow(git).to receive_messages(answer)
+
+      expect(refusal.message).to end_with("rerun with --force to finish anyway.")
+
+      found[:items] = [item("aaaa1111"), item("bbbb2222")]
+      expect(refusal).to have_attributes(code: "error", message: end_with("rerun with --force to finish anyway. That also ends its work queue items: aaaa1111, bbbb2222."))
+    end
+  end
+
+  it "names the run of an item that goes on in its own worktree" do
+    found[:items] = [item("aaaa1111", state: "active", run_id: "wr_1", run_workspace: "app.worktree-y")]
+
+    expect(refusal).to have_attributes(code: "queued_work", message: include("its run wr_1 is going in 'app.worktree-y'"))
+  end
+
+  [false, true].each do |force|
+    it "refuses over a start under way #{force ? "with" : "without"} force, before any pull request is made" do
+      found[:starting] = [item("aaaa1111", state: "starting")]
+
+      expect(refusal(pr: true, force: force).code).to eq("item_starting")
+      expect(pull_request).not_to have_received(:find_or_create)
+    end
+  end
+
+  it "ends the items with force and names each" do
+    found[:items] = [item("aaaa1111")]
+    ended[:items] = [{"id" => "aaaa1111", "what" => "rpiv", "outcome" => "cancelled", "reason" => "workspace_gone", "run_id" => nil, "queue" => own}]
+
+    expect(command.call(name, force: true)).to eq(name)
+    expect(out.string).to include("Ended work queue item aaaa1111 (rpiv) as cancelled.")
+  end
+
+  it "refuses in its own words over an item added while the pull request was made" do
+    late = {items: [item("bbbb2222")], starting: [], unreadable: []}
+    answers = [found, late]
+    allow(leftovers).to receive(:queued_work) { answers.shift }
+    error = refusal(pr: true)
+
+    expect(error).to have_attributes(code: "queued_work", message: include("bbbb2222", "--force also skips the clean-and-pushed checks"))
+    expect(error.details).to include("items" => late[:items], "pr_url" => "https://example.test/pull/1")
+    expect(error.message).to end_with("\nA pull request exists: https://example.test/pull/1. Rerun finish without --pr to go on from here.")
+    expect(error.retry["flags"]).to eq(["--force"])
+    expect(pull_request).to have_received(:find_or_create)
+    expect(git).not_to have_received(:remove_worktree)
+  end
+
+  it "names the pull request in the JSON of a refusal over a start made, or work left unsaved, after it" do
+    answers = [found, {items: [], starting: [item("aaaa1111", state: "starting")], unreadable: []}]
+    allow(leftovers).to receive(:queued_work) { answers.shift || found }
+    command.call(name, pr: true, json: true)
+    allow(git).to receive(:unsaved_work).and_return(changed_files: 1, unpushed_commits: 0, branch: "x")
+    command.call(name, pr: true, json: true)
+
+    starting, unsaved = out.string.lines.map { |line| JSON.parse(line) }
+    expect(starting).to include("code" => "item_starting", "details" => include("id" => "aaaa1111", "pr_url" => "https://example.test/pull/1"))
+    expect(unsaved).to include("error" => include("has unsaved work", "Rerun finish without --pr"), "details" => {"pr_url" => "https://example.test/pull/1"})
+  end
+
+  it "says nothing of a pull request when none was asked for" do
+    answers = [found, {items: [item("bbbb2222")], starting: [], unreadable: []}]
+    allow(leftovers).to receive(:queued_work) { answers.shift }
+
+    error = refusal
+    expect(error.message).not_to include("pull request")
+    expect(error.details).not_to have_key("pr_url")
+  end
+
+  it "puts the refusal in the JSON envelope, with the commands that clear the way" do
+    found[:items] = [item("aaaa1111")]
+
+    expect(command.call(name, json: true)).to eq({exit_code: 1})
+    expect(JSON.parse(out.string)).to include("ok" => false, "code" => "queued_work", "retry" => {"flags" => ["--force"], "destructive" => true},
+      "details" => include("next_actions" => [{"action" => "work-queue rm", "args" => ["aaaa1111", "--name", name], "needs" => []}]))
   end
 end
