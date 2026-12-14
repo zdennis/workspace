@@ -1,6 +1,6 @@
 ---
 name: workspace-workflow
-description: "Follow and steer `workspace` workflow runs: presets (rpiv, rpiv-auto-approve, rpiv-auto-approve-v2, investigate, pr-feedback, explore, explore-parallel, bugfix, deliver), `workflow start`, `workflow run`, `workflow status`, resume, graph, refusals. Starting with `go` or `/workspace-go`: use workspace-go. Not a worktree with no workflow, or ending one: use workspace-lifecycle."
+description: "Follow and steer `workspace` workflow runs: presets (rpiv, rpiv-auto-approve, rpiv-auto-approve-v2, investigate, pr-feedback, explore, explore-to-queue, explore-parallel, bugfix, deliver), `workflow start`, `workflow run`, `workflow status`, resume, graph, refusals. Starting with `go` or `/workspace-go`: use workspace-go. Not a worktree with no workflow, or ending one: use workspace-lifecycle."
 ---
 
 Written against workspace 0.97.0; check with the working --help form.
@@ -73,6 +73,7 @@ Never run `workflow approve` or `workflow reject` unless the person asked for th
 | `pr-feedback` | none | triage (gate), fix | Review feedback on a PR; never posts or pushes |
 | `investigate` | none | reproduce, diagnose (gate), fix | A failing check or bug; stops `no_input` with no input and no PR |
 | `explore` | `task` | survey (gate), report | Read-only research or gap analysis |
+| `explore-to-queue` | `task`, `queue` (optional) | survey (gate), report, tasks (gate), enqueue | `explore`, then its recommendations as a task list. Approving the list puts it on the `queue` workspace's work queue (with no `queue`, nothing is queued and the note ends with the `work-queue add --from-run` command). Never approve the list or run `work-queue enable` for the person: approving spends tokens, enabling starts agents. To change the list, reject with a note; an edited list is refused. A bad `queue` name holds the run: cancel and start again |
 | `explore-parallel` | `task` | read (two siblings in parallel), report (gate) | Read-only research fanned out: the two readers run as sub-agents of the run pane (the default mode), then one report |
 | `bugfix` | `task` | reproduce (gate), fix, verify | Experimental. One bug fixed test first: a failing test is proven before the gate. Needs `commands.test` that takes test files, `commands.test_files`, and a `workspace` with `step_expect_fail` in `capabilities --json` on the agent daemon's PATH |
 | `deliver` | `task` | goals, design, research, plan (reviewed), tests_first, implement, verify, acceptance_check, docs_update, code_review, open_pr | Experimental. A task from goals and acceptance criteria to an open pull request with no person: no gates; merging, CI and release are out of scope. Needs `commands.test`, `commands.test_files`, and `gh` logged in with a GitHub remote |
