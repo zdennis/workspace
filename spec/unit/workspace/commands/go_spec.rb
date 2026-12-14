@@ -196,6 +196,42 @@ RSpec.describe Workspace::Commands::Go do
     end
   end
 
+  describe "a branch given for free text" do
+    it "replaces the namer and the text's own slug, and reaches WorkflowStart as own_branch" do
+      row = command.call(argument: "fix the bug", branch: "item-1", dry_run: true)
+
+      expect(picker).not_to have_received(:call)
+      expect(workflow_start).to have_received(:call).with(id: "rpiv", prompt: "fix the bug", headless: false, inputs: {}, derived_branch: nil, own_branch: "item-1", dry_run: true, root: root, note: nil)
+      expect(row["decision"]).to include("route" => "start", "ref" => nil)
+    end
+
+    it "refuses a protected branch" do
+      expect(refusal(argument: "fix the bug", branch: "main").code).to eq("branch_not_allowed")
+      expect_nothing_ran
+    end
+
+    it "does not check the text's own slug" do
+      expect(refusal(argument: "! ! !", branch: "item-1")).to be_nil
+      expect(workflow_start).to have_received(:call).with(hash_including(own_branch: "item-1"))
+    end
+
+    it "still answers a ref the text names, with the ref's own branch" do
+      row = command.call(argument: "fix PROJ-1 login", branch: "item-1")
+
+      expect(row["decision"]["ref"]).to eq("PROJ-1")
+      expect(workflow_start).to have_received(:call).with(hash_including(ref: "PROJ-1"))
+      expect(workflow_start).not_to have_received(:call).with(hash_including(own_branch: anything))
+    end
+
+    it "takes two refs in the text as free text on the branch" do
+      row = command.call(argument: "PROJ-1 and PROJ-2 clash", branch: "item-1")
+
+      expect(row["decision"]["kind"]).to eq("prompt")
+      expect(picker).not_to have_received(:call)
+      expect(workflow_start).to have_received(:call).with(hash_including(own_branch: "item-1"))
+    end
+  end
+
   describe "the branch namer for free text" do
     context "with a picked name" do
       let(:picked) { Workspace::BranchNamePicker::Result.new(name: "fix-login-bug") }
@@ -573,7 +609,7 @@ RSpec.describe Workspace::Commands::Go do
       it "is the ticket once the ticket is found" do
         row = command.call(argument: "proj-1")
 
-        expect(row["decision"]).to include("kind" => "jira", "route" => "start")
+        expect(row["decision"]).to include("kind" => "jira", "route" => "start", "ref" => "PROJ-1", "extracted" => nil)
         expect(ticket_source).to have_received(:fetch).with(have_attributes(key: "PROJ-1", branch: "PROJ-1"), chdir: root)
         expect(workflow_start).to have_received(:call).with(hash_including(ref: "PROJ-1"))
       end
@@ -1845,7 +1881,7 @@ RSpec.describe Workspace::Commands::Go do
       dry = command.call(argument: "other", dry_run: true)
 
       expect(dry["decision"]).to eq(real["decision"])
-      expect(dry["decision"]).to eq("workflow" => "rpiv", "source" => "built_in", "kind" => "branch", "route" => "start", "reason" => "built in for branch", "extracted" => nil)
+      expect(dry["decision"]).to eq("workflow" => "rpiv", "source" => "built_in", "kind" => "branch", "route" => "start", "reason" => "built in for branch", "extracted" => nil, "ref" => "other")
     end
   end
 end

@@ -210,6 +210,7 @@ require_relative "workspace/work_items"
 require_relative "workspace/work_reader"
 require_relative "workspace/work_queue_limits"
 require_relative "workspace/work_queue_starters"
+require_relative "workspace/work_queue_worktree"
 require_relative "workspace/work_queue_advance"
 require_relative "workspace/work_queue_branch_check"
 require_relative "workspace/work_queue_project_advance"
@@ -1653,6 +1654,8 @@ module Workspace
 
     work_queue_starters = WorkQueueStarters.new(workflow: workflow_command, workflow_start: workflow_start_command, go: go_command,
       workflow_project: workflow_project, catalog: workflow_catalog)
+    work_queue_worktree = WorkQueueWorktree.new(git: git, start_ref: start_ref, workflow_start: workflow_start_command, go: go_command,
+      protected_branch: protected_branch, launch_mode: launch_mode)
     project_work_queue_store_for = lambda do |project|
       WorkQueueStore.new(path: config.project_work_queue_path(project), history: WorkQueueHistory.new(path: config.project_work_queue_history_path(project)),
         project: project, event_log: event_log)
@@ -1660,9 +1663,9 @@ module Workspace
     work_queue_look = WorkQueueLook.new(run_store: workflow_store, status: workflow_status, needs_me: workflow_needs_me,
       engine: workflow_engine, branch_check: WorkQueueBranchCheck.new(git: git, guard: workflow_guard), daemon_running: config.method(:agent_running?), default_stall: sweep_default_stall, downtime: workflow_downtime)
     work_queue_advance = WorkQueueAdvance.new(store_factory: work_queue_store_for, run_store: workflow_store, starters: work_queue_starters.to_h,
-      lock_holder: lock_holder, status: workflow_status, look: work_queue_look, branch_of: git.method(:head_name))
+      worktrees: work_queue_worktree, lock_holder: lock_holder, status: workflow_status, look: work_queue_look, branch_of: git.method(:head_name))
     work_queue_project_advance = WorkQueueProjectAdvance.new(store_factory: project_work_queue_store_for, run_store: workflow_store,
-      starters: work_queue_starters.to_h, lock_holder: lock_holder, status: workflow_status, look: work_queue_look, catalog: project_catalog,
+      starters: work_queue_starters.to_h, worktrees: work_queue_worktree, lock_holder: lock_holder, status: workflow_status, look: work_queue_look, catalog: project_catalog,
       lock_namespace: lock_namespace, workflow_catalog: workflow_catalog, agent_running: config.method(:agent_running?),
       here: ->(member) { Commands::WorkflowStart::Here.new(workspace: member.workspace, path: member.path, caller_pane: nil) },
       branch_of: git.method(:head_name))

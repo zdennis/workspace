@@ -11,18 +11,21 @@ module Workspace
     # @param store_factory [#call] workspace name to its {WorkQueueStore}
     # @param run_store [WorkflowRunStore]
     # @param starters [Hash{String=>#call}] kind to starter, as {WorkQueueStarters#to_h} gives
+    # @param worktrees [WorkQueueWorktree] starts an item with `worktree`, of either kind, in a checkout of its own
     # @param lock_holder [LockHolder] the claiming process's start time and a claim holder's liveness
     # @param status [WorkflowStatus] a parked run's actions
     # @param look [WorkQueueLook] whether the current item's run waits for a person, asked before the queue's lock is taken
     # @param branch_of [#call, nil] checkout path to the branch checked out there (`HEAD` when detached) or nil;
-    #   read just before a starter runs and recorded as the item's `start_branch`. Nil records none.
+    #   read just before a starter runs and recorded as the item's `start_branch`, except for an item with `worktree`.
+    #   Nil records none.
     # @param clock [#now]
-    def initialize(store_factory:, run_store:, starters:, lock_holder:, status:, look:, branch_of: nil, clock: Time)
+    def initialize(store_factory:, run_store:, starters:, worktrees:, lock_holder:, status:, look:, branch_of: nil, clock: Time)
       @branch_of = branch_of
       @look = look
       @store_factory = store_factory
       @run_store = run_store
       @starters = starters
+      @worktrees = worktrees
       @reconcile = WorkQueueReconcile.new(run_store: run_store, lock_holder: lock_holder, status: status, clock: clock)
       @limits = WorkQueueLimits.new(run_store: run_store)
       @clock = clock
@@ -32,7 +35,8 @@ module Workspace
     #
     # @param workspace [String] the queue's workspace
     # @param checkout [Workspace::Commands::WorkflowStart::Here] where its items start
-    # @return [Array<Hash>] rows of `"outcome"`, `"id"`, `"kind"`, `"reason"`, `"run_id"` and `"next_actions"`
+    # @return [Array<Hash>] rows of `"outcome"`, `"id"`, `"kind"`, `"reason"`, `"run_id"` and `"next_actions"`,
+    #   and `"checkout"` once the item has one of its own
     # @raise [Workspace::Error] when the queue or a run file can't be read
     def call(workspace:, checkout:)
       store = @store_factory.call(workspace)
@@ -82,9 +86,14 @@ module Workspace
       claim = item["claim"]
       starter = @starters[item["kind"]]
       return launch_failed(store, item, workspace, "unknown_kind", "No starter for queue items of kind #{item["kind"].inspect}.") unless starter
-      branch = @branch_of&.call(checkout.path)
+      branch = @branch_of&.call(checkout.path) unless item["worktree"]
+      note = "Started by work-queue item #{id} (claim #{claim})"
       begin
-        run_id = starter.call(item, workspace: workspace, checkout: checkout, note: "Started by work-queue item #{id} (claim #{claim})")
+        run_id = if item["worktree"]
+          @worktrees.call(store, item, checkout: checkout, note: note)
+        else
+          starter.call(item, workspace: workspace, checkout: checkout, note: note)
+        end
       rescue Workspace::Error => e
         return launch_failed(store, item, workspace, @reconcile.launch_reason(e), e.message, run: @reconcile.claimed_run(item), branch: branch)
       end
@@ -125,6 +134,7 @@ module Workspace
 
     def row(outcome, item, reason: nil, run_id: nil, next_actions: [])
       {"outcome" => outcome, "id" => item&.dig("id"), "kind" => item&.dig("kind"), "reason" => reason, "run_id" => run_id, "next_actions" => next_actions}
+        .merge(item&.slice("checkout") || {})
     end
   end
 end

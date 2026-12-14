@@ -66,9 +66,10 @@ RSpec.describe Workspace::WorkQueueProjectAdvance do
     end
   end
   let(:starters) { {"workflow" => starter, "go" => starter} }
+  let(:worktrees) { instance_double(Workspace::WorkQueueWorktree) }
   let(:lock_names) { ->(_item, _project) { [] } }
   let(:advance) do
-    described_class.new(store_factory: ->(_name) { store }, run_store: run_store, starters: starters, lock_holder: lock_holder, status: status, look: look,
+    described_class.new(store_factory: ->(_name) { store }, run_store: run_store, starters: starters, worktrees: worktrees, lock_holder: lock_holder, status: status, look: look,
       catalog: catalog, lock_namespace: lock_namespace, workflow_catalog: nil, agent_running: ->(name) { daemons_up.include?(name) },
       here: ->(member) { Workspace::Commands::WorkflowStart::Here.new(workspace: member.workspace, path: member.path, caller_pane: nil) },
       lock_names: lock_names, branch_of: ->(path) { checkout_git.head_name(path) }, clock: queue_clock)

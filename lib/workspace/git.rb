@@ -178,7 +178,8 @@ module Workspace
       end
     end
 
-    # Whether `git worktree lock` was run on a linked worktree, which makes `git worktree move` refuse it.
+    # Whether a linked worktree is locked, which makes `git worktree move` refuse it: `git worktree lock` was run on
+    # it, or `git worktree add` is still making it or was killed while it did.
     #
     # @param repo [String] any checkout of the repository
     # @param worktree [String] the worktree to look up
@@ -190,7 +191,8 @@ module Workspace
       stdout.scrub.split(/\n\n+/).any? do |block|
         lines = block.lines.map(&:strip)
         listed = lines.find { |line| line.start_with?("worktree ") }&.delete_prefix("worktree ")
-        listed && File.realpath(listed) == target && lines.any? { |line| line == "locked" || line.start_with?("locked ") }
+        # Git goes on listing a worktree whose directory was deleted.
+        listed && File.exist?(listed) && File.realpath(listed) == target && lines.any? { |line| line == "locked" || line.start_with?("locked ") }
       end
     rescue SystemCallError
       false

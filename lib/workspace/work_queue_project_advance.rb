@@ -8,11 +8,13 @@ module Workspace
   # project that can take it — no going run, no conflicting `uses:` lock, a daemon that
   # answers — instead of in one fixed workspace. A start is claimed under the store's lock, run
   # outside it, and recorded under it again, so two passes never start the same item. Rows carry
-  # a `workspace` key naming where an item landed (nil on the rows that name no destination).
+  # a `workspace` key naming where an item landed (nil on the rows that name no destination); an item
+  # with `worktree` runs in the workspace its row's `checkout` names, started from that member.
   class WorkQueueProjectAdvance
     # @param store_factory [#call] project name to its {WorkQueueStore} (over `Config#project_work_queue_path`)
     # @param run_store [WorkflowRunStore]
     # @param starters [Hash{String=>#call}] kind to starter, as {WorkQueueStarters#to_h} gives
+    # @param worktrees [WorkQueueWorktree] starts an item with `worktree`, of either kind, in a checkout of its own
     # @param lock_holder [LockHolder] the claiming process's start time and a claim holder's liveness
     # @param status [WorkflowStatus] a parked run's actions
     # @param look [WorkQueueLook] whether the current item's run waits for a person, asked before the queue's lock is taken
@@ -26,15 +28,16 @@ module Workspace
     #   nil collects them from the definition's steps through {RunResources.names}
     # @param branch_of [#call, nil] checkout path to the branch checked out there (`HEAD` when detached) or nil;
     #   read from the picked member's checkout just before a starter runs and recorded as the item's
-    #   `start_branch`. Nil records none.
+    #   `start_branch`, except for an item with `worktree`. Nil records none.
     # @param clock [#now]
-    def initialize(store_factory:, run_store:, starters:, lock_holder:, status:, look:, catalog:, lock_namespace:,
+    def initialize(store_factory:, run_store:, starters:, worktrees:, lock_holder:, status:, look:, catalog:, lock_namespace:,
       workflow_catalog:, agent_running:, here:, lock_names: nil, branch_of: nil, clock: Time)
       @branch_of = branch_of
       @look = look
       @store_factory = store_factory
       @run_store = run_store
       @starters = starters
+      @worktrees = worktrees
       @catalog = catalog
       @lock_holder = lock_holder
       @lock_namespace = lock_namespace
@@ -58,7 +61,7 @@ module Workspace
     # @param project [ProjectCatalog::Project] the project whose queue runs
     # @param members [Array<ProjectCatalog::Member>] where an item may start, in pick order
     # @return [Array<Hash>] rows of `"outcome"`, `"id"`, `"kind"`, `"workspace"`, `"reason"`,
-    #   `"run_id"` and `"next_actions"`
+    #   `"run_id"` and `"next_actions"`, and `"checkout"` once the item has one of its own
     # @raise [Workspace::Error] when the queue or a run file can't be read
     def call(project:, members:)
       store = @store_factory.call(project.name)
@@ -76,7 +79,7 @@ module Workspace
         end
         candidate = queue.items.find { |item| item["state"] == "queued" && claimable?(item, members) }
         if candidate
-          destination = destination_for(candidate, project, members)
+          destination = destination_for(candidate, project, members, queue.items + rows + store.history.entries(prune: false))
           if destination
             item = queue.claim_next(claimed_by: {"pid" => Process.pid, "started" => @reconcile.own_start_time},
               where: ->(each) { each["id"] == candidate["id"] })
@@ -113,12 +116,23 @@ module Workspace
     # The first member in pick order that has no going run, no lock the item's workflow needs,
     # and a daemon that answers; a pinned item only ever sees its own member. One read of the
     # project's lock store serves every candidate of the pick.
-    def destination_for(item, project, members)
+    def destination_for(item, project, members, known)
       pinned = pinned_target(item)
       candidates = pinned ? members.select { |member| member.workspace == pinned } : members
+      candidates -= item_worktree_members(known, members) unless pinned || item["worktree"]
       names = lock_names_for(item, project)
       locks = names.empty? ? {} : lock_store(project).status
       candidates.find { |member| qualifies?(member, item, project, names, locks) }
+    end
+
+    # The members that are a worktree made for an item of this queue. An item that runs in place and is
+    # not pinned to one by name stays out of them, off the commits their item left.
+    #
+    # +known+ is the queue's items, this pass's rows and the history's entries: an item this pass finished
+    # reaches the history only after the transaction, so only its row names its checkout until then.
+    def item_worktree_members(known, members)
+      names = known.filter_map { |each| each.dig("checkout", "workspace") }
+      members.select { |member| names.include?(member.workspace) }
     end
 
     def qualifies?(member, item, project, names, locks)
@@ -188,10 +202,14 @@ module Workspace
       starter = @starters[item["kind"]]
       return launch_failed(store, item, project, member, "unknown_kind", "No starter for queue items of kind #{item["kind"].inspect}.") unless starter
       checkout = @here.call(member)
-      branch = @branch_of&.call(checkout.path)
+      branch = @branch_of&.call(checkout.path) unless item["worktree"]
+      note = "Started by work-queue item #{id} (claim #{claim}) in #{member.workspace}"
       begin
-        run_id = starter.call(item, workspace: member.workspace, checkout: checkout,
-          note: "Started by work-queue item #{id} (claim #{claim}) in #{member.workspace}")
+        run_id = if item["worktree"]
+          @worktrees.call(store, item, checkout: checkout, note: note)
+        else
+          starter.call(item, workspace: member.workspace, checkout: checkout, note: note)
+        end
       rescue Workspace::Error => e
         return launch_failed(store, item, project, member, @reconcile.launch_reason(e), e.message, run: @reconcile.claimed_run(item), branch: branch)
       end
@@ -235,7 +253,7 @@ module Workspace
 
     def row(outcome, item, reason: nil, workspace: nil, run_id: nil, next_actions: [])
       {"outcome" => outcome, "id" => item&.dig("id"), "kind" => item&.dig("kind"), "workspace" => workspace,
-       "reason" => reason, "run_id" => run_id, "next_actions" => next_actions}
+       "reason" => reason, "run_id" => run_id, "next_actions" => next_actions}.merge(item&.slice("checkout") || {})
     end
   end
 end

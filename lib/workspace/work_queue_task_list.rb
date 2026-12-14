@@ -20,13 +20,14 @@ module Workspace
     ID = /\A[A-Za-z0-9][A-Za-z0-9._-]{0,63}\z/
     ID_RULE = "1 to 64 letters, digits, '.', '_' and '-', starting with a letter or digit"
 
-    LIST_KEYS = %w[schema_version id workflow tasks].freeze
-    TASK_KEYS = %w[id title text size needs workflow inputs].freeze
+    LIST_KEYS = %w[schema_version id workflow worktree tasks].freeze
+    TASK_KEYS = %w[id title text size needs workflow worktree inputs].freeze
     SIZES = %w[S M L].freeze
 
     # One task, ready to queue: `id`, `needs` (the ids of other tasks of the list), `spec` (what
-    # {WorkQueueStarters#workflow} reads), `dedupe_key` (`task-list:LIST/TASK`) and `source` (where it came from).
-    Task = Data.define(:id, :needs, :spec, :dedupe_key, :source)
+    # {WorkQueueStarters#workflow} reads), `dedupe_key` (`task-list:LIST/TASK`), `source` (where it came from) and `worktree` (whether it runs in a worktree of its
+    # own: the task's own value, else the list's, else false).
+    Task = Data.define(:id, :needs, :spec, :dedupe_key, :source, :worktree)
 
     # @return [String] the list's id
     attr_reader :id
@@ -124,6 +125,7 @@ module Workspace
         add("schema_version must be 1") unless @list["schema_version"].eql?(1)
         add("id #{quote(@list["id"])} must be #{ID_RULE}") unless usable_id(@list)
         add("workflow must be the id of a workflow") if @list.key?("workflow") && !filled?(@list["workflow"])
+        add("worktree must be true or false, not #{quote(@list["worktree"])}") if @list.key?("worktree") && !boolean?(@list["worktree"])
       end
 
       def check_repeats(entries)
@@ -142,6 +144,7 @@ module Workspace
         add("#{where}: title must be text that is not blank") if entry.key?("title") && !filled?(entry["title"])
         add("#{where}: text is missing or blank; it says what the task's run works on") unless filled?(entry["text"])
         add("#{where}: size #{quote(entry["size"])} must be one of #{SIZES.join(", ")}") if entry.key?("size") && !SIZES.include?(entry["size"])
+        add("#{where}: worktree must be true or false, not #{quote(entry["worktree"])}") if entry.key?("worktree") && !boolean?(entry["worktree"])
         needs = check_needs(where, entry)
         inputs = check_inputs(where, entry)
         workflow = check_workflow(where, entry, inputs)
@@ -149,7 +152,8 @@ module Workspace
         Task.new(id: id, needs: needs,
           spec: {"workflow" => workflow, "prompt" => entry["text"]}.merge(inputs.empty? ? {} : {"inputs" => inputs}),
           dedupe_key: "task-list:#{@list["id"]}/#{id}",
-          source: @origin.merge("list" => @list["id"], "task" => id).merge(entry.slice("title", "size")))
+          source: @origin.merge("list" => @list["id"], "task" => id).merge(entry.slice("title", "size")),
+          worktree: worktree_of(entry))
       end
 
       # @return [Array<String>] the needs that name a task of the list
@@ -256,6 +260,15 @@ module Workspace
       def usable_id(entry)
         id = entry["id"] if entry.is_a?(Hash)
         id if id.is_a?(String) && ID.match?(id)
+      end
+
+      # A wrong value is already named as a problem, so it counts as not asking.
+      def worktree_of(entry)
+        entry.fetch("worktree") { @list["worktree"] } == true
+      end
+
+      def boolean?(value)
+        value == true || value == false
       end
 
       def filled?(value)

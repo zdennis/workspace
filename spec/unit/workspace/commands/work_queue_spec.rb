@@ -129,6 +129,146 @@ RSpec.describe Workspace::Commands::WorkQueue do
     end
   end
 
+  describe "an item with a worktree of its own" do
+    let(:worktree) { File.join(dir, "fix-it").tap { |path| Dir.mkdir(path) } }
+    let(:chosen) { {"branch" => "fix-it-aaaa1111", "workspace" => "api.worktree-fix-it", "path" => worktree, "base" => "origin/main", "workflow" => "rpiv", "ref" => nil} }
+    let(:kept_line) { "  Its worktree is kept at #{worktree}; `workspace finish api.worktree-fix-it` or `workspace kill api.worktree-fix-it` removes it.\n" }
+
+    # An item whose start chose a checkout, then left it `queued` again, or made the run r1 and left it `active` or `held`.
+    def worktree_item(state, base: nil)
+      store.add(kind: "workflow", spec: {"workflow" => "rpiv"}, worktree: true, base: base)
+      store.transaction do |queue|
+        item = queue.claim_next(claimed_by: {"pid" => 1, "started" => nil})
+        queue.record_checkout(item["id"], claim: item["claim"], checkout: chosen)
+        next queue.requeue(item["id"]) if state == "queued"
+        queue.record_run(item["id"], claim: item["claim"], run_id: "r1")
+        queue.hold(item["id"], reason: "question") if state == "held"
+      end
+    end
+
+    def run_in(workspace)
+      allow(run_store).to receive(:run).and_return(Workspace::WorkflowRun.from_h("id" => "r1", "state" => "running", "workspace" => workspace))
+    end
+
+    it "is stored with its base, and an ordinary item without either key" do
+      command.add(kind: "workflow", spec: {"workflow" => "rpiv"}, worktree: true, base: "origin/next")
+      command.add(kind: "workflow", spec: {"workflow" => "rpiv"})
+
+      expect(store.snapshot["items"].first).to include("worktree" => true, "base" => "origin/next")
+      expect(store.snapshot["items"].last.keys).not_to include("worktree", "base")
+    end
+
+    it "may be a go item where go can't run in place, on a workspace's queue and a project's" do
+      allow(go).to receive(:in_place_checkout).and_return(nil)
+
+      expect(command.add(kind: "go", spec: {"argument" => "PROJ-1"}, worktree: true).first).to include("outcome" => "added")
+      expect(command.add(kind: "go", spec: {"argument" => "PROJ-1"}, worktree: true, base: "main", project: "api").first).to include("outcome" => "added")
+      expect(project_stores["api"].snapshot["items"].first).to include("worktree" => true, "base" => "main")
+    end
+
+    it "carries its worktree, base and checkout in list, active and show" do
+      worktree_item("active", base: "origin/main")
+      keys = {"worktree" => true, "base" => "origin/main", "checkout" => chosen}
+
+      expect(command.list["queues"].first["items"].first).to include(keys)
+      expect(command.active["item"]).to include(keys)
+      expect(command.show(id: "aaaa1111")["item"]).to include(keys)
+      expect(output.string).to include("  worktree 'api.worktree-fix-it' on branch fix-it-aaaa1111 at #{worktree}\n")
+    end
+
+    it "leaves the keys off the rows of an ordinary item" do
+      queue_item
+      expect(command.list["queues"].first["items"].first.keys).not_to include("worktree", "base", "checkout")
+      command.show(id: "aaaa1111")
+      expect(output.string).not_to include("worktree")
+    end
+
+    it "says in show that the worktree is made at the start, and from which base, before one is chosen" do
+      queue_item(worktree: true)
+      queue_item(worktree: true, base: "origin/next")
+      command.show(id: "aaaa1111")
+      command.show(id: "bbbb2222")
+      expect(output.string).to include("  its own worktree, made when the item starts\n").and include("  its own worktree from origin/next, made when the item starts\n")
+    end
+
+    {
+      "rm" => ["queued", "Removed aaaa1111 from 'api-w'.\n", ->(command) { command.rm(ids: ["aaaa1111"]) }],
+      "cancel" => ["active", "Cancelled aaaa1111 in 'api-w'; the queue is paused.\n", ->(command) { command.cancel }],
+      "skip" => ["held", "Skipped aaaa1111 in 'api-w'; the queue is resumed.\n", ->(command) { command.skip }]
+    }.each do |verb, (state, sentence, call)|
+      it "is said to keep its worktree by #{verb}" do
+        worktree_item(state)
+        rows = call.call(command)
+
+        expect(rows.first).to include("checkout" => chosen, "worktree_kept" => true)
+        expect(output.string).to eq(sentence + kept_line)
+      end
+
+      it "is not said to keep a worktree that is not there by #{verb}" do
+        worktree_item(state)
+        Dir.rmdir(worktree)
+        rows = call.call(command)
+
+        expect(rows.first).to include("checkout" => chosen)
+        expect(rows.first).not_to have_key("worktree_kept")
+        expect(output.string).to eq(sentence)
+      end
+    end
+
+    def pass_row(outcome) = {"outcome" => outcome, "id" => "aaaa1111", "kind" => "workflow", "reason" => "x", "run_id" => nil, "next_actions" => [], "checkout" => chosen}
+
+    %w[succeeded failed cancelled interrupted launch_failed].each do |outcome|
+      it "is said to keep its worktree by the row of a pass that ends it #{outcome}" do
+        allow(advance).to receive(:call).and_return([pass_row(outcome), pass_row("started").except("checkout")])
+
+        rows = command.advance
+
+        expect(rows.map { |each| each["worktree_kept"] }).to eq([true, nil])
+        expect(output.string).to include(".\n#{kept_line}Started aaaa1111.\n")
+      end
+    end
+
+    %w[started active held requeued claim_lost].each do |outcome|
+      it "is not said to keep its worktree by a #{outcome} row, which leaves it in the queue" do
+        allow(advance).to receive(:call).and_return([pass_row(outcome)])
+
+        expect(command.advance.first).not_to have_key("worktree_kept")
+        expect(output.string).not_to include("kept")
+      end
+    end
+
+    it "is said to keep its worktree by a project's pass" do
+      project_advance = double("project_advance", call: [pass_row("failed").merge("workspace" => nil)])
+      project_command = described_class.new(store_factory: ->(name) { stores[name] }, history_factory: ->(name) { histories[name] },
+        advance: advance, project_advance: project_advance, project_store_factory: ->(name) { project_stores[name] }, decisions: decisions,
+        run_store: run_store, checkout: checkout, go: go, status_scope: status_scope, agent_ensurer: agent_ensurer, agent_running: agent_running,
+        clock: clock, working_dir: "/repo/api-w", output: output, error_output: error_output, input: input)
+
+      expect(project_command.advance(project: "api").first).to include("worktree_kept" => true, "position" => nil)
+      expect(output.string).to eq("aaaa1111 ended failed.\n#{kept_line}")
+    end
+
+    it "warns on skip that its run goes on in its own workspace, where it blocks nothing" do
+      worktree_item("held")
+      run_in("api.worktree-fix-it")
+
+      row = command.skip.first
+
+      message = "Run r1 is still going in 'api.worktree-fix-it'; it does not block the next start."
+      expect(row["warnings"]).to eq([{"code" => "run_still_going", "message" => message}])
+      expect(row["next_actions"]).to eq([Workspace::NextAction.build("workflow cancel", "r1")])
+      expect(error_output.string).to eq("warning: #{message}\n")
+    end
+
+    it "is added again with its worktree and base" do
+      worktree_item("active", base: "origin/next")
+      command.cancel
+
+      expect(command.history_show(id: "aaaa1111")["next_actions"])
+        .to eq([Workspace::NextAction.build("work-queue add", "workflow", "rpiv", "--on-fail", "stop", "--worktree", "--base", "origin/next", "--name", "api-w")])
+    end
+  end
+
   describe "#add --project" do
     let(:project_command) do
       described_class.new(store_factory: ->(name) { stores[name] }, history_factory: ->(name) { histories[name] },
@@ -241,7 +381,7 @@ RSpec.describe Workspace::Commands::WorkQueue do
 
     def task(id, needs: [], **extra)
       Workspace::WorkQueueTaskList::Task.new(id: id, needs: needs, spec: {"workflow" => "rpiv", "prompt" => "Do #{id}"},
-        dedupe_key: "task-list:export-csv/#{id}", source: source_of(id, **extra))
+        dedupe_key: "task-list:export-csv/#{id}", source: source_of(id, **extra), worktree: false)
     end
 
     def finish(id, outcome, run_id: nil, queue: store)
@@ -358,6 +498,16 @@ RSpec.describe Workspace::Commands::WorkQueue do
 
       expect(command.add_list(from_run: "wr_1").first["next_actions"])
         .to eq([Workspace::NextAction.build("work-queue add", "--from-run", "wr_1", "--retry-failed", "--name", "api-w")])
+    end
+
+    it "gives every task a worktree of its own, and offers the retry with the same flags" do
+      command.add_list(from: "tasks.json", worktree: true, base: "origin/next")
+      expect(store.snapshot["items"]).to all(include("worktree" => true, "base" => "origin/next"))
+      finish("aaaa1111", "failed", run_id: "wr_9")
+
+      row = command.add_list(from: "tasks.json", worktree: true, base: "origin/next").first
+
+      expect(row["next_actions"].first["args"]).to eq(["--from", "/repo/api-w/tasks.json", "--retry-failed", "--name", "api-w", "--worktree", "--base", "origin/next"])
     end
 
     it "quotes a path for the shell in the command it prints, and not in the action" do
@@ -1122,7 +1272,8 @@ RSpec.describe Workspace::Commands::WorkQueue do
       [row_of.call("failed", reason: "failed")] => "aaaa1111 ended failed (run r9).",
       [row_of.call("launch_failed", reason: "agent_missing", run_id: nil)] => "aaaa1111 could not start (agent_missing)",
       [row_of.call("claim_lost", reason: "claim_lost", run_id: nil)] => "aaaa1111 was taken by another pass",
-      [row_of.call("interrupted", reason: "unknown_run", run_id: nil)] => "aaaa1111 was interrupted (unknown_run)"
+      [row_of.call("interrupted", reason: "unknown_run", run_id: nil)] => "aaaa1111 was interrupted (unknown_run)",
+      [row_of.call("requeued", reason: "interrupted", run_id: nil)] => "aaaa1111 is back in the queue: its start was interrupted before it made a run."
     }.each do |rows, sentence|
       it "says #{rows.first["outcome"]}/#{rows.first["reason"]} as a sentence" do
         allow(advance).to receive(:call).and_return(rows)

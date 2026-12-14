@@ -13,6 +13,11 @@ RSpec.describe "Workspace.build_cli work queue wiring" do
         go: an_instance_of(Workspace::Commands::Go), workflow_project: an_instance_of(Workspace::WorkflowProject),
         catalog: an_instance_of(Workspace::WorkflowCatalog)
       ).and_return(instance_double(Workspace::WorkQueueStarters, to_h: {}))
+      worktrees = instance_double(Workspace::WorkQueueWorktree)
+      expect(Workspace::WorkQueueWorktree).to receive(:new).with(
+        git: an_instance_of(Workspace::Git), start_ref: an_instance_of(Workspace::StartRef), workflow_start: an_instance_of(Workspace::Commands::WorkflowStart),
+        go: an_instance_of(Workspace::Commands::Go), protected_branch: an_instance_of(Workspace::ProtectedBranch), launch_mode: an_instance_of(Workspace::LaunchMode)
+      ).once.and_return(worktrees)
       look = instance_double(Workspace::WorkQueueLook)
       branch_check = instance_double(Workspace::WorkQueueBranchCheck)
       expect(Workspace::WorkQueueBranchCheck).to receive(:new).with(git: an_instance_of(Workspace::Git), guard: an_instance_of(Workspace::WorkflowGuard)).once.and_return(branch_check)
@@ -22,9 +27,9 @@ RSpec.describe "Workspace.build_cli work queue wiring" do
         engine: an_instance_of(Workspace::WorkflowEngine), branch_check: branch_check, daemon_running: an_instance_of(Method), default_stall: instance_of(Proc),
         downtime: an_instance_of(Workspace::WorkflowDowntime)
       ).once.and_return(look)
-      expect(Workspace::WorkQueueAdvance).to receive(:new).with(hash_including(look: look)).and_return(instance_double(Workspace::WorkQueueAdvance))
+      expect(Workspace::WorkQueueAdvance).to receive(:new).with(hash_including(look: look, worktrees: worktrees)).and_return(instance_double(Workspace::WorkQueueAdvance))
       expect(Workspace::WorkQueueProjectAdvance).to receive(:new).with(
-        store_factory: instance_of(Proc), run_store: an_instance_of(Workspace::WorkflowRunStore), starters: {},
+        store_factory: instance_of(Proc), run_store: an_instance_of(Workspace::WorkflowRunStore), starters: {}, worktrees: worktrees,
         lock_holder: an_instance_of(Workspace::LockHolder), status: an_instance_of(Workspace::WorkflowStatus),
         look: look,
         catalog: an_instance_of(Workspace::ProjectCatalog), lock_namespace: an_instance_of(Workspace::LockNamespace),

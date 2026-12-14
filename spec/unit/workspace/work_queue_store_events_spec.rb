@@ -205,6 +205,14 @@ RSpec.describe Workspace::WorkQueueStore, "events" do
     store.set_enabled(true)
     expect(event_log.types.count("work_queue_resumed")).to eq(1)
   end
+
+  it "records no event for record_checkout or requeue" do
+    id = store.add(kind: "workflow", spec: {"workflow" => "rpiv"}, worktree: true)[1]["id"]
+    claim = claimed(id)
+    store.transaction { |q| q.record_checkout(id, claim: claim, checkout: {"branch" => "b"}) }
+    store.transaction { |q| q.requeue(id) }
+    expect(event_log.events).to be_empty
+  end
 end
 
 RSpec.describe Workspace::WorkQueueStore::Transaction, "#finish_all" do

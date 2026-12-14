@@ -66,15 +66,17 @@ module Workspace
       read(workspace, rows, stored)
     end
 
-    # Reads many workspaces with one read of the going runs, not one per workspace.
+    # Reads many workspaces with one read of the going runs, not one per workspace. A queue item whose run is in
+    # another of them is left out, since the run is listed there; {#items} keeps it.
     #
     # @param workspaces [Array<String>]
     # @return [Hash{String=>Result}] one result per workspace
     def items_for(workspaces)
       rows = guarded("runs") { Array(@status.runs["runs"]).group_by { |row| row["workspace"] } }
       stored = stored_runs { @run_store.going.group_by(&:workspace) }
+      listed = (rows.value || {}).values_at(*workspaces).compact.flatten.map { |row| row["id"] }
       workspaces.to_h do |workspace|
-        [workspace, read(workspace, grouped(rows, workspace), grouped(stored, workspace))]
+        [workspace, read(workspace, grouped(rows, workspace), grouped(stored, workspace), listed: listed)]
       end
     end
 
@@ -97,7 +99,7 @@ module Workspace
       read.failed ? read : Read.new(read.value[workspace] || [], nil)
     end
 
-    def read(workspace, rows, stored)
+    def read(workspace, rows, stored, listed: [])
       failed = [rows.failed, stored.failed].compact
       goal = guarded("goal") { @goal_reader_for.call(workspace).read(runs: rows.value) }
       queue = guarded("queue") { Array(@queue_store_for.call(workspace).snapshot["items"]) }
@@ -106,7 +108,7 @@ module Workspace
       failed += [goal, queue, tmux, project].filter_map(&:failed)
       marks = marks(stored.value || [])
       built = @items.items(workspace: workspace, project: project.value, tmux: tmux.value || {}, runs: rows.value || [], goal: goal.value,
-        queue_items: queue.value || [], dots: marks[:dots], loops: marks[:loops])
+        queue_items: queue.value || [], dots: marks[:dots], loops: marks[:loops], listed_runs: listed)
       Result.new(items: built, skipped: failed)
     end
 

@@ -229,6 +229,19 @@ RSpec.describe Workspace::Git do
         expect(git.worktree_locked?(repo, File.join(dir, "gone"))).to be(false)
       end
     end
+
+    it "still finds a lock when git lists a worktree whose directory was deleted" do
+      Dir.mktmpdir do |dir|
+        repo, deleted, locked = %w[repo deleted locked].map { |name| File.join(File.realpath(dir), name) }
+        system("git", "init", "-q", repo, exception: true)
+        system("git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "x", exception: true)
+        system("git", "-C", repo, "worktree", "add", "-q", "-b", "a", deleted, exception: true)
+        system("git", "-C", repo, "worktree", "add", "-q", "--lock", "-b", "b", locked, exception: true)
+        FileUtils.rm_rf(deleted)
+
+        expect(git.worktree_locked?(repo, locked)).to be(true)
+      end
+    end
   end
 
   describe "#remove_worktree" do

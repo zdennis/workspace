@@ -278,6 +278,7 @@ New per-file detail goes there, never here.
 - `lib/workspace/work_queue_limits.rb` — The one reading of a work queue's used runs and tokens against its limits, with the pause at the limit and the enable action that asks for new ones.
 - `lib/workspace/start_queue_adapter.rb` — The queue store factory and daemon ensurer `start` holds, in place of `Commands::WorkQueue`.
 - `lib/workspace/work_queue_starters.rb` — The `workflow` and `go` starters of a queue item, run in the queue workspace's checkout.
+- `lib/workspace/work_queue_worktree.rb` — Chooses a queue item's own worktree, stores it on the item under its claim, then starts the run in it.
 - `lib/workspace/work_queue_advance.rb` — One advance pass of a work queue: reconciles the current item from its run, then claims, starts and records the next.
 - `lib/workspace/work_queue_reconcile.rb` — The reconcile and claim-liveness half of a work-queue pass, shared by the per-workspace and project passes.
 - `lib/workspace/work_queue_branch_check.rb` — Says whether a run's checkout is as its work queue item found it: branch, start commit and a clean tree.
