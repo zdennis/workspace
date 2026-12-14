@@ -136,6 +136,129 @@ RSpec.describe Workspace::WorkQueueProjectAdvance do
     end
   end
 
+  describe "limits" do
+    def finished_run(id, tokens, workspace: "app")
+      run_store.add("id" => id, "state" => "completed", "workspace" => workspace,
+        "steps" => {"s1" => {"state" => "passed", "attempts" => [{"n" => 1, "outcome" => "passed", "usage" => {"input_tokens" => tokens}}]}})
+    end
+
+    def limit_action(row)
+      row["next_actions"].first
+    end
+
+    it "pauses after max_runs runs with the next item still queued, and says the same on the next pass" do
+      first, second = enabled_queue(2)
+      store.transaction { |q| q.set_limits(max_runs: 1, max_tokens: nil) }
+      expect(pass.map { |r| r["outcome"] }).to eq(["started"])
+      finished_run("run-1", 100)
+      rows = pass
+      expect(rows.map { |r| [r["outcome"], r["id"], r["reason"]] }).to eq([["succeeded", first, nil], ["unchanged", nil, "queue_limit_reached"]])
+      expect(rows.last["workspace"]).to be_nil
+      expect(rows.last["limits"]).to include("reached" => true, "runs" => {"used" => 1, "allowed" => 1})
+      expect(item(second)["state"]).to eq("queued")
+      expect(store.snapshot["paused"]).to include("reason" => "queue_limit_reached")
+      expect(pass).to eq([rows.last])
+      expect(started.size).to eq(1)
+    end
+
+    it "carries --project NAME in the enable action and needs a figure per limit" do
+      enabled_queue(2)
+      store.transaction { |q| q.set_limits(max_runs: 1, max_tokens: 5000) }
+      pass
+      finished_run("run-1", 100)
+      action = limit_action(pass.last)
+      expect(action).to include("action" => "work-queue enable", "args" => ["--project", "app"], "why" => "queue_limit_reached")
+      expect(action["needs"].map { |n| n["name"] }).to eq(%w[max_runs max_tokens])
+      expect(actions(pass.last)).not_to include(["work-queue resume", "--project", "app"])
+    end
+
+    it "pauses at the token total and starts one token below it" do
+      enabled_queue(2)
+      store.transaction { |q| q.set_limits(max_runs: nil, max_tokens: 100) }
+      pass
+      finished_run("run-1", 100)
+      expect(pass.last).to include("reason" => "queue_limit_reached")
+      expect(started.size).to eq(1)
+    end
+
+    it "starts the next item while tokens stay below the limit" do
+      enabled_queue(2)
+      store.transaction { |q| q.set_limits(max_runs: nil, max_tokens: 101) }
+      pass
+      finished_run("run-1", 100)
+      expect(pass.map { |r| r["outcome"] }).to eq(%w[succeeded started])
+    end
+
+    it "answers with the limit before no_destination" do
+      enabled_queue(2)
+      store.transaction { |q| q.set_limits(max_runs: 1, max_tokens: nil) }
+      pass
+      finished_run("run-1", 100)
+      agent_up.clear
+      expect(pass.last).to include("reason" => "queue_limit_reached")
+    end
+
+    it "leaves a going run alone and an empty queue at its limit as empty" do
+      enabled_queue
+      store.transaction { |q| q.set_limits(max_runs: 1, max_tokens: nil) }
+      pass
+      expect(pass.map { |r| r["outcome"] }).to eq(["active"])
+      expect(store.snapshot["paused"]).to be_nil
+      finished_run("run-1", 100)
+      expect(pass.map { |r| [r["outcome"], r["reason"]] }).to eq([["succeeded", nil], ["unchanged", "empty"]])
+      expect(store.snapshot["paused"]).to be_nil
+    end
+
+    it "counts the run of a lost claim" do
+      first = enabled_queue.first
+      store.transaction { |q| q.set_limits(max_runs: 5, max_tokens: nil) }
+      starters["workflow"] = lambda do |item, **|
+        store.transaction { |q| q.finish(item["id"], outcome: "skipped") }
+        run_store.add("id" => "made", "state" => "running", "workspace" => "app")
+        "made"
+      end
+      expect(pass.first).to include("outcome" => "claim_lost", "id" => first)
+      expect(store.snapshot["limits"]["runs"]).to eq([{"run_id" => "made"}])
+    end
+
+    it "offers one enable action with needs for an off queue that holds limits" do
+      add
+      store.transaction { |q| q.set_limits(max_runs: 3, max_tokens: nil) }
+      row = pass.first
+      expect(row).to include("reason" => "disabled")
+      expect(row["next_actions"].size).to eq(1)
+      expect(limit_action(row)).to include("action" => "work-queue enable", "args" => ["--project", "app"], "why" => "queue_off_with_limits")
+      expect(limit_action(row)["needs"]).not_to be_empty
+    end
+
+    it "records the pause event under the project, with no workspace" do
+      events = []
+      event_log = double("event_log")
+      allow(event_log).to receive(:record) { |type:, project:, data:| events << [type, project, data] }
+      project_store = Workspace::WorkQueueStore.new(path: File.join(dir, "p.json"), history: history, clock: clock, id_generator: -> { ids.next },
+        project: "app", event_log: event_log)
+      project_store.set_enabled(true)
+      project_store.add(kind: "workflow", spec: {"workflow" => "rpiv"})
+      project_store.transaction { |q| q.set_limits(max_runs: 1, max_tokens: nil) }
+      project_store.transaction { |q| q.count_run("run-1", started_at: nil) }
+      finished_run("run-1", 10)
+      advance_over = described_class.new(store_factory: ->(_name) { project_store }, run_store: run_store, starters: starters, lock_holder: lock_holder,
+        status: status, look: look, catalog: catalog, lock_namespace: lock_namespace, workflow_catalog: workflow_catalog, agent_running: agent_running,
+        here: ->(member) { Workspace::Commands::WorkflowStart::Here.new(workspace: member.workspace, path: member.path, caller_pane: nil) },
+        lock_names: lock_names, clock: clock)
+      advance_over.call(project: project, members: members)
+      paused = events.find { |type, *| type == "work_queue_paused" }
+      expect(paused[1]).to eq("app")
+      expect(paused[2]).to include("reason" => "queue_limit_reached", "project" => "app")
+      expect(paused[2]).not_to have_key("workspace")
+    end
+
+    it "keeps a queue without limits exactly as before" do
+      enabled_queue
+      expect(pass.first.keys).to eq(%w[outcome id kind workspace reason run_id next_actions])
+    end
+  end
+
   describe "picking the destination" do
     it "starts in the first member in order, with the destination in the starter call and note" do
       first = enabled_queue.first
