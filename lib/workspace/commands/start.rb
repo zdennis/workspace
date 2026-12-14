@@ -839,6 +839,8 @@ module Workspace
         @launch_command.call([config_name], **kwargs)
       end
 
+      # {Workspace::NewCheckoutCommit} follows this method to name the commit a new worktree will hold before it is
+      # made, so a change to which branch or base is picked here, or to the fetch, belongs there too.
       def resolve_or_create_branch(branch_name, base:, yes:, interactive:, quiet:, root:)
         if @git.branch_exists?(branch_name, repo: root)
           note_base_ignored(branch_name, quiet: quiet) if base

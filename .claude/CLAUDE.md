@@ -29,6 +29,7 @@ New per-file detail goes there, never here.
 - `lib/workspace/workflow_imports.rb` — Resolves a definition's step `import:` entries against step library files and lays the host step's keys over each.
 - `lib/workspace/workflow_lint.rb` — `workflow validate`'s checks that need the person's setup, as warnings.
 - `lib/workspace/workflow_needs.rb` — Lists every unmet `needs:` of a workflow: files, programs, remotes, packs and workspace features.
+- `lib/workspace/new_checkout_commit.rb` — Names the commit a worktree that `start` has not made yet will hold.
 - `lib/workspace/workflow_defaults.rb` — Reads which workflow id config names for a ref kind.
 - `lib/workspace/workflow_default_needs.rb` — Judges the `needs:` of the default workflow in the checkout `doctor` runs in.
 - `lib/workspace/workflow_router.rb` — Picks a workflow for `workflow start --ref` from the ref kind and config.

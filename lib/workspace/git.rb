@@ -1180,7 +1180,9 @@ module Workspace
     # @param rev [String] anything `rev-parse` takes
     # @return [String, nil] the commit id it names, or nil when it names none
     def rev_parse(path, rev)
-      stdout, _, status = capture_git("-C", path, "rev-parse", "--verify", "--quiet", "#{rev}^{commit}")
+      # All of `:/TEXT` is a search for a commit message, so a suffix would be searched for too.
+      named = rev.start_with?(":/") ? rev : "#{rev}^{commit}"
+      stdout, _, status = capture_git("-C", path, "rev-parse", "--verify", "--quiet", named)
       status.success? ? stdout.strip : nil
     end
 
