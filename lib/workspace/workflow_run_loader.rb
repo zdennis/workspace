@@ -55,6 +55,12 @@ module Workspace
     end
 
     # @param run [WorkflowRun, Hash{String=>Object}]
+    # @return [Boolean] whether the run's history is there; without it {#resumes} counts 0 for want of any record
+    def history?(run)
+      File.exist?(@store.events_path(WorkflowRun.from_h(run).id))
+    end
+
+    # @param run [WorkflowRun, Hash{String=>Object}]
     # @return [Boolean] whether the run's evidence was pruned (see {WorkflowRunStore#evidence_pruned_at})
     def evidence_pruned?(run)
       !@store.evidence_pruned_at(WorkflowRun.from_h(run).id).nil?

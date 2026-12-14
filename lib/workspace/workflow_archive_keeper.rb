@@ -80,7 +80,8 @@ module Workspace
     end
 
     def summary_of(run, workspace_version: @workspace_version)
-      WorkflowRunSummary.build(run, resumes: @loader.resumes(run), workspace_version: workspace_version)
+      counts = @loader.resumes(run)
+      WorkflowRunSummary.build(run, resumes: (counts if @loader.history?(run)), workspace_version: workspace_version)
     end
 
     def backfill_line(run)

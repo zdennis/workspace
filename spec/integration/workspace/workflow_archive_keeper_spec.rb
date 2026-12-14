@@ -334,6 +334,20 @@ RSpec.describe Workspace::WorkflowArchiveKeeper do
       expect(archived).to include("wr_1.json", "wr_2.json", "wr_3.json")
     end
 
+    it "writes the resumes a run's history holds, and null when the history is gone" do
+      archive("wr_1", 300, summary: false)
+      archive("wr_2", 200, summary: false)
+      archive("wr_3", 100, summary: false)
+      File.write(File.join(archive_dir, "wr_1.events.jsonl"), %({"type":"run_started"}\n{"type":"run_resumed","step":"plan"}\n))
+      File.write(File.join(archive_dir, "wr_2.events.jsonl"), %({"type":"run_started"}\n))
+      FileUtils.rm_f(File.join(archive_dir, "wr_3.events.jsonl"))
+
+      keeper.backfill
+
+      resumes = summary_log.entries(%w[wr_1 wr_2 wr_3]).to_h { |line| [line["id"], line["resumes"]] }
+      expect(resumes).to eq("wr_1" => 1, "wr_2" => 0, "wr_3" => nil)
+    end
+
     it "counts an archived file that is not a run as unreadable and does not summarise it" do
       archive("wr_1", 200, summary: false)
       File.write(File.join(archive_dir, "wr_2.json"), "{not json")
