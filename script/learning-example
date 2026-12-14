@@ -1,0 +1,298 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+# Lists candidate changes to one workflow, worked out from its stored runs: a person then judges each one by hand.
+# Read-only: it reads run files and evidence copies through the workflow stores' read methods, takes no lock and writes
+# nothing. It names no workflow or step in a rule, and it gives no verdict on a candidate.
+#
+# DIR holds `runs/`, `archive/` and `evidence/` (default ~/.local/state/workspace/.workflows), so a copy of the archive
+# is one path. Only finished runs count; the header says what was left out and why. Tokens are input, output and cache
+# creation, as a workflow budget counts them. A saving is `measured` when the stored figures give it and `estimated`
+# when they had to be split. Exit 2 for a bad option, a bad DIR, or a workflow with no finished run to read.
+#
+#   script/learning-example WORKFLOW [--workflows-dir DIR] [--until 2026-12-14T16:00:00Z] [--exclude RUN]... [--json]
+
+require "json"
+require "optparse"
+require "time"
+require_relative "../lib/workspace"
+
+module LearningExample
+  NOTE = "These are candidates only. This script gives no verdict: whether one is true, new or worth doing is for a person to judge."
+  MAX_TEXT = 80
+  RUNS_SHOWN = 5
+
+  # Text from a run file or an evidence copy, made safe for a terminal and short.
+  def self.shown(text) = Workspace::TerminalText.escape(text)[0, MAX_TEXT]
+
+  # One stored attempt. `row` is what {Workspace::WorkflowAttempts} reads; `stored` is the attempt itself, which also
+  # holds `usage_shared`; `outputs` are the texts of its output copies that could be read.
+  Attempt = Struct.new(:run_id, :step, :group, :row, :stored, :outputs, keyword_init: true) do
+    def delivered? = Workspace::WorkflowBudget.counted_attempt?(stored)
+
+    # A sibling whose usage is stored on another attempt of its group.
+    def shared? = !stored.to_h["usage_shared"].nil?
+
+    # Whether +other+, a sibling, has its usage stored on this attempt.
+    def claims?(other)
+      claim = other.stored.to_h["usage_shared"]
+      claim.is_a?(Hash) && claim["step"] == step && claim["attempt"] == stored.n
+    end
+
+    # The verdict header of each output that has one, in order.
+    def verdict_headers = outputs.filter_map { |text| self.class.verdict_header(text) }
+
+    # @return [Hash{String=>String}, nil] "reviewer" and "verdict" as written, when the first three lines hold both
+    def self.verdict_header(text)
+      lines = text.each_line.first(3)
+      header = %w[reviewer verdict].to_h { |key| [key, lines.filter_map { |line| line[/\A#{key}:[ \t]*(\S.*?)\s*\z/, 1] }.first] }
+      header unless header.value?(nil)
+    end
+  end
+
+  Run = Struct.new(:id, :attempts, keyword_init: true)
+
+  class BadInput < StandardError; end
+
+  # Reads the finished runs of one workflow, and counts what it left out.
+  class Archive
+    def initialize(dir)
+      raise BadInput, "#{dir} is not a directory" unless File.directory?(dir)
+      raise BadInput, "#{dir} has no archive/ directory" unless File.directory?(File.join(dir, "archive"))
+      @store = Workspace::WorkflowRunStore.new(dir: File.join(dir, "runs"), archive_dir: File.join(dir, "archive"))
+      @loader = Workspace::WorkflowRunLoader.new(store: @store)
+      @evidence = Workspace::WorkflowEvidence.new(dir: File.join(dir, "evidence"))
+      @attempts = Workspace::WorkflowAttempts.new
+    end
+
+    # @return [Array(Hash, Array<Run>)] the header and the runs, newest first
+    def read(workflow:, before: nil, exclude: [])
+      loaded = @loader.load(workflow: workflow)
+      excluded, rest = loaded["runs"].partition { |run| exclude.include?(run.id) }
+      finished, unfinished = rest.partition { |run| Workspace::WorkflowRunStore::TERMINAL_STATES.include?(run.state) && @loader.time_of(run.ended_at) }
+      kept, late = finished.partition { |run| before.nil? || @loader.time_of(run.ended_at) < before }
+      problems = Hash.new(0)
+      runs = kept.map { |run| Run.new(id: run.id, attempts: attempts_of(run, problems)) }
+      starts = kept.map { |run| run.started_at || run.created_at }.select { |text| @loader.time_of(text) }.sort_by { |text| @loader.time_of(text) }
+      header = {
+        "workflow" => workflow, "until" => before&.utc&.iso8601, "runs" => runs.size,
+        "first_start" => starts.first, "last_start" => starts.last,
+        "excluded" => excluded.map(&:id), "unfinished" => unfinished.size, "after_until" => late.size,
+        "other_workflows" => other_workflows(workflow), "unreadable" => loaded["unreadable"],
+        "evidence_problems" => problems.sort.to_h,
+        "definitions" => kept.map { |run| run.definition_sha256 || "none" }.tally.sort_by { |sha, count| [-count, sha] }.to_h
+      }
+      [header, runs]
+    end
+
+    private
+
+    def other_workflows(workflow)
+      (@store.unarchived + @store.finished).uniq(&:id).count { |run| run.workflow != workflow }
+    end
+
+    def attempts_of(run, problems)
+      groups = run.definition["steps"].to_h { |step| [step["id"], step["group"]] }
+      @attempts.read(run)["attempts"].map do |row|
+        stored = run.step(row["step"]).attempts.find { |attempt| attempt.n == row["attempt"] }
+        Attempt.new(run_id: run.id, step: row["step"], group: groups[row["step"]], row: row, stored: stored,
+          outputs: outputs_of(run, row, problems))
+      end
+    end
+
+    def outputs_of(run, row, problems)
+      Array(row["evidence"]).grep(Hash).select { |entry| entry["kind"] == "output" }.filter_map do |entry|
+        bytes, problem = @evidence.read(run.id, entry, max_bytes: Workspace::WorkflowEvidence::MAX_BYTES)
+        problems[problem] += 1 if problem
+        bytes&.force_encoding(Encoding::UTF_8)&.scrub
+      end
+    end
+  end
+
+  # A reviewer that has never rejected, beside one that has. A panel is the reviewers that judge the same thing: the
+  # steps of a group (or one step) whose output files carry a verdict header, or the engine's own reviewers of a step.
+  class QuietReviewer
+    MIN_VERDICTS = 20
+
+    Verdict = Struct.new(:run_id, :step, :panel, :reviewer, :rejected)
+    Panel = Struct.new(:kind, :id, :source)
+
+    def call(runs)
+      attempts = runs.to_h { |run| [run.id, run.attempts] }
+      runs.flat_map { |run| run.attempts.flat_map { |attempt| file_verdicts(attempt) + engine_verdicts(attempt) } }
+        .group_by(&:panel).flat_map { |panel, verdicts| candidates(panel, verdicts, attempts) }
+    end
+
+    private
+
+    def file_panel(attempt)
+      attempt.group ? Panel.new("group", attempt.group, :files) : Panel.new("step", attempt.step, :files)
+    end
+
+    def file_verdicts(attempt)
+      attempt.verdict_headers.filter_map { |header| verdict(attempt, file_panel(attempt), header["reviewer"], header["verdict"]) }
+    end
+
+    def engine_verdicts(attempt)
+      Array(attempt.row["reviews"]).grep(Hash).reject { |row| row["counted"] == false }.filter_map do |row|
+        verdict(attempt, Panel.new("step", attempt.step, :engine), row["reviewer"], row["verdict"])
+      end
+    end
+
+    def verdict(attempt, panel, reviewer, word)
+      word = Workspace::WorkflowReviewTally.verdict_alias(word)
+      return unless reviewer.is_a?(String) && Workspace::WorkflowReviewTally::VERDICTS.include?(word)
+      Verdict.new(attempt.run_id, attempt.step, panel, reviewer, word == "comment")
+    end
+
+    def candidates(panel, verdicts, attempts)
+      counts = verdicts.group_by(&:reviewer).transform_values { |own| {"verdicts" => own.size, "rejections" => own.count(&:rejected)} }
+      return [] if counts.none? { |_, count| count["rejections"].positive? }
+      quiet = counts.select { |_, count| count["rejections"].zero? && count["verdicts"] >= MIN_VERDICTS }
+      quiet.map do |reviewer, count|
+        run_ids = verdicts.select { |each| each.reviewer == reviewer }.map(&:run_id).uniq
+        {
+          "rule" => "quiet_reviewer", "kind" => "reviewer",
+          "title" => "Drop or re-prompt reviewer #{LearningExample.shown(reviewer)} of #{panel.kind} #{LearningExample.shown(panel.id)}",
+          "seen" => {"reviewer" => reviewer, panel.kind => panel.id}.merge(count, "other_reviewers" => counts.except(reviewer)),
+          "runs" => run_ids,
+          "suggestion" => "Leave this reviewer out, or change its prompt to look for what the others reject on.",
+          "saving" => saving(panel, run_ids, verdicts, attempts)
+        }
+      end
+    end
+
+    # A group's usage can be stored on one sibling, so a reviewer's share is an even split of what its panel used. A
+    # sibling that gives no verdict is left out when its usage is its own. Usage that such a sibling shares with a
+    # reviewer can't be told apart, so it stays in the split whole, and the share is then too high.
+    def saving(panel, run_ids, verdicts, attempts)
+      reviewers = verdicts.group_by(&:run_id).transform_values { |own| own.map(&:reviewer).uniq.size }
+      steps = verdicts.map(&:step).uniq
+      missing = 0
+      shares = run_ids.flat_map do |id|
+        paid_attempts(panel, attempts[id], steps).flat_map do |attempt|
+          tokens = usages(panel, attempt).map { |usage| Workspace::WorkflowBudget.tokens_of(usage) }
+          missing += 1 if tokens.empty? || tokens.include?(nil)
+          tokens.compact.map { |count| count.fdiv(reviewers[id]) }
+        end
+      end
+      {"tokens" => shares.empty? ? nil : shares.sum.round, "minutes" => nil, "basis" => "estimated", "missing_usage" => missing}
+    end
+
+    # The attempts of one run that hold what the panel's reviewers used; `steps` are the ones that gave verdicts.
+    def paid_attempts(panel, attempts, steps)
+      if panel.source == :engine
+        return attempts.select { |attempt| attempt.step == panel.id && !(Array(attempt.row["reviews"]) + Array(attempt.row["rounds"])).empty? }
+      end
+      siblings = attempts.select { |attempt| file_panel(attempt) == panel && attempt.delivered? }
+      reviewing = siblings.select { |attempt| steps.include?(attempt.step) }
+      siblings.select { |attempt| !attempt.shared? && (reviewing.include?(attempt) || reviewing.any? { |other| attempt.claims?(other) }) }
+    end
+
+    # The engine's reviewers run in rounds with a usage of their own; the attempt's usage is the author's.
+    def usages(panel, attempt)
+      return [attempt.stored.usage] if panel.source == :files
+      Workspace::WorkflowBudget.rounds_of(attempt.stored).map { |round| round["usage"] }
+    end
+  end
+
+  RULES = [QuietReviewer.new].freeze
+
+  # The report as text.
+  module Text
+    def self.render(document)
+      header = document["header"]
+      lines = header_lines(header)
+      lines << "" << "candidates: #{document["candidates"].size}"
+      document["candidates"].each.with_index(1) { |candidate, number| lines.concat(candidate_lines(candidate, number)) }
+      lines << "" << document["note"]
+      lines.join("\n")
+    end
+
+    def self.header_lines(header)
+      definitions = header["definitions"].map { |sha, count| "#{shown(sha)[0, 8]} #{count}" }
+      [
+        "workflow: #{shown(header["workflow"])}",
+        "until: #{header["until"] || "no cutoff"}",
+        "runs read: #{header["runs"]}, started #{shown(header["first_start"] || "?")} to #{shown(header["last_start"] || "?")}",
+        "left out: #{header["unfinished"]} unfinished, #{header["after_until"]} ended at or after the cutoff, #{header["other_workflows"]} of other workflows, " \
+          "#{header["excluded"].size} excluded#{" (#{header["excluded"].join(", ")})" unless header["excluded"].empty?}",
+        "unreadable run files, of any workflow: #{header["unreadable"]}",
+        "evidence copies not read: #{header["evidence_problems"].empty? ? 0 : phrase(header["evidence_problems"])}",
+        "runs per definition: #{definitions.join(", ")}"
+      ]
+    end
+
+    def self.candidate_lines(candidate, number)
+      runs = candidate["runs"]
+      saving = candidate["saving"]
+      more = (runs.size > RUNS_SHOWN) ? ", ..." : ""
+      [
+        "",
+        "#{number}. #{candidate["title"]}",
+        "   rule: #{candidate["rule"]} (#{candidate["kind"]})",
+        "   seen: #{phrase(candidate["seen"])}",
+        "   runs: #{runs.size} (#{runs.first(RUNS_SHOWN).join(", ")}#{more})",
+        "   suggestion: #{candidate["suggestion"]}",
+        "   saving: #{amount(saving["tokens"], "tokens")}, #{amount(saving["minutes"], "minutes")} (#{saving["basis"]}); attempts with no usage: #{saving["missing_usage"]}"
+      ]
+    end
+
+    def self.amount(value, unit) = value ? "#{value.to_s.sub(/\A\d+/) { |whole| whole.gsub(/(?<=\d)(?=(\d{3})+\z)/, ",") }} #{unit}" : "#{unit} unknown"
+
+    def self.phrase(value)
+      return shown(value) unless value.is_a?(Hash)
+      value.map { |key, each| "#{shown(key).tr("_", " ")} #{each.is_a?(Hash) ? "(#{phrase(each)})" : phrase(each)}" }.join(", ")
+    end
+
+    def self.shown(text) = LearningExample.shown(text)
+  end
+
+  def self.options(argv)
+    opts = {dir: nil, before: nil, exclude: [], json: false, help: false}
+    parser = OptionParser.new do |o|
+      o.banner = "Usage: learning-example WORKFLOW [options]"
+      o.on("--workflows-dir DIR", "The directory holding runs/, archive/ and evidence/ (default: workspace's own)") { |v| opts[:dir] = v }
+      o.on("--until TIME", "Only runs that ended before this ISO 8601 time, with Z or an offset") { |v| opts[:before] = time(v) }
+      o.on("--exclude RUN", "Leave this run out (repeatable)") { |v| opts[:exclude] << v }
+      o.on("--json", "Print JSON, with every run id") { opts[:json] = true }
+      o.on("-h", "--help", "Print this help") { opts[:help] = true }
+    end
+    words = parser.parse(argv)
+    opts[:usage] = parser.help
+    return opts if opts[:help]
+    raise BadInput, "name one workflow\n#{parser.help}" unless words.size == 1 && !words.first.empty?
+    opts.merge(workflow: words.first)
+  end
+
+  # A time with no zone would be read as local time, so it is refused.
+  def self.time(text)
+    raise ArgumentError unless text.match?(/(?:Z|[+-]\d\d:?\d\d)\z/i)
+    Time.iso8601(text)
+  rescue ArgumentError
+    raise OptionParser::InvalidArgument, "#{text}: not an ISO 8601 time with Z or an offset, such as 2026-12-14T16:00:00Z"
+  end
+
+  def self.main(argv, out: $stdout, err: $stderr)
+    opts = options(argv)
+    if opts[:help]
+      out.puts opts[:usage]
+      return 0
+    end
+    dir = File.expand_path(opts[:dir] || File.dirname(Workspace::Config.new.workflow_runs_dir))
+    header, runs = Archive.new(dir).read(workflow: opts[:workflow], before: opts[:before], exclude: opts[:exclude])
+    (opts[:exclude].uniq - header["excluded"]).each { |id| err.puts "note: --exclude #{shown(id)} matches no run of #{shown(opts[:workflow])}" }
+    if runs.empty?
+      raise BadInput, "no finished run of #{opts[:workflow]} to read in #{dir} (#{header["unfinished"]} unfinished, " \
+        "#{header["after_until"]} ended at or after the cutoff, #{header["excluded"].size} excluded, #{header["unreadable"]} unreadable run files)"
+    end
+    document = {"header" => header, "candidates" => RULES.flat_map { |rule| rule.call(runs) }, "note" => NOTE}
+    out.puts(opts[:json] ? JSON.pretty_generate(document) : Text.render(document))
+    0
+  rescue OptionParser::ParseError, BadInput, SystemCallError => e
+    err.puts e.message
+    2
+  end
+end
+
+exit LearningExample.main(ARGV) if $PROGRAM_NAME == __FILE__
