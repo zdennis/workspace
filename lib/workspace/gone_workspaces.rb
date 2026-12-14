@@ -197,19 +197,9 @@ module Workspace
     def busy_with(records, shared)
       if shared.renaming.any? { |other| WorkspaceName.same?(other, records.name) }
         ["rename_in_progress", "a rename that involves it isn't finished"]
-      elsif daemon_answers?(records.name)
-        ["daemon_running", "its agent daemon still answers"]
       elsif records.queue.any? { |item| item["state"] == "starting" && claimant_alive?(item["claimed_by"]) }
         ["item_starting", "a process is starting one of its queue items"]
       end
-    end
-
-    # {Config#agent_running?} makes the daemons' directory when there is none, and answers no for one it can't open.
-    def daemon_answers?(name)
-      entries(@config.run_dir)
-      @config.agent_running?(name)
-    rescue Errno::ENOENT
-      false
     end
 
     def claimant_alive?(claimed_by)

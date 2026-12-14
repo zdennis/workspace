@@ -8,7 +8,7 @@ RSpec.describe Workspace::GoneWorkspaces do
   let(:repo) { mkdir("src/app") }
   let(:config) do
     instance_double(Workspace::Config, inbox_dir: File.join(base, "state/.inbox"), tmuxinator_dir: mkdir("tmuxinator"),
-      workflow_runs_dir: File.join(base, "state/.workflows/runs"), run_dir: File.join(base, "run"), agent_running?: false).tap do |double|
+      workflow_runs_dir: File.join(base, "state/.workflows/runs")).tap do |double|
       allow(double).to receive(:ask_state_path) { |name| File.join(base, "state", name, "asks.json") }
       allow(double).to receive(:work_queue_path) { |name| File.join(base, "state", name, "work-queue.json") }
       allow(double).to receive(:config_path_for) { |name| File.join(base, "tmuxinator", "workspace.#{name}.yml") }
@@ -293,25 +293,10 @@ RSpec.describe Workspace::GoneWorkspaces do
       expect(verdict).to have_attributes(status: "unjudged", reason: "rename_in_progress")
     end
 
-    it "is unjudged while its daemon answers" do
+    it "is gone even while its daemon answers, as a daemon can outlive its workspace" do
       ask
-      FileUtils.mkdir_p(config.run_dir)
       allow(config).to receive(:agent_running?).with(name).and_return(true)
-      expect(verdict).to have_attributes(status: "unjudged", reason: "daemon_running")
-    end
-
-    it "is unjudged when the daemons' directory can't be opened, as the question would be answered no" do
-      skip "root ignores directory modes" if Process.uid.zero?
-      ask
-      FileUtils.mkdir_p(config.run_dir)
-      File.chmod(0o000, config.run_dir)
-      expect(verdict).to have_attributes(status: "unjudged", reason: "check_failed")
-    end
-
-    it "doesn't ask for a daemon when no daemon ever ran, since asking makes a directory" do
-      ask
-      verdict
-      expect(config).not_to have_received(:agent_running?)
+      expect(verdict).to have_attributes(status: "gone", reason: "no_trace")
     end
 
     it "is unjudged while the process starting a queue item is alive" do

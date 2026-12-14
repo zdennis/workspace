@@ -43,7 +43,7 @@ RSpec.describe Workspace::Commands::CleanupLeftovers do
 
   def kept(name) = verdict(name, "kept", "configured", "it has a tmuxinator config", asks: 1)
 
-  def unjudged(name) = verdict(name, "unjudged", "daemon_running", "its agent daemon still answers", asks: 1)
+  def unjudged(name) = verdict(name, "unjudged", "rename_in_progress", "a rename that involves it isn't finished", asks: 1)
 
   def row(name, outcome, **values)
     have_attributes({name: name, outcome: outcome, reason: nil, message: nil, inbox: 0, asks: 0, queue: 0, path_unknown: false}.merge(values))
@@ -65,7 +65,7 @@ RSpec.describe Workspace::Commands::CleanupLeftovers do
 
         Skipped 1 workspace that can't be judged:
 
-          busy: its agent daemon still answers
+          busy: a rename that involves it isn't finished
 
         Kept 2 workspaces that still exist.
 
@@ -103,7 +103,7 @@ RSpec.describe Workspace::Commands::CleanupLeftovers do
 
       expect(output.string).to end_with("No gone workspace has anything open.\n")
       expect(result).to have_attributes(kept: 1, declined: false)
-      expect(result.rows).to match([row("busy", "skipped", reason: "daemon_running", message: "its agent daemon still answers")])
+      expect(result.rows).to match([row("busy", "skipped", reason: "rename_in_progress", message: "a rename that involves it isn't finished")])
       expect(log).to eq([[:judge, nil]])
     end
   end
@@ -128,7 +128,7 @@ RSpec.describe Workspace::Commands::CleanupLeftovers do
       expect(result.rows).to match([
         row("app.worktree-old", "cancelled", reason: "declined", message: "Not confirmed; nothing was closed."),
         row("demo", "cancelled", reason: "declined", message: "Not confirmed; nothing was closed.", path_unknown: true),
-        row("busy", "skipped", reason: "daemon_running", message: "its agent daemon still answers")
+        row("busy", "skipped", reason: "rename_in_progress", message: "a rename that involves it isn't finished")
       ])
       expect(output.string).to end_with("Cancelled.\n")
       expect(log).to eq([[:judge, nil]])
@@ -183,7 +183,7 @@ RSpec.describe Workspace::Commands::CleanupLeftovers do
     it "skips a name that can't be judged any more" do
       second_look["demo"] = [unjudged("demo")]
 
-      expect(command.call(force: true).rows.last).to match(row("demo", "skipped", reason: "daemon_running", message: "its agent daemon still answers"))
+      expect(command.call(force: true).rows.last).to match(row("demo", "skipped", reason: "rename_in_progress", message: "a rename that involves it isn't finished"))
       expect(closed_names).to eq(["app.worktree-old"])
     end
 

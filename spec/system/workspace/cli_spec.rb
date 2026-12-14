@@ -10804,12 +10804,12 @@ RSpec.describe Workspace::CLI do
       end
 
       it "names a skipped workspace in the warnings too, and exits 0" do
-        cli, raw, = leftovers_cli(leftovers_command(leftovers_row("busy", "skipped", reason: "daemon_running", message: "its agent daemon still answers")))
+        cli, raw, = leftovers_cli(leftovers_command(leftovers_row("busy", "skipped", reason: "rename_in_progress", message: "a rename that involves it isn't finished")))
 
         expect(exit_status { cli.run(["cleanup", "--leftovers", "--force", "--json"]) }).to eq(0)
 
         expect(parse_one(raw)).to include("status" => "ok", "summary" => {"skipped" => 1},
-          "warnings" => [{"code" => "daemon_running", "workspace" => "busy", "message" => "busy was skipped: its agent daemon still answers"}])
+          "warnings" => [{"code" => "rename_in_progress", "workspace" => "busy", "message" => "busy was skipped: a rename that involves it isn't finished"}])
       end
 
       it "is cancelled, exit 0, when the prompt is declined" do
