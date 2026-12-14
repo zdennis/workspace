@@ -740,6 +740,7 @@ RSpec.describe Workspace::Commands::WorkQueue do
       expect(rows.map { |r| r["id"] }).to eq([first])
       expect(rows.first["warnings"]).to match([include("code" => "needed_item_removed", "items" => [follower], "removed" => [first])])
       expect(error_output.string).to include("Warning: #{follower} stays queued but needs #{first}")
+      expect(error_output.string).to include("`work-queue rm #{follower} --name api-w`")
       expect(store.snapshot["items"].map { |item| item["id"] }).to eq([follower])
     end
 
@@ -769,6 +770,35 @@ RSpec.describe Workspace::Commands::WorkQueue do
       expect(command.rm(ids: [first]).first).not_to have_key("warnings")
       rows = command.rm(ids: [retry_task])
       expect(rows.first["warnings"].first).to include("code" => "needed_item_removed", "items" => [follower])
+    end
+  end
+
+  describe "#rm with a project" do
+    let(:project_store) { project_stores["api"] }
+
+    def project_item(**options)
+      project_store.add(kind: "workflow", spec: {"workflow" => "rpiv"}, **options)[1]["id"]
+    end
+
+    it "removes a waiting item whose need has failed from the project's own queue, and nothing from the workspace's" do
+      own = queue_item
+      first = project_item
+      project_store.transaction { |queue| queue.finish(first, outcome: "failed") }
+      follower = project_item(needs: [{"item" => first, "until" => "completed"}])
+
+      expect(command.rm(ids: [follower], project: "api")).to eq([{"outcome" => "removed", "id" => follower, "position" => nil, "kind" => "workflow", "project" => "api"}])
+      expect(output.string).to include("Removed #{follower} from project 'api'.")
+      expect(project_store.snapshot["items"]).to eq([])
+      expect(store.snapshot["items"].map { |item| item["id"] }).to eq([own])
+    end
+
+    it "names the project's queue in the command its warning offers" do
+      first = project_item
+      follower = project_item(needs: [{"item" => first, "until" => "completed"}])
+      warning = command.rm(ids: [first], project: "api").first["warnings"].first
+
+      expect(warning).to include("code" => "needed_item_removed", "items" => [follower], "removed" => [first])
+      expect(warning["message"]).to include("`work-queue rm #{follower} --project api`")
     end
   end
 

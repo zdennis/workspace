@@ -193,28 +193,22 @@ module Workspace
         [first, *rest]
       end
 
-      # Removes queued items, all or none.
+      # Removes queued items, all or none, from a workspace's or a project's own queue.
       #
       # @param ids [Array<String>] ids or unique prefixes
-      # @return [Array<Hash>] a `removed` row per item, with `checkout` and `worktree_kept` as {#advance} gives them.
+      # @param project [nil, true, String] as {Workspace::StatusScope#resolve}: the project's own queue
+      # @return [Array<Hash>] a `removed` row per item, with `checkout` and `worktree_kept` as {#advance} gives them, and
+      #   `project` for a project's queue.
       #   The first has a `needed_item_removed` warning (`items`: the queued items that stay and need a removed one,
       #   `removed`: the removed ids they need) when there are any; the items are removed all the same.
       # @raise [Workspace::Error] `item_starting`, `item_active`, `unknown_queue_item` or `ambiguous_queue_item`
-      def rm(ids:, name: nil)
+      def rm(ids:, name: nil, project: nil)
+        if project
+          proj, store = project_queue(project, "rm")
+          return remove_items(store, ids, "project '#{proj.name}'", queue_flags(proj.name, true)).map { |each| each.merge("project" => proj.name) }
+        end
         workspace = workspace_of(name)
-        removed, warnings = @store_factory.call(workspace).transaction do |queue|
-          before = WorkQueueNeeds.new(items: queue.items.dup, finished: -> { queue.finished })
-          gone = queue.remove(ids)
-          after = WorkQueueNeeds.new(items: queue.items, finished: -> { queue.finished })
-          [gone, orphan_warnings(before, after, queue.items, gone)]
-        end
-        rows = removed.map do |item|
-          @output.puts "Removed #{item["id"]} from '#{workspace}'."
-          with_kept_worktree(row("removed", item, nil), item)
-        end
-        warnings.each { |warning| @error_output.puts "Warning: #{warning["message"]}" }
-        rows[0] = with_warnings(rows[0], warnings) if rows.any?
-        rows
+        remove_items(@store_factory.call(workspace), ids, "'#{workspace}'", queue_flags(workspace, false))
       end
 
       # Moves a queued item.
@@ -960,10 +954,26 @@ module Workspace
         end
       end
 
+      def remove_items(store, ids, label, flags)
+        removed, warnings = store.transaction do |queue|
+          before = WorkQueueNeeds.new(items: queue.items.dup, finished: -> { queue.finished })
+          gone = queue.remove(ids)
+          after = WorkQueueNeeds.new(items: queue.items, finished: -> { queue.finished })
+          [gone, orphan_warnings(before, after, queue.items, gone, flags)]
+        end
+        rows = removed.map do |item|
+          @output.puts "Removed #{item["id"]} from #{label}."
+          with_kept_worktree(row("removed", item, nil), item)
+        end
+        warnings.each { |warning| @error_output.puts "Warning: #{warning["message"]}" }
+        rows[0] = with_warnings(rows[0], warnings) if rows.any?
+        rows
+      end
+
       # One warning for the queued items that stay but need an item `rm` removed, whose need now fails. A need is
       # followed the way a pass follows it (a task's by its list and task), so a retry of a removed task counts as not
       # removed.
-      def orphan_warnings(before, after, items, gone)
+      def orphan_warnings(before, after, items, gone, flags)
         followers = {}
         items.each do |item|
           next unless item["state"] == "queued" && item["needs"]
@@ -978,7 +988,7 @@ module Workspace
         one = ids.size == 1
         message = "#{TerminalText.escape(ids.join(", "))} #{one ? "stays" : "stay"} queued but #{one ? "needs" : "need"} " \
           "#{TerminalText.escape(removed.join(", "))}, now removed, so #{one ? "it" : "they"} will never start; remove " \
-          "#{one ? "it" : "them"} too (`work-queue rm #{TerminalText.escape(ids.join(" "))}`), or add the task list again if they came from one"
+          "#{one ? "it" : "them"} too (`work-queue rm #{TerminalText.escape([*ids, *flags].join(" "))}`), or add the task list again if they came from one"
         [{"code" => "needed_item_removed", "items" => ids, "removed" => removed, "message" => message}]
       end
 

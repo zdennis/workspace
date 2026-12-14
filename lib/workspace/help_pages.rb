@@ -2326,13 +2326,14 @@ module Workspace
         ]
       },
       "rm" => {
-        usage: ["work-queue rm ITEM... [--name WORKSPACE] [--json]"],
+        usage: ["work-queue rm ITEM... [--name WORKSPACE | --project [NAME]] [--json]"],
         summary: "Remove queued items",
         about: [WQ_ID, "All or none: a name that matches no item, or two, removes nothing. The running item refuses with item_active; use `work-queue cancel`."],
-        options: [NAME_OPT, JSON_OPT],
+        options: [NAME_OPT, WQ_PROJECT_OPT_ACTION, JSON_OPT],
         examples: [
           ["workspace work-queue rm 3fa9", "drop one queued item"],
           ["workspace work-queue rm 3fa9 b71c", "drop two at once"],
+          ["workspace work-queue rm 3fa9 --project api", "drop one from the project's own queue"],
           ["workspace work-queue rm 3fa9 --json", "for a script: one result row per item removed"]
         ]
       },

@@ -368,8 +368,11 @@ RSpec.describe Workspace::CLI::WorkQueue do
 
     it "removes every id given" do
       run("rm", "a1", "b2", "--name", "other")
+      run("rm", "a1", "--project", "api")
 
-      expect(command).to have_received(:rm).with(ids: %w[a1 b2], name: "other")
+      expect(command).to have_received(:rm).with(ids: %w[a1 b2], name: "other", project: nil)
+      expect(command).to have_received(:rm).with(ids: %w[a1], name: nil, project: "api")
+      expect(usage_error("rm", "a1", "--name", "a", "--project")).to include("Give only one of --name and --project")
       expect(usage_error("rm")).to include("needs at least one item ID")
     end
 
