@@ -1346,7 +1346,7 @@ module Workspace
         actions = queue_actions(data, name)
         running = members.any? { |workspace| daemon_running?(workspace) }
         if data["enabled"] == true && !running
-          actions << NextAction.build("work-queue advance", *name) if !data["paused"] && data["items"].any?
+          actions << NextAction.build("work-queue advance", *name) if passable?(data)
         end
         {"project" => proj.name, "scope" => "project", "state" => queue_state(data), "enabled" => data["enabled"] == true,
          "paused_reason" => data["paused"]&.dig("reason"), "daemon_running" => running, "revision" => data["revision"],
@@ -1364,7 +1364,7 @@ module Workspace
         # A running daemon advances an enabled queue itself; without one, a person does.
         if data["enabled"] == true && !running
           actions << NextAction.build("agentd --ensure", *name)
-          actions << NextAction.build("work-queue advance", *name) if !data["paused"] && data["items"].any?
+          actions << NextAction.build("work-queue advance", *name) if passable?(data)
         end
         {"workspace" => workspace, "state" => state, "enabled" => data["enabled"] == true, "paused_reason" => data["paused"]&.dig("reason"),
          "daemon_running" => running, "revision" => data["revision"],
@@ -1376,6 +1376,9 @@ module Workspace
         verdicts = need_verdicts(store, data["items"])
         data["items"].each_with_index.map { |item, i| [item_row(item, i + 1, verdicts[item]), item] }
       end
+
+      # Whether a pass of an enabled queue has an item to start or to read: one that is not on hold.
+      def passable?(data) = !data["paused"] && data["items"].any? { |item| !item["on_hold"] }
 
       # The one reading of a queue's state: paused beats the toggle, and an unset toggle is off.
       def queue_state(data)

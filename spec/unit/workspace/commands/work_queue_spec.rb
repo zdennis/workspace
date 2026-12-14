@@ -1980,6 +1980,23 @@ RSpec.describe Workspace::Commands::WorkQueue do
       expect(error_output.string).to include("Warning: The agent daemon of 'api-w' is not answering")
     end
 
+    it "offers no advance with the daemon down while every item is on hold, and does once one may start or is current" do
+      project_stores["api"].add(kind: "workflow", spec: {})
+      offered = lambda do |doc|
+        doc["queues"].to_h { |queue| [queue["scope"] || queue["workspace"], queue["next_actions"].map { |a| a["action"] }.include?("work-queue advance")] }.slice("api-w", "project")
+      end
+      [store, project_stores["api"]].each do |queue|
+        queue.set_enabled(true)
+        queue.snapshot["items"].each { |item| queue.put_on_hold(item["id"]) }
+      end
+
+      [command.list(project: true), command.status(project: true)].each { |doc| expect(offered.call(doc)).to eq("api-w" => false, "project" => false) }
+      [store, project_stores["api"]].each { |queue| queue.release(queue.snapshot["items"].first["id"]) }
+      expect(offered.call(command.list(project: true))).to eq("api-w" => true, "project" => true)
+      [store, project_stores["api"]].each { |queue| queue.transaction { |open| open.claim_next(claimed_by: {"pid" => 1, "started" => nil}) } }
+      expect(offered.call(command.status(project: true))).to eq("api-w" => true, "project" => true)
+    end
+
     it "warns of nothing and offers no advance when an enabled queue's daemon answers" do
       store.set_enabled(true)
       daemons_up["api-w"] = true

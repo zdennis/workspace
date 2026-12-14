@@ -1149,7 +1149,8 @@ RSpec.describe Workspace::WorkQueueProjectAdvance do
       first, second = enabled_queue(2)
       store.put_on_hold(first)
       store.put_on_hold(second)
-      expect(pass).to eq([{"outcome" => "unchanged", "id" => first, "kind" => "workflow", "workspace" => nil, "reason" => "on_hold", "run_id" => nil, "next_actions" => []}])
+      expect(pass).to eq([{"outcome" => "unchanged", "id" => first, "kind" => "workflow", "workspace" => nil, "reason" => "on_hold", "run_id" => nil,
+                           "next_actions" => [Workspace::NextAction.build("work-queue release", first, "--project", "app")]}])
       expect(started).to be_empty
     end
 
