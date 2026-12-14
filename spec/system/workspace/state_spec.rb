@@ -72,6 +72,63 @@ RSpec.describe Workspace::State do
     end
   end
 
+  describe "#recorded_names" do
+    def log_event(project)
+      Workspace::EventLog.new(config: config).append(type: "launched", project: project, data: {"unique_id" => "u"})
+    end
+
+    it "is empty when neither a log nor a state file exists" do
+      expect(new_state.recorded_names).to eq([])
+    end
+
+    it "gives the names of the event log alone" do
+      log_event("from-log")
+      expect(new_state.recorded_names).to eq(["from-log"])
+    end
+
+    it "gives the keys of the state file alone" do
+      File.write(state_file, '{"from-file": {"unique_id": "a"}}')
+      expect(new_state.recorded_names).to eq(["from-file"])
+    end
+
+    it "joins both without repeating a name" do
+      log_event("both")
+      log_event("only-log")
+      File.write(state_file, '{"both": {}, "only-file": {}}')
+      expect(new_state.recorded_names).to contain_exactly("both", "only-log", "only-file")
+    end
+
+    it "raises on a corrupt state file" do
+      File.write(state_file, "{")
+      expect { new_state.recorded_names }.to raise_error(Workspace::Error, /state file/)
+    end
+
+    it "raises when the state file is not a JSON object" do
+      File.write(state_file, "[1]")
+      expect { new_state.recorded_names }.to raise_error(Workspace::Error, /state file/)
+    end
+
+    it "raises when the state file can't be read" do
+      FileUtils.mkdir_p(state_file)
+      expect { new_state.recorded_names }.to raise_error(Workspace::Error, /state file/)
+    end
+
+    it "raises when the event log can't be read" do
+      FileUtils.mkdir_p(event_log_file)
+      expect { new_state.recorded_names }.to raise_error(Workspace::Error, /event log/)
+    end
+
+    it "writes nothing and migrates nothing" do
+      File.write(state_file, '{"from-file": {}}')
+      before = Dir.children(tmpdir).sort
+
+      new_state.recorded_names
+
+      expect(Dir.children(tmpdir).sort).to eq(before)
+      expect(File.read(state_file)).to eq('{"from-file": {}}')
+    end
+  end
+
   describe "round-trip save and load" do
     it "persists and restores state" do
       state = new_state

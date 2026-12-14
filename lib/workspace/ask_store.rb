@@ -59,11 +59,21 @@ module Workspace
     #
     # @param open_only [Boolean] only open questions (not answered or withdrawn)
     # @return [Array<Hash>] records, oldest first
+    # @raise [ArgumentError, EncodingError] when the file's bytes are not UTF-8
     def list(open_only: false)
       return [] unless File.exist?(@path)
       records = @reader.shared { |data| records_in(data) }
       records = records.select { |r| r["status"] == "open" } if open_only
       records
+    end
+
+    # Reads every record with no lock and writes nothing, for a caller that
+    # must tell "nothing recorded" from "can't say". A missing file is empty.
+    #
+    # @return [Array<Hash>] records, oldest first
+    # @raise [Workspace::Error] when the file is corrupt, not a JSON list or can't be reached
+    def peek
+      @writer.peek { |data| records_in(data) }
     end
 
     # Marks a question answered.
@@ -125,6 +135,9 @@ module Workspace
       unreadable("it is not a JSON list", readonly)
     rescue JSON::ParserError
       unreadable("it is not valid JSON", readonly)
+    rescue ArgumentError, EncodingError
+      raise if readonly # `workflow status` warns on this that a question may be hidden
+      unreadable("it is not UTF-8 text", readonly)
     end
 
     def unreadable(reason, readonly)

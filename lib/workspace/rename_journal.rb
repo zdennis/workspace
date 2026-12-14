@@ -27,6 +27,24 @@ module Workspace
       others.find { |journal| journal["new_workspace"] == workspace }
     end
 
+    # Every workspace name any journal holds, old and new. Unlike {#read}, a journal that can't be read is
+    # not skipped, since a skipped one might have named the workspace asked about.
+    #
+    # @return [Array<String>] [] only when the journal directory is absent
+    # @raise [Workspace::Error] `rename_in_progress` when a journal can't be read
+    # @raise [SystemCallError] when the directory can't be listed
+    def names
+      dir = @config.rename_journal_dir
+      entries = begin
+        Dir.children(dir)
+      rescue Errno::ENOENT
+        return []
+      end
+      entries.select { |entry| entry.end_with?(".json") }.sort.flat_map do |entry|
+        parse(File.join(dir, entry)).values_at("workspace", "new_workspace").grep(String)
+      end.uniq
+    end
+
     # @param plan [Workspace::RenamePlan::Plan]
     # @return [void]
     # @raise [SystemCallError] if the file can't be written

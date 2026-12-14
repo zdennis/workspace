@@ -137,6 +137,16 @@ module Workspace
       (strict ? @writer : @reader).shared { |data| records_in(data).map { |r| settle(r, now) } }
     end
 
+    # {#list} read with no lock, no lock file and no directory made, and never
+    # lenient: a missing file is empty, anything else that can't be read raises.
+    #
+    # @return [Array<Hash>] items settled as {#list} settles them, oldest first
+    # @raise [Workspace::Error] `inbox_store_unreadable` for a corrupt file, or the access error
+    def peek
+      now = @clock.call
+      @writer.peek { |data| records_in(data).map { |r| settle(r, now) } }
+    end
+
     # @param id [String]
     # @return [Hash, nil] the item, or nil when this scope has none with the id
     def find(id)
@@ -375,7 +385,7 @@ module Workspace
       parsed = JSON.parse(text)
       return parsed if parsed.is_a?(Array)
       unreadable("it is not a JSON list", readonly)
-    rescue JSON::ParserError
+    rescue JSON::ParserError, ArgumentError, EncodingError
       unreadable("it is not valid JSON", readonly)
     end
 

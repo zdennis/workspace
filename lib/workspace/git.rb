@@ -7,6 +7,10 @@ module Workspace
   class Git
     REV_PARSE_FLAGS = {git_dir: "--git-dir", common_dir: "--git-common-dir", toplevel: "--show-toplevel"}.freeze
 
+    # Clears the variables git sets for a hook or a `!` alias, which would otherwise make `git -C PATH`
+    # answer for the caller's repository instead of the one at PATH.
+    NO_INHERITED_REPO = {"GIT_DIR" => nil, "GIT_WORK_TREE" => nil, "GIT_COMMON_DIR" => nil}.freeze
+
     # @param output [IO] output stream for user-facing messages
     # @param input [IO] input stream for interactive prompts
     # @param logger [Workspace::Logger] debug logger
@@ -487,10 +491,16 @@ module Workspace
     # main one.
     #
     # @param repo [String] path to any directory inside the repo (defaults to Dir.pwd)
+    # @param strict [Boolean] raise when git fails instead of listing nothing
     # @return [Array<String>] absolute worktree paths; a bare repository's own
     #   entry is not a worktree and is left out
-    def list_worktrees(repo: Dir.pwd)
-      stdout, _ = capture_git("-C", repo, "worktree", "list", "--porcelain")
+    # @raise [Workspace::Error] when +strict+ and git exits non-zero
+    def list_worktrees(repo: Dir.pwd, strict: false)
+      stdout, stderr, status = capture_git("-C", repo, "worktree", "list", "--porcelain", env: NO_INHERITED_REPO)
+      if strict && !status.success?
+        detail = stderr.to_s.strip
+        raise Workspace::Error, "git worktree list failed in #{repo}#{": #{detail}" unless detail.empty?}"
+      end
       stdout.split(/\n\n+/).filter_map do |block|
         lines = block.lines.map(&:strip)
         next if lines.include?("bare")
@@ -1501,7 +1511,7 @@ module Workspace
     end
 
     def layout_from_rev_parse(dir)
-      stdout, _, status = capture_git("-C", dir, "rev-parse", "--show-toplevel", "--git-common-dir", "--absolute-git-dir")
+      stdout, _, status = capture_git("-C", dir, "rev-parse", "--show-toplevel", "--git-common-dir", "--absolute-git-dir", env: NO_INHERITED_REPO)
       return nil unless status.success?
       toplevel, common, git_dir = stdout.lines.map(&:strip)
       return nil unless toplevel && common && git_dir

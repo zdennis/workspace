@@ -742,4 +742,56 @@ RSpec.describe Workspace::WorkQueueStore do
       end
     end
   end
+
+  describe "#peek" do
+    def listing = (Dir.glob("**/*", File::FNM_DOTMATCH, base: dir) - ["."]).sort
+
+    it "has the shape of snapshot and writes nothing" do
+      add
+      store.pause("why")
+      before = listing
+
+      expect(store.peek).to eq(store.snapshot)
+      expect(store.peek["items"].size).to eq(1)
+      expect(listing).to eq(before)
+    end
+
+    it "is an empty queue, and makes nothing, when there is no file" do
+      expect(store.peek).to eq("revision" => 0, "paused" => nil, "items" => [])
+      expect(listing).to eq([])
+    end
+
+    it "raises Workspace::Error for a file that isn't valid UTF-8" do
+      FileUtils.mkdir_p(File.dirname(path))
+      File.binwrite(path, "[\"\xFF\"]")
+
+      expect { store.peek }.to raise_error(Workspace::Error, /can't be read/)
+    end
+
+    it "raises for corrupt JSON" do
+      FileUtils.mkdir_p(File.dirname(path))
+      File.write(path, "{nope")
+
+      expect { store.peek }.to raise_error(Workspace::Error, /can't be read/)
+    end
+
+    it "raises for the wrong JSON type" do
+      FileUtils.mkdir_p(File.dirname(path))
+      File.write(path, "[]")
+
+      expect { store.peek }.to raise_error(Workspace::Error, /not a work queue document/)
+    end
+
+    it "raises for a directory that can't be searched" do
+      skip "root ignores directory modes" if Process.uid.zero?
+      add
+      queue_dir = File.dirname(path)
+      File.chmod(0o000, queue_dir)
+      begin
+        expect { store.peek }.to raise_error(Workspace::Error, /Could not access/)
+      ensure
+        File.chmod(0o700, queue_dir)
+      end
+    end
+  end
 end

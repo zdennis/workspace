@@ -714,4 +714,60 @@ RSpec.describe Workspace::InboxStore do
       expect(described_class.scope_files(tmpdir)).to eq([])
     end
   end
+
+  describe "#peek" do
+    def listing = (Dir.glob("**/*", File::FNM_DOTMATCH, base: tmpdir) - ["."]).sort
+
+    it "returns every item settled as list does, and writes nothing" do
+      live = store.add(fields.merge("title" => "live"))
+      store.add(fields.merge("title" => "expiring", "expires_at" => (now + 60).iso8601))
+      store.transition(live["id"], to: "done")
+      later = Time.utc(2026, 10, 16, 13, 0, 0)
+      reader = described_class.new(path: path, scope: "workspace:api", clock: -> { later }, error_output: err)
+      before = listing
+
+      expect(reader.peek).to eq(reader.list)
+      expect(reader.peek.map { |i| [i["title"], i["state"]] }).to eq([%w[live done], %w[expiring dismissed]])
+      expect(listing).to eq(before)
+    end
+
+    it "is empty, and makes nothing, when there is no file" do
+      expect(store.peek).to eq([])
+      expect(listing).to eq([])
+    end
+
+    it "raises Workspace::Error for a file that isn't valid UTF-8" do
+      FileUtils.mkdir_p(File.dirname(path))
+      File.binwrite(path, "[\"\xFF\"]")
+
+      expect { store.peek }.to raise_error(Workspace::Error, /can't be read/)
+    end
+
+    it "raises inbox_store_unreadable for corrupt JSON without warning" do
+      FileUtils.mkdir_p(File.dirname(path))
+      File.write(path, "{nope")
+
+      expect { store.peek }.to raise_error(Workspace::Error) { |e| expect(e.code).to eq("inbox_store_unreadable") }
+      expect(err.string).to eq("")
+    end
+
+    it "raises for the wrong JSON type" do
+      FileUtils.mkdir_p(File.dirname(path))
+      File.write(path, "{}")
+
+      expect { store.peek }.to raise_error(Workspace::Error, /not a JSON list/)
+    end
+
+    it "raises for a directory that can't be searched" do
+      skip "root ignores directory modes" if Process.uid.zero?
+      store.add(fields)
+      dir = File.dirname(path)
+      File.chmod(0o000, dir)
+      begin
+        expect { store.peek }.to raise_error(Workspace::Error, /Could not access/)
+      ensure
+        File.chmod(0o700, dir)
+      end
+    end
+  end
 end

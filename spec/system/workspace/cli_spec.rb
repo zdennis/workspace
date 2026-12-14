@@ -80,6 +80,7 @@ RSpec.describe Workspace::CLI do
       init_command: init_command,
       repair_command: repair_command,
       cleanup_command: cleanup_command,
+      cleanup_leftovers_command: overrides[:cleanup_leftovers_command],
       prune_command: prune_command,
       claude_command: claude_command,
       lookup_command: lookup_command,
@@ -10759,6 +10760,98 @@ RSpec.describe Workspace::CLI do
         cli.run(["cleanup", "--dry-run", "--json"])
 
         expect(parse_one(raw)["results"].first).to include("headless" => true, "window_alive" => nil)
+      end
+    end
+
+    describe "cleanup --leftovers" do
+      let(:cleanup) { double("cleanup", call: []) }
+
+      def leftovers_row(name, outcome, **values)
+        Workspace::Commands::CleanupLeftovers::Row.new(name: name, outcome: outcome,
+          reason: nil, message: nil, path_unknown: false, inbox: 0, asks: 0, queue: 0, **values)
+      end
+
+      def leftovers_command(*rows, kept: 0, declined: false)
+        double("cleanup_leftovers", call: Workspace::Commands::CleanupLeftovers::Result.new(rows: rows, kept: kept, declined: declined))
+      end
+
+      def leftovers_cli(command) = action_cli(cleanup_command: cleanup, cleanup_leftovers_command: command)
+
+      it "reports each workspace closed, with its counts, and never runs the plain cleanup" do
+        command = leftovers_command(leftovers_row("old", "closed", asks: 3, inbox: 1), leftovers_row("demo", "closed", queue: 5, path_unknown: true), kept: 4)
+        cli, raw, = leftovers_cli(command)
+
+        expect(exit_status { cli.run(["cleanup", "--leftovers", "--force", "--json"]) }).to eq(0)
+
+        expect(command).to have_received(:call).with(force: true, dry_run: false)
+        expect(cleanup).not_to have_received(:call)
+        expect(parse_one(raw)).to eq("schema_version" => 1, "ok" => true, "action" => "cleanup", "status" => "ok", "kept" => 4,
+          "results" => [
+            {"workspace" => "old", "outcome" => "closed", "reason" => nil, "message" => nil, "inbox_resolved" => 1, "asks_withdrawn" => 3, "queue_cancelled" => 0, "path_unknown" => false},
+            {"workspace" => "demo", "outcome" => "closed", "reason" => nil, "message" => nil, "inbox_resolved" => 0, "asks_withdrawn" => 0, "queue_cancelled" => 5, "path_unknown" => true}
+          ],
+          "warnings" => [], "summary" => {"closed" => 2})
+      end
+
+      it "with --dry-run reports status dry_run and exits 0" do
+        command = leftovers_command(leftovers_row("old", "would_close", asks: 3))
+        cli, raw, = leftovers_cli(command)
+
+        expect(exit_status { cli.run(["cleanup", "--leftovers", "--dry-run", "--json"]) }).to eq(0)
+
+        expect(command).to have_received(:call).with(force: false, dry_run: true)
+        expect(parse_one(raw)).to include("status" => "dry_run", "summary" => {"would_close" => 1})
+      end
+
+      it "names a skipped workspace in the warnings too, and exits 0" do
+        cli, raw, = leftovers_cli(leftovers_command(leftovers_row("busy", "skipped", reason: "rename_in_progress", message: "a rename that involves it isn't finished")))
+
+        expect(exit_status { cli.run(["cleanup", "--leftovers", "--force", "--json"]) }).to eq(0)
+
+        expect(parse_one(raw)).to include("status" => "ok", "summary" => {"skipped" => 1},
+          "warnings" => [{"code" => "rename_in_progress", "workspace" => "busy", "message" => "busy was skipped: a rename that involves it isn't finished"}])
+      end
+
+      it "is cancelled, exit 0, when the prompt is declined" do
+        cli, raw, = leftovers_cli(leftovers_command(leftovers_row("old", "cancelled", reason: "declined", message: "no"), declined: true))
+
+        expect(exit_status { cli.run(["cleanup", "--leftovers", "--json"]) }).to eq(0)
+
+        expect(parse_one(raw)).to include("status" => "cancelled")
+      end
+
+      it "prints a name that is not valid text" do
+        cli, raw, = leftovers_cli(leftovers_command(leftovers_row("a\xFF", "skipped", reason: "check_failed", message: "\xFF")))
+
+        cli.run(["cleanup", "--leftovers", "--force", "--json"])
+
+        expect(parse_one(raw)["results"].first).to include("workspace" => "a�", "message" => "�")
+      end
+
+      [[], ["--json"]].each do |flags|
+        it "exits 3 when some stores could not be closed and 1 when all failed, with #{flags.inspect}" do
+          failed = leftovers_row("old", "failed", reason: "store_failed", message: "disk full")
+          some, = leftovers_cli(leftovers_command(failed, leftovers_row("demo", "closed", queue: 1)))
+          all, = leftovers_cli(leftovers_command(failed))
+
+          expect(exit_status { some.run(["cleanup", "--leftovers", "--force", *flags]) }).to eq(3)
+          expect(exit_status { all.run(["cleanup", "--leftovers", "--force", *flags]) }).to eq(1)
+        end
+      end
+
+      {
+        ["--tmux-dead-only"] => /--leftovers can't be combined with --tmux-dead-only/,
+        ["old"] => /--leftovers takes no workspace/
+      }.each do |extra, message|
+        it "refuses #{extra.first}, running nothing" do
+          command = leftovers_command
+          cli, raw, = leftovers_cli(command)
+
+          expect(exit_status { cli.run(["cleanup", "--leftovers", "--force", "--json", *extra]) }).to eq(1)
+
+          expect(parse_one(raw)).to include("ok" => false, "code" => "usage", "error" => message)
+          expect(command).not_to have_received(:call)
+        end
       end
     end
 

@@ -217,4 +217,63 @@ RSpec.describe Workspace::AskStore do
       expect(File.read(path)).to eq("not json")
     end
   end
+
+  describe "#list" do
+    it "raises for a file that isn't valid UTF-8, so workflow status can warn that a question may be hidden" do
+      FileUtils.mkdir_p(File.dirname(path))
+      File.binwrite(path, "[\"\xFF\"]")
+
+      expect { store.list }.to raise_error(StandardError) { |error| expect(error).to be_a(ArgumentError).or be_a(EncodingError) }
+    end
+  end
+
+  describe "#peek" do
+    def listing = (Dir.glob("**/*", File::FNM_DOTMATCH, base: tmpdir) - ["."]).sort
+
+    it "returns every record, oldest first, and writes nothing" do
+      store.add(question: "q1", default: "d1")
+      store.withdraw(store.list.first["id"])
+      store.add(question: "q2", default: "d2")
+      before = listing
+
+      expect(store.peek.map { |r| [r["question"], r["status"]] }).to eq([%w[q1 withdrawn], %w[q2 open]])
+      expect(listing).to eq(before)
+    end
+
+    it "is empty, and makes nothing, when there is no file" do
+      expect(store.peek).to eq([])
+      expect(listing).to eq([])
+    end
+
+    it "raises Workspace::Error for a file that isn't valid UTF-8" do
+      FileUtils.mkdir_p(File.dirname(path))
+      File.binwrite(path, "[\"\xFF\"]")
+
+      expect { store.peek }.to raise_error(Workspace::Error, /can't be read/)
+    end
+
+    it "raises for corrupt JSON without warning" do
+      File.write(path, "{nope")
+
+      expect { store.peek }.to raise_error(Workspace::Error, /can't be read/)
+      expect(error_output.string).to eq("")
+    end
+
+    it "raises for the wrong JSON type" do
+      File.write(path, "{}")
+
+      expect { store.peek }.to raise_error(Workspace::Error, /not a JSON list/)
+    end
+
+    it "raises for a directory that can't be searched" do
+      skip "root ignores directory modes" if Process.uid.zero?
+      store.add(question: "q1", default: "d1")
+      File.chmod(0o000, tmpdir)
+      begin
+        expect { store.peek }.to raise_error(Workspace::Error, /Could not access/)
+      ensure
+        File.chmod(0o700, tmpdir)
+      end
+    end
+  end
 end

@@ -366,6 +366,18 @@ module Workspace
         entry
       end
 
+      # Finishes every item, whatever its state, and lifts the pause, so the digest's re-read on
+      # `work_queue_item_finished` sees both.
+      #
+      # @param outcome [String] as {#finish}
+      # @param reason [String, nil]
+      # @return [Array<Hash>] the history entries, in queue order
+      def finish_all(outcome:, reason:)
+        entries = items.map { |i| i["id"] }.filter_map { |id| finish(id, outcome: outcome, reason: reason) }
+        resume
+        entries
+      end
+
       private
 
       def activate(item, run_id)
@@ -460,6 +472,15 @@ module Workspace
     def snapshot
       return parse_data(nil) unless File.exist?(@path)
       @file.shared { |data| Marshal.load(Marshal.dump(data)) }
+    end
+
+    # {#snapshot} read with no lock and no lock file made. A missing file is an empty queue;
+    # anything else that can't be read raises.
+    #
+    # @return [Hash] as {#snapshot}
+    # @raise [Workspace::Error] for a corrupt or unreadable file
+    def peek
+      @file.peek { |data| Marshal.load(Marshal.dump(data)) }
     end
 
     # @param prefix [String] an item id or a unique prefix of one
@@ -570,7 +591,7 @@ module Workspace
       data["enabled"] = parsed["enabled"] if parsed.key?("enabled")
       data["limits"] = parsed["limits"] if parsed["limits"]
       data
-    rescue JSON::ParserError
+    rescue JSON::ParserError, ArgumentError, EncodingError
       unreadable("it is not valid JSON")
     end
 

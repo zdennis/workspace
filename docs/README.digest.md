@@ -202,7 +202,7 @@ A run does one full re-read of everything the digest watches, resolving situatio
 - the stream opened on a gap that left nothing to read. The digest remembers the position it reconciled for (the exact position it saved), so the same gap reconciles once;
 - the last full re-read, kept as `last_reconciled_at`, is missing (a file from an older version) or more than 10 minutes old. `--strip` never does this one.
 
-A `worktree_finished` event (kill, finish, prune) resolves that workspace's permission and `waiting` situations. A plain `stop` clears them at the next full re-read (at most 10 minutes). Asks, inbox groups and queue holds stay open as long as their stores hold them, even after a kill: the ask is still unanswered.
+A `worktree_finished` event (kill, finish, prune) resolves that workspace's permission and `waiting` situations. A plain `stop` clears them at the next full re-read (at most 10 minutes). Asks, inbox groups and queue holds stay open as long as their stores hold them. `kill` and `prune` close the workspace's asks and inbox items, but not its queue items; `workspace cleanup --leftovers` closes all three once the workspace is gone.
 
 ## Limits
 

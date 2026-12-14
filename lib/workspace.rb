@@ -136,6 +136,7 @@ require_relative "workspace/gateway_window_closer"
 require_relative "workspace/workspace_checkout"
 require_relative "workspace/ticket_source"
 require_relative "workspace/project_catalog"
+require_relative "workspace/worktree_names"
 require_relative "workspace/status_scope"
 require_relative "workspace/template_selection"
 require_relative "workspace/template_status"
@@ -179,6 +180,7 @@ require_relative "workspace/alert_config"
 require_relative "workspace/workflow_alerts"
 require_relative "workspace/workflow_run_inbox"
 require_relative "workspace/workspace_leftovers"
+require_relative "workspace/gone_workspaces"
 require_relative "workspace/agent_recovery_config"
 require_relative "workspace/claude_trust_config"
 require_relative "workspace/agentd_config"
@@ -429,6 +431,7 @@ require_relative "workspace/commands/resize"
 require_relative "workspace/commands/layout"
 require_relative "workspace/commands/repair"
 require_relative "workspace/commands/cleanup"
+require_relative "workspace/commands/cleanup_leftovers"
 require_relative "workspace/gh_pull_requests"
 require_relative "workspace/commands/prune"
 require_relative "workspace/commands/remove"
@@ -1043,7 +1046,11 @@ module Workspace
     ask_store_for = ->(workspace) { AskStore.new(path: config.ask_state_path(workspace), error_output: error_output) }
     # Taken under a run's lock, so the inbox's flock is inside it. Nothing takes them the other way round.
     workflow_inbox_for = ->(workspace) { InboxStore.new(path: config.inbox_path("workspace", workspace), scope: "workspace:#{workspace}", error_output: error_output) }
-    workspace_leftovers = WorkspaceLeftovers.new(inbox_for: workflow_inbox_for, ask_store_for: ask_store_for, event_log: event_log, error_output: error_output)
+    work_queue_history_for = ->(workspace) { WorkQueueHistory.new(path: config.work_queue_history_path(workspace)) }
+    work_queue_store_for = lambda do |workspace|
+      WorkQueueStore.new(path: config.work_queue_path(workspace), history: work_queue_history_for.call(workspace), workspace: workspace, event_log: event_log)
+    end
+    workspace_leftovers = WorkspaceLeftovers.new(inbox_for: workflow_inbox_for, ask_store_for: ask_store_for, queue_store_for: work_queue_store_for, event_log: event_log, error_output: error_output)
     prune_command = Commands::Prune.new(state: state, project_config: project_config, project_settings: project_settings, git: git, stop_command: stop_command, daemon_stopper: agent_daemon_stopper, event_log: event_log, tmux: tmux, pull_requests: GhPullRequests.new(git: git), locks: name_migration, leftovers: workspace_leftovers, output: output, error_output: error_output, input: input)
     remove_command = Commands::Remove.new(project_config: project_config, project_settings: project_settings, state: state, tmux: tmux, git: git, file_backup: file_backup, locks: name_migration, output: output, input: input)
     claude_command = Commands::Claude.new(state: state, tmux: tmux, agent_labels: agent_labels, agent_commands: agent_commands, output: output, error_output: error_output)
@@ -1090,6 +1097,15 @@ module Workspace
     process_tree = ProcessTree.new(logger: logger, timeout: ps_timeout)
     run_liveness = RunLiveness.new(dir: config.workflow_runs_dir)
     lock_holder = LockHolder.new(process_tree: process_tree, run_liveness: run_liveness, tmux: tmux)
+    rename_journal = RenameJournal.new(config: config)
+    # The catalog and the project config keep what they read, and the judge needs fresh answers on each call.
+    worktree_names_factory = lambda do
+      WorktreeNames.new(catalog: ProjectCatalog.new(project_config: ProjectConfig.new(config: config, git: git, output: output), git: git), git: git)
+    end
+    gone_workspaces = GoneWorkspaces.new(config: config, project_config: project_config, worktree_names: worktree_names_factory, tmux: tmux, state: state,
+      run_store: workflow_store, rename_journal: rename_journal, lock_holder: lock_holder,
+      inbox_for: workflow_inbox_for, ask_store_for: ask_store_for, queue_store_for: work_queue_store_for)
+    cleanup_leftovers_command = Commands::CleanupLeftovers.new(judge: gone_workspaces, leftovers: workspace_leftovers, locks: name_migration, output: output, input: input)
     sessions_command = Commands::Sessions.new(config: config, lock_namespace: lock_namespace, lock_holder: lock_holder,
       project_config: project_config, snapshot_client: agent_snapshot_client, output: output, error_output: error_output, tmux_socket_block: TmuxSocketBlock.new(tmux: tmux))
     bound_run = BoundRun.new(pane_bindings: pane_bindings, tmux: tmux)
@@ -1348,10 +1364,6 @@ module Workspace
     repo_remote = RepoRemote.new(ssh_hosts: ssh_host_resolver)
     project_defaults_config = ProjectDefaultsConfig.new(config_resolver: config_resolver, error_output: error_output)
     project_defaults = ProjectDefaults.new(config: project_defaults_config, git: git, repo_remote: repo_remote, project_settings: project_settings)
-    work_queue_history_for = ->(workspace) { WorkQueueHistory.new(path: config.work_queue_history_path(workspace)) }
-    work_queue_store_for = lambda do |workspace|
-      WorkQueueStore.new(path: config.work_queue_path(workspace), history: work_queue_history_for.call(workspace), workspace: workspace, event_log: event_log)
-    end
     # `start` gets only the queue store and the daemon ensurer, never Commands::WorkQueue (that would close the cycle
     # `start -> work_queue -> starters -> workflow_start/go -> start`).
     start_queue_adapter = StartQueueAdapter.new(store_factory: work_queue_store_for, agent_ensurer: ensure_agent_command)
@@ -1397,7 +1409,7 @@ module Workspace
       backups: TmuxinatorBackupStore.new(config: config, writer: tmuxinator_config_writer), locks: name_migration,
       project_config: project_config, tmux: tmux, differ: TextDiff.new,
       retention: TmuxinatorBackupConfig.new(config_resolver: config_resolver, error_output: error_output))
-    doctor = Doctor.new(config: config, state: state, command_probe: Doctor::CommandProbe.new, app_probe: Doctor::AppProbe.new, hook_installer: hook_installer, hooks_config: hooks_config, project_detector: project_detector, git: git, pipeline_config: pipeline_config, permission_policy_config: permission_policy_config, launch_mode: launch_mode, project_settings: project_settings, plan: plan_command, snapshot_client: agent_snapshot_client, project_catalog: project_catalog, agent_commands: agent_commands, project_config: project_config, main_agent: main_agent, file_backup: file_backup, writer: tmuxinator_config_writer, event_log: event_log, skills: skills_command, library: library, template_validator: template_validator, template_status: template_status, template_apply: template_apply, run_health: WorkflowRunHealth.new(store: workflow_store, liveness: run_liveness, lock_dir: config.lock_dir), review_orphans: workflow_review_orphans, tmux: tmux, daemon_stopper: agent_daemon_stopper, process_tree: daemon_process_tree, sweep_schedule: sweep_schedule, alert_config: alert_config, default_needs: WorkflowDefaultNeeds.new(catalog: workflow_catalog, defaults: workflow_defaults, project: workflow_project, git: git, needs: workflow_needs), sweep_last_path: config.workflow_sweep_last_path, sweep_log_path: config.sweep_log_path, output: output, env: env)
+    doctor = Doctor.new(config: config, state: state, command_probe: Doctor::CommandProbe.new, app_probe: Doctor::AppProbe.new, hook_installer: hook_installer, hooks_config: hooks_config, project_detector: project_detector, git: git, pipeline_config: pipeline_config, permission_policy_config: permission_policy_config, launch_mode: launch_mode, project_settings: project_settings, plan: plan_command, snapshot_client: agent_snapshot_client, project_catalog: project_catalog, agent_commands: agent_commands, project_config: project_config, main_agent: main_agent, file_backup: file_backup, writer: tmuxinator_config_writer, event_log: event_log, skills: skills_command, library: library, template_validator: template_validator, template_status: template_status, template_apply: template_apply, run_health: WorkflowRunHealth.new(store: workflow_store, liveness: run_liveness, lock_dir: config.lock_dir), review_orphans: workflow_review_orphans, tmux: tmux, daemon_stopper: agent_daemon_stopper, process_tree: daemon_process_tree, sweep_schedule: sweep_schedule, alert_config: alert_config, gone_workspaces: gone_workspaces, default_needs: WorkflowDefaultNeeds.new(catalog: workflow_catalog, defaults: workflow_defaults, project: workflow_project, git: git, needs: workflow_needs), sweep_last_path: config.workflow_sweep_last_path, sweep_log_path: config.sweep_log_path, output: output, env: env)
     events_command = Commands::Events.new(
       stream_factory: -> { EventStream.new(lifecycle_path: config.event_log_file, hook_dir: config.hook_events_dir) }, output: output
     )
@@ -1578,7 +1590,6 @@ module Workspace
       restart_agent_command: restart_agent_command, notes: notes_command, binder: binding_command, library: library,
       output: output, error_output: error_output)
 
-    rename_journal = RenameJournal.new(config: config)
     rename_plan = RenamePlan.new(git: git, project_config: project_config, config: config, tmux: tmux, state: state, notes: notes_command,
       notes_dir: NotesDir.new(git: git), run_store: workflow_store, dev_lock: ->(path) { dev_command.lock_held_by?(path) },
       journal: rename_journal.method(:read))
@@ -1763,6 +1774,7 @@ module Workspace
       init_command: init_command,
       repair_command: repair_command,
       cleanup_command: cleanup_command,
+      cleanup_leftovers_command: cleanup_leftovers_command,
       prune_command: prune_command,
       remove_command: remove_command,
       claude_command: claude_command,

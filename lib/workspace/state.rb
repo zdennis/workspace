@@ -62,6 +62,16 @@ module Workspace
       self
     end
 
+    # Every workspace name the event log or the state file records. It reads only: it never migrates the state
+    # file into the log and never writes. Both are read because the log skips a corrupt line, which could hide a name.
+    #
+    # @return [Array<String>]
+    # @raise [Workspace::Error] if the log can't be read, or the state file can't be read or is not a JSON object
+    def recorded_names
+      logged = @event_log.reconstruct(strict: true).keys
+      (logged + state_file_names).uniq
+    end
+
     # Reconstructs state from the event log and writes the state file. A log
     # that can't be read leaves the state file as it was, rather than
     # writing it out empty.
@@ -157,6 +167,16 @@ module Workspace
     end
 
     private
+
+    def state_file_names
+      parsed = JSON.parse(File.read(@config.state_file))
+      raise Workspace::Error, "the state file #{@config.state_file} is not a JSON object" unless parsed.is_a?(Hash)
+      parsed.keys
+    rescue Errno::ENOENT
+      []
+    rescue JSON::ParserError, SystemCallError, IOError => e
+      raise Workspace::Error, "could not read the state file #{@config.state_file} (#{e.message})"
+    end
 
     def log_lock_trouble(step, error)
       what = (step == :open) ? "can't open the lock file" : "can't lock the state file"

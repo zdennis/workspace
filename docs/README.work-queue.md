@@ -157,6 +157,10 @@ An open `workspace ask` neither holds the item nor hides a stop. Some holds wait
 
 `rm` takes several items at once and removes all of them or none; a name that matches no item, or two, removes nothing. `rm` and `move` refuse a `starting` item with `item_starting` and an active or held one with `item_active`.
 
+### When the workspace is gone
+
+`kill`, `finish` and `prune` leave the workspace's queue as it is. Its items can never start, so close them with [`workspace cleanup --leftovers`](README.cleanup.md#leftovers-of-gone-workspaces). Each one goes to the history as `cancelled` with reason `workspace_gone`, whatever its state was. If the queue was paused, the pause is lifted too. A workspace whose item another process is starting is skipped.
+
 ### What `skip` does to a run that is still going
 
 `skip` finishes the held item as `skipped`, clears the pause and never touches its run. If that run is still going it still blocks the next start (a pass refuses with `run_going`). The `skip` row then carries a warning and a `workflow cancel RUN` next action; run that to end the run. `skip` without a held item fails with `item_not_held`.

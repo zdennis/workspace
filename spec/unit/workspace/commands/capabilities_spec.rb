@@ -146,6 +146,12 @@ RSpec.describe Workspace::Commands::Capabilities do
       expect(document["features"]).to include("cleanup_dry_run" => 1)
     end
 
+    it "reports cleanup_leftovers once cleanup can close what gone workspaces left open" do
+      command.call(json: true)
+
+      expect(document["features"]).to include("cleanup_leftovers" => 1)
+    end
+
     it "reports dev_queue 2 once dev status carries queue positions, agent state and events" do
       command.call(json: true)
 

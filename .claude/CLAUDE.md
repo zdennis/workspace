@@ -309,7 +309,7 @@ New per-file detail goes there, never here.
 - `lib/workspace/inbox_derived.rb` — The rows `inbox list --include-derived` works out and never stores.
 - `lib/workspace/inbox_acks.rb` — The acked or snoozed derived inbox rows.
 - `lib/workspace/ask_store.rb` — Append-only store for `workspace ask` questions.
-- `lib/workspace/workspace_leftovers.rb` — Closes a gone workspace's open inbox items and questions, logging each, so kill and prune leave nothing waiting for a person.
+- `lib/workspace/workspace_leftovers.rb` — Closes a gone workspace's open inbox items and questions, and on request its queue items, logging each.
 - `lib/workspace/task_store.rb` — One-file-per-task store; `start` creates, `finish`/`kill` archive.
 - `lib/workspace/lock_namespace.rb` — Resolves the shared lock namespace from a working directory.
 - `lib/workspace/lock_holder.rb` — Identifies the calling agent's pid and start time and checks holder liveness.
@@ -412,6 +412,8 @@ New per-file detail goes there, never here.
 - `lib/workspace/doctor.rb` — Dependency and health checking, with `--fix` repairs.
 - `lib/workspace/project_config.rb` — Tmuxinator config generation and rendering.
 - `lib/workspace/project_catalog.rb` — Groups workspaces into projects (main checkout plus worktrees); backs `projects`.
+- `lib/workspace/worktree_names.rb` — Maps every known worktree directory to the workspace names it could carry.
+- `lib/workspace/gone_workspaces.rb` — Judges, read only, which workspaces with open records are gone.
 - `lib/workspace/project_groups.rb` — Groups of repositories stored as hand-editable files.
 - `lib/workspace/osascript_runner.rb` — Runs one AppleScript through `osascript` with a 5s limit.
 - `lib/workspace/ui_app_probe.rb` — The read-only macOS question behind `ui status`: which app takes `workspace-ui://` links.
@@ -515,6 +517,7 @@ New per-file detail goes there, never here.
 - `lib/workspace/commands/capabilities.rb` — Prints what this CLI can do, so a caller can ask instead of comparing version numbers.
 - `lib/workspace/commands/claude.rb` — Deactivates and reactivates Claude in project tmux panes.
 - `lib/workspace/commands/cleanup.rb` — Detects and removes zombie sessions from state.
+- `lib/workspace/commands/cleanup_leftovers.rb` — `cleanup --leftovers`: closes what gone workspaces left open.
 - `lib/workspace/commands/config.rb` — Sets, reads, and unsets a config key by dotted key (`workspace config set/get/unset`), so callers don't need to hand-edit YAML.
 - `lib/workspace/commands/finish.rb` — Finishes a worktree project: verifies its branch is clean and fully pushed (optionally opening a PR with `gh`), then removes it the same way Commands::Kill does.
 - `lib/workspace/commands/focus.rb` — Brings a project's iTerm window to the front, optionally shaking or highlighting it.

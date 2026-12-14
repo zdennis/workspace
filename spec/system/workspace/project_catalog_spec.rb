@@ -252,6 +252,14 @@ RSpec.describe Workspace::ProjectCatalog do
         expect(project.members.map(&:kind)).to eq(["worktree"])
       end
 
+      it "treats a root in the home of a user that doesn't exist as a missing checkout" do
+        roots["homeless"] = "~nosuchuser/x"
+
+        project = catalog.all.first
+        expect(project).to have_attributes(name: "homeless", path: "", vcs: "unknown")
+        expect(project.members.first.exists).to be(false)
+      end
+
       it "treats a config with no root: as a missing checkout" do
         roots["rootless"] = nil
 

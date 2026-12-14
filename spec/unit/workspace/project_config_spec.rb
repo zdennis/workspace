@@ -835,6 +835,13 @@ RSpec.describe Workspace::ProjectConfig do
       expect(pc.project_root_for("bad")).to be_nil
     end
 
+    it "returns nil when config is not a mapping or its root is not text" do
+      {"text" => "just some words\n", "list" => "- root\n- /tmp\n", "nested" => "root:\n  - /tmp\n", "empty" => ""}.each do |name, yaml|
+        File.write(File.join(tmpdir, "workspace.#{name}.yml"), yaml)
+        expect(pc.project_root_for(name)).to be_nil
+      end
+    end
+
     it "returns nil when config holds a disallowed YAML class" do
       File.write(File.join(tmpdir, "workspace.odd.yml"), "root: !ruby/object:Object {}\n")
       expect(pc.project_root_for("odd")).to be_nil

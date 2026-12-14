@@ -48,6 +48,7 @@ module Workspace
     # @param init_command [Workspace::Commands::Init] pre-built init command
     # @param repair_command [Workspace::Commands::Repair] pre-built repair command
     # @param cleanup_command [Workspace::Commands::Cleanup] pre-built cleanup command
+    # @param cleanup_leftovers_command [Workspace::Commands::CleanupLeftovers, nil] pre-built `cleanup --leftovers` command
     # @param prune_command [Workspace::Commands::Prune] pre-built prune command
     # @param claude_command [Workspace::Commands::Claude] pre-built claude command
     # @param lookup_command [Workspace::Commands::Lookup] pre-built lookup command
@@ -109,7 +110,7 @@ module Workspace
     # @param launcher [CLI::Launcher] what every launching verb shares
     # @param relauncher [CLI::Relauncher] stops and relaunches workspaces for `relaunch`
     # @param families [Hash{Symbol=>#call}] the family parser of each {ROUTES} key, called with the verb, its arguments and the {Invocation}
-    def initialize(config:, state:, project_config:, git:, window_manager:, doctor:, project_settings:, hook_runner:, project_detector:, launch_command:, kill_command:, finish_command:, start_command:, stop_command:, focus_command:, tile_command:, layout_command:, resize_command:, init_command:, repair_command:, cleanup_command:, prune_command:, claude_command:, lookup_command:, update_pane_command:, run_command:, run_result_store:, run_and_report_command:, capture_command:, wait_until_content_command:, lock_command:, dev_command:, parent_command:, session_event_command:, config_command:, statusline_command:, ask_command:, common:, names:, launcher:, relauncher:, families:, hooks_command: nil, agent_hook_setup: nil, name_migration: nil, notes_command: nil, notes_setup: nil, claude_trust: nil, project_defaults: nil, ticket_command: nil, skills_command: nil, pull_request_command: nil, rebase_command: nil, push_command: nil, pr_feedback_command: nil, promote_command: nil, rename_command: nil, projects_command: nil, groups_command: nil, capabilities_command: nil, ui_command: nil, binding_command: nil, library_command: nil, library: nil, instructions_command: nil, instruction_composer: nil, workflow_start_command: nil, go_command: nil, restore_command: nil, snapshot_command: nil, events_command: nil, digest_command: nil, work_command: nil, next_command: nil, fan_out_command: nil, self_update_command: nil, cockpit_command: nil, project_actions_command: nil, remove_command: nil, inbox_command: nil, config_report: nil, tmuxinator_report: nil, exit_handler: Kernel, logger: Workspace::Logger.new, output: $stdout, error_output: $stderr, input: $stdin, working_dir: Dir.pwd, launch_mode: nil, liveness: nil, window_liveness: nil, env: ENV, workspace_name: nil)
+    def initialize(config:, state:, project_config:, git:, window_manager:, doctor:, project_settings:, hook_runner:, project_detector:, launch_command:, kill_command:, finish_command:, start_command:, stop_command:, focus_command:, tile_command:, layout_command:, resize_command:, init_command:, repair_command:, cleanup_command:, prune_command:, claude_command:, lookup_command:, update_pane_command:, run_command:, run_result_store:, run_and_report_command:, capture_command:, wait_until_content_command:, lock_command:, dev_command:, parent_command:, session_event_command:, config_command:, statusline_command:, ask_command:, common:, names:, launcher:, relauncher:, families:, cleanup_leftovers_command: nil, hooks_command: nil, agent_hook_setup: nil, name_migration: nil, notes_command: nil, notes_setup: nil, claude_trust: nil, project_defaults: nil, ticket_command: nil, skills_command: nil, pull_request_command: nil, rebase_command: nil, push_command: nil, pr_feedback_command: nil, promote_command: nil, rename_command: nil, projects_command: nil, groups_command: nil, capabilities_command: nil, ui_command: nil, binding_command: nil, library_command: nil, library: nil, instructions_command: nil, instruction_composer: nil, workflow_start_command: nil, go_command: nil, restore_command: nil, snapshot_command: nil, events_command: nil, digest_command: nil, work_command: nil, next_command: nil, fan_out_command: nil, self_update_command: nil, cockpit_command: nil, project_actions_command: nil, remove_command: nil, inbox_command: nil, config_report: nil, tmuxinator_report: nil, exit_handler: Kernel, logger: Workspace::Logger.new, output: $stdout, error_output: $stderr, input: $stdin, working_dir: Dir.pwd, launch_mode: nil, liveness: nil, window_liveness: nil, env: ENV, workspace_name: nil)
       @config = config
       @state = state
       @project_config = project_config
@@ -136,6 +137,7 @@ module Workspace
       @init_command = init_command
       @repair_command = repair_command
       @cleanup_command = cleanup_command
+      @cleanup_leftovers_command = cleanup_leftovers_command
       @prune_command = prune_command
       @remove_command = remove_command
       @claude_command = claude_command
@@ -4758,6 +4760,7 @@ module Workspace
       json = false
       dry_run = false
       tmux_dead_only = false
+      leftovers = false
       parser = OptionParser.new do |opts|
         opts.banner = "Usage: workspace cleanup [options]"
         opts.separator ""
@@ -4767,31 +4770,70 @@ module Workspace
         opts.separator ""
         opts.separator "Lists all zombie sessions and asks for confirmation before removing."
         opts.separator ""
+        opts.separator "With --leftovers it closes what workspaces that no longer exist left open instead:"
+        opts.separator "it withdraws their questions, resolves their inbox items and cancels their queue"
+        opts.separator "items. A workspace of which anything is found, even a stopped one, is kept, and one"
+        opts.separator "that can't be judged is skipped with the reason. One listed as '(path unknown)' may"
+        opts.separator "still have its directory: check that name yourself, since --force closes it too. No"
+        opts.separator "command undoes this, so look at --leftovers --dry-run first."
+        opts.separator ""
         opts.separator "Options:"
-        opts.on("-f", "--force", "Skip confirmation and remove zombies immediately") do
+        opts.on("-f", "--force", "Skip confirmation and remove zombies (or close leftovers) immediately") do
           force = true
         end
-        opts.on("--dry-run", "List what would be removed; no prompt, nothing changes, exit 0") { dry_run = true }
+        opts.on("--dry-run", "List what would be removed or closed; no prompt, nothing changes, exit 0") { dry_run = true }
         opts.on("--tmux-dead-only", "Count only entries whose tmux session is gone (a closed window alone",
           "does not make an entry a zombie)") { tmux_dead_only = true }
+        opts.on("--leftovers", "Close the questions, inbox items and queue items of workspaces that are gone,",
+          "and leave the state file alone. 'path unknown' marks a workspace when nothing",
+          "says where it was. Exit 1 when every row failed to close, 3 when only some did;",
+          "a skipped workspace alone never fails the command") { leftovers = true }
         opts.on("--json", "Print one action document (see docs/README.json.md) instead of text, which goes",
           "to stderr; without --force the prompt still asks (or fails under --no-input).",
           "Rows carry tmux_alive and window_alive (null: headless, or iTerm's windows",
-          "could not be listed; a window that could not be read is never called gone)") { json = true }
+          "could not be listed; a window that could not be read is never called gone).",
+          "With --leftovers they carry asks_withdrawn, inbox_resolved, queue_cancelled",
+          "and path_unknown, and kept counts the workspaces that still exist") { json = true }
         opts.separator ""
         opts.separator "Examples:"
         opts.separator "  workspace cleanup    # list zombie sessions and ask before removing them from state"
         opts.separator "  workspace cleanup --dry-run --json    # report the zombies, change nothing"
         opts.separator "  workspace cleanup --tmux-dead-only --force    # remove only entries with no tmux session"
         opts.separator "  workspace cleanup --force    # remove all zombie sessions immediately"
+        opts.separator "  workspace cleanup --leftovers --dry-run    # list what gone workspaces left open, change nothing"
+        opts.separator "  workspace cleanup --leftovers    # list it, then ask before closing it"
       end
       parser.parse!(args)
+      if leftovers
+        raise UsageError, "--leftovers can't be combined with --tmux-dead-only\n\n#{parser.help}" if tmux_dead_only
+        raise UsageError, "--leftovers takes no workspace; it looks at all of them\n\n#{parser.help}" if args.any?
+        return cleanup_leftovers(force: force, dry_run: dry_run, json: json)
+      end
 
       run_action("cleanup", json: json) do
         zombies = @cleanup_command.call(force: force, dry_run: dry_run, tmux_dead_only: tmux_dead_only)
         outcome = dry_run ? "would_remove" : "cleaned"
         rows = json ? zombies.map { |z| action_row(z[:project], outcome, tmux_alive: z[:tmux_alive], window_alive: z[:window_alive], headless: z[:headless] == true) } : []
         {results: rows, status: dry_run ? "dry_run" : nil}
+      end
+    end
+
+    def cleanup_leftovers(force:, dry_run:, json:)
+      run_action("cleanup", json: json) do
+        result = @cleanup_leftovers_command.call(force: force, dry_run: dry_run)
+        rows = result.rows.map do |row|
+          action_row(row.name.scrub, row.outcome, reason: row.reason, message: row.message&.scrub,
+            asks_withdrawn: row.asks, inbox_resolved: row.inbox, queue_cancelled: row.queue, path_unknown: row.path_unknown)
+        end
+        warnings = rows.select { |row| row["outcome"] == "skipped" }.map do |row|
+          {"code" => row["reason"], "workspace" => row["workspace"], "message" => "#{row["workspace"]} was skipped: #{row["message"]}"}
+        end
+        status = if dry_run then "dry_run"
+        elsif result.declined then "cancelled"
+        else
+          JsonEnvelope.action_status(rows)
+        end
+        {results: rows, status: status, warnings: warnings, extra: {"kept" => result.kept}, exit_code: JsonEnvelope::ACTION_EXIT_CODES.fetch(status)}
       end
     end
 
