@@ -37,12 +37,16 @@ module Workspace
     end
 
     # Like {#load_global}, but a file that can't be read as a YAML mapping raises instead of
-    # reading as empty, for a reader that must not act on a config it could not read.
+    # reading as empty, for a reader that must not act on a config it could not read. So does one that is out of
+    # reach (a link to a file that isn't there, or a directory that can't be searched), which is not the same as unset.
     #
     # @return [Hash] parsed global config, or empty hash if none exists
-    # @raise [Workspace::ConfigParseError] if the file exists but isn't a valid YAML mapping
+    # @raise [Workspace::ConfigParseError] if the file exists but isn't a valid YAML mapping, or can't be reached
     def load_global_strict
-      read_strict(global_config_path)
+      path = global_config_path
+      check_reachable(File.dirname(path), path)
+      check_reachable(path, path)
+      read_strict(path)
     end
 
     # Written to a temp file and renamed into place, so readers that don't
@@ -130,6 +134,14 @@ module Workspace
 
     def existing_names
       Dir.glob(File.join(File.dirname(project_config_path("x")), "*.yml")).map { |f| File.basename(f, ".yml") }
+    end
+
+    def check_reachable(entry, path)
+      raise ConfigParseError.new(path, "#{entry} is a link to something that isn't there") if File.lstat(entry).symlink? && !File.exist?(entry)
+    rescue Errno::ENOENT
+      nil
+    rescue SystemCallError => e
+      raise ConfigParseError.new(path, "it can't be reached (#{e.message})")
     end
 
     def read_strict(path)

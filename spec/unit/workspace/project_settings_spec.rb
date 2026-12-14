@@ -152,6 +152,39 @@ RSpec.describe Workspace::ProjectSettings do
     end
   end
 
+  describe "#load_global_strict for a config out of reach" do
+    let(:path) { File.join(tmpdir, "config.yml") }
+
+    it "raises for a link to a file that isn't there, which #load_global reads as empty" do
+      File.symlink(File.join(tmpdir, "dotfiles", "config.yml"), path)
+
+      expect { settings.load_global_strict }.to raise_error(Workspace::ConfigParseError, /isn't there/)
+      expect(settings.load_global).to eq({})
+    end
+
+    it "raises when the config directory is a link to one that isn't there" do
+      linked = File.join(tmpdir, "linked")
+      File.symlink(File.join(tmpdir, "unmounted"), linked)
+      allow(settings).to receive(:global_config_path).and_return(File.join(linked, "config.yml"))
+
+      expect { settings.load_global_strict }.to raise_error(Workspace::ConfigParseError, /isn't there/)
+    end
+
+    it "raises when the directory can't be searched" do
+      allow(File).to receive(:lstat).and_call_original
+      allow(File).to receive(:lstat).with(path).and_raise(Errno::EACCES, path)
+
+      expect { settings.load_global_strict }.to raise_error(Workspace::ConfigParseError, /can't be reached/)
+    end
+
+    it "reads through a link to a file that is there" do
+      File.write(File.join(tmpdir, "real.yml"), YAML.dump({"a" => 1}))
+      File.symlink(File.join(tmpdir, "real.yml"), path)
+
+      expect(settings.load_global_strict).to eq({"a" => 1})
+    end
+  end
+
   describe "#with_global_lock" do
     it "refuses a global config it cannot parse and leaves the file untouched" do
       path = File.join(tmpdir, "config.yml")
