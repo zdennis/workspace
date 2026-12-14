@@ -303,6 +303,7 @@ New per-file detail goes there, never here.
 ### Bundles (`docs/architecture/bundle.md`)
 
 - `lib/workspace/bundle_store.rb` — The record of installed bundles, their snapshots and the install lock.
+- `lib/workspace/bundle_settings.rb` — Pure merge and undo of a bundle's settings in one project's settings.
 
 ### Locks, plan, spine, inbox (`docs/architecture/locks-plan-spine-inbox.md`)
 

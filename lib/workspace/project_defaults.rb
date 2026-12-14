@@ -12,6 +12,22 @@ module Workspace
     # What {#install_if_absent} has to say: a note for stdout or a warning for stderr.
     Outcome = Struct.new(:kind, :message)
 
+    # Flattens a nested mapping. A list is one value, and so is an empty mapping.
+    #
+    # @param hash [Hash] a defaults or settings mapping
+    # @param prefix [String, nil] the dotted key the mapping is found at
+    # @return [Hash{String => Object}] dotted leaf key to value
+    def self.leaves(hash, prefix = nil)
+      hash.each_with_object({}) do |(name, value), result|
+        dotted = [prefix, name].compact.join(".")
+        if value.is_a?(Hash) && !value.empty?
+          result.merge!(leaves(value, dotted))
+        else
+          result[dotted] = value
+        end
+      end
+    end
+
     # @param config [Workspace::ProjectDefaultsConfig] says where the defaults directory is
     # @param git [#remote_url] reads a checkout's `origin` URL
     # @param repo_remote [Workspace::RepoRemote] reads owner and repo from that URL
@@ -79,7 +95,7 @@ module Workspace
           problems << {"key" => top.to_s, "message" => "write #{top} as nested YAML, not as a dotted name"}
           next
         end
-        leaves({top.to_s => value}).each do |name, leaf|
+        self.class.leaves({top.to_s => value}).each do |name, leaf|
           problem = problem_for(name, leaf)
           problems << {"key" => name, "message" => problem} if problem
         end
@@ -141,7 +157,7 @@ module Workspace
     # @param settings_hash [Hash] a project's settings
     # @return [Hash] the settings narrowed to the keys that may be project defaults, as a nested mapping
     def project_keys(settings_hash)
-      leaves(settings_hash).each_with_object({}) do |(name, value), result|
+      self.class.leaves(settings_hash).each_with_object({}) do |(name, value), result|
         next unless default_key?(ConfigSchema.key(name))
         *parents, last = name.split(".")
         parents.inject(result) { |node, part| node[part] ||= {} }[last] = value
@@ -155,17 +171,6 @@ module Workspace
     end
 
     def default_key?(key) = !key.nil? && key.settable? && key.overridable_in?(:project)
-
-    def leaves(hash, prefix = nil)
-      hash.each_with_object({}) do |(name, value), result|
-        dotted = [prefix, name].compact.join(".")
-        if value.is_a?(Hash) && !value.empty?
-          result.merge!(leaves(value, dotted))
-        else
-          result[dotted] = value
-        end
-      end
-    end
 
     def problem_for(name, value)
       key = ConfigSchema.key(name)
