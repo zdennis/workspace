@@ -4,7 +4,7 @@ require "fileutils"
 require "json"
 
 module WorkflowSimulatorScenarios
-  PRESETS = %w[rpiv rpiv-auto-approve rpiv-auto-approve-v2 pr-feedback investigate explore bugfix deliver].freeze
+  PRESETS = %w[rpiv rpiv-auto-approve rpiv-auto-approve-v2 pr-feedback investigate explore bugfix deliver explore-to-queue].freeze
   SCENARIOS = %w[check-retry gate-reject review-reject commit-loop].freeze
   NOT_APPLICABLE = {
     ["rpiv", "review-reject"] => "no step has a review:",
@@ -20,7 +20,9 @@ module WorkflowSimulatorScenarios
     ["investigate", "commit-loop"] => "no step has a commits: proof",
     ["explore", "commit-loop"] => "no step has a commits: proof",
     ["bugfix", "review-reject"] => "bugfix has no review: step",
-    ["deliver", "gate-reject"] => "no step has a gate"
+    ["deliver", "gate-reject"] => "no step has a gate",
+    ["explore-to-queue", "review-reject"] => "no step has a review:",
+    ["explore-to-queue", "commit-loop"] => "no step has a commits: proof"
   }.freeze
 end
 
@@ -57,6 +59,10 @@ RSpec.describe Workspace::WorkflowSimulator, "scenario transcripts of the preset
 
   def transcript(preset, scenario)
     PresetSimulation.transcript(play(preset, scenario), base)
+  end
+
+  def transcript_hash(preset, scenario)
+    JSON.parse(transcript(preset, scenario))
   end
 
   # The pairs left without a script or an n/a entry, both, and the scripts and entries naming a preset or scenario not listed.
@@ -101,5 +107,38 @@ RSpec.describe Workspace::WorkflowSimulator, "scenario transcripts of the preset
     prompts = Dir.glob(File.join(base, "**", "steps", "plan.2.prompt.md"), File::FNM_DOTMATCH)
     expect(prompts).not_to be_empty
     expect(prompts.map { |file| File.read(file) }.join).to include("the findings miss the flaky retry path, cover it")
+  end
+
+  it "hands the rejection note of the task list to the next attempt of explore-to-queue's tasks" do
+    play("explore-to-queue", "gate-reject")
+
+    prompts = Dir.glob(File.join(base, "**", "steps", "tasks.2.prompt.md"), File::FNM_DOTMATCH)
+    expect(prompts).not_to be_empty
+    expect(prompts.map { |file| File.read(file) }.join).to include("split T2 in two and name the spec it changes")
+  end
+
+  it "runs explore-to-queue's tasks again, and not report, when the list fails its check" do
+    result = transcript_hash("explore-to-queue", "check-retry")
+
+    attempts = result["steps"].to_h { |step| [step["id"], step["attempts"].map { |attempt| attempt["outcome"] }] }
+    expect(attempts).to include("report" => ["passed"], "tasks" => %w[failed passed])
+    expect(result["run"]["loops"]).to eq("tasks->tasks" => 1)
+  end
+
+  it "stops explore-to-queue when the enqueue proof fails, and does not go back to tasks" do
+    definition = PresetSimulation.definition("explore-to-queue")
+    script = Workspace::WorkflowSimScript.parse(<<~YAML, definition: definition.to_h, source: "golden.yml")
+      inputs: {queue: golden}
+      steps:
+        enqueue:
+          - {require: {exec: fail}}
+    YAML
+    result = JSON.parse(PresetSimulation.transcript(simulator.call(definition: definition, script: script, inputs: PresetSimulation.inputs(definition)), base))
+
+    attempts = result["steps"].to_h { |step| [step["id"], step["attempts"].map { |attempt| attempt["outcome"] }] }
+    expect(result["outcome"]).to eq("stopped")
+    expect(result["run"]).to include("state" => "waiting", "current" => "enqueue", "reason" => "failed_check")
+    expect(attempts).to include("tasks" => ["passed"], "enqueue" => ["failed"])
+    expect(result["run"]["loops"]).to eq({})
   end
 end

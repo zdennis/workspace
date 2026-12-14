@@ -1,0 +1,296 @@
+{
+  "workflow": "explore-to-queue",
+  "inputs": {
+    "task": "golden",
+    "topic": "",
+    "queue": ""
+  },
+  "outcome": "completed",
+  "stopped": null,
+  "capped": false,
+  "max_actions": 200,
+  "actions": 5,
+  "run": {
+    "state": "completed",
+    "current": "enqueue",
+    "reason": null,
+    "loops": {}
+  },
+  "steps": [
+    {
+      "id": "survey",
+      "state": "passed",
+      "attempts": [
+        {
+          "n": 1,
+          "outcome": "passed",
+          "fresh": true
+        }
+      ]
+    },
+    {
+      "id": "report",
+      "state": "passed",
+      "attempts": [
+        {
+          "n": 1,
+          "outcome": "passed",
+          "fresh": true
+        }
+      ]
+    },
+    {
+      "id": "tasks",
+      "state": "passed",
+      "attempts": [
+        {
+          "n": 1,
+          "outcome": "passed",
+          "fresh": true
+        }
+      ]
+    },
+    {
+      "id": "enqueue",
+      "state": "skipped",
+      "attempts": []
+    }
+  ],
+  "budget": null,
+  "transitions": [
+    {
+      "n": 1,
+      "at": 0,
+      "type": "run_started",
+      "workflow": "explore-to-queue",
+      "workspace": "simulation",
+      "from_state": "waiting",
+      "to_state": "running",
+      "actor": "person",
+      "cause": "start"
+    },
+    {
+      "n": 2,
+      "at": 0,
+      "type": "step_dispatching",
+      "step": "survey",
+      "attempt": 1,
+      "pane": "%sim",
+      "cause": "first",
+      "retry_of": null,
+      "from_state": "waiting",
+      "to_state": "running",
+      "actor": "person"
+    },
+    {
+      "n": 3,
+      "at": 0,
+      "type": "step_dispatched",
+      "step": "survey",
+      "attempt": 1,
+      "pane": "%sim",
+      "delivered": true,
+      "actor": "engine",
+      "cause": "first",
+      "from_state": null,
+      "to_state": null
+    },
+    {
+      "n": 4,
+      "at": 0,
+      "type": "simulated_agent",
+      "action": "turn",
+      "step": "survey",
+      "attempt": 1,
+      "wrote": [
+        "survey.md"
+      ]
+    },
+    {
+      "n": 5,
+      "at": 1,
+      "type": "step_passed",
+      "step": "survey",
+      "attempt": 1,
+      "from_state": "running",
+      "to_state": "waiting",
+      "actor": "daemon",
+      "cause": "turn_ended"
+    },
+    {
+      "n": 6,
+      "at": 1,
+      "type": "gate_waiting",
+      "step": "survey",
+      "from_state": "running",
+      "to_state": "waiting",
+      "actor": "daemon",
+      "cause": "turn_ended"
+    },
+    {
+      "n": 7,
+      "at": 1,
+      "type": "simulated_person",
+      "action": "approve",
+      "step": "survey",
+      "attempt": 1
+    },
+    {
+      "n": 8,
+      "at": 1,
+      "type": "gate_approved",
+      "step": "survey",
+      "from_state": "waiting",
+      "to_state": "running",
+      "actor": "person",
+      "cause": "approve"
+    },
+    {
+      "n": 9,
+      "at": 1,
+      "type": "step_dispatching",
+      "step": "report",
+      "attempt": 1,
+      "pane": "%sim",
+      "cause": "next_step",
+      "retry_of": null,
+      "from_state": "waiting",
+      "to_state": "running",
+      "actor": "person"
+    },
+    {
+      "n": 10,
+      "at": 1,
+      "type": "step_dispatched",
+      "step": "report",
+      "attempt": 1,
+      "pane": "%sim",
+      "delivered": true,
+      "actor": "engine",
+      "cause": "next_step",
+      "from_state": null,
+      "to_state": null
+    },
+    {
+      "n": 11,
+      "at": 1,
+      "type": "simulated_agent",
+      "action": "turn",
+      "step": "report",
+      "attempt": 1,
+      "wrote": [
+        "report.md"
+      ]
+    },
+    {
+      "n": 12,
+      "at": 2,
+      "type": "step_passed",
+      "step": "report",
+      "attempt": 1,
+      "from_state": "running",
+      "to_state": "running",
+      "actor": "daemon",
+      "cause": "turn_ended"
+    },
+    {
+      "n": 13,
+      "at": 2,
+      "type": "step_dispatching",
+      "step": "tasks",
+      "attempt": 1,
+      "pane": "%sim",
+      "cause": "next_step",
+      "retry_of": null,
+      "from_state": "running",
+      "to_state": "running",
+      "actor": "daemon"
+    },
+    {
+      "n": 14,
+      "at": 2,
+      "type": "step_dispatched",
+      "step": "tasks",
+      "attempt": 1,
+      "pane": "%sim",
+      "delivered": true,
+      "actor": "engine",
+      "cause": "next_step",
+      "from_state": null,
+      "to_state": null
+    },
+    {
+      "n": 15,
+      "at": 2,
+      "type": "simulated_agent",
+      "action": "turn",
+      "step": "tasks",
+      "attempt": 1,
+      "wrote": [
+        "tasks.md",
+        "tasks.json"
+      ]
+    },
+    {
+      "n": 16,
+      "at": 3,
+      "type": "step_passed",
+      "step": "tasks",
+      "attempt": 1,
+      "from_state": "running",
+      "to_state": "waiting",
+      "actor": "daemon",
+      "cause": "turn_ended"
+    },
+    {
+      "n": 17,
+      "at": 3,
+      "type": "gate_waiting",
+      "step": "tasks",
+      "from_state": "running",
+      "to_state": "waiting",
+      "actor": "daemon",
+      "cause": "turn_ended"
+    },
+    {
+      "n": 18,
+      "at": 3,
+      "type": "simulated_person",
+      "action": "approve",
+      "step": "tasks",
+      "attempt": 1
+    },
+    {
+      "n": 19,
+      "at": 3,
+      "type": "gate_approved",
+      "step": "tasks",
+      "from_state": "waiting",
+      "to_state": "completed",
+      "actor": "person",
+      "cause": "approve"
+    },
+    {
+      "n": 20,
+      "at": 3,
+      "type": "step_skipped",
+      "step": "enqueue",
+      "reason": "No queue was named, so nothing was queued. To queue the approved list, run `workspace work-queue add --from-run RUN --name QUEUE` with this run's id.",
+      "input": "queue",
+      "value": "",
+      "from_state": "waiting",
+      "to_state": "completed",
+      "actor": "person",
+      "cause": "approve"
+    },
+    {
+      "n": 21,
+      "at": 3,
+      "type": "run_completed",
+      "from_state": "waiting",
+      "to_state": "completed",
+      "actor": "person",
+      "cause": "approve"
+    }
+  ]
+}

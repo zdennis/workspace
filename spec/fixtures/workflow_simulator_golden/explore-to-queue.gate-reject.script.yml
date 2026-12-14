@@ -1,0 +1,7 @@
+# The script the explore-to-queue gate-reject golden plays: the person approves the survey, rejects the task list
+# with a note, tasks runs again as attempt 2, and the person approves that.
+inputs: {queue: golden}
+steps:
+  tasks:
+    - {gate: reject, note: "split T2 in two and name the spec it changes"}
+    - {}

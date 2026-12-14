@@ -1,0 +1,406 @@
+{
+  "workflow": "explore-to-queue",
+  "inputs": {
+    "task": "golden",
+    "topic": "",
+    "queue": "golden"
+  },
+  "outcome": "completed",
+  "stopped": null,
+  "capped": false,
+  "max_actions": 200,
+  "actions": 7,
+  "run": {
+    "state": "completed",
+    "current": "enqueue",
+    "reason": null,
+    "loops": {
+      "tasks->tasks": 1
+    }
+  },
+  "steps": [
+    {
+      "id": "survey",
+      "state": "passed",
+      "attempts": [
+        {
+          "n": 1,
+          "outcome": "passed",
+          "fresh": true
+        }
+      ]
+    },
+    {
+      "id": "report",
+      "state": "passed",
+      "attempts": [
+        {
+          "n": 1,
+          "outcome": "passed",
+          "fresh": true
+        }
+      ]
+    },
+    {
+      "id": "tasks",
+      "state": "passed",
+      "attempts": [
+        {
+          "n": 1,
+          "outcome": "failed",
+          "code": "require_exec",
+          "fresh": true
+        },
+        {
+          "n": 2,
+          "outcome": "passed",
+          "fresh": true
+        }
+      ]
+    },
+    {
+      "id": "enqueue",
+      "state": "passed",
+      "attempts": [
+        {
+          "n": 1,
+          "outcome": "passed",
+          "fresh": true
+        }
+      ]
+    }
+  ],
+  "budget": null,
+  "transitions": [
+    {
+      "n": 1,
+      "at": 0,
+      "type": "run_started",
+      "workflow": "explore-to-queue",
+      "workspace": "simulation",
+      "from_state": "waiting",
+      "to_state": "running",
+      "actor": "person",
+      "cause": "start"
+    },
+    {
+      "n": 2,
+      "at": 0,
+      "type": "step_dispatching",
+      "step": "survey",
+      "attempt": 1,
+      "pane": "%sim",
+      "cause": "first",
+      "retry_of": null,
+      "from_state": "waiting",
+      "to_state": "running",
+      "actor": "person"
+    },
+    {
+      "n": 3,
+      "at": 0,
+      "type": "step_dispatched",
+      "step": "survey",
+      "attempt": 1,
+      "pane": "%sim",
+      "delivered": true,
+      "actor": "engine",
+      "cause": "first",
+      "from_state": null,
+      "to_state": null
+    },
+    {
+      "n": 4,
+      "at": 0,
+      "type": "simulated_agent",
+      "action": "turn",
+      "step": "survey",
+      "attempt": 1,
+      "wrote": [
+        "survey.md"
+      ]
+    },
+    {
+      "n": 5,
+      "at": 1,
+      "type": "step_passed",
+      "step": "survey",
+      "attempt": 1,
+      "from_state": "running",
+      "to_state": "waiting",
+      "actor": "daemon",
+      "cause": "turn_ended"
+    },
+    {
+      "n": 6,
+      "at": 1,
+      "type": "gate_waiting",
+      "step": "survey",
+      "from_state": "running",
+      "to_state": "waiting",
+      "actor": "daemon",
+      "cause": "turn_ended"
+    },
+    {
+      "n": 7,
+      "at": 1,
+      "type": "simulated_person",
+      "action": "approve",
+      "step": "survey",
+      "attempt": 1
+    },
+    {
+      "n": 8,
+      "at": 1,
+      "type": "gate_approved",
+      "step": "survey",
+      "from_state": "waiting",
+      "to_state": "running",
+      "actor": "person",
+      "cause": "approve"
+    },
+    {
+      "n": 9,
+      "at": 1,
+      "type": "step_dispatching",
+      "step": "report",
+      "attempt": 1,
+      "pane": "%sim",
+      "cause": "next_step",
+      "retry_of": null,
+      "from_state": "waiting",
+      "to_state": "running",
+      "actor": "person"
+    },
+    {
+      "n": 10,
+      "at": 1,
+      "type": "step_dispatched",
+      "step": "report",
+      "attempt": 1,
+      "pane": "%sim",
+      "delivered": true,
+      "actor": "engine",
+      "cause": "next_step",
+      "from_state": null,
+      "to_state": null
+    },
+    {
+      "n": 11,
+      "at": 1,
+      "type": "simulated_agent",
+      "action": "turn",
+      "step": "report",
+      "attempt": 1,
+      "wrote": [
+        "report.md"
+      ]
+    },
+    {
+      "n": 12,
+      "at": 2,
+      "type": "step_passed",
+      "step": "report",
+      "attempt": 1,
+      "from_state": "running",
+      "to_state": "running",
+      "actor": "daemon",
+      "cause": "turn_ended"
+    },
+    {
+      "n": 13,
+      "at": 2,
+      "type": "step_dispatching",
+      "step": "tasks",
+      "attempt": 1,
+      "pane": "%sim",
+      "cause": "next_step",
+      "retry_of": null,
+      "from_state": "running",
+      "to_state": "running",
+      "actor": "daemon"
+    },
+    {
+      "n": 14,
+      "at": 2,
+      "type": "step_dispatched",
+      "step": "tasks",
+      "attempt": 1,
+      "pane": "%sim",
+      "delivered": true,
+      "actor": "engine",
+      "cause": "next_step",
+      "from_state": null,
+      "to_state": null
+    },
+    {
+      "n": 15,
+      "at": 2,
+      "type": "simulated_agent",
+      "action": "turn",
+      "step": "tasks",
+      "attempt": 1,
+      "wrote": [
+        "tasks.md",
+        "tasks.json"
+      ]
+    },
+    {
+      "n": 16,
+      "at": 3,
+      "type": "step_failed",
+      "step": "tasks",
+      "attempt": 1,
+      "cause": "require",
+      "from_state": "running",
+      "to_state": "running",
+      "actor": "daemon"
+    },
+    {
+      "n": 17,
+      "at": 3,
+      "type": "step_looped",
+      "from": "tasks",
+      "to": "tasks",
+      "count": 1,
+      "from_state": "running",
+      "to_state": "running",
+      "actor": "daemon",
+      "cause": "turn_ended"
+    },
+    {
+      "n": 18,
+      "at": 3,
+      "type": "step_dispatching",
+      "step": "tasks",
+      "attempt": 2,
+      "pane": "%sim",
+      "cause": "loop",
+      "retry_of": null,
+      "from_state": "running",
+      "to_state": "running",
+      "actor": "daemon"
+    },
+    {
+      "n": 19,
+      "at": 3,
+      "type": "step_dispatched",
+      "step": "tasks",
+      "attempt": 2,
+      "pane": "%sim",
+      "delivered": true,
+      "actor": "engine",
+      "cause": "loop",
+      "from_state": null,
+      "to_state": null
+    },
+    {
+      "n": 20,
+      "at": 3,
+      "type": "simulated_agent",
+      "action": "turn",
+      "step": "tasks",
+      "attempt": 2,
+      "wrote": [
+        "tasks.md",
+        "tasks.json"
+      ]
+    },
+    {
+      "n": 21,
+      "at": 4,
+      "type": "step_passed",
+      "step": "tasks",
+      "attempt": 2,
+      "from_state": "running",
+      "to_state": "waiting",
+      "actor": "daemon",
+      "cause": "turn_ended"
+    },
+    {
+      "n": 22,
+      "at": 4,
+      "type": "gate_waiting",
+      "step": "tasks",
+      "from_state": "running",
+      "to_state": "waiting",
+      "actor": "daemon",
+      "cause": "turn_ended"
+    },
+    {
+      "n": 23,
+      "at": 4,
+      "type": "simulated_person",
+      "action": "approve",
+      "step": "tasks",
+      "attempt": 2
+    },
+    {
+      "n": 24,
+      "at": 4,
+      "type": "gate_approved",
+      "step": "tasks",
+      "from_state": "waiting",
+      "to_state": "running",
+      "actor": "person",
+      "cause": "approve"
+    },
+    {
+      "n": 25,
+      "at": 4,
+      "type": "step_dispatching",
+      "step": "enqueue",
+      "attempt": 1,
+      "pane": "%sim",
+      "cause": "next_step",
+      "retry_of": null,
+      "from_state": "waiting",
+      "to_state": "running",
+      "actor": "person"
+    },
+    {
+      "n": 26,
+      "at": 4,
+      "type": "step_dispatched",
+      "step": "enqueue",
+      "attempt": 1,
+      "pane": "%sim",
+      "delivered": true,
+      "actor": "engine",
+      "cause": "next_step",
+      "from_state": null,
+      "to_state": null
+    },
+    {
+      "n": 27,
+      "at": 4,
+      "type": "simulated_agent",
+      "action": "turn",
+      "step": "enqueue",
+      "attempt": 1,
+      "wrote": [
+        "enqueue.json"
+      ]
+    },
+    {
+      "n": 28,
+      "at": 5,
+      "type": "step_passed",
+      "step": "enqueue",
+      "attempt": 1,
+      "from_state": "running",
+      "to_state": "completed",
+      "actor": "daemon",
+      "cause": "turn_ended"
+    },
+    {
+      "n": 29,
+      "at": 5,
+      "type": "run_completed",
+      "from_state": "running",
+      "to_state": "completed",
+      "actor": "daemon",
+      "cause": "turn_ended"
+    }
+  ]
+}
