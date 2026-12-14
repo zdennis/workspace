@@ -54,14 +54,15 @@ module Workspace
     # @param needs [Hash] a definition's `needs` ({WorkflowDefinition.needs})
     # @param cwd [String, nil] where remotes and project packs are read; nil leaves remotes unjudged
     # @param place [Place, nil] where files are judged; nil leaves files unjudged
+    # @param leaving [Array<String>] refs (`play/NAME`) of global library entries about to be deleted; a pack only one of them supplies is not met
     # @return [Result]
-    def call(needs, cwd:, place:)
+    def call(needs, cwd:, place:, leaving: [])
       unmet = []
       not_checked = []
       files(needs["files"], place, unmet, not_checked)
       programs(needs["programs"], cwd, unmet)
       remotes(needs["remotes"], cwd, unmet, not_checked)
-      packs(needs["packs"], cwd, unmet, not_checked)
+      packs(needs["packs"], cwd, leaving, unmet, not_checked)
       features(needs["workspace"], unmet)
       Result.new(unmet: unmet, not_checked: not_checked)
     end
@@ -132,9 +133,11 @@ module Workspace
       end
     end
 
-    def packs(list, cwd, unmet, not_checked)
+    def packs(list, cwd, leaving, unmet, not_checked)
       list.to_a.each do |name|
-        @library.pack(name, cwd: cwd)
+        entry, = @library.pack(name, cwd: cwd)
+        next unless leaving.any? && entry["scope"] == "global" && leaving.include?(entry["ref"])
+        unmet << pack_item(name, "is only in the global library, and is about to be deleted from it", "Take it out of needs, or put it back in the bundle. If another bundle ships it now, remove this bundle, install that one, then install this one again.")
       rescue Workspace::UsageError => e
         unmet << pack_item(name, "is not a valid pack name: #{e.message.lines.first.strip}", "Correct the name in needs.")
       rescue Workspace::Error => e

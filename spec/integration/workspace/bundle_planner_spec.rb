@@ -215,6 +215,38 @@ RSpec.describe Workspace::BundlePlanner do
       expect(tree).to eq(before)
     end
 
+    describe "a pack that only the installed version of the bundle supplies" do
+      let(:needing) { "id: team\nversion: \"2\"\nneeds:\n  packs: [house-style]\n" }
+
+      before do
+        write_bundle("library/play/house-style.md" => "# Style\n")
+        install
+        write_bundle("bundle.yml" => needing)
+      end
+
+      it "is unmet when this version drops it, and nothing is planned" do
+        before = tree
+        error = refusal
+
+        expect(error.code).to eq("bundle_needs_unmet")
+        expect(error.details["missing"].map { |each| each.values_at("kind", "name") }).to eq([%w[pack house-style]])
+        expect(refusal(working_dir: nil, refresh: true).code).to eq("bundle_needs_unmet")
+        expect(tree).to eq(before)
+      end
+
+      it "is met when the project has one of that name" do
+        own = Workspace::LibraryStore.new(dir: File.join(@root, "own"), scope: "project")
+        put(@root, "own/play/house-style.md" => "# Ours\n")
+        allow(library).to receive(:user_stores).and_return([own, library.global_store])
+        expect(plan.library.rows.find { |row| row.ref == "play/house-style" }.outcome).to eq(:removed)
+      end
+
+      it "is met when the person edited the bundle's, so it stays" do
+        put(config_dir, "library/global/play/house-style.md" => "# Edited\n")
+        expect(plan.library.rows.find { |row| row.ref == "play/house-style" }.outcome).to eq(:kept)
+      end
+    end
+
     it "counts a pack the bundle ships as there, and records the commit" do
       files["library/play/house-style.md"] = "# House\n"
       files["bundle.yml"] = "id: team\nversion: \"1\"\nneeds:\n  packs: [house-style]\n"

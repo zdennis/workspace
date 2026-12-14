@@ -217,7 +217,17 @@ module Workspace
       shipped = files.filter_map { |file| file[SHIPPED_PLAY, 1] }
       needs = manifest.needs.merge("packs" => manifest.needs["packs"].to_a - shipped)
       judged = @needs.call(needs, cwd: place.checkout, place: place.checkout && WorkflowNeeds::Place.in_directory(place.checkout))
-      missing = judged.unmet + judged.not_checked.flat_map { |kind| unjudged(kind, needs) }
+      refuse_unmet(manifest, source, judged.unmet + judged.not_checked.flat_map { |kind| unjudged(kind, needs) })
+    end
+
+    # {#check_needs} finds a pack the installed version put in the library, which this version may be about to delete.
+    def check_dropped_packs(manifest, library, source, place)
+      leaving = library.rows.select { |row| row.outcome == :removed }.map(&:ref)
+      packs = manifest.needs["packs"].to_a.select { |name| leaving.include?("play/#{name.delete_prefix("play/")}") }
+      refuse_unmet(manifest, source, @needs.call({"packs" => packs}, cwd: place.checkout, place: nil, leaving: leaving).unmet)
+    end
+
+    def refuse_unmet(manifest, source, missing)
       return if missing.empty?
       raise Error.new("Bundle #{manifest.id} needs things that are not here:\n#{WorkflowNeeds.lines(missing).map { |line| "  #{line}" }.join("\n")}",
         code: "bundle_needs_unmet", details: {"bundle" => manifest.id, "source" => source, "missing" => missing})
@@ -245,6 +255,7 @@ module Workspace
       problems += workflow_problems(check, workflow_dir, staged)
       commands = commands_of(staged, problems)
       library = @library_installer.check_directory(File.join(staged, "library"), owned: recorded ? recorded["library"] : {})
+      check_dropped_packs(manifest, library, fetched.source, place)
       projects, skipped = plan_projects(defaults, recorded, place, refresh)
       refuse(problems + library_problems(library, staged, others) + workflow_conflicts(staged, others) + setting_conflicts(projects, others), fetched.source)
       check_project(defaults, recorded, place, refresh, manifest.id, fetched.source)
