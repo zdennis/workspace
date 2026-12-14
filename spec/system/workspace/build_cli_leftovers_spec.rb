@@ -25,7 +25,8 @@ RSpec.describe "build_cli's workspace leftovers wiring" do
       given[:leftovers] = kwargs
       stand_in
     end
-    {kill: Workspace::Commands::Kill, prune: Workspace::Commands::Prune, cleanup: Workspace::Commands::CleanupLeftovers}.each do |key, klass|
+    {kill: Workspace::Commands::Kill, prune: Workspace::Commands::Prune, cleanup: Workspace::Commands::CleanupLeftovers,
+     doctor: Workspace::Doctor}.each do |key, klass|
       allow(klass).to receive(:new) do |**kwargs|
         given[key] = kwargs
         double(key.to_s).as_null_object
@@ -58,6 +59,10 @@ RSpec.describe "build_cli's workspace leftovers wiring" do
   it "gives CleanupLeftovers the judge, the same WorkspaceLeftovers and the startup locks" do
     expect(given[:cleanup]).to include(judge: be(given[:judge_built]), leftovers: be(given[:kill][:leftovers]),
       locks: an_instance_of(Workspace::NameMigration))
+  end
+
+  it "gives Doctor the same judge" do
+    expect(given[:doctor][:gone_workspaces]).to be(given[:judge_built])
   end
 
   it "has the judge read the projects afresh each time" do
