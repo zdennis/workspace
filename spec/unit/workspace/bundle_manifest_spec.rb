@@ -73,7 +73,7 @@ RSpec.describe Workspace::BundleManifest do
     end
 
     it "refuses a directory with no bundle.yml, and one that is a link" do
-      expect { described_class.load(@dir) }.to raise_error(Workspace::Error, /bundle.yml is not valid. is missing/) { |e| expect(e.code).to eq("bundle_invalid") }
+      expect { described_class.load(@dir) }.to raise_error(Workspace::Error, /bundle.yml is not valid: it is missing/) { |e| expect(e.code).to eq("bundle_invalid") }
       File.write(File.join(@dir, "real.yml"), "id: a\nversion: '1'\n")
       File.symlink("real.yml", File.join(@dir, "bundle.yml"))
       expect { described_class.load(@dir) }.to raise_error(Workspace::Error, /not a real file/)

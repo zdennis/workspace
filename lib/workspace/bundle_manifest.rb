@@ -61,8 +61,8 @@ module Workspace
     end
 
     def self.invalid(problems)
-      summary = problems.map { |each| [each["key"], each["message"]].compact.join(": ") }.join("; ")
-      Error.new("#{FILE} is not valid. #{summary}", code: INVALID_CODE, details: {"problems" => problems})
+      summary = problems.map { |each| each["key"] ? "#{each["key"]}: #{each["message"]}" : each["message"].sub(/\A(?!line )/, "it ") }.join("; ")
+      Error.new("#{FILE} is not valid: #{summary}", code: INVALID_CODE, details: {"problems" => problems})
     end
     private_class_method :new, :problem, :invalid
 
