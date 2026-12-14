@@ -46,11 +46,13 @@ module Workspace
       # @param excluder [Workspace::BookkeepingExclude, nil] lists the `.workspace-project` marker in `info/exclude`; nil lists nothing
       # @param project_defaults [Workspace::ProjectDefaults, nil] installs the repository's project defaults when the parent project has no settings; nil installs none
       # @param queue_adapter [Workspace::StartQueueAdapter, nil] the queue store factory and daemon ensurer; nil when built without a queue
+      # @param caller_identity [#current] answers who runs the command; recorded as `added_by` and `added_via` on the items `--workflow` queues
       def initialize(git:, project_config:, project_settings:, launch_command:, lineage:,
         agent_hook_setup: nil, which: nil, task_store: nil, event_log: nil, library: nil, library_installer: nil,
-        notes_setup: nil, start_file_copies: nil, instruction_composer: nil, start_ref: nil, main_agent: nil, agent_commands: nil, ticket_source: nil, spine_init: nil, spine_config: nil, plan_command: nil, excluder: nil, project_defaults: nil, queue_adapter: nil, output: $stdout, input: $stdin, error_output: $stderr)
+        notes_setup: nil, start_file_copies: nil, instruction_composer: nil, start_ref: nil, main_agent: nil, agent_commands: nil, ticket_source: nil, spine_init: nil, spine_config: nil, plan_command: nil, excluder: nil, project_defaults: nil, queue_adapter: nil, caller_identity: CallerIdentity::Person.new, output: $stdout, input: $stdin, error_output: $stderr)
         @git = git
         @queue_adapter = queue_adapter
+        @caller_identity = caller_identity
         @project_config = project_config
         @project_settings = project_settings
         @launch_command = launch_command
@@ -501,9 +503,10 @@ module Workspace
           end
         else
           begin
+            caller = @caller_identity.current
             @queue_adapter.store_for(config_name).transaction do |queue|
               specs.map do |id, spec, key|
-                outcome, item, position = queue.add(kind: "workflow", spec: spec, dedupe_key: key)
+                outcome, item, position = queue.add(kind: "workflow", spec: spec, dedupe_key: key, added_by: caller.actor, added_via: caller.via)
                 {"workflow" => id, "outcome" => outcome.to_s, "id" => item["id"], "position" => position}
               rescue Workspace::Error => e
                 {"workflow" => id, "outcome" => "failed", "error" => e.message, "code" => e.code}.compact

@@ -24,9 +24,10 @@ RSpec.describe Workspace::Commands::Start, "with --queue and --enable-queue" do
       )
     })
   end
+  let(:caller_identity) { FixedCaller.person }
   subject(:command) do
     described_class.new(lineage: lineage, git: git, project_config: project_config, project_settings: project_settings,
-      launch_command: launch_command, queue_adapter: adapter, output: output, error_output: error_output, input: input)
+      launch_command: launch_command, queue_adapter: adapter, caller_identity: caller_identity, output: output, error_output: error_output, input: input)
   end
 
   before do
@@ -60,6 +61,26 @@ RSpec.describe Workspace::Commands::Start, "with --queue and --enable-queue" do
     expect(snapshot["enabled"]).to be(true)
     expect(snapshot["items"].map { |i| i["spec"] }).to eq([{"workflow" => "rpiv", "inputs" => {"task" => "t"}}])
     expect(ensurer).to have_received(:call).with(name: name)
+  end
+
+  it "records the person who ran start as the queued item's adder" do
+    command.call("PROJ-123", queue: %w[rpiv], json: true)
+
+    item = stores.fetch(name).snapshot["items"].first
+    expect(item["added_by"]).to eq("person")
+    expect(item["added_via"]).to be_nil
+  end
+
+  context "when an agent runs start" do
+    let(:caller_identity) { FixedCaller.agent(kind: "claude", pane: "%7", session: "s1") }
+
+    it "records the agent and its pane on the queued item" do
+      command.call("PROJ-123", queue: %w[rpiv], json: true)
+
+      item = stores.fetch(name).snapshot["items"].first
+      expect(item["added_by"]).to eq("agent")
+      expect(item["added_via"]).to eq({"kind" => "claude", "pane" => "%7", "session" => "s1"})
+    end
   end
 
   it "warns that --enable-queue removed a queue's limits and then runs without them" do
