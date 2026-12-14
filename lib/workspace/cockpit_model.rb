@@ -10,7 +10,7 @@ module Workspace
     UPSERT_TYPES = %w[situation_opened situation_updated].freeze
 
     # The actions a situation can offer, in the order the cockpit lists them.
-    ACTION_KEYS = %w[f p r u a d i].freeze
+    ACTION_KEYS = %w[f p P r u a d i h s t].freeze
 
     CURSOR_PATTERN = /\Ad1\.(\d+)\z/
     private_constant :CURSOR_PATTERN
@@ -204,18 +204,54 @@ module Workspace
       keys
     end
 
-    # The action keys that apply to a work row: `f` when the item has a tmux pane and a workspace. The item keys
-    # of a queue or run row are added with the commands that run them.
+    # The action keys that apply to a work row.
+    #
+    # - `f` and `p` (focus, peek) need a tmux pane and a workspace.
+    # - `P` (pause) needs a running item with a run that is not paused.
+    # - `u` (unpause) needs a run the item shows as paused; on a queued item on hold it releases the hold.
+    # - `h` (hold) needs a queued item that is not on hold.
+    # - `s` (skip) needs a queue item held for a person.
+    # - `t` (move to top) needs a queued item with a queued item ahead of it, in a workspace or project queue.
     #
     # @param item [Hash, nil] a work item or {#work_rows} row
-    # @return [Array<String>]
+    # @return [Array<String>] keys from {ACTION_KEYS}, in that order
     def work_actions_for(item)
       return [] unless item
       item = stringify(item)
-      (present?(item.dig("tmux", "pane")) && present?(item["workspace"])) ? ["f"] : []
+      keys = []
+      keys.push("f", "p") if present?(item.dig("tmux", "pane")) && present?(item["workspace"])
+      run = item["run"].is_a?(Hash) ? item["run"]["id"] : nil
+      paused = item.dig("reason", "code") == "paused"
+      keys << "P" if present?(run) && item["state"] == "running" && !paused
+      keys << "u" if (present?(run) && paused) || (queued?(item) && on_hold?(item))
+      if item["kind"] == "queue" && queue_owner?(item)
+        keys << "h" if queued?(item) && !on_hold?(item)
+        keys << "s" if item["state"] == "needs_you"
+        keys << "t" if queued?(item) && item["queued_ahead"].to_i > 0
+      end
+      ACTION_KEYS.select { |key| keys.include?(key) }
+    end
+
+    # @param id [String] a work row's `row_id`
+    # @return [Hash, nil] the held work row with that id
+    def work_row(id)
+      work_rows.find { |row| row["row_id"] == id }
     end
 
     private
+
+    def queued?(item)
+      item["kind"] == "queue" && item["state"] == "queued"
+    end
+
+    def on_hold?(item)
+      item["on_hold"] ? true : item.dig("reason", "code") == "on_hold"
+    end
+
+    def queue_owner?(item)
+      queue = item["queue"] || {}
+      present?(queue["workspace"]) || present?(queue["project"])
+    end
 
     def work_shown?(item)
       return true if WORK_STATES.include?(item["state"])

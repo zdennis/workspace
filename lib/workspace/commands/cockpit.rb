@@ -102,12 +102,17 @@ module Workspace
       #   +ask_output+ and +ask_error_output+
       # @param ask_output [StringIO, nil] what +ask+ prints
       # @param ask_error_output [StringIO, nil] what +ask+ warns
+      # @param work_queue [Workspace::Commands::WorkQueue, nil] the cockpit's own instance for hold, release, skip and
+      #   move to top, built with +work_queue_output+ and +work_queue_error_output+; each call names the item's own
+      #   queue (`name:` or `project:`), never the working directory
+      # @param work_queue_output [StringIO, nil] what +work_queue+ prints
+      # @param work_queue_error_output [StringIO, nil] what +work_queue+ warns
       # @param workspace_root [#call, nil] `call(name)` gives a workspace's checkout path, or nil when it is gone
       # @param project_detector [Workspace::ProjectDetector, nil] names the workspace a checkout path belongs to
       # @param env [Hash{String=>String}] the environment the cockpit reads (`TMUX_PANE`), never `ENV`
       def initialize(digest_factory:, view:, terminal_factory:, work_items: nil, work_interval: WORK_INTERVAL, join_timeout: JOIN_TIMEOUT, output: $stdout, clock: Time, focus: nil, focus_output: nil, tmux: nil,
         workflow: nil, workflow_output: nil, workflow_error_output: nil, inbox: nil, inbox_output: nil, inbox_error_output: nil,
-        ask: nil, ask_output: nil, ask_error_output: nil, workspace_root: nil, project_detector: nil, env: {})
+        ask: nil, ask_output: nil, ask_error_output: nil, work_queue: nil, work_queue_output: nil, work_queue_error_output: nil, workspace_root: nil, project_detector: nil, env: {})
         @digest_factory = digest_factory
         @work_items = work_items
         @work_interval = work_interval
@@ -128,6 +133,9 @@ module Workspace
         @ask = ask
         @ask_output = ask_output
         @ask_error_output = ask_error_output
+        @work_queue = work_queue
+        @work_queue_output = work_queue_output
+        @work_queue_error_output = work_queue_error_output
         @workspace_root = workspace_root
         @project_detector = project_detector
         @env = env
@@ -175,9 +183,11 @@ module Workspace
         work_wake = Queue.new
         thread = start_follow(model.cursor, only, feed, stop)
         work_thread = start_work(feed, work_wake)
+        @work_thread = work_thread
+        @work_wake = work_wake
         drawn = nil
         loop do
-          drain(feed, model, only, work_thread && work_wake)
+          drain(feed, model, only, work_thread&.alive? ? work_wake : nil)
           frame = render(model, terminal, width, height, color)
           terminal.draw(frame) unless frame == drawn && !@redraw
           @redraw = false
@@ -207,8 +217,9 @@ module Workspace
         elsif key == :enter
           @detail = !@detail
         elsif CockpitModel::ACTION_KEYS.include?(key)
-          if model.actions_for(model.selected).include?(key)
-            act(key, model.selected, terminal)
+          target = model.selected || model.selected_work
+          if model.actions_for(target).include?(key)
+            act(key, target, terminal)
           else
             @status = NOT_AVAILABLE
           end
@@ -238,11 +249,25 @@ module Workspace
       def confirm_still_holds(model, confirmed)
         key = confirmed.fetch(:key)
         was = confirmed.fetch(:situation)
+        return confirm_work_still_holds(model, confirmed) if was.key?("row_id")
         current = model.situation(was["id"])
         if current && model.actions_for(current).include?(key) && current["key"] == was["key"] && current["refs"] == was["refs"]
           perform(key, current)
         else
           @status = "#{confirmed.fetch(:label)}: the situation changed or resolved; nothing done"
+        end
+      end
+
+      # The same check for a work row: the item must still offer the key in the same state, and for a move to top
+      # at the same place in its queue.
+      def confirm_work_still_holds(model, confirmed)
+        key = confirmed.fetch(:key)
+        was = confirmed.fetch(:situation)
+        current = model.work_row(was["row_id"])
+        if current && model.actions_for(current).include?(key) && current["state"] == was["state"] && (key != "t" || current["queued_ahead"] == was["queued_ahead"])
+          perform(key, (key == "t") ? current.merge("queue_revision" => was["queue_revision"]) : current)
+        else
+          @status = "#{confirmed.fetch(:label)}: the item changed or is gone; nothing done"
         end
       end
 
@@ -254,11 +279,11 @@ module Workspace
       # @param terminal [Workspace::CockpitTerminal] for actions that read a line
       # @return [void]
       def act(key, situation, terminal)
-        return @status = NOT_AVAILABLE unless available?(key)
+        return @status = NOT_AVAILABLE unless available?(key, situation)
         case key
         when "f" then focus(situation)
         when "p" then peek(situation)
-        when "r", "u", "a", "d" then confirm(key, situation)
+        when "r", "u", "a", "d", "P", "h", "s", "t" then confirm(key, situation)
         when "i" then answer(situation, terminal)
         else raise ArgumentError, "cockpit key #{key.inspect} has no act branch"
         end
@@ -268,10 +293,14 @@ module Workspace
 
       # Opens the y/N overlay for an act that changes something; only `y` runs it, in {#perform}.
       def confirm(key, situation)
-        run = situation.dig("refs", "run")
+        run = run_of(situation)
         label = case key
         when "r" then "Resume run #{run}"
-        when "u" then "Unpause run #{run}"
+        when "P" then "Pause run #{run}"
+        when "u" then release?(situation) ? "Release #{item_name(situation)} from hold" : "Unpause run #{run}"
+        when "h" then "Hold #{item_name(situation)}"
+        when "s" then "Skip #{item_name(situation)}"
+        when "t" then "Move #{item_name(situation)} to the top of its queue"
         when "a" then "Approve step #{gate_step(situation)} of run #{run}"
         else
           count = inbox_ids(situation).size
@@ -283,7 +312,11 @@ module Workspace
       def perform(key, situation)
         case key
         when "r" then resume(situation)
-        when "u" then unpause(situation)
+        when "u" then release?(situation) ? queue_act(situation, :release) : unpause(situation)
+        when "P" then pause(situation)
+        when "h" then queue_act(situation, :hold)
+        when "s" then queue_act(situation, :skip)
+        when "t" then queue_act(situation, :move)
         when "a" then approve(situation)
         when "d" then inbox_done(situation)
         else raise ArgumentError, "cockpit key #{key.inspect} has no perform branch"
@@ -307,12 +340,82 @@ module Workspace
         @status = cause_and_hint(e.message) || "Could not resume #{run}"
       end
 
+      def pause(situation)
+        run = run_of(situation)
+        clear(@workflow_output, @workflow_error_output)
+        result = @workflow.pause(run: run, interrupt: false, reason: nil, caller_pane: @env["TMUX_PANE"])
+        row = result.is_a?(Hash) ? result : {}
+        @status = first_line(row["message"].to_s) || last_line(@workflow_output.string) || "Paused #{run}"
+        wake_work
+      rescue Workspace::Error => e
+        @status = cause_and_hint(e.message) || "Could not pause #{run}"
+      end
+
+      # Runs one queue verb on a work row's own queue, named by `name:` or `project:` from the item, with the item's
+      # own id; a move to top carries the revision the item was read at.
+      def queue_act(item, verb)
+        owner = queue_owner(item)
+        id = item_id(item)
+        return @status = "#{item_name(item)} has no queue to act on" if owner.nil? || id.to_s.empty?
+        clear(@work_queue_output, @work_queue_error_output)
+        args = {id: id}.merge(owner)
+        if verb == :move
+          args[:top] = true
+          args[:if_revision] = item["queue_revision"]
+        end
+        @work_queue.public_send(verb, **args)
+        @status = first_line(@work_queue_output.string) || "Done: #{verb} #{item_name(item)}"
+      rescue Workspace::Error => e
+        @status = cause_and_hint(e.message) || "Could not #{verb} #{item_name(item)}"
+      ensure
+        wake_work
+      end
+
+      def queue_owner(item)
+        queue = item["queue"] || {}
+        if !queue["workspace"].to_s.empty? then {name: queue["workspace"]}
+        elsif !queue["project"].to_s.empty? then {project: queue["project"]}
+        end
+      end
+
+      def run_of(situation)
+        run = situation["run"]
+        run = run["id"] if run.is_a?(Hash)
+        run || situation.dig("refs", "run")
+      end
+
+      # A `u` on a queued item on hold releases it; on a paused run it unpauses.
+      def release?(situation)
+        situation["kind"] == "queue" && situation["state"] == "queued"
+      end
+
+      def item_name(item)
+        "queue item #{item_id(item) || item["id"]}"
+      end
+
+      # The item's own id: the work row's id without its `queue:<owner>:` prefix, whatever colons the id holds.
+      def item_id(item)
+        queue = item["queue"] || {}
+        owner = queue["workspace"].to_s.empty? ? "@#{queue["project"]}" : queue["workspace"]
+        prefix = "queue:#{owner}:"
+        id = item["id"].to_s
+        (id.start_with?(prefix) && id.size > prefix.size) ? id.delete_prefix(prefix) : nil
+      end
+
+      # Asks the work thread for a reread at once; nothing when it has stopped.
+      def wake_work
+        @work_wake << :wake if @work_thread&.alive?
+      rescue ClosedQueueError
+        nil
+      end
+
       def unpause(situation)
-        run = situation.dig("refs", "run")
+        run = run_of(situation)
         clear(@workflow_output, @workflow_error_output)
         result = @workflow.unpause(run: run, caller_pane: @env["TMUX_PANE"])
         row = result.is_a?(Hash) ? result : {}
         @status = last_line(row["message"].to_s) || last_line(@workflow_output.string) || "Unpaused #{run}"
+        wake_work
       rescue Workspace::Error => e
         @status = cause_and_hint(e.message) || "Could not unpause #{run}"
       end
@@ -359,11 +462,13 @@ module Workspace
         situation["key"].to_s.split(":", 3)[2]
       end
 
-      def available?(key)
+      def available?(key, situation = nil)
         case key
         when "f" then !(@focus.nil? || @focus_output.nil?)
         when "p" then !@tmux.nil?
-        when "r", "u", "a" then !(@workflow.nil? || @workflow_output.nil? || @workflow_error_output.nil?)
+        when "h", "s", "t" then !(@work_queue.nil? || @work_queue_output.nil? || @work_queue_error_output.nil?)
+        when "u" then (situation && release?(situation)) ? available?("h", nil) : available?("r", nil)
+        when "P", "r", "a" then !(@workflow.nil? || @workflow_output.nil? || @workflow_error_output.nil?)
         when "d" then !(@inbox.nil? || @inbox_output.nil? || @inbox_error_output.nil?)
         when "i" then ![@ask, @ask_output, @ask_error_output, @workspace_root, @project_detector].any?(&:nil?)
         else false
@@ -415,14 +520,14 @@ module Workspace
       def focus(situation)
         @focus_output.truncate(0)
         @focus_output.rewind
-        @focus.call(situation["workspace"], pane: situation.dig("refs", "pane"))
+        @focus.call(situation["workspace"], pane: pane_of(situation))
         @status = last_line(@focus_output.string) || "Focused #{situation["workspace"]}"
       rescue Workspace::Error => e
         @status = cause_and_hint(e.message) || "Could not focus #{situation["workspace"]}"
       end
 
       def peek(situation)
-        pane = situation.dig("refs", "pane")
+        pane = pane_of(situation)
         text = @tmux.capture_pane_by_id(pane, lines: PEEK_LINES)
         if text.nil?
           @status = "pane #{pane} is gone"
@@ -442,6 +547,14 @@ module Workspace
         room = DEFAULT_WIDTH - hint.length - 3
         cause = "#{cause[0, room - 1]}…" if cause.length > room && room > 10
         "#{cause} — #{hint}"
+      end
+
+      def pane_of(situation)
+        situation.dig("refs", "pane") || situation.dig("tmux", "pane")
+      end
+
+      def first_line(text)
+        text.to_s.lines.map(&:strip).reject(&:empty?).first
       end
 
       def last_line(text)

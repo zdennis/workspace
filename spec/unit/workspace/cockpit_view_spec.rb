@@ -53,7 +53,7 @@ RSpec.describe Workspace::CockpitView do
       "Refs: run=wr_1 pane=%3",
       "Actions: f focus  p peek  r resume",
       "following",
-      "j/k move  f focus  p peek  r resume  u unpause  a approve  d done  i ask  q quit"
+      "j/k move f focus p peek P pause r resume u unpause a approve d done i ask h hold s skip t top q quit"
     ]
     actual = frame.split("\n", -1)
     expect(actual.size).to eq(40)
@@ -228,7 +228,7 @@ RSpec.describe Workspace::CockpitView do
       model = work_model([], [work_item("run:a", run: {"id" => "wr_9"}, text: "step build running", tmux: {"pane" => "%4"})])
       lines = render(model).split("\n", -1)
 
-      expect(lines).to include("── a task ".ljust(100, "─"), "Reason: step build running", "Run: wr_9", "Actions: f focus")
+      expect(lines).to include("── a task ".ljust(100, "─"), "Reason: step build running", "Run: wr_9", "Actions: f focus  p peek  P pause")
     end
 
     it "falls back to the id, no run and no actions for a bare work row" do

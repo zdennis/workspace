@@ -1730,11 +1730,14 @@ module Workspace
       member_rule: work_queue_member_rule, lock_namespace: lock_namespace, workflow_catalog: workflow_catalog, agent_running: config.method(:agent_running?),
       here: ->(member) { Commands::WorkflowStart::Here.new(workspace: member.workspace, path: member.path, caller_pane: nil) },
       branch_of: git.method(:head_name), merged_check: work_queue_merged_check)
-    work_queue_command = Commands::WorkQueue.new(caller_identity: caller_identity, store_factory: work_queue_store_for, history_factory: work_queue_history_for, advance: work_queue_advance,
-      project_advance: work_queue_project_advance, project_store_factory: project_work_queue_store_for, member_rule: work_queue_member_rule,
-      task_lists: WorkQueueTaskListSource.new(catalog: workflow_catalog, workflow_project: workflow_project, run_store: workflow_store, evidence: workflow_evidence),
-      decisions: workflow_engine, run_store: workflow_store, checkout: workspace_checkout, go: go_command, status_scope: status_scope,
-      agent_ensurer: ensure_agent_command, agent_running: config.method(:agent_running?), watch_loop: watch_loop, working_dir: working_dir, output: output, error_output: error_output, input: input)
+    build_work_queue_command = lambda do |output:, error_output:|
+      Commands::WorkQueue.new(caller_identity: caller_identity, store_factory: work_queue_store_for, history_factory: work_queue_history_for, advance: work_queue_advance,
+        project_advance: work_queue_project_advance, project_store_factory: project_work_queue_store_for, member_rule: work_queue_member_rule,
+        task_lists: WorkQueueTaskListSource.new(catalog: workflow_catalog, workflow_project: workflow_project, run_store: workflow_store, evidence: workflow_evidence),
+        decisions: workflow_engine, run_store: workflow_store, checkout: workspace_checkout, go: go_command, status_scope: status_scope,
+        agent_ensurer: ensure_agent_command, agent_running: config.method(:agent_running?), watch_loop: watch_loop, working_dir: working_dir, output: output, error_output: error_output, input: input)
+    end
+    work_queue_command = build_work_queue_command.call(output: output, error_output: error_output)
 
     work_queue_family = CLI::WorkQueue.new(work_queue_command: work_queue_command, common: common)
 
@@ -1787,6 +1790,8 @@ module Workspace
       cockpit_inbox_error_output = StringIO.new
       cockpit_ask_output = StringIO.new
       cockpit_ask_error_output = StringIO.new
+      cockpit_work_queue_output = StringIO.new
+      cockpit_work_queue_error_output = StringIO.new
       # The cockpit's own reader builds no run marks (dots, loops), which its rows never show, so a reread stays light.
       cockpit_work = build_work_command.call(reader: work_reader_over.call(status: workflow_status, monitor_for: ->(workspace) { WorkReader::DaemonMonitor.new(workspace: workspace, client: agent_snapshot_client) }, project_of: ->(workspace) { work_project_names_of.call[workspace] }, marks: false))
       Commands::Cockpit.new(
@@ -1807,6 +1812,9 @@ module Workspace
         ask: build_ask_command.call(output: cockpit_ask_output, error_output: cockpit_ask_error_output),
         ask_output: cockpit_ask_output,
         ask_error_output: cockpit_ask_error_output,
+        work_queue: build_work_queue_command.call(output: cockpit_work_queue_output, error_output: cockpit_work_queue_error_output),
+        work_queue_output: cockpit_work_queue_output,
+        work_queue_error_output: cockpit_work_queue_error_output,
         workspace_root: ->(name) { project_config.project_root_for(name) },
         project_detector: project_detector,
         env: env

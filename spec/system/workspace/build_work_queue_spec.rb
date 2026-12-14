@@ -65,6 +65,24 @@ RSpec.describe "Workspace.build_cli work queue wiring" do
     end
   end
 
+  it "gives the cockpit its own Commands::WorkQueue over captured output, the class the work-queue verb runs" do
+    Dir.mktmpdir("workspace-wq-cockpit") do |home|
+      given = nil
+      cockpit = instance_double(Workspace::Commands::Cockpit, call: nil)
+      allow(Workspace::Commands::Cockpit).to receive(:new) do |**kwargs|
+        given = kwargs
+        cockpit
+      end
+      cli = Workspace.build_cli(output: StringIO.new, error_output: StringIO.new, input: StringIO.new, env: {"HOME" => home}, exit_handler: FakeExitHandler)
+
+      cli.run(["cockpit", "--once"])
+
+      expect(given[:work_queue]).to be_a(Workspace::Commands::WorkQueue)
+      expect(given[:work_queue_output]).to be_a(StringIO)
+      expect(given[:work_queue_error_output]).to be_a(StringIO)
+    end
+  end
+
   it "answers a real work-queue list --json against a workspace in a throwaway home" do
     Dir.mktmpdir("workspace-wq-real") do |home|
       saved = ENV.to_h

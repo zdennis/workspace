@@ -1113,4 +1113,244 @@ RSpec.describe Workspace::Commands::Cockpit do
       follow_thread_ended
     end
   end
+  describe "the item keys of a work row" do
+    let(:calls) { [] }
+    let(:wq_output) { StringIO.new }
+    let(:wq_error_output) { StringIO.new }
+    let(:workflow_output) { StringIO.new }
+    let(:workflow_error_output) { StringIO.new }
+    let(:document) { {"schema_version" => 1, "ok" => true, "cursor" => "d1.5", "situations" => [], "counts" => {}} }
+    let(:move_error) { nil }
+    let(:row) { {} }
+    let(:work_queue_double) do
+      recorded = calls
+      out = wq_output
+      refuse = move_error
+      Class.new do
+        %i[hold release skip].each do |verb|
+          define_method(verb) do |id:, name: nil, project: nil|
+            recorded << [verb, {id: id, name: name, project: project}]
+            out.puts "#{verb} done for #{id}"
+            out.puts "second line"
+            []
+          end
+        end
+
+        define_method(:move) do |id:, name: nil, project: nil, top: false, if_revision: nil, before: nil, after: nil, bottom: false|
+          recorded << [:move, {id: id, name: name, project: project, top: top, if_revision: if_revision}]
+          raise refuse if refuse
+          out.puts "Moved #{id} to position 1"
+          []
+        end
+      end.new
+    end
+    let(:workflow_double) do
+      recorded = calls
+      Class.new do
+        define_method(:pause) do |run:, interrupt: false, reason: nil, caller_pane: nil|
+          recorded << [:pause, {run: run, interrupt: interrupt, reason: reason, caller_pane: caller_pane}]
+          {"outcome" => "paused", "message" => "Paused. Nothing new starts.\nRun it again."}
+        end
+
+        define_method(:unpause) do |run:, caller_pane: nil|
+          recorded << [:unpause, {run: run, caller_pane: caller_pane}]
+          {"outcome" => "unpaused", "message" => "Started the step that was held."}
+        end
+      end.new
+    end
+    let(:reads) { [] }
+    let(:work_items) do
+      list = [row]
+      seen = reads
+      lambda do
+        seen << 1
+        list
+      end
+    end
+    let(:command) do
+      described_class.new(digest_factory: digest_factory, view: view, terminal_factory: terminal_factory,
+        output: output, clock: clock, work_interval: 60, work_items: work_items,
+        work_queue: work_queue_double, work_queue_output: wq_output, work_queue_error_output: wq_error_output,
+        workflow: workflow_double, workflow_output: workflow_output, workflow_error_output: workflow_error_output,
+        env: {"TMUX_PANE" => "%1"})
+    end
+
+    def queue_row(id, queue:, position: 1, state: "queued", code: "queued", revision: 4, queued_ahead: position - 1)
+      {"id" => id, "kind" => "queue", "state" => state, "title" => "job #{id}", "workspace" => queue["workspace"], "project" => "proj",
+       "queue" => queue, "position" => position, "queued_ahead" => queued_ahead, "queue_revision" => revision, "tmux" => {}, "run" => nil,
+       "reason" => {"code" => code, "text" => "waits", "since" => "2026-12-06T11:00:00Z"}}
+    end
+
+    def run_row(code: "working")
+      {"id" => "run:wr_9", "kind" => "run", "state" => "running", "title" => "a run", "workspace" => "ws", "project" => "proj",
+       "queue" => nil, "tmux" => {}, "run" => {"id" => "wr_9"}, "reason" => {"code" => code, "text" => "going", "since" => nil}}
+    end
+
+    def wait_for(text, key)
+      {until: -> { last_frame.include?(text) }, key: key}
+    end
+
+    context "with a queued item of a workspace queue at position 2" do
+      let(:row) { queue_row("queue:ws:abc", queue: {"workspace" => "ws"}, position: 2) }
+
+      it "h calls nothing on n" do
+        keys.replace([wait_for("job queue:ws:abc", "h"), wait_for("Hold queue item abc? (y/N)", "n"), wait_for("Cancelled: Hold queue item abc", "q")])
+
+        run_cockpit
+
+        expect(calls).to eq([])
+      end
+
+      it "h holds the item in its own workspace queue after y" do
+        keys.replace([wait_for("job queue:ws:abc", "h"), wait_for("Hold queue item abc? (y/N)", "y"), wait_for("hold done for abc", "x"), {until: -> { reads.size >= 2 }, key: "q"}])
+
+        run_cockpit
+
+        expect(calls).to eq([[:hold, {id: "abc", name: "ws", project: nil}]])
+        expect(reads.size).to be >= 2
+      end
+
+      it "t asks, then moves to top with the revision the item was read at" do
+        keys.replace([wait_for("job queue:ws:abc", "t"), wait_for("Move queue item abc to the top of its queue? (y/N)", "y"), wait_for("Moved abc to position 1", "q")])
+
+        run_cockpit
+
+        expect(calls).to eq([[:move, {id: "abc", name: "ws", project: nil, top: true, if_revision: 4}]])
+      end
+
+      it "t calls nothing on n" do
+        keys.replace([wait_for("job queue:ws:abc", "t"), wait_for("(y/N)", "n"), wait_for("Cancelled: Move", "q")])
+
+        run_cockpit
+
+        expect(calls).to eq([])
+      end
+
+      it "u and s are not offered" do
+        keys.replace([wait_for("job queue:ws:abc", "s"), wait_for("not available", "u"), wait_for("not available", "q")])
+
+        run_cockpit
+
+        expect(calls).to eq([])
+      end
+
+      context "when the queue moved on" do
+        let(:move_error) { Workspace::Error.new("The queue changed since it was read (revision 5).\nRun `workspace work-queue list` and try again.", code: "stale_revision") }
+
+        it "shows the stale revision error on the status line" do
+          keys.replace([wait_for("job queue:ws:abc", "t"), wait_for("(y/N)", "y"), wait_for("The queue changed since it was read", "q")])
+
+          run_cockpit
+
+          expect(calls.size).to eq(1)
+          expect(last_frame).to include("The queue changed since it was read (revision 5).")
+        end
+      end
+    end
+
+    context "with a queued item on hold in a project queue" do
+      let(:row) { queue_row("queue:@app:p7", queue: {"project" => "app"}, code: "on_hold") }
+
+      it "u releases it with project: and no name" do
+        keys.replace([wait_for("job queue:@app:p7", "u"), wait_for("Release queue item p7 from hold? (y/N)", "y"), wait_for("release done for p7", "q")])
+
+        run_cockpit
+
+        expect(calls).to eq([[:release, {id: "p7", name: nil, project: "app"}]])
+      end
+
+      it "u calls nothing on n" do
+        keys.replace([wait_for("job queue:@app:p7", "u"), wait_for("(y/N)", "n"), wait_for("Cancelled", "q")])
+
+        run_cockpit
+
+        expect(calls).to eq([])
+      end
+    end
+
+    context "with an item held for a person in a project queue" do
+      let(:row) { queue_row("queue:@app:h1", queue: {"project" => "app"}, state: "needs_you", code: "held") }
+
+      it "s skips it after y and not after n" do
+        keys.replace([wait_for("job queue:@app:h1", "s"), wait_for("Skip queue item h1? (y/N)", "n"), wait_for("Cancelled", "s"), wait_for("(y/N)", "y"), wait_for("skip done for h1", "q")])
+
+        run_cockpit
+
+        expect(calls).to eq([[:skip, {id: "h1", name: nil, project: "app"}]])
+      end
+    end
+
+    context "with a running run" do
+      let(:row) { run_row }
+
+      it "P pauses it after y, with the caller pane and no interrupt" do
+        keys.replace([wait_for("a run", "P"), wait_for("Pause run wr_9? (y/N)", "y"), wait_for("Paused. Nothing new starts.", "q")])
+
+        run_cockpit
+
+        expect(calls).to eq([[:pause, {run: "wr_9", interrupt: false, reason: nil, caller_pane: "%1"}]])
+      end
+
+      it "P calls nothing on n" do
+        keys.replace([wait_for("a run", "P"), wait_for("(y/N)", "n"), wait_for("Cancelled: Pause run wr_9", "q")])
+
+        run_cockpit
+
+        expect(calls).to eq([])
+      end
+    end
+
+    context "with a paused run" do
+      let(:row) { run_row(code: "paused") }
+
+      it "u unpauses it after y" do
+        keys.replace([wait_for("a run", "u"), wait_for("Unpause run wr_9? (y/N)", "y"), wait_for("Started the step that was held.", "q")])
+
+        run_cockpit
+
+        expect(calls).to eq([[:unpause, {run: "wr_9", caller_pane: "%1"}]])
+      end
+    end
+
+    context "when the item changes before y" do
+      let(:state) { {row: queue_row("queue:ws:abc", queue: {"workspace" => "ws"}, position: 2)} }
+      let(:work_items) do
+        shared = state
+        -> { [shared[:row]] }
+      end
+      let(:command) do
+        described_class.new(digest_factory: digest_factory, view: view, terminal_factory: terminal_factory,
+          output: output, clock: clock, work_interval: 0.01, work_items: work_items,
+          work_queue: work_queue_double, work_queue_output: wq_output, work_queue_error_output: wq_error_output)
+      end
+
+      it "does nothing when the item moved to another place" do
+        shared = state
+        keys.replace([
+          wait_for("ws#2", "t"),
+          {until: -> { last_frame.include?("(y/N)") && shared.update(row: shared[:row].merge("position" => 3, "queued_ahead" => 2)) }, key: nil},
+          wait_for("ws#3", "y"),
+          wait_for("the item changed or is gone; nothing done", "q")
+        ])
+
+        run_cockpit
+
+        expect(calls).to eq([])
+      end
+
+      it "moves with the revision the person confirmed when the queue's revision changed since" do
+        shared = state
+        keys.replace([
+          wait_for("ws#2", "t"),
+          {until: -> { last_frame.include?("(y/N)") && shared.update(row: shared[:row].merge("queue_revision" => 5)) }, key: nil},
+          {until: -> { sleep 0.1 }, key: "y"},
+          wait_for("Moved abc", "q")
+        ])
+
+        run_cockpit
+
+        expect(calls.map { |c| [c[0], c[1][:if_revision]] }).to eq([[:move, 4]])
+      end
+    end
+  end
 end

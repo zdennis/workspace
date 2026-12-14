@@ -326,9 +326,9 @@ RSpec.describe Workspace::CockpitModel do
     end
   end
   describe "work rows" do
-    def item(id, state: "queued", kind: "queue", workspace: "ws", queue: nil, position: 1, pane: nil)
+    def item(id, state: "queued", kind: "queue", workspace: "ws", queue: nil, position: 1, pane: nil, queued_ahead: position - 1)
       {"id" => id, "kind" => kind, "workspace" => workspace, "state" => state, "title" => id,
-       "queue" => queue || {"workspace" => workspace}, "position" => position, "tmux" => {"pane" => pane}}
+       "queue" => queue || {"workspace" => workspace}, "position" => position, "queued_ahead" => queued_ahead, "tmux" => {"pane" => pane}}
     end
 
     def work_ids(model)
@@ -416,11 +416,77 @@ RSpec.describe Workspace::CockpitModel do
       expect(model.rows.map { |s| s["key"] }).to eq(["n"])
     end
 
-    it "offers focus on a work row with a pane and a workspace only" do
+    it "offers focus and peek on a work row with a pane and a workspace only" do
       model = described_class.new(nil, work: [item("run:r", state: "running", kind: "run", pane: "%3"), item("queue:ws:1")])
 
-      expect(model.work_rows.map { |row| model.actions_for(row) }).to eq([["f"], []])
+      expect(model.work_rows.map { |row| model.actions_for(row) }).to eq([%w[f p], %w[h]])
       expect(model.actions_for(nil)).to eq([])
+    end
+
+    describe "item keys" do
+      def keys_of(**given)
+        extra = given.delete(:extra) || {}
+        row = item("queue:ws:7", **given).merge(extra)
+        described_class.new(nil, work: [row]).work_rows.first.then { |r| described_class.new.actions_for(r) }
+      end
+
+      def run_item(code: "working", state: "running")
+        item("run:r1", state: state, kind: "run", queue: {}).merge("run" => {"id" => "wr_1"}, "reason" => {"code" => code})
+      end
+
+      def keys_of_row(row)
+        model = described_class.new(nil, work: [row])
+        model.actions_for(model.work_rows.first)
+      end
+
+      it "offers hold on a queued item and move to top once a queued item sits ahead of it" do
+        expect(keys_of(position: 1)).to eq(%w[h])
+        expect(keys_of(position: 2)).to eq(%w[h t])
+      end
+
+      it "offers no move to top to a queued item behind only an active one" do
+        active = item("queue:ws:1", state: "running", position: 1)
+        queued = item("queue:ws:2", position: 2, queued_ahead: 0)
+        model = described_class.new(nil, work: [active, queued])
+
+        expect(model.actions_for(model.work_row("work:queue:ws:2"))).to eq(%w[h])
+      end
+
+      it "offers move to top on the second of two queued items only" do
+        first = item("queue:ws:1", position: 1, queued_ahead: 0)
+        second = item("queue:ws:2", position: 2, queued_ahead: 1)
+        model = described_class.new(nil, work: [first, second])
+
+        expect([first, second].map { |r| model.actions_for(model.work_row("work:#{r["id"]}")) }).to eq([%w[h], %w[h t]])
+      end
+
+      it "offers release on an item on hold, by reason code or flag" do
+        expect(keys_of(position: 3, extra: {"reason" => {"code" => "on_hold"}})).to eq(%w[u t])
+        expect(keys_of(position: 1, extra: {"on_hold" => {"at" => "x"}})).to eq(%w[u])
+      end
+
+      it "offers skip on a queue item held for a person, in a project queue too" do
+        row = item("queue:@app:9", state: "needs_you", workspace: nil, queue: {"project" => "app"})
+
+        expect(keys_of_row(row)).to eq(%w[s])
+      end
+
+      it "offers pause on a running run and unpause on a paused one" do
+        expect(keys_of_row(run_item)).to eq(%w[P])
+        expect(keys_of_row(run_item(code: "paused"))).to eq(%w[u])
+      end
+
+      it "offers nothing to a queue item with no queue owner or a running one with no run" do
+        expect(keys_of(position: 2, queue: {})).to eq([])
+        expect(keys_of_row(item("run:r", state: "running", kind: "run"))).to eq([])
+      end
+
+      it "finds a work row by its row id" do
+        model = described_class.new(nil, work: [item("queue:ws:1")])
+
+        expect(model.work_row("work:queue:ws:1")["id"]).to eq("queue:ws:1")
+        expect(model.work_row("work:nope")).to be_nil
+      end
     end
   end
 end

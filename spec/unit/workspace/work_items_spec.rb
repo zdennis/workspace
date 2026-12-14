@@ -159,6 +159,13 @@ RSpec.describe Workspace::WorkItems do
       expect(items.last).to include("queue" => {"workspace" => "alpha"}, "queue_revision" => 7)
     end
 
+    it "counts the queued items ahead of each queue item, not the active ones" do
+      items = build(queue_items: [queued_item("a1", "active"), queued_item("b2"), queued_item("c3")])
+      expect(items.map { |i| i["queued_ahead"] }).to eq([0, 0, 1])
+      project = builder.project_items(project: "proj", queue_items: [queued_item("a1", "held"), queued_item("b2"), queued_item("c3")])
+      expect(project.map { |i| i["queued_ahead"] }).to eq([0, 0, 1])
+    end
+
     it "keeps a position after an item left out because its run is listed" do
       active = queued_item("a1", "active").merge("result" => {"run_id" => "wr_1"})
       items = build(runs: [run("wr_1")], queue_items: [active, queued_item("b2")])
