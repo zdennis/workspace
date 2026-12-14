@@ -47,23 +47,54 @@ RSpec.describe "workspace workflow attempts through build_cli" do
     expect(evidence).to include("name" => "plan.1.out.0.plan.md", "sha256" => Digest::SHA256.hexdigest("plan"))
     expect(File.read(File.join(config.workflow_evidence_dir, "wr_2611010900wired", "plan.1.out.0.plan.md"))).to eq("plan")
   end
-  it "removes the evidence of an archived run pruned when a run ends" do
-    config = Workspace::Config.new
+  def seed_archive(config, count)
     FileUtils.mkdir_p(config.workflow_archive_dir)
-    Workspace::WorkflowRunStore::ARCHIVE_LIMIT.times do |n|
+    count.times do |n|
       id = format("wr_old%03d", n)
       File.write(File.join(config.workflow_archive_dir, "#{id}.json"), JSON.generate("id" => id, "workflow" => "rpiv", "state" => "completed", "current" => "plan", "definition" => {"steps" => [{"id" => "plan"}]}, "ended_at" => format("2026-01-01T00:%02d:%02dZ", n / 60, n % 60), "steps" => {"plan" => {"attempts" => []}}))
+      File.utime(Time.utc(2026, 1, 1, 0, n), Time.utc(2026, 1, 1, 0, n), File.join(config.workflow_archive_dir, "#{id}.json"))
     end
+  end
+
+  def start_running_run(config, id)
+    store = Workspace::WorkflowRunStore.new(dir: config.workflow_runs_dir, archive_dir: config.workflow_archive_dir, id_generator: -> { id })
+    store.create("workflow" => "rpiv", "workspace" => "app", "state" => "running", "current" => "plan", "worktree" => ENV.fetch("HOME"), "definition" => {"steps" => [{"id" => "plan"}]}, "steps" => {"plan" => {"attempts" => []}})
+  end
+
+  def cancel(id, error_output = StringIO.new)
+    Workspace.build_cli(output: StringIO.new, error_output: error_output, input: StringIO.new, env: {}, exit_handler: FakeExitHandler).run(["workflow", "cancel", id])
+  end
+
+  it "prunes the oldest run and its evidence, leaving its summary line, when a run ends past keep_runs" do
+    config = Workspace::Config.new
+    Workspace::ProjectSettings.new(config: config).save_global("workflows" => {"archive" => {"keep_runs" => 3}})
+    seed_archive(config, 3)
     evidence = File.join(config.workflow_evidence_dir, "wr_old000")
     FileUtils.mkdir_p(evidence)
     File.write(File.join(evidence, "plan.1.out.0.plan.md"), "plan")
-    store = Workspace::WorkflowRunStore.new(dir: config.workflow_runs_dir, archive_dir: config.workflow_archive_dir, id_generator: -> { "wr_2611010900prune" })
-    store.create("workflow" => "rpiv", "workspace" => "app", "state" => "running", "current" => "plan", "worktree" => ENV.fetch("HOME"), "definition" => {"steps" => [{"id" => "plan"}]}, "steps" => {"plan" => {"attempts" => []}})
+    start_running_run(config, "wr_2611010900prune")
 
-    Workspace.build_cli(output: StringIO.new, error_output: StringIO.new, input: StringIO.new, env: {}, exit_handler: FakeExitHandler).run(["workflow", "cancel", "wr_2611010900prune"])
+    cancel("wr_2611010900prune")
 
-    expect(File.exist?(File.join(config.workflow_archive_dir, "wr_old000.json"))).to be(false)
+    expect(Dir.children(config.workflow_archive_dir).grep(/\.json\z/).sort).to eq(%w[wr_2611010900prune.json wr_old001.json wr_old002.json])
     expect(File.exist?(evidence)).to be(false)
+    expect(File.read(config.workflow_runs_summary_path)).to include("wr_old000").and include("wr_2611010900prune")
+  end
+
+  it "cancels, warns and prunes nothing when the global config can't be read" do
+    config = Workspace::Config.new
+    seed_archive(config, 3)
+    start_running_run(config, "wr_2611010900broken")
+    path = Workspace::ProjectSettings.new(config: config).global_config_path
+    FileUtils.mkdir_p(File.dirname(path))
+    File.write(path, "workflows: [unclosed\n")
+    errors = StringIO.new
+
+    cancel("wr_2611010900broken", errors)
+
+    expect(File.exist?(File.join(config.workflow_archive_dir, "wr_2611010900broken.json"))).to be(true)
+    expect(Dir.children(config.workflow_archive_dir).grep(/\.json\z/).size).to eq(4)
+    expect(errors.string).to match(/kept until the config is fixed/)
   end
   describe "workflow audit" do
     let(:config) { Workspace::Config.new }

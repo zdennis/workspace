@@ -16,7 +16,7 @@ RSpec.describe Workspace::WorkflowArchiveKeeper do
   let(:archive_dir) { File.join(state, "archive") }
   let(:evidence_dir) { File.join(state, "evidence") }
   let(:summary_path) { File.join(state, "runs-summary.jsonl") }
-  let(:store) { Workspace::WorkflowRunStore.new(dir: File.join(state, "runs"), archive_dir: archive_dir, archive_limit: 100_000) }
+  let(:store) { Workspace::WorkflowRunStore.new(dir: File.join(state, "runs"), archive_dir: archive_dir) }
   let(:evidence) { Workspace::WorkflowEvidence.new(dir: evidence_dir) }
   let(:summary_log) { Workspace::WorkflowRunSummaryLog.new(path: summary_path) }
   let(:loader) { Workspace::WorkflowRunLoader.new(store: store) }

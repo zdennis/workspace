@@ -5736,7 +5736,7 @@ RSpec.describe Workspace::Commands::Workflow do
 
     it "prints the header with runs read, runs stored and the store note" do
       insights_command.insights(workflow: "flow", runs: 20)
-      expect(output.string.lines.first).to eq("Insights for flow: 4 runs read, of 9 matching runs stored. The store as a whole keeps only the newest 200 finished runs, so older ones are gone.\n")
+      expect(output.string.lines.first).to eq("Insights for flow: 4 runs read, of 9 matching runs stored. The store as a whole keeps only the newest finished runs (`workflows.archive.keep_runs`), so older ones are gone.\n")
     end
 
     it "passes the run count, window and scope filter to the reader" do

@@ -934,9 +934,9 @@ module Workspace
           "no result (cancelled, or restarted by a resume) is not in ATTEMPTS, but its tokens are in TOKENS/RUN, as in the",
           "run's budget, so a step can show tokens with no finished attempts; a note under the table says when that happens.",
           "",
-          "--last counts the runs that started in the last DURATION (30d, 2w, 12h, 90m). Finished runs are kept up to",
-          "200, so a long window may hold fewer than were made. A run file that cannot be read is counted in",
-          "unreadable (a damaged file of another workflow too, since its workflow cannot be told) and the command exits 3 (status partial) because the figures are then incomplete."
+          "--last counts the runs that started in the last DURATION (30d, 2w, 12h, 90m). Only the newest finished runs are",
+          "kept (`workflows.archive.keep_runs`), so a long window may hold fewer than were made. A run file that cannot be read",
+          "is counted in unreadable (a damaged file of another workflow too, since its workflow cannot be told) and the command exits 3 (status partial) because the figures are then incomplete."
         ],
         options: [
           ["--last DURATION", "Only runs started in the last DURATION (30d, 2w, 12h, 90m); a bare number means seconds"],
@@ -1005,7 +1005,7 @@ module Workspace
           "",
           "Thresholds: with fewer than 3 runs it prints \"Not enough runs\" and no rankings. A rejection theme needs the same key in",
           "3 different runs; three rejections in one run count once, and anything less is listed as a single observation.",
-          "The store keeps the newest 200 finished runs across all workflows, so older runs may be gone.",
+          "The store keeps the newest finished runs (`workflows.archive.keep_runs`) across all workflows, so older runs may be gone.",
           "",
           "Exit codes: 0 (also when the workflow has no runs), 1 for a usage error, 3 with status partial when a run file cannot be read,",
           "since the figures are then incomplete."

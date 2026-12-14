@@ -14,8 +14,8 @@ RSpec.describe Workspace::WorkflowRunStore do
   let(:archive_dir) { File.join(@dir, ".workflows", "archive") }
   let(:now) { [Time.utc(2026, 10, 4, 12, 0, 0)] }
   let(:ids) { %w[wr_1 wr_2 wr_3] }
-  let(:archive_limit) { described_class::ARCHIVE_LIMIT }
-  subject(:store) { described_class.new(dir: runs_dir, archive_dir: archive_dir, clock: -> { now.first }, id_generator: -> { ids.shift }, archive_limit: archive_limit) }
+  let(:after_archive) { nil }
+  subject(:store) { described_class.new(dir: runs_dir, archive_dir: archive_dir, clock: -> { now.first }, id_generator: -> { ids.shift }, after_archive: after_archive) }
 
   # The least a run file holds to be read as a run: a current step among its steps and in its definition.
   let(:whole) do
@@ -799,43 +799,85 @@ RSpec.describe Workspace::WorkflowRunStore do
     expect(store.record_event("wr_1", "run_started")).to be_nil
   end
 
-  context "with an archive limit of 2" do
-    let(:archive_limit) { 2 }
+  describe "after_archive" do
+    let(:archived) { [] }
+    let(:after_archive) { ->(run) { archived << run } }
 
-    it "keeps the newest finished runs and removes the rest" do
-      3.times do |n|
-        create
-        store.record_event("wr_#{n + 1}", "run_started")
-        store.change("wr_#{n + 1}") { |run| merged(run, "state" => "completed", "ended_at" => "2026-10-04T13:00:0#{n}Z") }
+    def finish(id, n = 1)
+      store.change(id) { |run| merged(run, "state" => "completed", "ended_at" => "2026-10-04T13:00:0#{n}Z") }
+    end
+
+    it "is called after the run's lock is released" do
+      # The archive step deletes the lock file, so the probe opens the one the change holds while it is still there.
+      held = nil
+      taken = {}
+      probe = ->(_run) { taken[:after] = held.flock(File::LOCK_EX | File::LOCK_NB) }
+      probing = described_class.new(dir: runs_dir, archive_dir: archive_dir, id_generator: -> { "wr_1" }, after_archive: probe)
+      probing.create({"workflow" => "rpiv", "workspace" => "app", "state" => "running"}.merge(whole))
+      probing.change("wr_1") do |run|
+        held = File.open(File.join(runs_dir, "wr_1.lock"))
+        taken[:during] = held.flock(File::LOCK_EX | File::LOCK_NB)
+        merged(run, "state" => "completed", "ended_at" => "2026-10-04T13:00:01Z")
       end
 
-      expect(Dir.children(archive_dir).sort).to eq(%w[wr_2.events.jsonl wr_2.json wr_3.events.jsonl wr_3.json])
+      expect(taken).to eq(during: false, after: 0)
+    ensure
+      held&.close
+    end
+
+    it "is not called for a run that is still going" do
+      create
+      store.change("wr_1") { |run| merged(run, "current" => "plan") }
+
+      expect(archived).to be_empty
+    end
+
+    it "is called once with the run, which is by then in the archive" do
+      create
+      finish("wr_1")
+
+      expect(archived.map(&:id)).to eq(["wr_1"])
+      expect(archived.first).to be_a(Workspace::WorkflowRun)
+      expect(File.exist?(File.join(archive_dir, "wr_1.json"))).to be(true)
+    end
+
+    it "is called, then run_not_active is raised, when a finished run was still in the runs directory" do
+      create
+      path = File.join(runs_dir, "wr_1.json")
+      File.write(path, JSON.generate(JSON.parse(File.read(path)).merge("state" => "completed", "ended_at" => "2026-10-04T13:00:01Z")))
+
+      expect { store.change("wr_1") { |run| run } }.to raise_error(Workspace::Error) { |e| expect(e.code).to eq("run_not_active") }
+      expect(archived.map(&:id)).to eq(["wr_1"])
+    end
+
+    it "is not called when the move to the archive failed" do
+      create
+      FileUtils.mkdir_p(File.dirname(archive_dir))
+      File.write(archive_dir, "a file where the archive directory should be")
+
+      expect { finish("wr_1") }.to raise_error(Workspace::Error)
+      expect(archived).to be_empty
+    end
+
+    context "when it raises" do
+      let(:after_archive) { ->(_run) { raise "boom" } }
+
+      it "still returns the run" do
+        create
+
+        expect(finish("wr_1").state).to eq("completed")
+      end
     end
   end
 
-  it "removes the evidence of a run it prunes and of no other" do
-    evidence = Workspace::WorkflowEvidence.new(dir: File.join(@dir, "ev"))
-    pruning = described_class.new(dir: runs_dir, archive_dir: archive_dir, id_generator: -> { ids.shift }, evidence: evidence, archive_limit: 1)
-    3.times do |n|
-      pruning.create({"state" => "running"}.merge(whole))
-      FileUtils.mkdir_p(File.join(@dir, "ev", "wr_#{n + 1}"))
+  it "deletes nothing without after_archive, however many runs it archives" do
+    ids.replace((1..6).map { |n| "wr_#{n}" })
+    6.times do |n|
+      create
+      store.change("wr_#{n + 1}") { |run| merged(run, "state" => "completed", "ended_at" => "2026-10-04T13:00:0#{n}Z") }
     end
-    FileUtils.mkdir_p(File.join(@dir, "ev", "wr_other"))
-    pruning.change("wr_1") { |run| merged(run, "state" => "completed", "ended_at" => "2026-10-04T13:00:01Z") }
-    pruning.change("wr_2") { |run| merged(run, "state" => "completed", "ended_at" => "2026-10-04T13:00:02Z") }
 
-    expect(Dir.children(File.join(@dir, "ev")).sort).to eq(%w[wr_2 wr_3 wr_other])
-  end
-
-  it "removes a pruned run's evidence before its archive file, so a crash leaves it prunable" do
-    seen = []
-    archive = archive_dir
-    evidence = Struct.new(:seen, :archive) { def remove(id) = seen << File.exist?(File.join(archive, "#{id}.json")) }.new(seen, archive)
-    pruning = described_class.new(dir: runs_dir, archive_dir: archive_dir, id_generator: -> { ids.shift }, evidence: evidence, archive_limit: 0)
-    pruning.create({"state" => "running"}.merge(whole))
-    pruning.change("wr_1") { |run| merged(run, "state" => "completed", "ended_at" => "2026-10-04T13:00:01Z") }
-
-    expect(seen).to eq([true])
+    expect(Dir.children(archive_dir).sort).to eq((1..6).map { |n| "wr_#{n}.json" })
   end
 
   it "reports a store it can't write as an error" do
