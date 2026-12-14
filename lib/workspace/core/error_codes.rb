@@ -283,7 +283,7 @@ module Workspace
       "template_builtin_readonly" => "template edit: the tmuxinator template is built in and can't be edited; copy it with template new. details.template, details.path.",
       "invalid_recipe" => "A library recipe has a field that isn't allowed (library add/update, start --recipe). details.ref, details.problems.",
       "recipe_workflow_conflict" => "start --recipe named a workflow recipe and a flag that run cannot use. details.ref, details.workflow, details.flags.",
-      "library_entry_exists" => "library add would replace an entry with different content; pass --force.",
+      "library_entry_exists" => "library add would replace an entry with different content; pass --force. Also in the problems of library install without a REF: a source holds an entry that differs from the one in the global library (pass --force), or from one an installed bundle holds (--force doesn't help).",
       "library_source_missing" => "The file to add doesn't exist, or a linked entry's target can't be read (also library install, including --dry-run, and uninstall without --force).",
       "library_install_exists" => "library install would replace a worktree copy that has different content; pass --force.",
       "library_kind_not_copyable" => "library install or uninstall was given an entry that is not an agent or skill.",

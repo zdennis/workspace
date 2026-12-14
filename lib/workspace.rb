@@ -1179,7 +1179,7 @@ module Workspace
     ui_app_probe = UiAppProbe.new(osascript: ui_osascript || OsascriptRunner.new(command: ["osascript", "-l", "JavaScript"]))
     ui_command = Commands::Ui.new(output: output, notes: notes_command, app_probe: ui_app_probe)
     workspace_checkout = WorkspaceCheckout.new(git: git, project_config: project_config, project_detector: project_detector)
-    library_source_installer = LibrarySourceInstaller.new(store: library.global_store, state_dir: config.state_dir,
+    library_source_installer = LibrarySourceInstaller.new(store: library.global_store, state_dir: config.state_dir, owners: bundle_store.method(:library_owners),
       source_dirs: LibrarySourceDirs.new(config_resolver: config_resolver, state_dir: config.state_dir),
       fetcher: LibrarySourceFetcher.new(runner: library_source_runner || GithubSourceClient.method(:run)))
     library_command = Commands::Library.new(library: library, output: output, input: input, event_log: event_log,
