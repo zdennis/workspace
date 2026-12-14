@@ -556,6 +556,22 @@ RSpec.describe Workspace::WorkQueueLook do
         not_ended
       end
 
+      %w[paused parked].each do |renamed|
+        it "keeps the run when a #{renamed} hold hid what was in the way and the queue is paused for an earlier stop" do
+          snapshots.replace([queue_of(held.merge("reason" => renamed), paused: "waiting_you")])
+
+          expect(decision).to in_the_way({"problem" => "cleared"})
+          not_ended
+        end
+
+        it "ends the run after a #{renamed} hold once the queue is not paused" do
+          snapshots.replace([queue_of(held.merge("reason" => renamed))])
+
+          expect(decision).to unknown
+          expect(engine).to have_received(:fail_run).once
+        end
+      end
+
       it "brings what is in the way up to date" do
         snapshots.replace([queue_of(held, paused: "failed_work_on_branch")])
         checkout(false, {"problem" => "switched"})

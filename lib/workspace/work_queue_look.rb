@@ -24,6 +24,10 @@ module Workspace
     # step's `"gate": []`) and ArgumentError (a step's `"timeout": "x"`).
     READ_ERRORS = [Workspace::Error, NoMethodError, TypeError, ArgumentError, SystemCallError].freeze
 
+    # The reasons of a held item whose run a person may be about to resume.
+    LEFT_REASONS = [WorkQueueItem::FAILED_WORK, "paused", "parked"].freeze
+    private_constant :LEFT_REASONS
+
     # What to do with the item.
     #
     # @!attribute [r] outcome
@@ -152,10 +156,11 @@ module Workspace
       WorkQueueBranchCheck::Result.new(safe: false, detail: {"problem" => "unreadable"})
     end
 
-    # Whether the queue paused over this item's leftover work and nobody has resumed it: the person may be about to
-    # resume the run. The queue's reason is read too, since a `workflow pause` renames the item's hold.
+    # Whether the queue is paused and this item may be held over leftover work: the person may be about to resume the
+    # run. A `workflow pause` or a parked resume renames the item's hold, and a queue keeps the first reason it paused
+    # for, so neither reason alone says it.
     def left_to_person?(queue, item)
-      !queue["paused"].nil? && [item["reason"], queue["paused"]["reason"]].include?(WorkQueueItem::FAILED_WORK)
+      !queue["paused"].nil? && (queue["paused"]["reason"] == WorkQueueItem::FAILED_WORK || LEFT_REASONS.include?(item["reason"]))
     end
 
     def failed_work(run, detail)
