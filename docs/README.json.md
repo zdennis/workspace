@@ -164,7 +164,7 @@ The same pane list carries `waits` per pane: every open wait as `agent_id`, `too
 
 ## Work
 
-`work --json` prints `{"schema_version":1,"ok":true,"items":[...],"dormant":N,"digest":{"cursor","counts"},"warnings":[...],"complete":true}`. Each item is `{id,kind,project,workspace,title,state,reason,run,tmux,holds,blocked_by,actions}`; `actions` entries are `{label,argv,needs}`. A bad `--since` is a `usage` error. See [README.work.md](README.work.md).
+`work --json` prints `{"schema_version":1,"ok":true,"items":[...],"dormant":N,"digest":{"cursor","counts"},"warnings":[...],"complete":true}`. Each item is `{id,kind,project,workspace,title,state,reason,run,tmux,holds,blocked_by,actions}`; `actions` entries are `{label,argv,needs}`. `blocked_by` entries are `{kind:"lock",resource,holder}` or `{kind:"queue_item",id,title,until,state[,commit]}`; a queued item with unmet needs has `reason.code` `need_waiting` or `need_failed`. A bad `--since` is a `usage` error. See [README.work.md](README.work.md).
 
 ## Capture
 

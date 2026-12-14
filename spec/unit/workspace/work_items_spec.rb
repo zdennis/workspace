@@ -47,7 +47,7 @@ RSpec.describe Workspace::WorkItems do
       lock = {"code" => "waiting_lock", "since" => "2026-12-06T11:59:00Z", "details" => {"resource" => "devenv", "holder" => {"run_id" => "wr_9"}}, "actions" => []}
       item = build(runs: [run("wr_1", current: {"reason" => lock})]).first
       expect(item["state"]).to eq("waiting")
-      expect(item["blocked_by"]).to eq([{"resource" => "devenv", "holder" => {"run_id" => "wr_9"}}])
+      expect(item["blocked_by"]).to eq([{"kind" => "lock", "resource" => "devenv", "holder" => {"run_id" => "wr_9"}}])
     end
 
     it "is waiting while a retry backoff runs, and while background work runs" do
@@ -144,6 +144,52 @@ RSpec.describe Workspace::WorkItems do
       ])
       expect(item["run"]["id"]).to eq("wr_7")
       expect(item["reason"]["text"]).to eq("gate")
+    end
+  end
+
+  describe "a queued item with needs" do
+    def need_item(id, state, needs)
+      {"id" => id, "kind" => "workflow", "spec" => {"workflow" => "rpiv"}, "state" => state, "added_at" => "2026-12-06T08:00:00Z", "needs" => needs}
+    end
+
+    let(:first) { need_item("aa11", "active", nil).tap { |item| item.delete("needs") }.merge("source" => {"title" => "Write it\e[31m"}) }
+    let(:follower) { need_item("bb22", "queued", [{"item" => "aa11", "until" => "completed"}]) }
+
+    def listed(queue_items, finished: [])
+      needs = Workspace::WorkQueueNeeds.new(items: queue_items, finished: -> { finished })
+      build(queue_items: queue_items, needs: needs).find { |item| item["id"] == "queue:alpha:bb22" }
+    end
+
+    it "stays queued with need_waiting while the need runs, and names it" do
+      item = listed([first, follower])
+      expect(item["state"]).to eq("queued")
+      expect(item["reason"]).to include("code" => "need_waiting")
+      expect(item["reason"]["text"]).to include("aa11").and include("it is active").and(satisfy { |text| !text.include?("\e") })
+      expect(item["blocked_by"]).to eq([{"kind" => "queue_item", "id" => "aa11", "title" => "Write it\e[31m", "until" => "completed", "state" => "active"}])
+    end
+
+    it "is need_failed once the need ended badly" do
+      item = listed([follower], finished: [{"id" => "aa11", "outcome" => "failed"}])
+      expect(item["reason"]["code"]).to eq("need_failed")
+      expect(item["blocked_by"].first).to include("kind" => "queue_item", "state" => "failed")
+    end
+
+    it "carries the commit of a merge not seen" do
+      merged = need_item("bb22", "queued", [{"item" => "aa11", "until" => "merged"}])
+      item = listed([merged], finished: [{"id" => "aa11", "outcome" => "succeeded", "commit" => "abc1234567"}])
+      expect(item["blocked_by"].first).to include("state" => "not_merged", "commit" => "abc1234567")
+    end
+
+    it "keeps the plain queued reason when the needs are met" do
+      item = listed([follower], finished: [{"id" => "aa11", "outcome" => "succeeded"}])
+      expect(item["reason"]["code"]).to eq("queued")
+      expect(item["blocked_by"]).to eq([])
+    end
+
+    it "says nothing of the needs without a resolver" do
+      item = build(queue_items: [follower]).first
+      expect(item["reason"]["code"]).to eq("queued")
+      expect(item["blocked_by"]).to eq([])
     end
   end
 

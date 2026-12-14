@@ -75,7 +75,11 @@ States come from the rules that already exist ([`workflow status`](README.workfl
 | `queue` | `queue:<workspace>:<item id>` | A work queue item. One whose run is already shown as an item is not listed twice |
 | `task` | | Reserved for a future backlog. No item has this kind yet |
 
-`project` is the project's name, or null when it can't be found. `run` is null for an item with no run; a queue item with a run carries only `run.id`. `holds` is reserved and always empty. `blocked_by` lists `{resource, holder}` for a run waiting on a lock.
+`project` is the project's name, or null when it can't be found. `run` is null for an item with no run; a queue item with a run carries only `run.id`. `holds` is reserved and always empty. `blocked_by` lists what an item waits for, each entry with a `kind`: `lock` (`resource`, `holder`) for a run waiting on a lock, and `queue_item` (`id`, `title`, `until`, `state`, and `commit` when it waits for that commit to reach the default branch) for a queued item that needs another item. See "Queue items with needs".
+
+### Queue items with needs
+
+A queued item that needs other items keeps `state: "queued"`. While a need is unmet, its `reason.code` is `need_waiting` (the item needed is queued, running or its commit is not on the default branch yet) or `need_failed` (it ended as anything but `succeeded`, was removed, or has no recorded commit to check), and `reason.text` says which. The verdict is worked out each time you read, never stored. Merges are judged from the commits a work-queue pass has already seen, since no git runs here, so a merge no pass has seen yet shows as `not_merged`. When the history of finished items can't be read, the items are still listed with their plain `queued` code, and `warnings` names the source `queue_history`; read only when a queued item has needs.
 
 ### Actions
 
@@ -91,7 +95,7 @@ Each action is `{label, argv, needs}`. `argv` is `["workspace", ...words, ...arg
 
 ### `warnings` and `complete`
 
-A source that could not be read is skipped and the rest kept. `warnings` names each one: `{"workspace", "source"}` for one workspace's `goal`, `queue`, `tmux` or `project`, `{"source"}` alone for a read every workspace shares (`runs`, `marks`), and `{"source": "digest"}` for an unreadable digest file. `complete` is false when there is any warning. A caller that acts on the list should check it.
+A source that could not be read is skipped and the rest kept. `warnings` names each one: `{"workspace", "source"}` for one workspace's `goal`, `queue`, `queue_history`, `tmux` or `project`, `{"source"}` alone for a read every workspace shares (`runs`, `marks`), and `{"source": "digest"}` for an unreadable digest file. `complete` is false when there is any warning. A caller that acts on the list should check it.
 
 ### Following changes
 
@@ -104,7 +108,7 @@ The agent daemon writes a `work_changed` line to the event log when an item is n
 - `digest` replaces the design's `mail` and `cursor`.
 - `reason.detected_at` is not given yet; it belongs with the sweep (item 11).
 - There is no item-level `needs`: each action carries its own `needs`.
-- `blocked_by` entries are `{resource, holder}`, read from a lock reason, not the design's `{kind, id, holder, until}`.
+- `blocked_by` lock entries are `{kind: "lock", resource, holder}`, read from a lock reason; queue entries are as above.
 - `holds` is always empty today.
 - `run.loops` maps each loop key (`STEP->GOTO`) to the run's count, the same counts `workflow graph --run --json` puts on its `fail` edges. It is `{}` for a run with no stored definition or no loops.
 

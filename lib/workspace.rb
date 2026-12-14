@@ -1536,7 +1536,8 @@ module Workspace
           delivery: nil, checkout: nil, branch: nil)
       end
       WorkReader.new(status: status, goal_reader_for: goal_reader_for, queue_store_for: work_queue_store_for,
-        run_store: workflow_store, socket_block: TmuxSocketBlock.new(tmux: tmux), project_of: project_of, marks: marks)
+        run_store: workflow_store, socket_block: TmuxSocketBlock.new(tmux: tmux), project_of: project_of, marks: marks,
+        queue_history_for: work_queue_history_for)
     end
     # The branch is the active task's, as `goal show` reads it, else the checkout's.
     goal_watch_factory = lambda do |workspace:, monitor:|
