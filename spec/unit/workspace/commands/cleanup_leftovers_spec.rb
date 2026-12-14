@@ -121,6 +121,16 @@ RSpec.describe Workspace::Commands::CleanupLeftovers do
       expect(result.rows.map(&:outcome)).to eq(%w[closed closed])
     end
 
+    it "takes YES too, and asks about a single record in the singular" do
+      found.replace([gone("demo", queue: 1)])
+      input.string = "YES\n"
+
+      result = command.call
+
+      expect(output.string).to include("Close this record? No command undoes this. [y/N] ")
+      expect(result.rows.map(&:outcome)).to eq(%w[closed])
+    end
+
     it "closes nothing after anything else" do
       found.push(unjudged("busy"))
       input.string = "\n"

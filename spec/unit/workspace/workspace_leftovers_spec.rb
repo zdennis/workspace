@@ -165,14 +165,21 @@ RSpec.describe Workspace::WorkspaceLeftovers do
         store
       end
 
-      it "cancels every queue item with the reason and lifts the pause" do
+      it "cancels every queue item with the reason, logs one event for each and lifts the pause" do
         store = queue_two
+        ids = store.snapshot["items"].map { |item| item["id"] }
+        events.clear
 
         result = leftovers.clear("gone", reason: "workspace_gone", queue: true)
 
         expect(result).to eq(inbox: 0, asks: 0, queue: 2, warnings: [])
         expect(store.snapshot).to include("items" => [], "paused" => nil)
         expect(store.history.entries.map { |e| [e["outcome"], e["reason"]] }).to eq([["cancelled", "workspace_gone"]] * 2)
+        finished = events.select { |event| event[:type] == "work_queue_item_finished" }
+        expect(finished).to match(ids.map { |id|
+          {type: "work_queue_item_finished", project: "gone",
+           data: {"id" => id, "outcome" => "cancelled", "reason" => "workspace_gone", "run_id" => nil, "workspace" => "gone"}}
+        })
       end
 
       it "leaves the queue alone when not asked" do

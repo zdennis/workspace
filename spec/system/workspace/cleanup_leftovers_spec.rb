@@ -163,6 +163,11 @@ RSpec.describe "workspace cleanup --leftovers (bin/workspace in a throwaway HOME
     expect([code, document["status"], outcomes(document)]).to eq([0, "dry_run", {"app.worktree-old" => "would_close"}])
     expect(tree(home)).to eq(before)
 
+    document, code = json("cleanup", "--leftovers", "--dry-run", "--no-input")
+
+    expect([code, document["status"]]).to eq([0, "dry_run"])
+    expect(tree(home)).to eq(before)
+
     document, code = json("cleanup", "--leftovers", "--no-input")
 
     expect(code).to eq(1)
@@ -171,7 +176,7 @@ RSpec.describe "workspace cleanup --leftovers (bin/workspace in a throwaway HOME
 
     document, = json("cleanup", "--leftovers", "--force")
     expect(outcomes(document)).to eq("app.worktree-old" => "closed")
-    expect(tree(home)).not_to eq(before)
+    expect(open_counts("app.worktree-old")).to eq([0, 0, 0])
   end
 
   it "keeps a workspace whose directory exists when run from a git alias or hook of another repository's worktree" do
