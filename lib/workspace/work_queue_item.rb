@@ -4,6 +4,10 @@ module Workspace
     # Why an item is held whose run gave up and left work, or anything else unexpected, in its checkout.
     FAILED_WORK = "failed_work_on_branch"
 
+    # @param item [Hash] a pending item
+    # @return [Boolean] whether a pass may start it: it is `queued` and not on hold (`on_hold` is set)
+    def self.startable?(item) = item["state"] == "queued" && !item["on_hold"]
+
     # What an item runs, in one line: a workflow item's workflow, ref and prompt, a go item's argument, text and workflow,
     # with runs of whitespace and control characters made one space.
     #

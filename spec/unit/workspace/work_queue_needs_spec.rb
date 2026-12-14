@@ -443,4 +443,26 @@ RSpec.describe Workspace::WorkQueueNeeds do
       expect(described_class.text(blocker("a", "queued", title: "y" * 500))).to include("(#{"y" * 57}...)")
     end
   end
+
+  describe "an item on hold" do
+    it "makes a follower wait, with the needed item's state on_hold and the words 'it is on hold'" do
+      held = item("a").merge("on_hold" => {"at" => "2026-12-14T00:00:00Z"})
+      verdict = needs_of([held, item("b", needs: [need("a")])]).verdict(item("b", needs: [need("a")]))
+      expect(verdict.state).to eq("need_waiting")
+      expect(verdict.blockers.first).to include("item" => "a", "state" => "on_hold")
+      expect(described_class.text(verdict.blockers.first)).to end_with("it is on hold")
+    end
+
+    it "still has its own needs judged" do
+      held = item("b", needs: [need("a")]).merge("on_hold" => {"at" => "2026-12-14T00:00:00Z"})
+      verdict = needs_of([item("a"), held]).verdict(held)
+      expect(verdict.state).to eq("need_waiting")
+      expect(verdict.blockers.first).to include("item" => "a", "state" => "queued")
+    end
+
+    it "does not make the queue timed" do
+      held = item("b", needs: [need("a")]).merge("on_hold" => {"at" => "2026-12-14T00:00:00Z"})
+      expect(described_class.timed?({"enabled" => true, "paused" => nil, "items" => [held]})).to be(false)
+    end
+  end
 end

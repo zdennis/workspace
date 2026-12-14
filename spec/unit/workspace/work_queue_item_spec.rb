@@ -115,4 +115,12 @@ RSpec.describe Workspace::WorkQueueItem do
       expect(text("switched", "branch" => "x", "start_branch" => "y", "paths" => ["a\e.rb"], "paths_total" => 1)).not_to include("\e")
     end
   end
+
+  describe ".startable?" do
+    it "is true for a queued item and false for one on hold or in another state" do
+      expect(described_class.startable?({"state" => "queued"})).to be(true)
+      expect(described_class.startable?({"state" => "queued", "on_hold" => {"at" => "2026-12-14T00:00:00Z"}})).to be(false)
+      %w[starting active held].each { |state| expect(described_class.startable?({"state" => state})).to be(false) }
+    end
+  end
 end

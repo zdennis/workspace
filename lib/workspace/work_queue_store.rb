@@ -208,6 +208,33 @@ module Workspace
         [:moved, item, index + 1]
       end
 
+      # Puts a queued item on hold: a pass passes it over and it keeps its place. The item's `state` stays `queued`.
+      # Recorded as no event, as for {#remove} and {#move}.
+      #
+      # @param id [String] an id or a unique prefix
+      # @return [Array(Symbol, Hash)] `:on_hold` or `:unchanged` (already on hold), and the item
+      # @raise [Workspace::Error] `unknown_queue_item`, `ambiguous_queue_item`, `item_starting` or `item_active`
+      def put_on_hold(id)
+        item = find(id)
+        refuse_unless_queued(item, "hold")
+        return [:unchanged, item] if item["on_hold"]
+        item["on_hold"] = {"at" => @store.now}
+        [:on_hold, item]
+      end
+
+      # Takes a queued item off hold; it runs in the place it kept.
+      #
+      # @param id [String] an id or a unique prefix
+      # @return [Array(Symbol, Hash)] `:released` or `:unchanged` (not on hold), and the item
+      # @raise [Workspace::Error] `unknown_queue_item`, `ambiguous_queue_item`, `item_starting` or `item_active`
+      def release(id)
+        item = find(id)
+        refuse_unless_queued(item, "release")
+        return [:unchanged, item] unless item["on_hold"]
+        item.delete("on_hold")
+        [:released, item]
+      end
+
       # @return [Hash, nil] `{"max_runs", "max_tokens", "set_at", "runs"}` while limits are set; nil otherwise
       def limits
         @data["limits"]
@@ -297,7 +324,7 @@ module Workspace
       # @return [Hash, nil] the item with its claim, or nil when none is queued or a current item exists
       def claim_next(claimed_by:, where: nil)
         return nil if current
-        item = items.find { |i| i["state"] == "queued" && (where.nil? || where.call(i)) }
+        item = items.find { |i| WorkQueueItem.startable?(i) && (where.nil? || where.call(i)) }
         return nil unless item
         now = @store.now
         item.merge!("state" => "starting", "claim" => @store.claim_token, "claimed_at" => now,
@@ -425,7 +452,7 @@ module Workspace
         items.delete(item)
         result = (item["result"] || {}).merge("error" => error || item.dig("result", "error"))
         entry = {"finished_at" => @store.now}
-          .merge(item.reject { |k, _| CLAIM_KEYS.include?(k) || k == "state" })
+          .merge(item.reject { |k, _| CLAIM_KEYS.include?(k) || k == "state" || k == "on_hold" })
           .merge("result" => result, "outcome" => outcome, "reason" => reason)
         entry["commit"] = commit if commit
         @pending << entry
@@ -609,6 +636,16 @@ module Workspace
     # @see Transaction#move
     def move(id, **options)
       transaction { |queue| queue.move(id, **options) }
+    end
+
+    # @see Transaction#put_on_hold
+    def put_on_hold(id)
+      transaction { |queue| queue.put_on_hold(id) }
+    end
+
+    # @see Transaction#release
+    def release(id)
+      transaction { |queue| queue.release(id) }
     end
 
     # @see Transaction#set_enabled

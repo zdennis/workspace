@@ -88,7 +88,7 @@ module Workspace
           rows << refusal
           next nil
         end
-        queued = queue.items.select { |item| item["state"] == "queued" }
+        queued = queue.items.select { |item| WorkQueueItem.startable?(item) }
         candidates = queued.select { |item| claimable?(item, members) }
         if candidates.empty?
           rows << row("unchanged", queued.first, reason: "no_destination")
@@ -197,6 +197,7 @@ module Workspace
         return limit_row(queue, flags)
       end
       return row("unchanged", nil, reason: "empty") if queue.items.empty?
+      return row("unchanged", queue.items.first, reason: "on_hold") if queue.items.all? { |item| item["on_hold"] }
       limit_row(queue, flags)
     end
 

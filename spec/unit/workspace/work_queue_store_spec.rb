@@ -241,6 +241,75 @@ RSpec.describe Workspace::WorkQueueStore do
     end
   end
 
+  describe "#put_on_hold and #release" do
+    before { 3.times { add } }
+
+    def on_hold_ids
+      store.snapshot["items"].select { |i| i["on_hold"] }.map { |i| i["id"] }
+    end
+
+    it "puts a queued item on hold, keeping its state and place, and says unchanged the second time" do
+      outcome, item = store.put_on_hold("bbbb")
+      expect([outcome, item["state"], item["on_hold"]]).to eq([:on_hold, "queued", {"at" => "2026-11-20T12:00:00.000Z"}])
+      expect(store.put_on_hold("bbbb").first).to eq(:unchanged)
+      expect(order).to eq(%w[aaaa1111 bbbb2222 cccc3333])
+      expect(on_hold_ids).to eq(%w[bbbb2222])
+    end
+
+    it "releases it, and says unchanged for one that is not on hold" do
+      store.put_on_hold("bbbb")
+      expect(store.release("bbbb").first).to eq(:released)
+      expect(on_hold_ids).to eq([])
+      expect(store.release("bbbb").first).to eq(:unchanged)
+    end
+
+    it "refuses a starting item with item_starting and an active one with item_active" do
+      item = store.transaction { |q| q.claim_next(claimed_by: {"pid" => 1}) }
+      expect(code_of { store.put_on_hold("aaaa") }).to eq("item_starting")
+      expect(code_of { store.release("aaaa") }).to eq("item_starting")
+      store.transaction { |q| q.record_run(item["id"], claim: item["claim"], run_id: "r1") }
+      expect(code_of { store.put_on_hold("aaaa") }).to eq("item_active")
+      expect(code_of { store.release("aaaa") }).to eq("item_active")
+    end
+
+    it "is not claimed while on hold, and is claimed again in its old place once released" do
+      store.put_on_hold("aaaa")
+      expect(store.transaction { |q| q.claim_next(claimed_by: {"pid" => 1}) }["id"]).to eq("bbbb2222")
+      store.transaction { |q| q.finish("bbbb2222", outcome: "cancelled") }
+      store.release("aaaa")
+      expect(store.transaction { |q| q.claim_next(claimed_by: {"pid" => 1}) }["id"]).to eq("aaaa1111")
+    end
+
+    it "keeps its place through a move of another item and a top add" do
+      store.put_on_hold("bbbb")
+      store.move("cccc", top: true)
+      add
+      expect(order).to eq(%w[cccc3333 aaaa1111 bbbb2222 dddd4444])
+      expect(on_hold_ids).to eq(%w[bbbb2222])
+    end
+
+    it "leaves on_hold out of the history entry" do
+      store.put_on_hold("aaaa")
+      entry = store.transaction { |q| q.finish("aaaa1111", outcome: "cancelled") }
+      expect(entry).not_to have_key("on_hold")
+      expect(history.entries.last).not_to have_key("on_hold")
+    end
+
+    it "records no event" do
+      events = []
+      log = double("event_log")
+      allow(log).to receive(:record) { |*args, **opts| events << [args, opts] }
+      own = described_class.new(path: File.join(dir, "ev", "work-queue.json"), history: history, clock: clock, id_generator: -> { "ffff0001" }, workspace: "api", event_log: log)
+      own.add(kind: "workflow", spec: {})
+      events.clear
+      own.put_on_hold("ffff")
+      own.release("ffff")
+      expect(events).to be_empty
+      own.pause("x")
+      expect(events.size).to eq(1)
+    end
+  end
+
   describe "#move" do
     before { 3.times { add } }
 
