@@ -41,6 +41,7 @@ module Workspace
     # @param working_dir [String] what a relative source starts from
     # @yieldparam dir [String] +into+, when it holds `bundle.yml` and nothing else has been read yet.
     #   An error raised here stops the fetch. The file is missing when the bundle has none.
+    # @yieldparam files [Array<String>] the path of every file the fetch copies, `bundle.yml` included, sorted
     # @return [Result]
     # @raise [Workspace::Error] `bundle_source_invalid`, `bundle_source_local_missing`,
     #   `bundle_source_gh_missing` or `bundle_source_failed`; `bundle_forbidden` or `bundle_invalid`
@@ -117,7 +118,7 @@ module Workspace
 
       manifest, rest = items.partition { |item| item.path == BundleManifest::FILE }
       write(source, manifest, into, read)
-      yield into if block_given?
+      yield into, items.map(&:path) if block_given?
       write(source, rest, into, read)
     end
 

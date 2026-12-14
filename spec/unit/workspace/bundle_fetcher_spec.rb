@@ -113,6 +113,14 @@ RSpec.describe Workspace::BundleFetcher do
       expect(seen).to eq([stage, ["bundle.yml"], 3])
     end
 
+    it "yields the list of the files it copies, and of no others" do
+      listed = nil
+      fetch { |_, paths| listed = paths }
+
+      expect(listed).to eq(written)
+      expect(listed).not_to include("README.md")
+    end
+
     it "stops when the block raises, and lets that error through" do
       expect { fetch { raise Errno::EPERM } }.to raise_error(Errno::EPERM)
       expect(written).to eq(["bundle.yml"])
