@@ -41,6 +41,12 @@ module Workspace
     # How long a `turn_ended_background` hold lasts after the last Stop that listed tasks.
     BACKGROUND_HOLD = 90 * 60
 
+    # Seconds after the last turn end before a held step that reported done is sent its one message ({.reminder_due}).
+    REMIND_AFTER = 5 * 60
+
+    # Seconds between two tries at that message when the pane could not take it.
+    REMIND_RETRY = 60
+
     # Seconds after a review round's start for which a holder stored with no start time (its `ps` failed) is still
     # taken for a live process: by pid alone a reused pid would read alive for ever, so past this it reads gone.
     UNTIMED_HOLDER_LIMIT = 4 * DELIVERY_WINDOW
@@ -1009,6 +1015,74 @@ module Workspace
     # @return [String] {CONTINUE_LINE} for the run's current step and its last attempt's instructions file
     def self.continue_line(run)
       format(CONTINUE_LINE, run["current"], Array(run.dig("steps", run["current"], "attempts")).last&.fetch("prompt_file", nil))
+    end
+
+    # The one line typed into the pane of a finished step held only for background work: what is reported done, and
+    # what is being held.
+    REMINDER_LINE = "%s, but background work from this conversation is still running, so %s being held. " \
+      "Stop any background work you no longer need, then end your turn with your status line."
+
+    # The message due to the pane of the step the run is read on: the step reported done, its files were in place, and it
+    # has been held only for background work for {REMIND_AFTER}, within {BACKGROUND_HOLD}. Due once for each attempt (its
+    # `background_reminder`: "count", "at", "tried_at", "refused"), and no sooner than {REMIND_RETRY} after a try that
+    # typed nothing. Never due for a paused, parked or ended run. Running fan_out siblings that share the pane share the
+    # message, so it is due only when it is due for every one of them.
+    #
+    # The answer is the same whichever of those siblings the run is read on, so two reads can be compared with `==`.
+    #
+    # @param run [Hash{String=>Object}] a stored run, read on the step asked about ({.at_step})
+    # @param now [Time]
+    # @return [Hash{Symbol=>Object}, nil] `{pane:, steps: [{step:, attempt:, seen_at:}]}`, the steps in the definition's
+    #   order, `attempt` the number of the step's last attempt and `seen_at` the hold's, as stored; nil when none is due
+    def self.reminder_due(run, now)
+      return nil if run["parked"] || !reminder_step?(run, now)
+      pane = WorkflowTurnStuck.waiting_pane(run)
+      return nil unless pane
+      views = step_views(run).select do |view|
+        view.dig("steps", view["current"], "state") == "running" && slot(view, "pane") == pane
+      end
+      return nil unless views.all? { |view| reminder_step?(view, now) && WorkflowTurnStuck.waiting_pane(view) == pane }
+      order = Array(run.dig("definition", "steps")).map { |each| each["id"] }
+      steps = views.sort_by { |view| order.index(view["current"]).to_i }.map do |view|
+        {step: view["current"], attempt: view.dig("steps", view["current"], "attempts").last["n"], seen_at: slot_dig(view, "reason", "seen_at")}
+      end
+      {pane: pane, steps: steps}
+    end
+
+    # {.reminder_due}'s conditions on one step's hold and its attempt's own record, with no look at its pane.
+    def self.reminder_step?(run, now)
+      # A turn that listed no task already ended and will judge this step once a sibling's check reports back: its
+      # stored hold is out of date.
+      mark = run["group_turn"]
+      return false if mark.is_a?(Hash) && Array(mark["siblings"]).include?(run["current"])
+      reason = slot(run, "reason")
+      return false unless hold?(reason) && reason["reported_done"] == true && !background_expired?(reason, now)
+      return false unless now - Time.iso8601(reason["seen_at"]) >= REMIND_AFTER
+      details = reason["details"]
+      return false unless details.is_a?(Hash) && %w[missing stale invalid].all? { |key| Array(details[key]).empty? }
+      attempt = Array(run.dig("steps", run["current"], "attempts")).last
+      return false unless attempt.is_a?(Hash)
+      sent = attempt["background_reminder"]
+      return true unless sent.is_a?(Hash)
+      tried = stall_time(sent["tried_at"])
+      sent["count"].to_i.zero? && (tried.nil? || now - tried >= REMIND_RETRY)
+    end
+    private_class_method :reminder_step?
+
+    # {REMINDER_LINE} for the steps of a {.reminder_due} target. It speaks of files only when every step has `produces`.
+    #
+    # @param run [Hash{String=>Object}] a stored run
+    # @param target [Hash{Symbol=>Object}] what {.reminder_due} answered
+    # @return [String] one line
+    def self.reminder_line(run, target)
+      ids = target[:steps].map { |each| each[:step] }
+      files = Array(run.dig("definition", "steps")).select { |each| ids.include?(each["id"]) }.all? { |each| Array(each["produces"]).any? }
+      if ids.one?
+        done = "Step #{ids.first} is reported done#{" and its files are in place" if files}"
+        return format(REMINDER_LINE, done, "the step is")
+      end
+      done = "Steps #{ids[0..-2].join(", ")} and #{ids.last} are reported done#{" and their files are in place" if files}"
+      format(REMINDER_LINE, done, "the steps are")
     end
 
     # Whether a run is one only a timer will wake: a resume is parked on it,
