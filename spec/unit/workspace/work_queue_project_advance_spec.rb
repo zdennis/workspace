@@ -950,6 +950,13 @@ RSpec.describe Workspace::WorkQueueProjectAdvance do
       end
     end
 
+    it "reads each member's branch once when a merge check forces a second round" do
+      second = needing(finished(commit: commit), "merged")
+      expect(told(pass)).to eq([["started", second, "app", nil]])
+      expect(checks.size).to eq(1)
+      expect(branch_reads).to eq([["/repo/app.topic", true], ["/repo/app.wt", true]])
+    end
+
     describe "reading the history" do
       let(:reads) { [] }
       let(:history) do
@@ -967,6 +974,16 @@ RSpec.describe Workspace::WorkQueueProjectAdvance do
         reads.clear
         expect(told(pass)).to eq([["started", second, "app", nil]])
         expect(reads).to eq([{prune: false}])
+      end
+
+      it "reads it at most once a round for the checkouts items left, however many items and members ask" do
+        second = needing(finished(commit: commit), "merged")
+        add
+        add(target: "app.wt")
+        between << -> { reads << :second_round }
+        reads.clear
+        expect(told(pass)).to eq([["started", second, "app", nil]])
+        expect(reads).to eq([{prune: false}, :second_round, {prune: false}])
       end
     end
   end

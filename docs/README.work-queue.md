@@ -129,6 +129,15 @@ An item without `--worktree` runs in the member's own checkout, so a project's q
 
 A pass looks past an item that no member may run, and starts the next one that can start. The item stays queued. Switching a member's branch or making a worktree workspace can make it startable, but neither starts a pass by itself: it waits for the next pass, which the end of a turn, a change to the queue or `work-queue advance --project NAME` starts.
 
+`add --project` refuses an item without `--worktree` that no member may ever run, and queues nothing: every member (or the one `--target` names) is the main checkout, on the default branch, another item's worktree or gone. The code is `branch_not_allowed`, or `go_here_unavailable` for a `go` item, and the message names each member's reason. There are two ways out:
+
+- make a worktree workspace with `workspace start BRANCH`, and name it with `--target` if you pinned the item;
+- add the item with `--worktree`, which gives it a checkout of its own.
+
+A member with no branch now may have one later, so it does not count as never. Neither does a member that is busy, locked or without a daemon. A `go` item without `--worktree` is always refused in a project that is not a git repository. A [task list](#task-lists) is refused the same way, also under `--dry-run`, when it would add a task that gets no worktree. Adding an item again with a `--dedupe-key` that is queued still answers `unchanged`.
+
+An item can lose its members after it was added: a branch is switched, or a workspace is finished or killed. `work-queue list --project NAME` and `work-queue status --project NAME` then warn (`no_queue_member`) when the queue is enabled. The warning names each queued item, not on hold, that no member can take until you act, with the reason for each member: one of those above, or an agent daemon that does not answer. `add` gives the same warning for the item it just queued. A member that is only busy with a run or held by a lock takes the item later, so it is no reason to warn. `list --watch` does not give this warning, since it would run git for every frame.
+
 An item that does have such a member, when each of them is busy with a run, held by a lock or without an agent daemon, ends the pass instead (`no_destination`), and the items behind it wait too. A run or a lock ends by itself. A stopped workspace does not start by itself: until someone launches it, or runs `workspace agentd --ensure` in it, an item pinned to it keeps the items behind it waiting. `work-queue hold ITEM --project NAME` puts such an item aside.
 
 A pass reads the branches just before it takes the queue's lock. A branch switched between that and the start is not noticed. That is usually a moment, but up to a minute when the pass has to fetch for a need on `merged`.
@@ -203,7 +212,7 @@ An open `workspace ask` neither holds the item nor hides a stop. Some holds wait
 
 ### `go` items need a linked worktree workspace
 
-A `go` item runs `workspace go --here` in the workspace's checkout. `add go` refuses with `go_here_unavailable` where that cannot run in place: a main checkout, a worktree with no workspace of its own, a detached HEAD, or the default branch. Add the item from a linked worktree workspace. If a run is already going when the pass reaches the item, `go` takes its task route instead of starting a run, so nothing is started and the item is `launch_failed` with `run_going`.
+A `go` item runs `workspace go --here` in the workspace's checkout. `add go` refuses with `go_here_unavailable` where that cannot run in place: a main checkout, a worktree with no workspace of its own, a detached HEAD, or the default branch. Add the item from a linked worktree workspace. For a project's queue the members are judged instead: [which members an item may run in](#which-members-an-item-may-run-in). If a run is already going when the pass reaches the item, `go` takes its task route instead of starting a run, so nothing is started and the item is `launch_failed` with `run_going`.
 
 None of this applies with `--worktree`, which runs nothing in place: `add go ARG --worktree` works from the main checkout too.
 

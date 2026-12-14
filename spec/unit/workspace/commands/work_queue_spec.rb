@@ -35,9 +35,15 @@ RSpec.describe Workspace::Commands::WorkQueue do
   end
   let(:go) { double("go", in_place_checkout: Workspace::Commands::WorkflowStart::Here.new(workspace: "api-w", path: "/repo/api-w", caller_pane: nil)) }
   let(:project) do
-    Workspace::ProjectCatalog::Project.new(name: "api", members: [
-      Workspace::ProjectCatalog::Member.new(workspace: "api-w", path: "/repo/api-w"), Workspace::ProjectCatalog::Member.new(workspace: "other", path: "/repo/other")
-    ])
+    Workspace::ProjectCatalog::Project.new(name: "api", path: "/repo/main", vcs: "git", members: [member("api-w", "/repo/api-w"), member("other", "/repo/other")])
+  end
+  # What is checked out in each member; a path that is left out has no branch.
+  let(:branches) { {"/repo/main" => "main", "/repo/api-w" => "topic", "/repo/other" => "topic-2"} }
+  let(:member_git) { instance_double(Workspace::Git).tap { |git| allow(git).to receive(:worktree_branch) { |path| branches[path] } } }
+  let(:member_rule) do
+    protected_branch = instance_double(Workspace::ProtectedBranch)
+    allow(protected_branch).to receive(:call) { |branch, _project| {reason: "default_branch", path: nil} if branch == "main" }
+    Workspace::WorkQueueMemberRule.new(git: member_git, protected_branch: protected_branch)
   end
   let(:status_scope) { double("status_scope", resolve: Workspace::StatusScope::Scope.new(kind: :project, project: project)) }
   let(:input) { Workspace::PromptInput.new(StringIO.new("y\n")) }
@@ -52,7 +58,7 @@ RSpec.describe Workspace::Commands::WorkQueue do
     described_class.new(store_factory: ->(name) { stores[name] }, history_factory: ->(name) { histories[name] },
       advance: advance, decisions: decisions, run_store: run_store, checkout: checkout, go: go, status_scope: status_scope,
       agent_ensurer: agent_ensurer, agent_running: agent_running, clock: clock, working_dir: "/repo/api-w", output: output, error_output: error_output, input: input,
-      project_store_factory: ->(name) { project_stores[name] }, task_lists: task_lists)
+      project_store_factory: ->(name) { project_stores[name] }, member_rule: member_rule, task_lists: task_lists)
   end
   let(:task_lists) { nil }
 
@@ -61,6 +67,23 @@ RSpec.describe Workspace::Commands::WorkQueue do
   end
 
   after { FileUtils.remove_entry(dir) }
+
+  def member(workspace, path, kind = "worktree", exists: true)
+    Workspace::ProjectCatalog::Member.new(workspace: workspace, path: path, kind: kind, configured: true, exists: exists)
+  end
+
+  def main_member = member("api", "/repo/main", "main")
+
+  # Records +workspace+ as the worktree of an item of the project's queue that has finished.
+  def leave_worktree(workspace)
+    queue = project_stores["api"]
+    made = queue.add(kind: "workflow", spec: {}, worktree: true)[1]["id"]
+    queue.transaction do |open|
+      claim = open.claim_next(claimed_by: {"pid" => 1, "started" => nil})["claim"]
+      open.record_checkout(made, claim: claim, checkout: {"workspace" => workspace, "path" => "/repo/#{workspace}", "branch" => "fix-it"})
+      open.finish(made, outcome: "succeeded", claim: claim)
+    end
+  end
 
   def queue_item(**options)
     store.add(kind: "workflow", spec: {"workflow" => "rpiv"}, **options)[1]["id"]
@@ -240,7 +263,7 @@ RSpec.describe Workspace::Commands::WorkQueue do
     it "is said to keep its worktree by a project's pass" do
       project_advance = double("project_advance", call: [pass_row("failed").merge("workspace" => nil)])
       project_command = described_class.new(store_factory: ->(name) { stores[name] }, history_factory: ->(name) { histories[name] },
-        advance: advance, project_advance: project_advance, project_store_factory: ->(name) { project_stores[name] }, decisions: decisions,
+        advance: advance, project_advance: project_advance, project_store_factory: ->(name) { project_stores[name] }, member_rule: member_rule, decisions: decisions,
         run_store: run_store, checkout: checkout, go: go, status_scope: status_scope, agent_ensurer: agent_ensurer, agent_running: agent_running,
         clock: clock, working_dir: "/repo/api-w", output: output, error_output: error_output, input: input)
 
@@ -274,7 +297,7 @@ RSpec.describe Workspace::Commands::WorkQueue do
       described_class.new(store_factory: ->(name) { stores[name] }, history_factory: ->(name) { histories[name] },
         advance: advance, decisions: decisions, run_store: run_store, checkout: checkout, go: go, status_scope: status_scope,
         agent_ensurer: agent_ensurer, agent_running: agent_running, clock: clock, working_dir: "/repo/api-w",
-        output: output, error_output: error_output, input: input, project_store_factory: ->(name) { project_stores[name] })
+        output: output, error_output: error_output, input: input, project_store_factory: ->(name) { project_stores[name] }, member_rule: member_rule)
     end
 
     it "lands the item in the project's own file with target any, and not in the workspace's" do
@@ -304,12 +327,124 @@ RSpec.describe Workspace::Commands::WorkQueue do
       expect(project_stores["api"].snapshot["items"]).to be_empty
     end
 
-    it "refuses a go item the project's main checkout can't run in place, and queues nothing" do
-      allow(go).to receive(:in_place_checkout).with("/repo/api-w", workspace: "api-w").and_return(nil)
+    it "refuses a go item when the project has only its main checkout, names both ways out and queues nothing" do
+      project.members.replace([main_member])
 
-      expect { project_command.add(kind: "go", spec: {"argument" => "fix it"}, project: "api") }
-        .to raise_error(Workspace::Error) { |e| expect(e.code).to eq("go_here_unavailable") }
+      expect { project_command.add(kind: "go", spec: {"argument" => "fix it"}, project: "api") }.to raise_error(Workspace::Error) { |e|
+        expect(e.code).to eq("go_here_unavailable")
+        expect(e.message).to include("api (the main checkout)").and include("`workspace start BRANCH`").and include("--worktree").and include("Nothing was queued.")
+        expect(e.details).to eq("project" => "api", "path" => "/repo/main", "members" => [{"workspace" => "api", "path" => "/repo/main", "reason" => "main_checkout"}])
+      }
       expect(project_stores["api"].snapshot["items"]).to be_empty
+    end
+
+    describe "an item no member may ever run" do
+      let(:refused) { {"workspace" => "other", "path" => "/repo/other"} }
+
+      def refusal(kind: "workflow", **options)
+        project_command.add(kind: kind, spec: {"workflow" => "rpiv"}, project: "api", **options)
+        nil
+      rescue Workspace::Error => e
+        e
+      end
+
+      it "is refused when it is pinned to the main checkout though a linked member is there" do
+        project.members.unshift(main_member)
+
+        error = refusal(target: "api")
+        expect(error).to have_attributes(code: "branch_not_allowed", details: {"project" => "api", "members" => [{"workspace" => "api", "path" => "/repo/main", "reason" => "main_checkout"}]})
+        expect(error.message).to include("The target of project 'api' can't run").and include("name it with --target").and include("--worktree")
+        expect(project_stores["api"].snapshot["items"]).to be_empty
+      end
+
+      it "is refused when it is pinned to a member on the default branch" do
+        branches["/repo/other"] = "main"
+        expect(refusal(target: "other").details["members"]).to eq([refused.merge("reason" => "default_branch")])
+        expect(refusal(kind: "go", target: "other").code).to eq("go_here_unavailable")
+      end
+
+      it "is refused when every member is the main checkout, gone or on the default branch, with each one's reason" do
+        branches["/repo/other"] = "main"
+        project.members.replace([main_member, member("api-w", "/repo/api-w", exists: false), member("other", "/repo/other")])
+        expect(refusal.details["members"].map { |row| row["reason"] }).to eq(%w[main_checkout gone default_branch])
+      end
+
+      it "is refused when the only linked worktree was made for another item, unless it is pinned there" do
+        project.members.replace([main_member, member("other", "/repo/other")])
+        leave_worktree("other")
+
+        expect(refusal.details["members"].last).to eq(refused.merge("reason" => "item_worktree"))
+        expect(refusal(target: "other")).to be_nil
+      end
+
+      it "is refused as a go item in a project that is not a git repository, with no way out that needs one" do
+        project.vcs = "none"
+
+        error = refusal(kind: "go")
+        expect(error.code).to eq("go_here_unavailable")
+        expect(error.details["members"].map { |row| row["reason"] }).to eq(%w[no_repository no_repository])
+        expect(error.message).not_to include("--worktree")
+        expect(refusal).to be_nil
+      end
+
+      it "is taken when it gets a worktree of its own" do
+        project.members.replace([main_member])
+        expect([refusal(worktree: true), refusal(kind: "go", worktree: true)]).to eq([nil, nil])
+        expect(member_git).not_to have_received(:worktree_branch)
+      end
+
+      it "still answers unchanged for a dedupe key that is queued, and is refused for another" do
+        first = project_command.add(kind: "workflow", spec: {}, project: "api", target: "other", dedupe_key: "k").first["id"]
+        branches["/repo/other"] = "main"
+
+        expect(project_command.add(kind: "workflow", spec: {}, project: "api", target: "other", dedupe_key: "k").first).to include("outcome" => "unchanged", "id" => first)
+        expect(refusal(target: "other", dedupe_key: "l").code).to eq("branch_not_allowed")
+      end
+
+      it "is judged without the history when no member needs it, and taken when the history it needs can't be read" do
+        allow(histories["api"]).to receive(:entries).and_raise(Errno::EACCES)
+        project.members.replace([main_member])
+        expect(refusal.code).to eq("branch_not_allowed")
+        project.members.push(member("other", "/repo/other"))
+        expect(refusal).to be_nil
+      end
+    end
+
+    describe "an item no member can take now" do
+      def warning(**options)
+        rows = project_command.add(kind: "workflow", spec: {}, project: "api", **options)
+        expect(rows.first["outcome"]).to eq("added")
+        rows.first.fetch("warnings", []).find { |each| each["code"] == "no_queue_member" }
+      end
+
+      before { daemons_up["api-w"] = true }
+
+      it "is queued with a warning when the one member left has no branch, which it may have later" do
+        branches.delete("/repo/other")
+        found = warning(target: "other")
+
+        expect(found).to include("project" => "api",
+          "items" => [{"id" => "aaaa1111", "target" => "other", "members" => [{"workspace" => "other", "path" => "/repo/other", "reason" => "no_branch"}]}])
+        expect(found["message"]).to include("other (on no branch").and include("`workspace work-queue rm aaaa1111 --project api`")
+        expect(error_output.string).to eq("Warning: #{found["message"]}\n")
+      end
+
+      it "is queued with a warning when no member that may run it has a daemon that answers" do
+        found = warning(target: "other")
+
+        expect(found["items"].first["members"].map { |row| row["reason"] }).to eq(["no_daemon"])
+        expect(found["message"]).to eq("No member of 'api' can take aaaa1111 now: other (its agent daemon does not answer). `workspace agentd --ensure --name other` starts a daemon that can take it.")
+      end
+
+      it "gets no warning when one member that may run it has a daemon" do
+        expect(warning).to be_nil
+        expect(error_output.string).to be_empty
+      end
+
+      it "is warned about with a worktree of its own too, when its target's directory is gone" do
+        project.members.last.exists = false
+        expect(warning(target: "other", worktree: true)["items"].first["members"].map { |row| row["reason"] }).to eq(["gone"])
+      end
     end
 
     it "tells the person how to start an off project queue" do
@@ -329,10 +464,10 @@ RSpec.describe Workspace::Commands::WorkQueue do
       expect(stores).not_to have_key("api")
     end
 
-    it "checks a go item against the project's main checkout" do
-      project_command.add(kind: "go", spec: {"text" => "x"}, project: "api")
+    it "takes a go item with no target when the project has a linked worktree beside its main checkout" do
+      project.members.unshift(main_member)
 
-      expect(go).to have_received(:in_place_checkout).with("/repo/api-w", workspace: "api-w")
+      expect(project_command.add(kind: "go", spec: {"text" => "x"}, project: "api").first).to include("outcome" => "added", "target" => "any")
     end
 
     it "starts no daemon and warns on the row and error stream when no member daemon answers" do
@@ -340,6 +475,7 @@ RSpec.describe Workspace::Commands::WorkQueue do
 
       expect(ensured).to be_empty
       expect(rows.first["warnings"]).to match([
+        hash_including("code" => "no_queue_member"),
         {"code" => "daemon_not_running", "project" => "api",
          "message" => a_string_including("No agent daemon of the members of 'api' is answering", "work-queue advance --project api")}
       ])
@@ -379,9 +515,9 @@ RSpec.describe Workspace::Commands::WorkQueue do
 
     def source_of(id, **extra) = {"type" => "file", "path" => "/repo/api-w/tasks.json", "list" => "export-csv", "task" => id}.merge(extra.transform_keys(&:to_s))
 
-    def task(id, needs: [], **extra)
+    def task(id, needs: [], worktree: false, **extra)
       Workspace::WorkQueueTaskList::Task.new(id: id, needs: needs, needs_until: needs.to_h { |need| [need, "completed"] }, spec: {"workflow" => "rpiv", "prompt" => "Do #{id}"},
-        dedupe_key: "task-list:export-csv/#{id}", source: source_of(id, **extra), worktree: false)
+        dedupe_key: "task-list:export-csv/#{id}", source: source_of(id, **extra), worktree: worktree)
     end
 
     def finish(id, outcome, run_id: nil, queue: store)
@@ -615,7 +751,8 @@ RSpec.describe Workspace::Commands::WorkQueue do
         expect(task_lists).to have_received(:from_file).with("/repo/api-w/tasks.json", checkout: "/repo/api-w")
         expect(project_store.snapshot["items"].map { |i| i["target"] }).to eq(%w[any any])
         expect(rows.map { |r| r["target"] }).to eq(%w[any any])
-        expect(rows.first["warnings"].map { |w| w["code"] }).to eq(["daemon_not_running"])
+        expect(rows.first["warnings"].map { |w| w["code"] }).to eq(%w[no_queue_member daemon_not_running])
+        expect(rows.first["warnings"].first["items"].map { |i| i["id"] }).to eq(%w[aaaa1111 bbbb2222])
         expect(rows.last).not_to have_key("warnings")
         expect(ensured).to be_empty
         expect(output.string).to include("Queued T1 (Add the writer) as aaaa1111 at position 1 in project 'api'.")
@@ -638,6 +775,36 @@ RSpec.describe Workspace::Commands::WorkQueue do
         expect(rows.map { |r| r.slice("outcome", "target") }).to eq([{"outcome" => "not_queued", "target" => "other"}, {"outcome" => "unchanged", "target" => "other"}])
         expect(rows.first["next_actions"].first["args"]).to eq(["--from", "/repo/api-w/tasks.json", "--retry-failed", "--project", "api", "--target", "other"])
         expect(command.add_list(from: "tasks.json", project: "api", target: "other", retry_failed: true, dry_run: true).first).to include("outcome" => "would_add", "target" => "other")
+      end
+
+      describe "when no member may ever run its tasks" do
+        before { project.members.replace([main_member]) }
+
+        def code(**options)
+          command.add_list(from: "tasks.json", project: "api", **options) && nil
+        rescue Workspace::Error => e
+          e.code
+        end
+
+        it "is refused, on a dry run too, and queues nothing" do
+          expect([code, code(dry_run: true)]).to eq(%w[branch_not_allowed branch_not_allowed])
+          expect(project_store.snapshot["items"]).to be_empty
+        end
+
+        it "is taken with worktrees, for all tasks by the flag or for each by the list" do
+          expect(code(worktree: true, dry_run: true)).to be_nil
+          allow(task_lists).to receive(:from_file).and_return([list_of(task("T1", worktree: true), task("T2", worktree: true)), []])
+          expect(code).to be_nil
+          allow(task_lists).to receive(:from_file).and_return([list_of(task("T3", worktree: true), task("T4")), []])
+          expect(code).to eq("branch_not_allowed")
+        end
+
+        it "can be added again once its tasks are queued" do
+          project.members.push(member("other", "/repo/other"))
+          command.add_list(from: "tasks.json", project: "api")
+          project.members.pop
+          expect(command.add_list(from: "tasks.json", project: "api").map { |row| row["outcome"] }).to eq(%w[unchanged unchanged])
+        end
       end
 
       it "refuses a target that names no member before it reads the list, on a dry run too" do
@@ -1641,8 +1808,9 @@ RSpec.describe Workspace::Commands::WorkQueue do
       "disabled" => "The project queue is off; nothing started. Run `workspace work-queue enable --project api`.",
       "paused" => "The project queue is paused; run `workspace work-queue resume --project api`.",
       "empty" => "The project queue is empty.",
-      "no_destination" => "aaaa1111 is queued, but no member of 'api' can take it yet; " \
-        "`workspace work-queue status --project api` shows where each member stands."
+      "no_destination" => "aaaa1111 is queued, but no member of 'api' can take it yet. " \
+        "`workspace work-queue status --project api` warns when that needs a person, with the reason for each member; " \
+        "without a warning, a member is busy with a run or a lock, and the item waits for that to end."
     }.each do |reason, sentence|
       it "says #{reason} as a sentence" do
         allow(project_advance).to receive(:call).and_return([project_row("unchanged", reason: reason)])
@@ -1844,12 +2012,73 @@ RSpec.describe Workspace::Commands::WorkQueue do
       expect(row).to include("daemon_running" => true, "next_actions" => [])
     end
 
+    describe "the items of an enabled project queue that no member can take" do
+      let(:queue) { project_stores["api"] }
+      let(:ids) { %w[eeee5555 ffff6666 aaaa1111 bbbb2222 cccc3333].each }
+
+      before do
+        daemons_up["api-w"] = true
+        queue.set_enabled(true)
+      end
+
+      def stuck(doc = command.list(project: true)) = doc["warnings"].select { |w| w["code"] == "no_queue_member" }
+
+      it "are named, with each member's reason, once the only ordinary member was removed after the add" do
+        project.members.replace([main_member, member("api-w", "/repo/api-w"), member("other", "/repo/other")])
+        leave_worktree("other")
+        daemons_up["other"] = true
+        item = command.add(kind: "workflow", spec: {}, project: "api").first["id"]
+        expect(stuck).to be_empty
+
+        project.members.delete_at(1)
+        [command.list(project: true), command.status(project: true)].each do |doc|
+          expect(stuck(doc)).to match([include("project" => "api", "items" => [{"id" => item, "target" => "any", "members" => [
+            {"workspace" => "api", "path" => "/repo/main", "reason" => "main_checkout"}, {"workspace" => "other", "path" => "/repo/other", "reason" => "item_worktree"}
+          ]}])])
+        end
+        expect(error_output.string.scan("Warning: No member of 'api' can take #{item} now: api (the main checkout), other (a worktree made for another item). Make a worktree workspace").size).to eq(2)
+      end
+
+      it "are named together, each group with its own reasons" do
+        branches["/repo/other"] = "main"
+        3.times { |n| queue.add(kind: "workflow", spec: {}, target: (n < 2) ? "other" : "killed") }
+
+        warning = stuck.first
+        expect(warning["items"].map { |i| [i["id"], i["members"].map { |m| m["reason"] }] }).to eq([["aaaa1111", ["default_branch"]], ["bbbb2222", ["default_branch"]], ["cccc3333", []]])
+        expect(warning["message"]).to include("can take aaaa1111, bbbb2222 now: other (on the default branch").and include("can take cccc3333 now: 'killed' is not a member any more")
+      end
+
+      it "include one whose member has no daemon, and not one whose member has one, whatever runs there" do
+        queue.add(kind: "workflow", spec: {}, target: "other")
+        queue.add(kind: "workflow", spec: {}, target: "api-w")
+
+        expect(stuck.first["items"]).to match([include("id" => "aaaa1111", "members" => [include("workspace" => "other", "reason" => "no_daemon")])])
+      end
+
+      it "leave out an item on hold, and one the history can't judge, without failing the read" do
+        queue.put_on_hold(queue.add(kind: "workflow", spec: {}, target: "other")[1]["id"])
+        expect(stuck).to be_empty
+        queue.add(kind: "workflow", spec: {})
+        daemons_up.clear
+        allow(histories["api"]).to receive(:entries).and_raise(Errno::EACCES)
+        expect(stuck).to be_empty
+      end
+
+      it "are not looked for while the queue is off" do
+        queue.add(kind: "workflow", spec: {}, target: "other")
+        queue.set_enabled(false)
+        expect(stuck).to be_empty
+        expect(member_git).not_to have_received(:worktree_branch)
+      end
+    end
+
     it "warns once for an enabled project queue no member daemon answers, and offers the project pass" do
       project_stores["api"].add(kind: "workflow", spec: {})
       project_stores["api"].set_enabled(true)
       doc = command.list(project: true)
 
-      expect(doc["warnings"]).to eq(
+      expect(doc["warnings"].last).to include("code" => "no_queue_member")
+      expect(doc["warnings"][0..-2]).to eq(
         [{"code" => "daemon_not_running", "project" => "api",
           "message" => "No agent daemon of the members of 'api' is answering, so its queue moves only on " \
             "`workspace work-queue advance --project api`; `workspace agentd --ensure` in a member starts one."}]
@@ -2102,7 +2331,7 @@ RSpec.describe Workspace::Commands::WorkQueue do
       described_class.new(store_factory: ->(name) { stores[name] }, history_factory: ->(name) { histories[name] },
         advance: advance, decisions: decisions, run_store: run_store, checkout: checkout, go: go, status_scope: status_scope,
         agent_ensurer: agent_ensurer, agent_running: agent_running, clock: clock, watch_loop: Workspace::WatchLoop.new(output: output, sleeper: sleeper), working_dir: "/repo/api-w",
-        output: output, error_output: error_output, input: input, project_store_factory: ->(name) { project_stores[name] })
+        output: output, error_output: error_output, input: input, project_store_factory: ->(name) { project_stores[name] }, member_rule: member_rule)
     end
 
     it "draws the list as one frame, sleeps the interval and returns exit 0 on Ctrl-C" do
@@ -2133,9 +2362,12 @@ RSpec.describe Workspace::Commands::WorkQueue do
 
     it "draws a project read's frame with the project's own row in it" do
       project_stores["api"].set_enabled(true)
+      project_stores["api"].add(kind: "workflow", spec: {}, target: "other")
       daemons_up["api-w"] = true
 
       expect(watched.watch_list(project: true, interval: 0.5)).to eq(exit_code: 0)
+      expect(member_git).not_to have_received(:worktree_branch)
+      expect(output.string).not_to include("No member of")
       expect(output.string).to include("project 'api': on, daemon up")
       expect(error_output.string).to eq("")
     end
@@ -2479,7 +2711,7 @@ RSpec.describe Workspace::Commands::WorkQueue do
     let(:project_advance) { double("project_advance", call: [{"outcome" => "started", "id" => "bbbb2222", "kind" => "workflow", "reason" => nil, "run_id" => "r9", "next_actions" => []}]) }
     let(:project_command) do
       described_class.new(store_factory: ->(name) { stores[name] }, history_factory: ->(name) { histories[name] },
-        advance: advance, project_advance: project_advance, project_store_factory: ->(name) { project_stores[name] }, decisions: decisions,
+        advance: advance, project_advance: project_advance, project_store_factory: ->(name) { project_stores[name] }, member_rule: member_rule, decisions: decisions,
         run_store: run_store, checkout: checkout, go: go, status_scope: status_scope, agent_ensurer: agent_ensurer, agent_running: agent_running,
         clock: clock, working_dir: "/repo/api-w", output: output, error_output: error_output, input: input)
     end

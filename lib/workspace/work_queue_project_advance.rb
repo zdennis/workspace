@@ -97,7 +97,8 @@ module Workspace
         end
         queued = queue.items.select { |item| WorkQueueItem.startable?(item) }
         made = nil
-        names = -> { made ||= item_worktrees(queue) }
+        # An item that runs in place and names none of these stays out of them, off the commits their item left.
+        names = -> { made ||= WorkQueueItem.made_workspaces(queue.items + queue.finished) }
         standing = queued.to_h { |item| [item["id"], reading.standing(item, made: names)] }
         candidates = queued.reject { |item| standing[item["id"]].empty? }
         if candidates.empty?
@@ -142,12 +143,6 @@ module Workspace
       names = lock_names_for(item, project)
       locks = names.empty? ? {} : lock_store(project).status
       standing.find { |member| qualifies?(member, project, names, locks) }
-    end
-
-    # The workspaces of the worktrees made for items of this queue. An item that runs in place and is
-    # not pinned to one by name stays out of them, off the commits their item left.
-    def item_worktrees(queue)
-      (queue.items + queue.finished).filter_map { |each| each.dig("checkout", "workspace") }
     end
 
     def qualifies?(member, project, names, locks)

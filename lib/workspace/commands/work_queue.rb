@@ -1,4 +1,5 @@
 require "shellwords"
+require_relative "../work_queue_member_rule"
 
 module Workspace
   module Commands
@@ -28,6 +29,23 @@ module Workspace
       PROJECT_DAEMON_HINT = "No agent daemon of the members of '%s' is answering, so its queue moves only on " \
         "`workspace work-queue advance --project %s`; `workspace agentd --ensure` in a member starts one."
 
+      # Why a member that may run an item can't take it: its agent daemon does not answer.
+      NO_DAEMON = "no_daemon"
+
+      # Why no member can take a `go` item in place: the project is not a git repository.
+      NO_REPOSITORY = "no_repository"
+
+      # What a person reads for each reason a member can't take an item.
+      MEMBER_REASONS = {
+        WorkQueueMemberRule::GONE => "its directory is gone",
+        WorkQueueMemberRule::MAIN_CHECKOUT => "the main checkout",
+        WorkQueueMemberRule::ITEM_WORKTREE => "a worktree made for another item",
+        WorkQueueMemberRule::DEFAULT_BRANCH => "on the default branch or the main checkout's",
+        WorkQueueMemberRule::NO_BRANCH => "on no branch, or one with no commit yet",
+        NO_DAEMON => "its agent daemon does not answer",
+        NO_REPOSITORY => "not in a git repository"
+      }.freeze
+
       # The outcomes of a pass's row that take the item out of the queue.
       ENDED_OUTCOMES = %w[succeeded failed cancelled interrupted launch_failed].freeze
 
@@ -40,6 +58,8 @@ module Workspace
       # @param project_advance [Workspace::WorkQueueProjectAdvance, nil] the pass `advance --project` runs; nil refuses it
       # @param project_store_factory [#call, nil] project name to its {Workspace::WorkQueueStore} (over
       #   `Config#project_work_queue_path`), for `advance --project`'s `extra`
+      # @param member_rule [Workspace::WorkQueueMemberRule, nil] which members of a project an item may run in, the rule
+      #   +project_advance+ picks by; needed with +project_store_factory+
       # @param task_lists [Workspace::WorkQueueTaskListSource, nil] finds the task list `add_list` queues; nil refuses it
       # @param decisions [Workspace::WorkflowDecisions] cancels a run
       # @param run_store [Workspace::WorkflowRunStore] reads a run's state
@@ -57,12 +77,13 @@ module Workspace
       # @param watch_loop [Workspace::WatchLoop, nil] redraws the frames of `watch_list` and `watch_active`; nil builds one over +output+ and `sleep`
       def initialize(store_factory:, history_factory:, advance:, decisions:, run_store:, checkout:, go:, status_scope:,
         agent_ensurer:, agent_running:, clock: Time, working_dir: Dir.pwd, output: $stdout, error_output: $stderr, input: $stdin,
-        project_advance: nil, project_store_factory: nil, watch_loop: nil, task_lists: nil)
+        project_advance: nil, project_store_factory: nil, member_rule: nil, watch_loop: nil, task_lists: nil)
         @store_factory = store_factory
         @history_factory = history_factory
         @advance = advance
         @project_advance = project_advance
         @project_store_factory = project_store_factory
+        @member_rule = member_rule
         @task_lists = task_lists
         @decisions = decisions
         @run_store = run_store
@@ -109,9 +130,12 @@ module Workspace
       #   queued or finished; the new item starts only once they are met (see {Workspace::WorkQueueNeeds})
       # @return [Array<Hash>] one row: `added`, or `unchanged` for a repeated `dedupe_key`; with `needs` (the stored
       #   ones) when the item has any, and `warnings` when the daemon could not be started (or, for a project add, none
-      #   of the member daemons answers) or a need has already failed (`need_failed`, with `id` of the new item and `need`)
-      # @raise [Workspace::Error] `go_here_unavailable` for a `go` item on a checkout that can't run in place,
-      #   and the store's `queue_full`, `unknown_queue_item` and `ambiguous_queue_item` (for a need's id too),
+      #   of the member daemons answers), a need has already failed (`need_failed`, with `id` of the new item and `need`)
+      #   or no member of the project can take the item now (`no_queue_member`, as {#list} gives it)
+      # @raise [Workspace::Error] `go_here_unavailable` for a `go` item on a checkout that can't run in place; for a
+      #   project's queue that code, or `branch_not_allowed` for a `workflow` item, when no member may ever run the item
+      #   ({Workspace::WorkQueueMemberRule}) and it has no `worktree`, with each member and its reason in
+      #   `details.members`; and the store's `queue_full`, `unknown_queue_item` and `ambiguous_queue_item` (for a need's id too),
       #   `queue_needs_cycle` and `item_active`
       def add(kind:, spec:, name: nil, position: :bottom, headless: false, on_fail: "stop", dedupe_key: nil, added_by: "person",
         project: nil, target: nil, worktree: false, base: nil, needs: [])
@@ -156,8 +180,8 @@ module Workspace
       #   again. The first row has the `warnings` of the whole call.
       # @raise [Workspace::UsageError] unless exactly one of `from` and `from_run` is given, for a path that can't be
       #   read and for a `target` that is no member
-      # @raise [Workspace::Error] `invalid_task_list`, `unknown_run`, `task_list_unavailable`, `queue_full` or
-      #   `queue_needs_cycle`; nothing is queued then
+      # @raise [Workspace::Error] `invalid_task_list`, `unknown_run`, `task_list_unavailable`, `queue_full`,
+      #   `queue_needs_cycle` or, for a task to add that gets no worktree, {#add}'s `branch_not_allowed`; nothing is queued then
       def add_list(from: nil, from_run: nil, name: nil, project: nil, target: nil, headless: false, on_fail: "stop",
         retry_failed: false, dry_run: false, added_by: "person", worktree: false, base: nil)
         raise UsageError, "Give exactly one of --from PATH and --from-run RUN." unless [from, from_run].compact.size == 1
@@ -177,6 +201,7 @@ module Workspace
         list, warnings = from ? @task_lists.from_file(from, checkout: dir) : @task_lists.from_run(from_run, checkout: dir)
         adds = WorkQueueTaskAdds.new(store: store, list: list, headless: headless, on_fail: on_fail, added_by: added_by, target: target,
           worktree: worktree, base: base)
+        refuse_tasks(proj, store, target, adds, retry_failed) if proj && !worktree
         entries = dry_run ? adds.preview(retry_failed: retry_failed) : adds.call(retry_failed: retry_failed)
         again = retry_action(from, from_run, queue_flags(queue, !!project), target: target, headless: headless, on_fail: on_fail, worktree: worktree, base: base)
         print_tasks(entries, label, again)
@@ -186,6 +211,7 @@ module Workspace
           @output.puts "This was a dry run: nothing was queued."
         else
           print_off_hint(store.snapshot, queue_flags(queue, !!project), project: proj&.name)
+          warnings += member_warnings(proj, store, entries.filter_map { |entry| entry.item if entry.outcome == :added }) if proj
           first = proj ? with_project_daemons(first, proj) : with_daemon(first, queue)
         end
         warnings += first["warnings"] || []
@@ -388,8 +414,11 @@ module Workspace
       #   `paused_reason`, `daemon_running`, `revision`, `items`, `next_actions`) and, when a project queue was
       #   wired, the project's own (`project`, `scope` of `"project"`, the rest the same shape, its item rows
       #   carrying `target`); and `"warnings"`: one `daemon_not_running` for each enabled queue whose daemon does
-      #   not answer (a workspace row by `workspace`, the project row when no member daemon answers, by `project`),
-      #   also printed to the error stream
+      #   not answer (a workspace row by `workspace`, the project row when no member daemon answers, by `project`), and
+      #   one `no_queue_member` when the project's own queue is enabled and has queued items, not on hold, that no member
+      #   can take until a person acts: `project` and `items`, each with `id`, `target` and `members` (`workspace`, `path`
+      #   and `reason`: a refusal of {Workspace::WorkQueueMemberRule}, or `no_daemon` for a member that may run the item but
+      #   whose daemon does not answer). All are also printed to the error stream
       def list(name: nil, project: nil)
         queues, warnings = read_queues(name, project)
         queues.each { |queue| print_list(queue, @output) }
@@ -397,7 +426,8 @@ module Workspace
       end
 
       # {#list} redrawn every `interval` seconds until Ctrl-C. A `daemon_not_running` warning is a `Warning:` line
-      # in the frame, not on the error stream, so it does not repeat there on every tick.
+      # in the frame, not on the error stream, so it does not repeat there on every tick. There is no `no_queue_member`
+      # warning, which would run git for every frame.
       #
       # @param interval [Numeric] seconds between frames
       # @return [Hash] `{exit_code: 0}`
@@ -757,25 +787,27 @@ module Workspace
         when "paused" then "The project queue is paused; run `workspace work-queue resume --project #{project}`."
         when WorkQueueStore::LIMIT_REASON then "The project queue is #{limit_sentence(r)}"
         when "empty" then "The project queue is empty."
-        when "no_destination" then "#{r["id"]} is queued, but no member of '#{project}' can take it yet; " \
-          "`workspace work-queue status --project #{project}` shows where each member stands."
+        when "no_destination" then "#{r["id"]} is queued, but no member of '#{project}' can take it yet. " \
+          "`workspace work-queue status --project #{project}` warns when that needs a person, with the reason for each member; " \
+          "without a warning, a member is busy with a run or a lock, and the item waits for that to end."
         else pass_sentence(r, project, project: true)
         end
       end
 
-      # One item into a project's own queue, the one {WorkQueueProjectAdvance} delivers: a `go` item is
-      # checked against the checkout it would run in (its pinned member, else the main one) unless it gets its own,
-      # and no daemon is started.
+      # One item into a project's own queue, the one {WorkQueueProjectAdvance} delivers. An item without a worktree of
+      # its own that no member may ever run is refused, unless its dedupe key is queued already. No daemon is started.
       def project_add(kind:, spec:, position:, headless:, on_fail:, dedupe_key:, added_by:, project:, target:, worktree:, base:, needs:)
         raise Workspace::Error, "work-queue add --project is not available: no project queue was wired" unless @project_store_factory
         proj = resolve_project(project)
         target = project_target(proj, target)
-        check_project_go(proj, target) if kind == "go" && !worktree
         store = @project_store_factory.call(proj.name)
+        queued = dedupe_key && store.snapshot["items"].any? { |item| item["dedupe_key"] == dedupe_key }
+        refusal = member_refusal(proj, store, kind, target) unless worktree || queued
+        raise refusal if refusal
         outcome, item, place = store.add(kind: kind, spec: spec, position: position, headless: headless, on_fail: on_fail,
           dedupe_key: dedupe_key, added_by: added_by, target: target, worktree: worktree, base: base, needs: needs)
         @output.puts((outcome == :added) ? "Queued #{item["id"]} (#{kind}) at position #{place} in project '#{proj.name}'." : "Item #{item["id"]} is already queued for that key.")
-        warnings = (outcome == :added) ? report_needs(store, item) : []
+        warnings = (outcome == :added) ? report_needs(store, item) + member_warnings(proj, store, [item]) : []
         print_off_hint(store.snapshot, queue_flags(proj.name, true), project: proj.name)
         [with_warnings(with_project_daemons(with_needs(row(outcome.to_s, item, place).merge("target" => item["target"]), item), proj), warnings)]
       end
@@ -790,21 +822,91 @@ module Workspace
         raise UsageError, "--target names a member workspace of '#{proj.name}' (#{list}), or any, not '#{target}'."
       end
 
-      # The member whose checkout an item is checked against: its pinned one, else the main checkout, where an
-      # unpinned item lands first (the pass picks members in order).
+      # The member whose checkout a task list's workflows are looked up from: the pinned one, else the project's first.
+      # It does not say where an item will run; {WorkQueueMemberRule} and the pass do.
       def landing_member(proj, target)
         (target == "any") ? proj.members.first : proj.members.find { |each| each.workspace == target }
       end
 
-      # Refuses a `go` item that can't run in the checkout it would land in.
-      def check_project_go(proj, target)
-        member = landing_member(proj, target)
-        return unless member&.workspace
-        if @go.in_place_checkout(member.path, workspace: member.workspace).nil?
-          raise Workspace::Error.new("go can't run in place in '#{member.workspace}' (#{member.path}): it works only in a linked " \
-            "worktree workspace off the default branch, so this item could only fail. Nothing was queued.",
-            code: "go_here_unavailable", details: {"path" => member.path})
+      # The error for an item without a worktree of its own that no member may ever run, or nil. A member with no branch
+      # may have one later, and one that is busy or whose daemon is down may take the item later, so neither counts. Nil
+      # too when the history, which says whose worktree a member is, can't be read.
+      def member_refusal(proj, store, kind, target)
+        members = @member_rule.for(proj, proj.members).refusals({"target" => target}, made: made_workspaces(store))
+        no_repository = kind == "go" && proj.vcs != "git"
+        members = members.map { |member, reason| [member, reason || NO_REPOSITORY] } if no_repository
+        return unless members.all? { |_, reason| reason && reason != WorkQueueMemberRule::NO_BRANCH }
+        pinned = target != "any"
+        ways_out = " Make a worktree workspace with `workspace start BRANCH`#{" and name it with --target" if pinned}, or add the item with --worktree." if proj.vcs == "git"
+        details = {"project" => proj.name, "members" => member_rows(members)}
+        details["path"] = members.first&.first&.path if kind == "go"
+        Workspace::Error.new("#{pinned ? "The target" : "No member"} of project '#{TerminalText.escape(proj.name)}' can#{"'t" if pinned} run a `#{kind}` item in its own checkout: " \
+          "#{members_text(members)}.#{ways_out} Nothing was queued.",
+          code: (kind == "go") ? "go_here_unavailable" : "branch_not_allowed", details: details)
+      rescue UnreadableHistory
+        nil
+      end
+
+      # Refuses a task list when a task it would add runs in a member's checkout and no member may ever run it. The
+      # outcomes are worked out only then, so that a list whose tasks are all queued or done can still be added again.
+      def refuse_tasks(proj, store, target, adds, retry_failed)
+        refusal = member_refusal(proj, store, "workflow", target) or return
+        raise refusal if adds.preview(retry_failed: retry_failed).any? { |entry| entry.outcome == :would_add && !entry.task.worktree }
+      end
+
+      # One `no_queue_member` warning, also printed, for those of the items that no member can take until a person acts:
+      # each member it may use is refused by the rule, or has no daemon that answers. A member that is only busy with a
+      # run or a lock takes the item later, so such an item is not named. Nor is one whose answer needs a history that
+      # can't be read.
+      #
+      # @param items [Array<Hash>] startable items, or item rows
+      # @param running [#call] workspace to whether its daemon answers
+      def member_warnings(proj, store, items, running: method(:daemon_running?))
+        return [] if items.empty?
+        reading = @member_rule.for(proj, proj.members)
+        made = made_workspaces(store)
+        stuck = items.filter_map do |item|
+          members = reading.refusals(item, made: made).map { |member, reason| [member, reason || (NO_DAEMON unless running.call(member.workspace))] }
+          [item, members] if members.all?(&:last)
+        rescue UnreadableHistory
+          next
         end
+        return [] if stuck.empty?
+        message = stuck.group_by { |item, members| [item["worktree"], item["target"], members] }
+          .map { |(worktree, target, members), each| stuck_sentence(proj, each.map { |item, _| item["id"] }, worktree, target, members) }.join(" ")
+        @error_output.puts "Warning: #{message}"
+        [{"code" => "no_queue_member", "project" => proj.name,
+          "items" => stuck.map { |item, members| {"id" => item["id"], "target" => item["target"], "members" => member_rows(members)} }, "message" => message}]
+      end
+
+      def stuck_sentence(proj, ids, worktree, target, members)
+        ids = ids.map { |id| TerminalText.escape(id) }
+        name = TerminalText.escape(proj.name)
+        them = ids.one? ? "it" : "them"
+        why = members.empty? ? "'#{TerminalText.escape(target.to_s)}' is not a member any more" : members_text(members)
+        down = members.find { |_, reason| reason == NO_DAEMON }&.first
+        help = if down
+          " `workspace agentd --ensure --name #{down.workspace}` starts a daemon that can take #{them}."
+        else
+          again = (worktree || proj.vcs != "git") ? "add #{them} again for another member" : "add #{them} again with --worktree"
+          anywhere = !worktree && proj.vcs == "git" && target.to_s == "any"
+          " #{anywhere ? "Make a worktree workspace with `workspace start BRANCH`" : "Change that"}, or remove #{them} (`workspace work-queue rm #{ids.join(" ")} --project #{name}`) and #{again}."
+        end
+        "No member of '#{name}' can take #{ids.join(", ")} now: #{why}.#{help}"
+      end
+
+      # What {WorkQueueMemberRule} takes as `made`. The queue, then its history, is read when it is first asked, once.
+      def made_workspaces(store)
+        names = nil
+        -> { names ||= WorkQueueItem.made_workspaces(store.snapshot["items"] + read_history(store)) }
+      end
+
+      def member_rows(members)
+        members.map { |member, reason| {"workspace" => member.workspace, "path" => member.path, "reason" => reason} }
+      end
+
+      def members_text(members)
+        members.map { |member, reason| "#{TerminalText.escape(member.workspace)} (#{MEMBER_REASONS.fetch(reason)})" }.join(", ")
       end
 
       # The same add with `--retry-failed`, for a task that was left out.
@@ -1179,7 +1281,16 @@ module Workspace
       def read_queues(name, project)
         queues, warnings = gather_queues(name, project)
         warnings.each { |w| @error_output.puts "Warning: #{w["message"]}" }
-        [queues, warnings]
+        own = queues.find { |queue| queue["scope"] == "project" }
+        [queues, own ? warnings + stuck_warnings(own, queues, project) : warnings]
+      end
+
+      # {#member_warnings} for the items an enabled project queue would start, by the daemon answers the read already has.
+      def stuck_warnings(own, queues, project)
+        items = own["enabled"] ? own["items"].select { |item| WorkQueueItem.startable?(item) } : []
+        return [] if items.empty?
+        up = queues.to_h { |queue| [queue["workspace"], queue["daemon_running"]] }
+        member_warnings(resolve_project(project), @project_store_factory.call(own["project"]), items, running: ->(workspace) { up.fetch(workspace) { daemon_running?(workspace) } })
       end
 
       def gather_queues(name, project)

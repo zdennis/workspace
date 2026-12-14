@@ -362,7 +362,7 @@ RSpec.describe Workspace::WorkQueueProjectAdvance do
     let(:gate) { Workspace::OutputGate.new(out) }
     let(:cli) do
       command = Workspace::Commands::WorkQueue.new(store_factory: member_store, history_factory: ->(name) { member_store.call(name).history },
-        advance: instance_double(Workspace::WorkQueueAdvance), project_advance: advance, project_store_factory: ->(_name) { store }, decisions: engine, run_store: run_store,
+        advance: instance_double(Workspace::WorkQueueAdvance), project_advance: advance, project_store_factory: ->(_name) { store }, member_rule: member_rule, decisions: engine, run_store: run_store,
         checkout: instance_double(Workspace::WorkspaceCheckout), go: instance_double(Workspace::Commands::Go),
         status_scope: Workspace::StatusScope.new(project_detector: instance_double(Workspace::ProjectDetector), catalog: catalog),
         agent_ensurer: instance_double(Workspace::Commands::EnsureAgent), agent_running: ->(name) { daemons_up.include?(name) },

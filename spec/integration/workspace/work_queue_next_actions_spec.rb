@@ -131,14 +131,15 @@ RSpec.describe "the next actions of the work queue" do
       lock_holder: lock_holder, status: status, look: look, branch_of: branch_of, clock: @queue_clock)
     here = ->(member) { Workspace::Commands::WorkflowStart::Here.new(workspace: member.workspace, path: member.path, caller_pane: nil) }
     lock_namespace = instance_double(Workspace::LockNamespace, resolve: {key: "ns", display: "api", dir: File.join(@root, "locks")})
+    member_rule = Workspace::WorkQueueMemberRule.new(git: @checkout_git, protected_branch: instance_double(Workspace::ProtectedBranch, call: nil))
     @project_advance = Workspace::WorkQueueProjectAdvance.new(store_factory: ->(name) { @project_stores[name] }, run_store: @run_store, starters: starters, worktrees: worktrees,
       lock_holder: lock_holder, status: status, look: look, catalog: instance_double(Workspace::ProjectCatalog, member_at: nil), lock_namespace: lock_namespace,
-      member_rule: Workspace::WorkQueueMemberRule.new(git: @checkout_git, protected_branch: instance_double(Workspace::ProtectedBranch, call: nil)),
+      member_rule: member_rule,
       workflow_catalog: nil, agent_running: ->(_name) { true }, here: here, lock_names: ->(_item, _project) { [] }, branch_of: branch_of, clock: @queue_clock)
     @member = Workspace::ProjectCatalog::Member.new(workspace: "api-w", path: @work_path, kind: "worktree", configured: true, exists: true)
     @project = Workspace::ProjectCatalog::Project.new(name: "api", id: @root, path: File.join(@root, "main"), vcs: "git", members: [@member])
     @command = Workspace::Commands::WorkQueue.new(store_factory: ->(name) { @stores[name] }, history_factory: ->(name) { @histories[name] },
-      advance: @advance, project_advance: @project_advance, project_store_factory: ->(name) { @project_stores[name] },
+      advance: @advance, project_advance: @project_advance, project_store_factory: ->(name) { @project_stores[name] }, member_rule: member_rule,
       decisions: double("decisions", cancel: nil), run_store: @run_store,
       checkout: double("checkout", resolve: {"workspace" => "api-w", "path" => @work_path, "branch" => "feature/x"}),
       go: double("go"), status_scope: double("status_scope", resolve: Workspace::StatusScope::Scope.new(kind: :project, project: @project)),

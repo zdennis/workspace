@@ -11,6 +11,10 @@ module Workspace
     # @return [Boolean] whether a pass may start it: it is `queued` and not on hold (`on_hold` is set)
     def self.startable?(item) = item["state"] == "queued" && !item["on_hold"]
 
+    # @param entries [Array<Hash>] items of one queue, pending and finished
+    # @return [Array<String>] the workspaces of the worktrees made for them
+    def self.made_workspaces(entries) = entries.filter_map { |each| each.dig("checkout", "workspace") }
+
     # @param item [Hash] a `go` item
     # @return [Boolean] whether its argument is text: `--text` was given, or it is a sentence, which `go` reads as text
     def self.text?(item)
