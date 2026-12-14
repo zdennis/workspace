@@ -162,6 +162,61 @@ RSpec.describe Workspace::WorkQueueDesk do
       expect(spawned.size).to eq(1)
     end
 
+    describe "with a queued item whose need is unmet" do
+      let!(:needed) { queue_item }
+
+      before do
+        store.set_enabled(true)
+        queue_item(needs: [{"item" => needed, "until" => "merged"}])
+        desk.scan
+        finish_pass
+      end
+
+      it "starts no pass at BACKSTOP - 1 seconds and one at BACKSTOP" do
+        clock_time[:now] += described_class::BACKSTOP - 1
+        desk.scan
+        expect(spawned.size).to eq(1)
+
+        clock_time[:now] += 1
+        desk.scan
+
+        expect(spawned.size).to eq(2)
+      end
+
+      it "starts none when the queue is off" do
+        store.set_enabled(false)
+        desk.scan
+        finish_pass
+        count = spawned.size
+        clock_time[:now] += described_class::BACKSTOP * 10
+        desk.scan
+
+        expect(spawned.size).to eq(count)
+      end
+
+      it "starts none when the queue is paused" do
+        store.pause("limit")
+        desk.scan
+        finish_pass
+        count = spawned.size
+        clock_time[:now] += described_class::BACKSTOP * 10
+        desk.scan
+
+        expect(spawned.size).to eq(count)
+      end
+    end
+
+    it "starts no timed pass for an on queue whose items have no needs" do
+      store.set_enabled(true)
+      queue_item
+      desk.scan
+      finish_pass
+      clock_time[:now] += described_class::BACKSTOP * 10
+      desk.scan
+
+      expect(spawned.size).to eq(1)
+    end
+
     it "starts a pass for a current item whose run has gone, so the pass can finish it" do
       active_item("run-gone")
       desk.scan

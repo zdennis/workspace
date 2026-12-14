@@ -11,12 +11,13 @@ module Workspace
   #
   # At most one pass runs at a time; a turn end that arrives while one runs starts another right after it.
   # A queue with no items starts none. A scan starts one only when the queue file's revision or the run it waits
-  # on changed since the last pass ended, or, with an item current, {BACKSTOP} seconds have gone by (a park's
+  # on changed since the last pass ended, or, with an item current or a queued item's need unmet ({WorkQueueNeeds.timed?}), {BACKSTOP} seconds have gone by (a park's
   # time running out changes no file). Whether the queue is on, paused or blocked is the pass's own question.
   #
   # Nothing here raises: a pass that can't be started is logged at debug and tried again on the next ask.
   class WorkQueueDesk
-    # Seconds after which a scan starts a pass for a current item even when nothing it reads has changed.
+    # Seconds after which a scan starts a pass for a current item, or for a queued item with an unmet need, even when
+    # nothing it reads has changed.
     BACKSTOP = 60
 
     # @param workspace [String] the workspace the daemon serves
@@ -81,7 +82,7 @@ module Workspace
 
     def due?(facts, forced)
       return true if forced || facts != @last_facts
-      facts[:current] && (@last_pass.nil? || @clock.call - @last_pass >= BACKSTOP)
+      (facts[:current] || facts[:timed]) && (@last_pass.nil? || @clock.call - @last_pass >= BACKSTOP)
     end
 
     # What a pass reads, nil for a queue with no items. With an item current: the revision and its run;
@@ -90,8 +91,9 @@ module Workspace
       snapshot = @store.snapshot
       return nil if snapshot["items"].empty?
       current = snapshot["items"].find { |item| WorkQueueStore::CURRENT_STATES.include?(item["state"]) }
-      return {revision: snapshot["revision"], current: true, run: run_facts(current.dig("result", "run_id"))} if current
-      {revision: snapshot["revision"], current: false, going: @run_store.going.select { |run| run.workspace == @workspace }.map(&:id)}
+      timed = WorkQueueNeeds.timed?(snapshot)
+      return {revision: snapshot["revision"], current: true, timed: timed, run: run_facts(current.dig("result", "run_id"))} if current
+      {revision: snapshot["revision"], current: false, timed: timed, going: @run_store.going.select { |run| run.workspace == @workspace }.map(&:id)}
     end
 
     def run_facts(run_id)

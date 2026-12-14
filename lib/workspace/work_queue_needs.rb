@@ -62,6 +62,18 @@ module Workspace
     # - `waiting`: the first item that waits, when nothing can start, or nil; `verdict` is its {Verdict}
     Pick = Data.define(:item, :commits, :waiting, :verdict)
 
+    # Whether a queue's snapshot calls for a timed pass: the queue is on and not paused, and a queued item has a need
+    # without `met_at`. A merged need is met by a commit reaching the default branch, which changes no queue file, so
+    # the desks look again on a timer. A `completed` need never gets `met_at`, so it counts for as long as its item is
+    # queued. Reads the Hashes only: no history and no git.
+    #
+    # @param snapshot [Hash] a {WorkQueueStore#snapshot}
+    # @return [Boolean]
+    def self.timed?(snapshot)
+      return false unless snapshot["enabled"] == true && !snapshot["paused"]
+      snapshot["items"].any? { |item| item["state"] == "queued" && (item["needs"] || []).any? { |need| !need["met_at"] } }
+    end
+
     # @param item [Hash] a pending item or a finished entry
     # @return [String] its task's title, else what it runs, unescaped
     def self.title(item)

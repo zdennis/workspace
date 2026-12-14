@@ -36,6 +36,30 @@ RSpec.describe Workspace::WorkQueueNeeds do
     {"item" => id, "title" => title, "until" => until_, "state" => state}.merge(extra.transform_keys(&:to_s))
   end
 
+  describe ".timed?" do
+    def snapshot(items, enabled: true, paused: nil)
+      {"enabled" => enabled, "paused" => paused, "items" => items}
+    end
+
+    let(:waiting) { item("b", needs: [need("a")]) }
+
+    it "is true for an on, unpaused queue with a queued item holding a need without met_at" do
+      expect(described_class.timed?(snapshot([item("a"), waiting]))).to be(true)
+    end
+
+    it "is false when the queue is off, never set or paused" do
+      expect(described_class.timed?(snapshot([waiting], enabled: false))).to be(false)
+      expect(described_class.timed?(snapshot([waiting], enabled: nil))).to be(false)
+      expect(described_class.timed?(snapshot([waiting], paused: {"reason" => "limit"}))).to be(false)
+    end
+
+    it "is false without needs, with every need met, or when the item with the need is not queued" do
+      expect(described_class.timed?(snapshot([item("a")]))).to be(false)
+      expect(described_class.timed?(snapshot([item("b", needs: [need("a", met_at: "2026-12-14T00:00:00Z")])]))).to be(false)
+      expect(described_class.timed?(snapshot([item("b", needs: [need("a")], state: "active")]))).to be(false)
+    end
+  end
+
   describe "#verdict" do
     it "is ready without needs, and never reads the finished entries" do
       verdict = needs_of([item("a")]).verdict(item("a"))
