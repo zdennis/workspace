@@ -5456,10 +5456,11 @@ RSpec.describe Workspace::Commands::Workflow do
       expect(JSON.parse(output.string)["runs"].map { |row| row["workspace"] }).to eq(["api"])
     end
 
-    it "leaves a finished run of a project out" do
+    it "leaves a finished run of a project out, without reading the archive" do
       create(workspace: "app", reason: failed("a", "2026-10-04T12:22:00Z"))
       create(workspace: "app", state: "completed", reason: failed("old", "2026-10-04T12:00:00Z"))
       project = Struct.new(:name, :members).new("app", [Struct.new(:workspace).new("app")])
+      expect(store).not_to receive(:finished)
       command.status(scope: Workspace::StatusScope::Scope.new(kind: :needs_me, project: project), json: true)
       expect(JSON.parse(output.string)["runs"].map { |row| row["run"] }).to eq(["wr_1"])
     end

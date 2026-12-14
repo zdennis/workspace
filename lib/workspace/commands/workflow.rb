@@ -1900,7 +1900,7 @@ module Workspace
         result = if scope.workspace
           @status.runs(workspace: scope.workspace)
         elsif scope.project
-          @status.in_project(scope.project)
+          @status.in_project(scope.project, going: true)
         else
           @status.runs
         end
