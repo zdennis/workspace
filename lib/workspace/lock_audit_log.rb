@@ -36,16 +36,18 @@ module Workspace
     # @param event [String] "acquire", "release", "reap", "takeover", "clear", or "deny"
     # @param name [String] lock name
     # @param data [Hash] event-specific fields (holder/waiter summaries, pids, etc.)
+    # @param lock_wait [Numeric, nil] seconds to wait for the rotation lock before appending the line
+    #   without rotating; nil waits as long as it takes
     # @return [void]
-    def append(event:, name:, data: {})
+    def append(event:, name:, data: {}, lock_wait: nil)
       line = JSON.generate({
         "timestamp" => Time.now.utc.iso8601(3),
         "event" => event,
         "lock" => name
       }.merge(data)) + "\n"
       if near_rotation?(line.bytesize)
-        with_rotation_lock do
-          rotate! if would_exceed?(line.bytesize)
+        with_rotation_lock(lock_wait) do |locked|
+          rotate! if locked && would_exceed?(line.bytesize)
           write_line(line)
         end
       else
@@ -77,10 +79,9 @@ module Workspace
       false
     end
 
-    def with_rotation_lock
+    def with_rotation_lock(wait)
       File.open(@lockfile_path, File::RDWR | File::CREAT, 0o600) do |lock|
-        lock.flock(File::LOCK_EX)
-        yield
+        yield(wait ? FileLock.poll(lock, wait) : lock.flock(File::LOCK_EX))
       end
     end
 

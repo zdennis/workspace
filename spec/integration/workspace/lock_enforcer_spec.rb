@@ -114,6 +114,54 @@ RSpec.describe Workspace::LockEnforcer do
       expect(message).to include("Workspace edit lock held by %2 (PROJ-13). Run: workspace lock acquire edit --wait")
     end
 
+    context "when a lock can't be had after the deny is decided" do
+      let(:message) { "Workspace edit lock held by %1 (PROJ-12). Run: workspace lock acquire edit --wait" }
+      let(:opened) { [] }
+
+      before { hold(holder_agent, task: "PROJ-12") }
+      after { opened.each(&:close) }
+
+      def bounded(lock_holder)
+        described_class.new(config: config, lock_namespace: lock_namespace, lock_holder: lock_holder, record_wait: 0.05)
+      end
+
+      def take(name)
+        file = File.open(File.join(store_dir, name), File::RDWR | File::CREAT, 0o600)
+        opened << file
+        file.flock(File::LOCK_EX)
+      end
+
+      # The caller is identified between the decision's read of the store and the record.
+      def holder_that_then(&block)
+        lock_holder = instance_double(Workspace::LockHolder, alive?: true)
+        allow(lock_holder).to receive(:current) {
+          block.call
+          other_agent.current
+        }
+        lock_holder
+      end
+
+      it "still denies when the store's lock is held" do
+        expect(bounded(holder_that_then { take("locks.lock") }).check(tool_name: "Edit")).to eq(message)
+      end
+
+      it "still denies, and records the deny without rotating, when the audit log's lock is held" do
+        log = File.join(store_dir, "locks.jsonl")
+        File.write(log, "#{"x" * Workspace::LockAuditLog::DEFAULT_ROTATE_BYTES}\n")
+        take("locks.jsonl.lock")
+
+        expect(bounded(other_agent).check(tool_name: "Edit")).to eq(message)
+        expect(JSON.parse(File.readlines(log).last)).to include("event" => "deny")
+        expect(File.exist?("#{log}.1")).to be(false)
+      end
+
+      it "still denies when the store can't be read any more" do
+        corrupt = -> { File.write(File.join(store_dir, "locks.json"), "{") }
+
+        expect(bounded(holder_that_then(&corrupt)).check(tool_name: "Edit")).to eq(message)
+      end
+    end
+
     it "swallows errors and allows the edit" do
       hold(holder_agent)
       allow(JSON).to receive(:parse).and_raise(StandardError, "boom")

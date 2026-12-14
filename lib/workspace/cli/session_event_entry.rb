@@ -11,6 +11,12 @@ module Workspace
       # Seconds the hook waits for its payload on standard input before it drops the event.
       STDIN_WAIT = 5
 
+      # Seconds the whole run may take before {HookDeadline} ends it.
+      RUN_LIMIT = 20
+
+      # The same for a SessionEnd, which the agent waits for as it exits or clears; also from the run's start.
+      SESSION_END_LIMIT = 8
+
       # The flags a fast command line may carry, each at most once.
       FLAGS = %w[--workspace --agent].freeze
 
@@ -60,19 +66,27 @@ module Workspace
       # @param stdout [IO]
       # @param stderr [IO]
       # @param env [Hash]
-      # @param clock [#call] monotonic seconds, for the payload's deadline
+      # @param clock [#call] monotonic seconds, for the payload's deadline and the run's
+      # @param deadline [HookDeadline, nil] ends the process when the run takes over {RUN_LIMIT} seconds
+      #   ({SESSION_END_LIMIT} for a SessionEnd); nil builds one that writes to `stderr`
       # @return [Integer] the exit code; 0 with the event dropped when the payload does not end within {STDIN_WAIT}
       # @raise [ArgumentError] when {.fast?} does not accept argv
-      def self.run(argv, stdin:, stdout:, stderr:, env:, clock: -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) })
+      def self.run(argv, stdin:, stdout:, stderr:, env:, clock: -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) }, deadline: nil)
         options = options(argv) or raise ArgumentError, "not a fast session-event command line: #{argv.inspect}"
+        require_relative "hook_deadline"
+        deadline ||= HookDeadline.new(error_output: stderr, clock: clock)
+        deadline.start(RUN_LIMIT)
         utf8_by_default
         STDLIB.each { |name| require name }
         require_files(CLOSURE)
         raw = read_payload(stdin, clock)
         return 0 if raw.nil?
-        return run_full(argv, raw, stdout: stdout, stderr: stderr, env: env) if Commands::SessionEvent.full_wiring?(raw, options[:agent])
+        return run_fast(options, raw, stdout: stdout, stderr: stderr, env: env, on_deny: deadline.method(:cancel)) unless Commands::SessionEvent.full_wiring?(raw, options[:agent])
 
-        run_fast(options, raw, stdout: stdout, stderr: stderr, env: env)
+        deadline.tighten(SESSION_END_LIMIT) if Commands::SessionEvent.session_end?(raw)
+        run_full(argv, raw, stdout: stdout, stderr: stderr, env: env)
+      ensure
+        deadline&.cancel
       end
 
       # Reads the payload to its end, giving up at {STDIN_WAIT} seconds; a cut payload can't be
@@ -114,7 +128,7 @@ module Workspace
         0
       end
 
-      def self.run_fast(options, raw, stdout:, stderr:, env:)
+      def self.run_fast(options, raw, stdout:, stderr:, env:, on_deny:)
         require "stringio"
         logger = Logger.new(output: stderr, enabled: env.key?("WORKSPACE_DEBUG"))
         config = Config.new
@@ -125,7 +139,7 @@ module Workspace
           event_log: Deferred.new { event_log(config, stderr, logger) }, run_store: Deferred.new { run_store(config) },
           permission_policy_config: nil, instruction_composer: nil, executable: EXECUTABLE, lineage: lineage,
           process_tree: ProcessTree.new(logger: logger, timeout: -> { ps_timeout(config, lineage, stderr) }),
-          config_names: TmuxinatorConfigNames.new(config: config))
+          config_names: TmuxinatorConfigNames.new(config: config), on_deny: on_deny)
         command.call(workspace: options[:workspace], agent: options[:agent])[:exit_code]
       rescue UsageError => e
         failure(stderr, e.message)

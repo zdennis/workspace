@@ -57,6 +57,15 @@ RSpec.describe Workspace::CLI::SessionEventWiring do
     expect(built[:command_pieces]).to be_a(Workspace::BashCommandPieces)
   end
 
+  it "passes on_deny through to the command" do
+    capture_session_event
+    on_deny = -> {}
+
+    described_class.build(**base, lineage: double("lineage"), process_tree: double("process_tree"), config_names: double("config_names"), on_deny: on_deny)
+
+    expect(built[:on_deny]).to be(on_deny)
+  end
+
   it "builds the hang guard counter at state_dir/hang-guard.json, and shares one command cutter with the deny tripwire" do
     capture_session_event
     counter = stub_new(Workspace::HangGuardCounter, "counter")

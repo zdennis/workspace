@@ -528,6 +528,7 @@ require_relative "workspace/cli/template"
 require_relative "workspace/cli/project"
 require_relative "workspace/cli/session_event_wiring"
 require_relative "workspace/cli/session_event_entry"
+require_relative "workspace/cli/hook_deadline"
 require_relative "workspace/cli"
 
 module Workspace

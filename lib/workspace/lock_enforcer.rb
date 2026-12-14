@@ -9,8 +9,8 @@ module Workspace
   # and `SessionStart` hook, so the common case — no lock store, or no `edit`
   # hold anywhere — has to be nearly free: a plain file read across namespace
   # directories, no `git` subprocess, before the real namespace is resolved.
-  # It never raises; enforcement fails open rather than blocking an edit on
-  # its own error.
+  # It never raises: an error before the deny is decided allows the edit, and
+  # one after it, while the deny is recorded, still denies.
   class LockEnforcer
     # Tools whose PreToolUse hook is gated. A Bash-based edit (`sed`, `git
     # apply`, codegen) isn't covered — the lock stays advisory for those.
@@ -19,11 +19,17 @@ module Workspace
 
     LOCK_NAME = "edit"
 
+    # Seconds a decided deny waits for each lock it needs to be recorded (the store's, then the audit
+    # log's) and to read the displaced notice (the store's). Without the lock the deny is returned anyway.
+    RECORD_WAIT = 1
+
     # @param config [Workspace::Config] supplies the lock directory
     # @param lock_namespace [Workspace::LockNamespace] resolves the store for a cwd
     # @param lock_holder [Workspace::LockHolder] identifies the calling agent
     # @param logger [Workspace::Logger] debug logger
-    def initialize(config:, lock_namespace:, lock_holder:, logger: Workspace::Logger.new)
+    # @param record_wait [Numeric] see {RECORD_WAIT}
+    def initialize(config:, lock_namespace:, lock_holder:, logger: Workspace::Logger.new, record_wait: RECORD_WAIT)
+      @record_wait = record_wait
       @config = config
       @lock_namespace = lock_namespace
       @lock_holder = lock_holder
@@ -46,7 +52,8 @@ module Workspace
       return nil unless identity
       return nil if LockHolder.same_agent?(holder, identity)
 
-      store.record_deny(LOCK_NAME, denier: identity, holder: holder)
+      # Decided: from here nothing may wait long or turn the deny into an allow.
+      record_deny(holder, identity, store)
       deny_message(holder, identity, store)
     rescue => e
       @logger.debug { "session-event: edit lock check failed (#{e.class}: #{e.message})" }
@@ -109,6 +116,12 @@ module Workspace
       false
     end
 
+    def record_deny(holder, identity, store)
+      store.record_deny(LOCK_NAME, denier: identity, holder: holder, wait: @record_wait)
+    rescue => e
+      @logger.debug { "session-event: deny not recorded (#{e.class}: #{e.message})" }
+    end
+
     def deny_message(holder, identity, store)
       "#{displaced_notice(identity, store)}Workspace edit lock held by #{holder["pane"] || "?"} " \
         "(#{holder["task"] || holder["worktree"] || "?"}). Run: workspace lock acquire edit --wait"
@@ -117,9 +130,12 @@ module Workspace
     # The displaced holder learns about a takeover at its next edit, the same
     # way `lock acquire`/`release` tell it: consumed once via {LockStore#pop_displaced}.
     def displaced_notice(identity, store)
-      records = store.pop_displaced(identity, name: LOCK_NAME)
+      records = store.pop_displaced(identity, name: LOCK_NAME, wait: @record_wait)
       return "" if records.empty?
       records.map { |record| format_displaced(record) }.join
+    rescue => e
+      @logger.debug { "session-event: displaced notice not read (#{e.class}: #{e.message})" }
+      ""
     end
 
     def format_displaced(record)
