@@ -489,7 +489,11 @@ module Workspace
           # read, so the step is not judged while it runs, whether its files are written or not. Every notification
           # starts a new turn and a hold is hidden, so its `since` stays. A turn that says it is still running, with
           # no task listed, waits the same way: the next turn decides it, or the tick once BACKGROUND_HOLD passes.
-          stop_reason(slots["reason"], nil, "turn_ended_background", details.merge("tasks" => background)).merge("seen_at" => now_iso)
+          hold = stop_reason(slots["reason"], nil, "turn_ended_background", details.merge("tasks" => background)).merge("seen_at" => now_iso)
+          # From this turn's own line or report, not the stored `status_report`: an explicit report is already deleted
+          # there, and an older line outlives a turn that gave none.
+          said_done = reported&.dig("status") == "pass" || (status_report.is_a?(Hash) && status_report["state"] == "done")
+          said_done ? hold.merge("reported_done" => true) : hold
         else
           stop_reason(slots["reason"], turn_started, "turn_ended_incomplete", details)
         end

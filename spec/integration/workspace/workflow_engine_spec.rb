@@ -2344,6 +2344,77 @@ RSpec.describe Workspace::WorkflowEngine do
         expect(stored_run(store, "wr_1")["state"]).to eq("waiting")
       end
 
+      describe "reported_done" do
+        let(:transcript) { File.join(@dir, "held-session.jsonl") }
+
+        def say(text)
+          File.write(transcript, [
+            {type: "user", message: {role: "user", content: "go"}},
+            {type: "assistant", timestamp: "2026-10-04T12:00:00Z", message: {role: "assistant", content: [{type: "text", text: text}]}}
+          ].map { |entry| JSON.generate(entry) }.join("\n") + "\n")
+        end
+
+        def held_turn(text = nil)
+          say(text) if text
+          now[0] += 60
+          engine.turn_ended("wr_1", actor: "agent", pane: "%5", turn_started: now[0] - 10, background: tasks, transcript_path: (transcript if text))
+        end
+
+        def reason = stored_run(store, "wr_1")["reason"]
+
+        it "is set for a done line" do
+          held_turn("Waiting.\nWORKFLOW_STATUS: done - plan.md is ready")
+
+          expect(reason).to include("code" => "turn_ended_background", "reported_done" => true)
+        end
+
+        it "is set for step done --status done" do
+          engine.report("wr_1", actor: "agent", status: "done", summary: "ready")
+          held_turn
+
+          expect(reason).to include("code" => "turn_ended_background", "reported_done" => true)
+        end
+
+        it "is set for a plain step done" do
+          engine.report("wr_1", actor: "agent", status: "pass", summary: "ready")
+          held_turn
+
+          expect(reason).to include("code" => "turn_ended_background", "reported_done" => true)
+        end
+
+        it "is absent when the turn gave no line" do
+          held_turn
+
+          expect(reason).not_to have_key("reported_done")
+        end
+
+        it "is absent for a running line" do
+          held_turn("Working.\nWORKFLOW_STATUS: running - tests going")
+
+          expect(reason).not_to have_key("reported_done")
+        end
+
+        it "drops when a later held turn gives no line and returns when one says done" do
+          held_turn("Done.\nWORKFLOW_STATUS: done - ok")
+          expect(reason).to include("reported_done" => true)
+
+          held_turn("Nothing to say.")
+          expect(reason).not_to have_key("reported_done")
+
+          held_turn("Done.\nWORKFLOW_STATUS: done - ok")
+          expect(reason).to include("reported_done" => true)
+        end
+
+        it "writes no workflow_changed when the key comes or goes" do
+          held_turn("Nothing.")
+          events.clear
+          held_turn("Done.\nWORKFLOW_STATUS: done - ok")
+          held_turn("Nothing.")
+
+          expect(events).to eq([])
+        end
+      end
+
       it "announces one workflow_changed across three Stops that list the same tasks" do
         events.clear
         2.times do
