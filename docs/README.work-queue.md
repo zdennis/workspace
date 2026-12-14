@@ -216,6 +216,7 @@ The keys of the list:
 | `schema_version` | yes | `1` |
 | `id` | yes | 1 to 64 letters, digits, `.`, `_` and `-`, starting with a letter or digit. With a task's `id` it is how the queue knows the task again, so give each list its own |
 | `workflow` | no | The workflow of every task that names none |
+| `worktree` | no | `true` or `false` (default `false`): whether every task that says nothing runs in a worktree of its own. `work-queue add --worktree` makes every task one whatever this says |
 | `tasks` | yes | 1 to 500 tasks |
 
 The keys of a task:
@@ -226,6 +227,7 @@ The keys of a task:
 | `text` | yes | What the run works on: it becomes the workflow's `task` input, so the workflow must declare one |
 | `workflow` | unless the list has one | A workflow id, looked up from the queue's checkout (for a project's queue, from the `--target` member's, else the project's first member's) |
 | `inputs` | no | An object of the workflow's other inputs, each value a string. Every required input must be here, also one that `--here` could fill from the branch |
+| `worktree` | no | `true` or `false`, in place of the list's: whether this task runs in a worktree of its own. `--worktree` still makes it one when this is `false`. Only `true` or `false` is taken |
 | `needs` | no | An array of ids of tasks in this list that must start first. A cycle is refused |
 | `title` | no | A short name, shown by `add` and `show` |
 | `size` | no | `S`, `M` or `L`, shown by `show`. It changes nothing about the run |

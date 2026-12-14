@@ -381,7 +381,7 @@ RSpec.describe Workspace::Commands::WorkQueue do
 
     def task(id, needs: [], **extra)
       Workspace::WorkQueueTaskList::Task.new(id: id, needs: needs, spec: {"workflow" => "rpiv", "prompt" => "Do #{id}"},
-        dedupe_key: "task-list:export-csv/#{id}", source: source_of(id, **extra))
+        dedupe_key: "task-list:export-csv/#{id}", source: source_of(id, **extra), worktree: false)
     end
 
     def finish(id, outcome, run_id: nil, queue: store)

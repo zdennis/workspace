@@ -56,10 +56,25 @@ RSpec.describe Workspace::WorkQueueTaskList do
       expect(list.id).to eq("export-csv")
       expect(list.tasks.map(&:to_h)).to eq([
         {id: "T1", needs: [], spec: {"workflow" => "rpiv", "prompt" => "Do T1"}, dedupe_key: "task-list:export-csv/T1",
-         source: {"type" => "file", "path" => "/work/tasks.json", "list" => "export-csv", "task" => "T1", "title" => "Add the writer", "size" => "S"}},
+         source: {"type" => "file", "path" => "/work/tasks.json", "list" => "export-csv", "task" => "T1", "title" => "Add the writer", "size" => "S"},
+         worktree: false},
         {id: "T2", needs: ["T1"], spec: {"workflow" => "rpiv", "prompt" => "Do T2"}, dedupe_key: "task-list:export-csv/T2",
-         source: {"type" => "file", "path" => "/work/tasks.json", "list" => "export-csv", "task" => "T2"}}
+         source: {"type" => "file", "path" => "/work/tasks.json", "list" => "export-csv", "task" => "T2"},
+         worktree: false}
       ])
+    end
+
+    it "has no worktree unless the list or the task asks for one" do
+      expect(parse(document(task("T1"))).tasks.map(&:worktree)).to eq([false])
+      expect(parse(document(task("T1"), task("T2"), worktree: true)).tasks.map(&:worktree)).to eq([true, true])
+    end
+
+    it "lets a task's worktree override the list's, either way" do
+      list = parse(document(task("T1", worktree: false), task("T2", worktree: true), task("T3"), worktree: true))
+      expect(list.tasks.map(&:worktree)).to eq([false, true, true])
+
+      list = parse(document(task("T1", worktree: true), task("T2")))
+      expect(list.tasks.map(&:worktree)).to eq([true, false])
     end
 
     it "takes each of the sizes S, M and L" do
@@ -141,6 +156,15 @@ RSpec.describe Workspace::WorkQueueTaskList do
       expect(error.message).to eq("The task list tasks.json has 4 problems:\n  #{expected.join("\n  ")}")
     end
 
+    it "names a worktree that is not true or false, on the list and on a task" do
+      expect(problems(document(task("T1", worktree: "yes"), task("T2", worktree: nil), task("T3", worktree: 1), worktree: "true"))).to eq([
+        'worktree must be true or false, not "true"',
+        'T1: worktree must be true or false, not "yes"',
+        "T2: worktree must be true or false, not nil",
+        "T3: worktree must be true or false, not 1"
+      ])
+    end
+
     it "escapes control characters of the label, an id and a workflow's message" do
       stub = ->(_id) { raise Workspace::Error, "bad \e[31m\nfile" }
       text = JSON.generate(document(task("\e[2J"), task("T2")))
@@ -190,13 +214,13 @@ RSpec.describe Workspace::WorkQueueTaskList do
 
     it "refuses a document that is not an object" do
       ["null", "false", "[]", '"T1"', "3"].each do |text|
-        expect(problems(text)).to eq(["the list must be a JSON object with the keys schema_version, id, workflow, tasks"])
+        expect(problems(text)).to eq(["the list must be a JSON object with the keys schema_version, id, workflow, worktree, tasks"])
       end
     end
 
     it "names every problem of the list's own keys" do
       expect(problems("schema_version" => 2, "id" => "a/b", "workflow" => 7, "task" => [], "tasks" => [task("T1")])).to eq([
-        'unknown key "task" (keys: schema_version, id, workflow, tasks)',
+        'unknown key "task" (keys: schema_version, id, workflow, worktree, tasks)',
         "schema_version must be 1",
         "id \"a/b\" must be #{described_class::ID_RULE}",
         "workflow must be the id of a workflow"
@@ -258,7 +282,7 @@ RSpec.describe Workspace::WorkQueueTaskList do
     end
 
     it "refuses an unknown key" do
-      expect(problems(document(task("T1", need: [])))).to eq(['T1: unknown key "need" (keys: id, title, text, size, needs, workflow, inputs)'])
+      expect(problems(document(task("T1", need: [])))).to eq(['T1: unknown key "need" (keys: id, title, text, size, needs, workflow, worktree, inputs)'])
     end
 
     it "refuses a need that names no task of the list, and one that is no id" do

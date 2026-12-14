@@ -34,6 +34,16 @@ RSpec.describe Workspace::WorkQueueTaskAdds do
       label: "tasks.json", origin: {"type" => "file", "path" => "/w/tasks.json"}, find_workflow: ->(_id) { definition })
   end
 
+  # A list whose tasks name their own worktree: T1 true, T2 false, T3 says nothing.
+  def worktree_list(**list_keys)
+    definition = {"id" => "rpiv", "inputs" => {"task" => {"required" => true}}}
+    tasks = [true, false, nil].each_with_index.map do |value, index|
+      {"id" => "T#{index + 1}", "text" => "Work"}.merge(value.nil? ? {} : {"worktree" => value})
+    end
+    Workspace::WorkQueueTaskList.parse(JSON.generate({"schema_version" => 1, "id" => "csv", "workflow" => "rpiv", "tasks" => tasks}.merge(list_keys)),
+      label: "tasks.json", origin: {"type" => "file", "path" => "/w/tasks.json"}, find_workflow: ->(_id) { definition })
+  end
+
   def adds(needs, headless: false, on_fail: "stop", added_by: nil, target: nil)
     described_class.new(store: store, list: list(needs), headless: headless, on_fail: on_fail, added_by: added_by, target: target)
   end
@@ -109,6 +119,21 @@ RSpec.describe Workspace::WorkQueueTaskAdds do
       first, second, plain = store.snapshot["items"]
       expect([first, second]).to all(include("worktree" => true, "base" => "origin/next"))
       expect(plain.keys).not_to include("worktree", "base")
+    end
+
+    it "makes a worktree item of a task that says so, and of every task when the flag is given" do
+      described_class.new(store: store, list: worktree_list, headless: false, on_fail: "stop", added_by: nil, target: nil).call(retry_failed: false)
+
+      expect(store.snapshot["items"].map { |item| item["worktree"] }).to eq([true, nil, nil])
+    end
+
+    it "lets the flag win over a task's false, and takes the base for the tasks it applies to" do
+      described_class.new(store: store, list: worktree_list(worktree: false), headless: false, on_fail: "stop", added_by: nil, target: nil,
+        worktree: true, base: "origin/next").call(retry_failed: false)
+
+      items = store.snapshot["items"]
+      expect(items.map { |item| item["worktree"] }).to eq([true, true, true])
+      expect(items.map { |item| item["base"] }).to eq(%w[origin/next origin/next origin/next])
     end
 
     it "leaves finished tasks out, and queues only those that ended badly with retry_failed" do
