@@ -597,6 +597,105 @@ RSpec.describe Workspace::AgentRestart do
       end
     end
 
+    describe "an unconfirmed clear that may still be in the input box" do
+      let(:draft) { {reason: "input_not_empty", message: "the input holds a draft"} }
+
+      before do
+        moving[0] = false
+        tmux.screen_script = -> { "still" }
+        readings.replace([reading(42)])
+      end
+
+      [:unsubmitted, :unverified].each do |status|
+        it "gives the reason for a Codex pane whose /clear was #{status}, typing no prompt" do
+          kinds["%18"] = "codex"
+          tmux.statuses.push(status)
+
+          result = go(confirm_timeout: 2)
+
+          expect(result).to include("ok" => false, "error" => "clear_not_confirmed", "reason" => "clear_unsubmitted")
+          expect(result["message"]).to include("may still be in the input box")
+          expect(tmux.delivered.map { |d| d[:text] }).to eq(["/clear"])
+        end
+      end
+
+      it "gives the reason for a pane with no kind" do
+        kinds["%18"] = nil
+        tmux.statuses.push(:unsubmitted)
+
+        expect(go(confirm_timeout: 2)).to include("error" => "clear_not_confirmed", "reason" => "clear_unsubmitted")
+      end
+
+      it "reads the kind at the failure, so a pane identified since the /clear gets no reason" do
+        kinds["%18"] = nil
+        tmux.on_deliver = ->(_text) { kinds["%18"] = "claude" }
+        tmux.statuses.push(:unsubmitted)
+
+        result = go(confirm_timeout: 2)
+
+        expect(result).to include("error" => "clear_not_confirmed")
+        expect(result).not_to have_key("reason")
+      end
+
+      it "gives no reason for a Codex pane whose /clear was submitted" do
+        kinds["%18"] = "codex"
+
+        result = go(confirm_timeout: 2)
+
+        expect(result).to include("error" => "clear_not_confirmed")
+        expect(result).not_to have_key("reason")
+      end
+
+      it "gives no reason for a Claude Code pane, whose next try reads its input box" do
+        tmux.statuses.push(:unsubmitted)
+
+        result = go(confirm_timeout: 2)
+
+        expect(result).to include("error" => "clear_not_confirmed")
+        expect(result).not_to have_key("reason")
+      end
+
+      it "restarts a Codex pane whose /clear was unsubmitted but confirmed" do
+        kinds["%18"] = "codex"
+        tmux.statuses.push(:unsubmitted)
+        readings.replace([reading(42), reading(3, at: wall[0] + 3600)])
+
+        expect(go).to include("ok" => true, "status" => "restarted")
+        expect(tmux.delivered.map { |d| d[:text] }).to eq(["/clear", "Read HANDOFF.md"])
+      end
+
+      it "does not confirm a second restart from the first clear's late evidence alone" do
+        readings.replace([reading(42, session: "old")])
+        expect(go(confirm_timeout: 2)).to include("error" => "clear_not_confirmed")
+
+        readings.replace([reading(nil, at: wall[0], session: "first")])
+
+        expect(go(confirm_timeout: 2)).to include("ok" => false, "error" => "clear_not_confirmed")
+        expect(tmux.delivered.map { |d| d[:text] }).to eq(["/clear", "/clear"])
+      end
+
+      it "types the prompt once when a second restart follows a clear that took effect late" do
+        readings.replace([reading(42, session: "old")])
+        expect(go(confirm_timeout: 2)).to include("error" => "clear_not_confirmed")
+
+        readings.replace([reading(nil, at: wall[0], session: "first")])
+        tmux.on_deliver = lambda do |_text|
+          readings.replace([reading(nil, session: "second")]) if tmux.texts.count("/clear") == 2
+        end
+
+        expect(go).to include("ok" => true, "status" => "restarted")
+        expect(tmux.delivered.map { |d| d[:text] }).to eq(["/clear", "/clear", "Read HANDOFF.md"])
+      end
+
+      it "refuses a second restart over the draft the first /clear left, typing nothing" do
+        expect(go(confirm_timeout: 2)).to include("error" => "clear_not_confirmed")
+        screen_refusals[0] = draft
+
+        expect(go).to include("ok" => false, "error" => "pane_busy", "reason" => "input_not_empty")
+        expect(tmux.delivered.map { |d| d[:text] }).to eq(["/clear"])
+      end
+    end
+
     context "on a still screen" do
       before { moving[0] = false }
 

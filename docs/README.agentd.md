@@ -274,7 +274,7 @@ If step 3 times out, the prompt is not typed. Without `wait`, the reply comes at
 | `error: "missing_prompt"` / `"bad_timeout"` | The prompt was empty, or `timeout` wasn't 1–600 seconds |
 | `error: "pane_busy"` / `"pane_gone"` | (`wait`) The pane never went quiet, or closed; see `message` for what was typed. `pane_busy` carries `reason`: `working`, `waiting`, `background_activity` (idle but the screen kept changing), `unknown_state`, `turn_started` (a turn began just before `/clear`), or a draft in the input box, `input_not_empty`. `details.proof_missing` names what kept a moving screen from being accepted. Without `wait` the refusal is printed on the agent's stderr only |
 | `error: "run_unbound"` | The pane stopped being bound to the `run_id` (the run was cancelled while the restart waited); nothing more was typed |
-| `error: "clear_not_confirmed"` | (`wait`) `/clear` was typed but neither a new conversation's reading nor a SessionStart hook event with source `clear` arrived in time; the prompt was not typed |
+| `error: "clear_not_confirmed"` | (`wait`) `/clear` was typed but neither a new conversation's reading nor a SessionStart hook event with source `clear` arrived in time; the prompt was not typed. `reason: "clear_unsubmitted"` on a pane that is not Claude Code whose `/clear` may still be in the input box |
 | `error: "not_delivered"` | (`wait`) `/clear` or the prompt never reached the pane. With `reason: "prompt_unconfirmed"` the prompt was typed on a moving screen and the agent never reported it, so it may still be in the input box |
 
 ### Handoff watch

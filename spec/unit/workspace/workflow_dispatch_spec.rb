@@ -983,6 +983,17 @@ RSpec.describe Workspace::WorkflowDispatch do
         "seen_state" => "working", "seen_changed_by" => "screen", "seen_refusal_reason" => "shows a prompt")
     end
 
+    it "keeps the daemon's reason for an unconfirmed clear in the run's details, where redelivery reads it" do
+      panes = RecordingWorkflowPanes.new(kick: {ok: false, code: "clear_not_confirmed", message: "no change", reason: "clear_unsubmitted"})
+      dispatch = described_class.new(change: change, store: store, resources: resources, panes: panes, prompt: prompt, attempt_record: attempt_record,
+        guard: guard, clock: -> { now })
+      store.runs["wr_1"] = delivering
+
+      run = dispatch.deliver("wr_1", delivery)
+
+      expect(run.reason["details"]).to include("kind" => "dispatch", "error" => "clear_not_confirmed", "reason" => "clear_unsubmitted")
+    end
+
     it "parks a released resume again when the pane was only busy, naming the pane it was released into" do
       panes = RecordingWorkflowPanes.new(kick: {ok: false, code: "pane_busy", message: "the agent is working"})
       dispatch = described_class.new(change: change, store: store, resources: resources, panes: panes, prompt: prompt, attempt_record: attempt_record,
