@@ -386,10 +386,11 @@ module Workspace
       # @param outcome [String] `succeeded`, `failed`, `cancelled`, `skipped`, `interrupted` or `launch_failed`
       # @param reason [String, nil]
       # @param error [String, nil] stored as `result.error`
+      # @param commit [String, nil] a succeeded run's final commit, stored as `commit`; the key is left out when nil
       # @param claim [String, nil] when given, the item must still carry this claim
       # @return [Hash, Symbol, nil] the history entry; `:lost` when a claim was given and the item is
       #   gone or carries another (nothing changes); nil when no claim was given and the item is gone
-      def finish(id, outcome:, reason: nil, error: nil, claim: nil)
+      def finish(id, outcome:, reason: nil, error: nil, commit: nil, claim: nil)
         item = items.find { |i| i["id"] == id }
         return (claim ? :lost : nil) unless item
         return :lost if claim && item["claim"] != claim
@@ -398,6 +399,7 @@ module Workspace
         entry = {"finished_at" => @store.now}
           .merge(item.reject { |k, _| CLAIM_KEYS.include?(k) || k == "state" })
           .merge("result" => result, "outcome" => outcome, "reason" => reason)
+        entry["commit"] = commit if commit
         @pending << entry
         @events << [EventLog::WORK_QUEUE_ITEM_FINISHED, {"id" => id, "outcome" => outcome, "reason" => reason, "run_id" => result["run_id"]}]
         entry

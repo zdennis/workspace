@@ -656,6 +656,17 @@ RSpec.describe Workspace::WorkQueueStore do
       expect(entry.keys & %w[state claim claimed_at claimed_by]).to eq([])
     end
 
+    it "stores a commit on the entry, and leaves the key out without one" do
+      entry = store.transaction { |q| q.finish("aaaa1111", outcome: "succeeded", commit: "a" * 40) }
+      expect(entry["commit"]).to eq("a" * 40)
+      expect(history.entries.last["commit"]).to eq("a" * 40)
+    end
+
+    it "has no commit key when none is given" do
+      entry = store.transaction { |q| q.finish("aaaa1111", outcome: "succeeded") }
+      expect(entry).not_to have_key("commit")
+    end
+
     it "records an error in the result" do
       entry = store.transaction { |q| q.finish("aaaa1111", outcome: "launch_failed", reason: "start_failed", error: "boom") }
       expect(entry["result"]["error"]).to eq("boom")
