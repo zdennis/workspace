@@ -282,6 +282,13 @@ RSpec.describe Workspace::WorkflowRunStore do
         expect(racing.archived_ids_by_age).to eq([b])
       end
 
+      it "skips a run that is also in the runs directory, so a going run is never pruned" do
+        a, b = finish(2)
+        FileUtils.cp(File.join(archive_dir, "#{a}.json"), File.join(runs_dir, "#{a}.json"))
+
+        expect(store.archived_ids_by_age).to eq([b])
+      end
+
       it "is empty with no archive" do
         expect(store.archived_ids_by_age).to eq([])
       end

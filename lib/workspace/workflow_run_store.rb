@@ -270,14 +270,15 @@ module Workspace
     end
 
     # The archived run ids, newest first by the state file's time, then by id. Only file times are read:
-    # no file is opened. A file that vanishes meanwhile, or is not a regular file, is skipped.
+    # no file is opened. A file that vanishes meanwhile, or is not a regular file, is skipped. So is an id that
+    # also has a file in the runs directory: that run is still going, or is not fully archived yet.
     #
     # @return [Array<String>]
     def archived_ids_by_age
       rows = @globber.call(File.join(@archive_dir, "*.json")).filter_map do |path|
         id = File.basename(path, ".json")
         stat = File.lstat(path)
-        [stat.mtime, id] if valid_id?(id) && stat.file?
+        [stat.mtime, id] if valid_id?(id) && stat.file? && !File.exist?(path_for(@dir, id))
       rescue SystemCallError
         nil
       end

@@ -168,11 +168,14 @@ module Workspace
     # Removes a finished run's evidence directory.
     #
     # @param id [String] a run id
-    # @return [void]
+    # @return [Boolean] whether nothing is left there; false for an id that is not a run id
     def remove(id)
-      FileUtils.rm_rf(File.join(@dir, id)) if id.is_a?(String) && RunLiveness::ID_PATTERN.match?(id)
+      return false unless id.is_a?(String) && RunLiveness::ID_PATTERN.match?(id)
+      directory = File.join(@dir, id)
+      FileUtils.rm_rf(directory)
+      !File.exist?(directory) && !File.symlink?(directory)
     rescue SystemCallError
-      nil
+      false
     end
 
     # Whether the run's evidence directory (a real directory, never a link) holds anything besides the

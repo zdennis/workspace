@@ -90,6 +90,17 @@ RSpec.describe Workspace::WorkflowEvidence, "#prunable? and #prune" do
     expect(File.exist?(copies)).to be(false)
   end
 
+  it "answers from #remove whether the evidence is gone" do
+    put("plan.1.prompt.md")
+    expect(evidence.remove("wr_1")).to be(true)
+    expect(evidence.remove("wr_1")).to be(true)
+    expect(evidence.remove("../x")).to be(false)
+
+    put("plan.1.prompt.md")
+    allow(FileUtils).to receive(:rm_rf)
+    expect(evidence.remove("wr_1")).to be(false)
+  end
+
   it "refuses an id that is not a run id" do
     put("a.txt", File.join(@dir, "x"))
     ["../x", "/tmp", "", nil, ".hidden", "a/b", 5].each do |id|

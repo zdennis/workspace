@@ -61,6 +61,15 @@ RSpec.describe Workspace::WorkflowRunSummaryLog do
     expect(File.read(path)).to eq(%({"id":"wr_1","outcome":"completed"}\n{"id":"wr_2","outcome":"completed"}\n))
   end
 
+  it "ends a whole last line that lacks only its newline, and keeps it" do
+    FileUtils.mkdir_p(File.dirname(path))
+    File.write(path, %({"id":"wr_1","outcome":"completed"}))
+
+    expect(log.add([line("wr_1", outcome: "failed"), line("wr_2")])).to eq(%w[wr_2])
+
+    expect(File.read(path)).to eq(%({"id":"wr_1","outcome":"completed"}\n{"id":"wr_2","outcome":"completed"}\n))
+  end
+
   it "cuts a file that holds only an unfinished line" do
     FileUtils.mkdir_p(File.dirname(path))
     File.write(path, %({"id":"wr_1","ou))
