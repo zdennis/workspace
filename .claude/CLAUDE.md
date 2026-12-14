@@ -303,6 +303,9 @@ New per-file detail goes there, never here.
 ### Bundles (`docs/architecture/bundle.md`)
 
 - `lib/workspace/bundle_store.rb` — The record of installed bundles, their snapshots and the install lock.
+- `lib/workspace/bundle_yaml.rb` — Reads a bundle's YAML text, refusing what YAML readers disagree on.
+- `lib/workspace/bundle_manifest.rb` — Parses `bundle.yml`: id, version, needs and description.
+- `lib/workspace/bundle_contents.rb` — Refuses what a bundle may never install: hooks, loosened permissions, agent settings files, links.
 - `lib/workspace/bundle_settings.rb` — Pure merge and undo of a bundle's settings in one project's settings.
 
 ### Locks, plan, spine, inbox (`docs/architecture/locks-plan-spine-inbox.md`)
