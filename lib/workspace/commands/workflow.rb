@@ -2141,7 +2141,7 @@ module Workspace
       end
 
       def print_install_row(row)
-        @output.puts "source:#{row["index"]} #{TerminalText.escape(row["source"])}: #{row["outcome"]}"
+        @output.puts "source:#{row["index"]} #{TerminalText.escape(row["source"])}: #{row["outcome"]}#{" at #{row["commit"][0, 12]}" if row["commit"]}"
         if row["outcome"] == "refused"
           row["problems"].each { |problem| @output.puts "  #{TerminalText.escape(problem["file"])}: #{TerminalText.escape(problem["message"])} (#{problem["code"]})" }
           @output.puts "  nothing from this source was installed; the cache keeps its previous version."

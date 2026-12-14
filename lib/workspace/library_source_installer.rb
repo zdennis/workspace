@@ -39,7 +39,7 @@ module Workspace
     # @param only [Integer, nil] the 1-based position of the one source to install; nil installs every one
     # @param force [Boolean] replace an entry that exists in the global library with different content
     # @param dry_run [Boolean] fetch and check, report the outcomes, write nothing
-    # @return [Hash{String=>Object}] "sources" (a row per source: "index", "source", "kind" `local` or `github`,
+    # @return [Hash{String=>Object}] "sources" (a row per source: "index", "source", "kind" `local` or `github`, "ref" and "commit" (nil for a local source),
     #   "outcome" `installed`, `unchanged` or `refused`, "path", "entries" (rows of "kind", "name", "ref" and
     #   "outcome" `installed`, `updated`, `unchanged` or `refused`), "removed" (refs), "problems" (rows of "file",
     #   "code", "message")), "dry_run" and "failed" (true when a source was refused)
@@ -177,7 +177,9 @@ module Workspace
     def row(work)
       refused = !work.problems.empty?
       unchanged = work.items.all? { |item| item.outcome == "unchanged" } && work.removed.empty?
+      manifest = work.staged&.manifest
       {"index" => work.index, "source" => work.entry, "kind" => kind_of(work.staged),
+       "ref" => manifest&.fetch("ref", nil), "commit" => manifest&.fetch("commit", nil),
        "outcome" => if refused
                       "refused"
                     else

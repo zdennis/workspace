@@ -3437,7 +3437,7 @@ module Workspace
         report = @library_command.install_sources(source: options[:source], force: options[:force], dry_run: options[:dry_run])
         rows = report["sources"].map do |row|
           action_row(nil, row["outcome"], message: "#{row["entries"].size} entries", index: row["index"], source: row["source"], kind: row["kind"],
-            path: row["path"], entries: row["entries"], removed: row["removed"], problems: row["problems"])
+            ref: row["ref"], commit: row["commit"], path: row["path"], entries: row["entries"], removed: row["removed"], problems: row["problems"])
         end
         {exit_code: 0, results: rows, status: (report["dry_run"] && !report["failed"]) ? "dry_run" : nil,
          extra: {"dry_run" => report["dry_run"], "failed" => report["failed"]}}

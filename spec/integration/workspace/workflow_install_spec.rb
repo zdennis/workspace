@@ -19,10 +19,11 @@ RSpec.describe "workflow install over a real cache directory" do
   let(:entries) { [] }
   let(:responses) { {} }
   let(:calls) { [] }
+  let(:commit) { "a" * 40 }
   let(:runner) do
     ->(argv, chdir:, timeout:) do
       calls << argv
-      next ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n", "", true] if argv.last.include?("/commits/")
+      next ["#{commit}\n", "", true] if argv.last.include?("/commits/")
       next [JSON.generate(responses.fetch(:listing)), "", true] unless argv.include?("-H")
       [responses.fetch(:files).fetch(argv.last.split("/").last.sub(/\?.*/, "")), "", true]
     end
@@ -79,7 +80,7 @@ RSpec.describe "workflow install over a real cache directory" do
       row = command.install
 
       expect(row["outcome"]).to eq("unchanged")
-      expect(row["sources"].first).to include("kind" => "local", "outcome" => "local", "workflows" => ["ship"], "path" => local("src"))
+      expect(row["sources"].first).to include("kind" => "local", "outcome" => "local", "workflows" => ["ship"], "path" => local("src"), "ref" => nil, "commit" => nil)
       expect(File.exist?(state)).to be(false)
       expect(Dir.exist?(global_dir)).to be(false)
     end
@@ -237,6 +238,23 @@ RSpec.describe "workflow install over a real cache directory" do
       expect(Dir.children(File.dirname(cache))).to eq([File.basename(cache)])
       expect(out.string).to include("new: ship (source:1)")
       expect(Dir.exist?(global_dir)).to be(false)
+    end
+
+    it "reports the ref and commit the files were read at, in the row and the text" do
+      row = command.install
+
+      expect(row["sources"].first).to include("ref" => nil, "commit" => "a" * 40)
+      expect(out.string).to include("source:1 #{entries.first}: installed at #{"a" * 12}\n")
+    end
+
+    it "keeps an unchanged outcome and stores the newer commit when only the commit moved" do
+      command.install
+      allow(self).to receive(:commit).and_return("b" * 40)
+
+      row = command.install
+
+      expect(row["sources"].first).to include("outcome" => "unchanged", "commit" => "b" * 40)
+      expect(JSON.parse(File.read(File.join(cache, "manifest.json")))["commit"]).to eq("b" * 40)
     end
 
     it "reports no change on an identical re-run" do

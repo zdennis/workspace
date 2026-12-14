@@ -28,7 +28,7 @@ module Workspace
     end
 
     # @param only [Integer, nil] the 1-based position of the one source to install; nil installs every one
-    # @return [Hash{String=>Object}] "sources" (a row per source: "index", "source", "kind", "outcome"
+    # @return [Hash{String=>Object}] "sources" (a row per source: "index", "source", "kind", "ref" and "commit" (nil for a local source), "outcome"
     #   `installed`, `unchanged`, `local` or `refused`, "path", "workflows", "installed", "changed", "removed", "problems"),
     #   "warnings" and "failed" (true when a source was refused)
     # @raise [Workspace::UsageError] when +only+ is not a position in the list
@@ -132,6 +132,7 @@ module Workspace
       names = Dir.glob(File.join(staged.dir, "*.yml")).map { |path| File.basename(path, ".yml") }.sort
       problems = names.flat_map { |id| problems_of(id, index, staged.dir, catalog) } + library_problems_of(staged.dir)
       row = {"index" => index, "source" => entry, "kind" => staged.local ? "local" : "github", "path" => staged.local ? staged.dir : staged.target,
+             "ref" => staged.manifest&.fetch("ref", nil), "commit" => staged.manifest&.fetch("commit", nil),
              "workflows" => names, "installed" => [], "changed" => [], "removed" => [], "problems" => problems, "outcome" => nil}
       return row.merge("outcome" => "refused") unless problems.empty?
       return row.merge("outcome" => "local") if staged.local

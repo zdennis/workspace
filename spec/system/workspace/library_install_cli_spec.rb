@@ -139,6 +139,7 @@ RSpec.describe "workspace library install through build_cli" do
     run_cli("config", "set", "library.sources", "acme/lib/root", "--scope", "global")
     run_cli("library", "install", "--json")
     expect(JSON.parse(out.string)["results"].first["entries"].map { |e| e["ref"] }).to eq(%w[play/one play/two])
+    expect(JSON.parse(out.string)["results"].first).to include("ref" => nil, "commit" => "a" * 40)
 
     held.replace(%w[one])
     run_cli("library", "install", "--json")
@@ -146,7 +147,7 @@ RSpec.describe "workspace library install through build_cli" do
 
     held.replace(%w[]).push("three")
     run_cli("library", "install")
-    expect(out.string).to include("removed: play/one", "installed: play/three")
+    expect(out.string).to include("removed: play/one", "installed: play/three", "source:1 acme/lib/root: installed at #{"a" * 12}\n")
   end
 
   describe "refusal codes, --force and --source" do
