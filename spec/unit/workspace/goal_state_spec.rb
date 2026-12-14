@@ -200,6 +200,17 @@ RSpec.describe Workspace::GoalState do
       end
     end
 
+    it "goes to a fan_out sibling's hung turn when the cursor's step waits for no person" do
+      row = run
+      row["current"]["step"] = "a"
+      row["steps"] = [
+        {"id" => "a", "group" => "g", "flags" => []},
+        {"id" => "b", "group" => "g", "flags" => [], "stuck" => stuck_by_hang}
+      ]
+
+      expect(goal(run: row, turn_state: "working")).to have_attributes(step_id: "b", state: "stuck", waiting_on: "person")
+    end
+
     it "reads a run stuck in another way as before" do
       expect(goal(run: hung_run(stuck_by_hang.merge("cause" => "agent_gone")), turn_state: "working").state).to eq("working")
       expect(goal(run: run(flags: ["idle"])).next_step["action"]).to include("action" => "workflow resume")

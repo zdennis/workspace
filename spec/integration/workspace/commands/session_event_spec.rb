@@ -84,6 +84,29 @@ RSpec.describe Workspace::Commands::SessionEvent do
       writer&.close
     end
 
+    it "hands the context over before the event reaches the daemon, which the hook deadline may outlast" do
+      reader, writer = IO.pipe
+      writer.sync = false
+      File.unlink(socket_path) if File.exist?(socket_path)
+      server = UNIXServer.new(socket_path)
+      seen = nil
+      listener = Thread.new do
+        client = server.accept
+        seen = reader.read_nonblock(4096, exception: false)
+        client.gets
+        client.puts(JSON.generate("ok" => true))
+        client.close
+      end
+      invoke({"hook_event_name" => "SessionStart"}, output: writer, pane_bindings: bindings)
+      listener.join(2)
+
+      expect(seen).to include("This pane is bound to workflow run wr_1.")
+    ensure
+      server&.close
+      reader&.close
+      writer&.close
+    end
+
     it "points the agent back at a play bound to its pane after /clear" do
       store = Workspace::PaneBindings.new(path: File.join(tmpdir, "bindings.json"))
       store.bind("%2", "kind" => "play", "id" => "play/kickoff", "instructions" => "/lib/play/kickoff.md",

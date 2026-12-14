@@ -719,7 +719,7 @@ On a terminal, the `ascii` and `line` drawings of a `--run` graph are also color
 | `pane` | The review pane while the step is reviewed, else the step's pane |
 | `uses_free` | Null when the step has no `uses:`; false while it waits for a lock; else true |
 
-`waiting_on` is `lock` for `waiting_lock`; `ci` while the step's `status:` command or proofs run (state `checking`, no reason); `agent` for `working`, `queued`, `retry_backoff`, `turn_ended_background` and a delivery wait; and `person` for everything else: gates, prompts, permissions, asks, reviewers, `failed_check`, `paused`, `budget_spent`, `run_timed_out`, `stalled`, `idle`, `turn_failed`, `pane_gone` and any code not listed. `now` is absent when the run has ended or its status can't be read; the graph is drawn without it then. `--watch` and the other formats don't build it.
+`waiting_on` is `lock` for `waiting_lock`; `ci` while the step's `status:` command or proofs run (state `checking`, no reason); `agent` for `working`, `queued`, `retry_backoff`, `turn_ended_background` and a delivery wait (`person` instead when that reason's `details.turn_stuck` is true, since a hung turn waits for a person); and `person` for everything else: gates, prompts, permissions, asks, reviewers, `failed_check`, `paused`, `budget_spent`, `run_timed_out`, `stalled`, `idle`, `turn_failed`, `pane_gone` and any code not listed. `now` is absent when the run has ended or its status can't be read; the graph is drawn without it then. `--watch` and the other formats don't build it.
 
 The mark says what the step is doing, and `waiting_on` says who must act, so neither is worked out from the other. These pairs are the ones to expect:
 
