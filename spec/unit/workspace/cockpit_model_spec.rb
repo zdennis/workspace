@@ -297,6 +297,15 @@ RSpec.describe Workspace::CockpitModel do
       expect(actions("inbox-group:global:note:x", {"inbox" => ["i1"]}, workspace: nil, klass: "fyi")).to eq(%w[d])
     end
 
+    it "offers unpause, not resume, on a paused run" do
+      expect(actions("run-paused:wr_1", {"run" => "wr_1"}, klass: "stuck")).to eq(%w[u])
+      expect(actions("run-paused:wr_1", {"run" => "wr_1", "pane" => "%2"}, klass: "stuck")).to eq(%w[f p u])
+    end
+
+    it "offers no unpause on a stuck run" do
+      expect(actions("run-stuck:wr_1:pane_gone", {"run" => "wr_1"}, klass: "stuck")).not_to include("u")
+    end
+
     it "offers no resume on a stuck lock-wait" do
       expect(actions("lock-wait:repo:edit", {"run" => "wr_1"}, klass: "stuck")).to eq([])
     end

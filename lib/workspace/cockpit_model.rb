@@ -10,7 +10,7 @@ module Workspace
     UPSERT_TYPES = %w[situation_opened situation_updated].freeze
 
     # The actions a situation can offer, in the order the cockpit lists them.
-    ACTION_KEYS = %w[f p r a d i].freeze
+    ACTION_KEYS = %w[f p r u a d i].freeze
 
     CURSOR_PATTERN = /\Ad1\.(\d+)\z/
     private_constant :CURSOR_PATTERN
@@ -133,6 +133,7 @@ module Workspace
     #
     # - `f` and `p` (focus, peek) need `refs.pane` and a workspace.
     # - `r` (resume) needs `refs.run` and a `run-stuck:` key; a `lock-wait` run gains nothing from it.
+    # - `u` (unpause) needs `refs.run` and a `run-paused:` key.
     # - `a` (approve) needs `refs.run` and a `gate:<run>:<step>` key with a step.
     # - `d` (inbox done) needs `refs.inbox`.
     # - `i` (answer) needs `refs.ask`.
@@ -147,6 +148,7 @@ module Workspace
       keys = []
       keys.push("f", "p") if present?(refs["pane"]) && present?(situation["workspace"])
       keys << "r" if present?(refs["run"]) && key.start_with?("run-stuck:")
+      keys << "u" if present?(refs["run"]) && key.start_with?("run-paused:")
       keys << "a" if present?(refs["run"]) && key.start_with?("gate:") && present?(key.split(":", 3)[2])
       keys << "d" if Array(refs["inbox"]).any?
       keys << "i" if present?(refs["ask"])

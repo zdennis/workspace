@@ -53,7 +53,7 @@ RSpec.describe Workspace::CockpitView do
       "Refs: run=wr_1 pane=%3",
       "Actions: f focus  p peek  r resume",
       "following",
-      "j/k move  f focus  p peek  r resume  a approve  d done  i ask  q quit"
+      "j/k move  f focus  p peek  r resume  u unpause  a approve  d done  i ask  q quit"
     ]
     actual = frame.split("\n", -1)
     expect(actual.size).to eq(40)

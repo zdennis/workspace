@@ -244,8 +244,9 @@ module Workspace
         case key
         when "f" then focus(situation)
         when "p" then peek(situation)
-        when "r", "a", "d" then confirm(key, situation)
+        when "r", "u", "a", "d" then confirm(key, situation)
         when "i" then answer(situation, terminal)
+        else raise ArgumentError, "cockpit key #{key.inspect} has no act branch"
         end
       rescue => e
         @status = e.message.to_s.lines.first.to_s.strip
@@ -256,6 +257,7 @@ module Workspace
         run = situation.dig("refs", "run")
         label = case key
         when "r" then "Resume run #{run}"
+        when "u" then "Unpause run #{run}"
         when "a" then "Approve step #{gate_step(situation)} of run #{run}"
         else
           count = inbox_ids(situation).size
@@ -267,8 +269,10 @@ module Workspace
       def perform(key, situation)
         case key
         when "r" then resume(situation)
+        when "u" then unpause(situation)
         when "a" then approve(situation)
         when "d" then inbox_done(situation)
+        else raise ArgumentError, "cockpit key #{key.inspect} has no perform branch"
         end
       rescue => e
         @status = e.message.to_s.lines.first.to_s.strip
@@ -287,6 +291,16 @@ module Workspace
         end
       rescue Workspace::Error => e
         @status = cause_and_hint(e.message) || "Could not resume #{run}"
+      end
+
+      def unpause(situation)
+        run = situation.dig("refs", "run")
+        clear(@workflow_output, @workflow_error_output)
+        result = @workflow.unpause(run: run, caller_pane: @env["TMUX_PANE"])
+        row = result.is_a?(Hash) ? result : {}
+        @status = last_line(row["message"].to_s) || last_line(@workflow_output.string) || "Unpaused #{run}"
+      rescue Workspace::Error => e
+        @status = cause_and_hint(e.message) || "Could not unpause #{run}"
       end
 
       def approve(situation)
@@ -335,7 +349,7 @@ module Workspace
         case key
         when "f" then !(@focus.nil? || @focus_output.nil?)
         when "p" then !@tmux.nil?
-        when "r", "a" then !(@workflow.nil? || @workflow_output.nil? || @workflow_error_output.nil?)
+        when "r", "u", "a" then !(@workflow.nil? || @workflow_output.nil? || @workflow_error_output.nil?)
         when "d" then !(@inbox.nil? || @inbox_output.nil? || @inbox_error_output.nil?)
         when "i" then ![@ask, @ask_output, @ask_error_output, @workspace_root, @project_detector].any?(&:nil?)
         else false

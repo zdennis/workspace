@@ -16,10 +16,10 @@ module Workspace
 
     # What each action key does, as the detail block and footer name it.
     ACTION_LABELS = {
-      "f" => "focus", "p" => "peek", "r" => "resume", "a" => "approve", "d" => "done", "i" => "answer"
+      "f" => "focus", "p" => "peek", "r" => "resume", "u" => "unpause", "a" => "approve", "d" => "done", "i" => "answer"
     }.freeze
 
-    FOOTER = "j/k move  f focus  p peek  r resume  a approve  d done  i ask  q quit".freeze
+    FOOTER = "j/k move  f focus  p peek  r resume  u unpause  a approve  d done  i ask  q quit".freeze
     private_constant :FOOTER
 
     WORKSPACE_COLUMN = 18

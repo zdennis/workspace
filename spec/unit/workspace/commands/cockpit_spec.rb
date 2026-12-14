@@ -15,6 +15,7 @@ RSpec.describe Workspace::Commands::Cockpit do
   end
 
   let(:stuck) { situation("run-stuck:wr_1:x", klass: "stuck", workspace: "alpha", reason: "step plan failed", refs: {"run" => "wr_1"}) }
+  let(:paused) { situation("run-paused:wr_4", klass: "stuck", workspace: "alpha", reason: "run is paused", refs: {"run" => "wr_4"}) }
   let(:gate) { situation("gate:wr_2:plan", workspace: "beta", reason: "gate plan waits", refs: {"run" => "wr_2"}) }
   let(:document) { {"schema_version" => 1, "ok" => true, "cursor" => "d1.5", "situations" => [stuck, gate], "counts" => {}} }
 
@@ -393,6 +394,12 @@ RSpec.describe Workspace::Commands::Cockpit do
           row
         end
 
+        define_method(:unpause) do |run:, caller_pane: nil|
+          recorded << [:unpause, run, caller_pane]
+          raise Workspace::Error, "run is not paused" if row["refuse_unpause"]
+          {"outcome" => "unpaused", "message" => "Started the step that was held."}
+        end
+
         define_method(:approve) do |run:, step: nil, caller_pane: nil|
           recorded << [:approve, run, step, caller_pane]
           out.puts "Approved #{step}"
@@ -433,6 +440,43 @@ RSpec.describe Workspace::Commands::Cockpit do
 
       expect(calls).to eq([[:resume, "wr_1", "%1"]])
       expect(output.string).to be_empty
+    end
+
+    context "with a paused run" do
+      let(:selection) { [paused] }
+
+      it "u declines on n and calls nothing" do
+        keys.replace(["u", wait_for("Unpause run wr_4? (y/N)", "n"), wait_for("Cancelled: Unpause run wr_4", "q")])
+
+        run_cockpit
+
+        expect(calls).to eq([])
+      end
+
+      it "u calls unpause with the run and caller pane after y" do
+        keys.replace(["u", wait_for("Unpause run wr_4? (y/N)", "y"), wait_for("Started the step that was held.", "q")])
+
+        run_cockpit
+
+        expect(calls).to eq([[:unpause, "wr_4", "%1"]])
+      end
+
+      it "r is not offered on a paused run" do
+        keys.replace(["r", wait_for("not available", "q")])
+
+        run_cockpit
+
+        expect(calls).to eq([])
+      end
+
+      it "shows a refused unpause on the status line" do
+        resume_row["refuse_unpause"] = true
+        keys.replace(["u", wait_for("(y/N)", "y"), wait_for("run is not paused", "q")])
+
+        run_cockpit
+
+        expect(last_frame).to include("run is not paused")
+      end
     end
 
     context "when the feed resolves the confirmed situation" do
