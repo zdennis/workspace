@@ -1619,13 +1619,15 @@ module Workspace
         NextAction.build("work-queue add", entry["kind"], *args, why: (why.join("; ") if why.any?))
       end
 
-      # The needs of a finished item that `add` finds, and those it does not, as when `rm` took the item out. An item
-      # that started had its needs met; one that ended before it ever started (as `cleanup --leftovers` does) did not.
+      # The needs of a finished item, each with the id it is found under now (a task's retry has another), and those that
+      # match nothing any more, as when `rm` took the item out. An item that started had its needs met; one that ended
+      # before it ever started (as `cleanup --leftovers` does) did not.
       def needs_again(entry, store)
         needs = entry["started_at"] ? [] : entry["needs"].to_a
         return [[], []] if needs.empty?
-        known = (store.snapshot["items"] + store.history.entries(prune: false)).map { |each| each["id"] }
-        needs.partition { |need| known.include?(need["item"]) }
+        resolver = WorkQueueNeeds.new(items: store.snapshot["items"], finished: -> { store.history.entries(prune: false) })
+        found, lost = needs.map { |need| [need, resolver.find(need)] }.partition(&:last)
+        [found.map { |need, item| need.merge("item" => item["id"]) }, lost.map(&:first)]
       end
 
       # The target, whether the item gets a worktree, and why either differs from the entry: a `go` item that can't run

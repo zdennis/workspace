@@ -206,6 +206,21 @@ RSpec.describe Workspace::WorkQueueNeeds do
     end
   end
 
+  describe "#find" do
+    let(:task_need) { need("a", list: "l", task: "t") }
+
+    it "gives the pending item, then the newest finished entry, of the need's task whatever its id" do
+      entries = [entry("a", list: "l", task: "t"), entry("a2", list: "l", task: "t", outcome: "failed")]
+
+      expect(needs_of([item("a3", list: "l", task: "t")], entries).find(task_need)["id"]).to eq("a3")
+      expect(needs_of([item("b")], entries).find(task_need)["id"]).to eq("a2")
+    end
+
+    it "gives nil when nothing matches, as for a need by id when only another id is there" do
+      expect(needs_of([item("b")], [entry("c")]).find(need("a"))).to be_nil
+    end
+  end
+
   describe "#resolve" do
     it "is empty for an item without needs, and reads nothing" do
       expect(needs_of([item("a")]).resolve(item("a"))).to eq([])

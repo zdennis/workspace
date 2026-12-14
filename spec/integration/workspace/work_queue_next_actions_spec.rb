@@ -540,6 +540,23 @@ RSpec.describe "the next actions of the work queue" do
       expect(action["why"]).not_to include(kept)
     end
 
+    it "has the add-again of an item that needs a task name the task's retry, pending or finished, when the first one is gone (#{scope})" do
+      [false, true].each do |retry_ended|
+        build_world(scope)
+        source = task_of("writer").source
+        first = add_item(source: source)
+        id = add_item(needs: [{"item" => first, "until" => "merged"}])
+        end_item(id)
+        @store.remove([first])
+        retried = add_item(source: source)
+        end_item(retried) if retry_ended
+
+        action = add_again(id)
+        expect(action["why"]).to be_nil
+        expect(queue_by(action)["needs"]).to eq([{"item" => retried, "until" => "merged", "list" => "export-csv", "task" => "writer"}])
+      end
+    end
+
     it "has the add-again of a text that starts with a dash taken by add, with the same text (#{scope})" do
       ["-x is ignored by the parser", "--json output is wrong\non two lines"].each do |text|
         build_world(scope)

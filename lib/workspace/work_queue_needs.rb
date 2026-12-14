@@ -208,6 +208,13 @@ module Workspace
       merged.select { |need| judge(need, on_base).met? }
     end
 
+    # @param need [Hash] a stored need
+    # @return [Hash, nil] what the need stands for now, met or not: the pending item, else the newest finished entry; nil
+    #   when nothing matches
+    def find(need)
+      pending(need) || finished(need)
+    end
+
     # @api private
     # @return [Array<Hash>] the pending items a queued item waits for
     def followed(item)
