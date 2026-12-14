@@ -468,6 +468,16 @@ Other ways to follow a queue:
 - `workspace daemon watch`: the workspace's workflow decision lines and its runs' events, for what the active item's run is doing.
 - `workspace work-queue history list` (`wq history list`): the finished items and their outcomes.
 
+### Who acted
+
+Each act on the queue records who did it. `actor` is `agent` when a coding agent is among the processes above the command, else `person`; `via` is the agent's `{kind, pane, session}` and `null` for a person. When the caller cannot be told, `actor` is `person` and `via` is `null`. A command the daemon started, such as a pass that starts an item, reads as `person`.
+
+- `add` stores `added_by` (the actor) and, for an agent, `added_via` on the item.
+- `hold`, `release` and `edit` store `held_by`, `released_by` and `edited_by` on the item, each `{actor, via, at}`. `release` removes `held_by`.
+- `skip` and `cancel` write `actor` and `via` on the item's history entry, as do the entries that `kill`, `prune` and `cleanup --leftovers` write when they end the items of a gone workspace. An item a run ended by itself has neither key.
+
+Items and entries written before this have none of these keys.
+
 ### JSON output
 
 See [README.json.md](README.json.md#work-queue). Action verbs (`add`, `rm`, `move`, `edit`, `hold`, `release`, `cancel`, `enable`, `disable`, `resume`, `skip`, `advance`, `history clear`) print an action document; the reading verbs print a document with their payload under `queues`, `item`, `entries` or `entry`.
