@@ -54,6 +54,8 @@ All others are **gone**, even one whose agent daemon still runs, since a daemon 
 
 A worktree is found through the configs of its repository. With no readable config left for the repository, no name under its `.worktrees/` can be found either. A workspace that still has its directory there is then judged gone, with `path unknown`, unless one of its questions names the directory.
 
+Only the default tmux server is asked. A session on a custom tmux socket isn't seen, so such a workspace is kept by its config, state entry or directory alone.
+
 ### Example output
 
 ```
