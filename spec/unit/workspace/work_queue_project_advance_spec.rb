@@ -700,6 +700,15 @@ RSpec.describe Workspace::WorkQueueProjectAdvance do
       end
     end
 
+    it "still starts an item with its own worktree from such a checkout, since the item does not run there" do
+      keep_checkout(finish: true)
+      second = add(worktree: true)
+      members.replace([worktree])
+      allow(worktrees).to receive(:call).and_return("wt-1")
+
+      expect(pass.last).to include("outcome" => "started", "id" => second, "workspace" => "app.wt")
+    end
+
     it "keeps the next item out of the checkout of one that fails in the same pass" do
       store.set_enabled(true)
       add(worktree: true, on_fail: "continue")

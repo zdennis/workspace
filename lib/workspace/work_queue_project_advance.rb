@@ -118,14 +118,15 @@ module Workspace
     # project's lock store serves every candidate of the pick.
     def destination_for(item, project, members, known)
       pinned = pinned_target(item)
-      candidates = pinned ? members.select { |member| member.workspace == pinned } : members - item_worktree_members(known, members)
+      candidates = pinned ? members.select { |member| member.workspace == pinned } : members
+      candidates -= item_worktree_members(known, members) unless pinned || item["worktree"]
       names = lock_names_for(item, project)
       locks = names.empty? ? {} : lock_store(project).status
       candidates.find { |member| qualifies?(member, item, project, names, locks) }
     end
 
-    # The members that are a worktree made for an item of this queue. An item not pinned to one by name
-    # stays out of them, off the commits their item left.
+    # The members that are a worktree made for an item of this queue. An item that runs in place and is
+    # not pinned to one by name stays out of them, off the commits their item left.
     #
     # +known+ is the queue's items, this pass's rows and the history's entries: an item this pass finished
     # reaches the history only after the transaction, so only its row names its checkout until then.
