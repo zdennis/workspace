@@ -6,12 +6,12 @@ module Workspace
   # and finishes, holds or resumes the item for what the run says. It also finds the run a claimed
   # start left behind and answers a claim holder's liveness, the two reads a pass's start half needs.
   #
-  # The queue-addressing actions its rows carry (resume, skip, status, history show) name the
+  # The queue-addressing actions its rows carry (resume, status, history show) name the
   # queue with the flags `queue_flags` builds from the name the pass passes: a workspace pass
   # passes the workspace and takes the default `--name NAME`, a project pass passes the project
   # and builds `--project NAME`.
   class WorkQueueReconcile
-    # The holds that never pause the queue; `work-queue skip` is offered on a pass's row for every other one.
+    # The holds that never pause the queue; a pass's row for every other one offers a way to give up on the item.
     UNPAUSED_HOLDS = %w[gate parked paused].freeze
 
     # @param run_store [WorkflowRunStore]
@@ -19,12 +19,15 @@ module Workspace
     # @param status [WorkflowStatus] a parked run's actions
     # @param clock [#now]
     # @param queue_flags [#call] the queue's name to the flags that address it in a next action
-    def initialize(run_store:, lock_holder:, status:, clock: Time, queue_flags: ->(name) { ["--name", name] })
+    # @param give_up [#call] a held item and the queue's name to the next action that gives up on the item
+    def initialize(run_store:, lock_holder:, status:, clock: Time, queue_flags: ->(name) { ["--name", name] },
+      give_up: ->(item, name) { NextAction.build("work-queue skip", item["id"], "--name", name) })
       @run_store = run_store
       @lock_holder = lock_holder
       @status = status
       @clock = clock
       @queue_flags = queue_flags
+      @give_up = give_up
     end
 
     # The row a pass ends a held/parked run with: the run's own next actions from {WorkflowStatus},
@@ -158,15 +161,16 @@ module Workspace
     def held_by(queue, item, run_id, decision, name)
       held = hold(queue, item, decision.reason, detail: decision.detail)
       queue.pause(decision.reason) if held && decision.pause
-      row("held", item, reason: decision.reason, run_id: run_id, next_actions: decision.next_actions + (decision.pause ? [skip(item, name)] : []))
+      row("held", item, reason: decision.reason, run_id: run_id, next_actions: decision.pause ? with_give_up(decision.next_actions, item, name) : decision.next_actions)
     end
 
     # The item's row when no look can be used. A held item keeps its reason: renaming it for one pass would make the
     # next one hold it anew and pause a queue the person resumed.
     def undecided(queue, item, run, name)
       if item["state"] == "held"
-        skips = UNPAUSED_HOLDS.include?(item["reason"]) ? [] : [skip(item, name)]
-        return row("held", item, reason: item["reason"], run_id: run.id, next_actions: [WorkQueueItem.run_action(item), *skips])
+        actions = [WorkQueueItem.run_action(item)]
+        actions = with_give_up(actions, item, name) unless UNPAUSED_HOLDS.include?(item["reason"])
+        return row("held", item, reason: item["reason"], run_id: run.id, next_actions: actions)
       end
       return active_row(item, run.id) unless run.current_step&.gate_waiting?
       hold(queue, item, "gate")
@@ -187,8 +191,10 @@ module Workspace
       row("active", item, run_id: run_id, next_actions: [NextAction.build("workflow status", run_id)])
     end
 
-    def skip(item, name)
-      NextAction.build("work-queue skip", item["id"], *@queue_flags.call(name))
+    # The run's own actions may already hold the one that gives up on the item.
+    def with_give_up(actions, item, name)
+      give_up = @give_up.call(item, name)
+      actions.include?(give_up) ? actions : actions + [give_up]
     end
 
     def starting_row(item, name)

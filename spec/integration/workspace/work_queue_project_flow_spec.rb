@@ -193,7 +193,7 @@ RSpec.describe Workspace::WorkQueueProjectAdvance do
 
       rows = pass
       expect(rows.map { |row| row.values_at("outcome", "reason", "run_id", "workspace") }).to eq([["held", "waiting_agent_input", "wr_1", nil]])
-      expect(argv(rows.first).last).to eq(["work-queue skip", "aaaa1111", "--project", "app"])
+      expect(argv(rows.first).last).to eq(["workflow cancel", "wr_1"])
       expect(item("aaaa1111")).to include("state" => "held", "reason" => "waiting_agent_input")
       expect(store.snapshot["paused"]).to include("reason" => "waiting_agent_input")
       expect(started.size).to eq(1)
@@ -229,6 +229,63 @@ RSpec.describe Workspace::WorkQueueProjectAdvance do
       expect(pass.first).to include("outcome" => "active")
       expect(item("aaaa1111")["state"]).to eq("active")
       expect(store.snapshot["paused"]).to be_nil
+    end
+
+    describe "the actions a held row offers" do
+      let(:command) { instance_double(Workspace::Commands::WorkQueue) }
+      let(:workflow) { instance_double(Workspace::Commands::Workflow, resume: {"outcome" => "resumed"}, cancel: {"outcome" => "cancelled"}, status: {}) }
+      let(:focus) { instance_double(Workspace::Commands::Focus).as_null_object }
+      # Only the commands a held row can name are wired; every other collaborator the CLI requires is nil.
+      let(:cli) do
+        unwired = Workspace::CLI.instance_method(:initialize).parameters.filter_map { |kind, name| [name, nil] if kind == :keyreq }.to_h
+        CLITestHelpers.build_cli(**unwired.except(:common, :names, :launcher, :relauncher, :families), config: instance_double(Workspace::Config, workflows_dir: "/w", workspace_projects_dir: "/p"), project_settings: instance_double(Workspace::ProjectSettings),
+          project_config: instance_double(Workspace::ProjectConfig, exists?: true), project_detector: instance_double(Workspace::ProjectDetector, detect: "app.wt"),
+          work_queue_command: command, workflow_command: workflow, focus_command: focus, hook_runner: hook_runner, working_dir: @dir, exit_handler: FakeExitHandler,
+          output: StringIO.new, error_output: errors)
+      end
+      let(:hook_runner) { instance_double(Workspace::HookRunner, run: nil) }
+      let(:errors) { StringIO.new }
+
+      # A command line the CLI refuses exits 2 and says why on the error stream.
+      def expect_accepted(action)
+        values = action["needs"].flat_map { |need| [need["flag"], need.fetch("min", "1").to_s].compact }
+        line = [*action["action"].split, *action["args"], *values]
+        begin
+          cli.run(line)
+        rescue FakeSystemExit => e
+          expect(e.status).to eq(0), "#{line.join(" ")}: #{errors.string}"
+        end
+      end
+
+      it "are all commands the CLI takes, with one that gives up on the item" do
+        prompt = {"state" => "waiting", "waiting_reason" => "waiting_permission", "waiting_since" => (now.first - 60).iso8601}
+        holds = {
+          "waiting_agent_input" => -> { stop("waiting_agent_input") },
+          "failed_check" => -> { stop("failed_check", state: "failed") },
+          "waiting_you" => lambda {
+            edit_run(run_store, "wr_1") { |run| run.merge!("reason" => nil) && run["steps"]["build"].merge!("state" => "running") }
+            pane.merge!(prompt)
+          },
+          "unread" => -> { allow(snapshot_client).to receive(:fetch).and_raise(Workspace::Error.new("down")) }
+        }
+        holds.each do |name, hold|
+          hold.call
+          row = pass.first
+          expect(row).to include("outcome" => "held", "reason" => (name == "unread") ? "waiting_you" : name)
+          row["next_actions"].each { |action| expect_accepted(action) }
+          expect(argv(row).count(["workflow cancel", "wr_1"])).to eq(1), "#{name}: #{argv(row)}"
+        end
+      end
+
+      it "end the item when the run is cancelled as offered, and the queue goes on once it is resumed" do
+        stop("waiting_agent_input")
+        expect(argv(pass.first)).to include(["workflow cancel", "wr_1"])
+
+        edit_run(run_store, "wr_1") { |run| run.merge!("state" => "cancelled", "reason" => nil, "ended_at" => now.first.iso8601) }
+        expect(pass.map { |row| row.values_at("outcome", "reason") }).to eq([%w[cancelled cancelled], %w[unchanged paused]])
+        store.resume
+        expect(pass.first).to include("outcome" => "started", "id" => "bbbb2222")
+      end
     end
   end
 end
