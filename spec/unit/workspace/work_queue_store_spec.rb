@@ -241,6 +241,55 @@ RSpec.describe Workspace::WorkQueueStore do
     end
   end
 
+  describe "#edit" do
+    before do
+      add({"workflow" => "rpiv", "prompt" => "old", "inputs" => {"a" => "1"}})
+      add({"workflow" => "rpiv"})
+    end
+
+    it "changes spec and on_fail, merging inputs, and keeps id, place and the rest" do
+      before_item = store.snapshot["items"].first
+      outcome, item = store.edit("aaaa", prompt: "new", inputs: {"b" => "2"}, on_fail: "continue")
+      expect(outcome).to eq(:edited)
+      expect(item["spec"]).to eq("workflow" => "rpiv", "prompt" => "new", "inputs" => {"a" => "1", "b" => "2"})
+      after_item = store.snapshot["items"].first
+      expect(after_item.except("spec", "on_fail")).to eq(before_item.except("spec", "on_fail"))
+      expect(order).to eq(%w[aaaa1111 bbbb2222])
+    end
+
+    it "answers unchanged for the same values and bumps no revision" do
+      revision = store.snapshot["revision"]
+      expect(store.edit("aaaa", prompt: "old", inputs: {"a" => "1"}).first).to eq(:unchanged)
+      expect(store.snapshot["revision"]).to eq(revision)
+    end
+
+    it "keeps a hold" do
+      store.put_on_hold("aaaa")
+      store.edit("aaaa", prompt: "new")
+      expect(store.snapshot["items"].first["on_hold"]).not_to be_nil
+    end
+
+    it "checks the revision first, then that the item is queued" do
+      expect(code_of { store.edit("aaaa", prompt: "x", if_revision: 99) }).to eq("stale_revision")
+      item = store.transaction { |q| q.claim_next(claimed_by: {"pid" => 1}) }
+      expect(code_of { store.edit("aaaa", prompt: "x") }).to eq("item_starting")
+      store.transaction { |q| q.record_run(item["id"], claim: item["claim"], run_id: "r1") }
+      expect(code_of { store.edit("aaaa", prompt: "x") }).to eq("item_active")
+      expect(code_of { store.edit("aaaa", prompt: "x", if_revision: 99) }).to eq("stale_revision")
+    end
+
+    it "refuses the prompt of a go item whose argument is a ref, with reason ref" do
+      store.add(kind: "go", spec: {"argument" => "PROJ-1"})
+      error = begin
+        store.edit("cccc", prompt: "Some new text")
+      rescue Workspace::Error => e
+        e
+      end
+      expect([error.code, error.details]).to eq(["item_not_editable", {id: "cccc3333", reason: "ref"}])
+      expect(store.edit("cccc", on_fail: "continue").first).to eq(:edited)
+    end
+  end
+
   describe "#put_on_hold and #release" do
     before { 3.times { add } }
 

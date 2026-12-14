@@ -188,10 +188,7 @@ module Workspace
       #   `item_starting`, `item_active`, or `ArgumentError` unless exactly one target is given
       def move(id, before: nil, after: nil, top: false, bottom: false, if_revision: nil)
         raise ArgumentError, "give exactly one of before:, after:, top: and bottom:" unless [before, after, top || nil, bottom || nil].compact.size == 1
-        if if_revision && if_revision != revision
-          raise Workspace::Error.new("The work queue is at revision #{revision}, not #{if_revision}.",
-            code: "stale_revision", details: {revision: revision, path: @store.path})
-        end
+        check_revision(if_revision)
         item = find(id)
         refuse_unless_queued(item, "move")
         return [:unchanged, item, items.index(item) + 1] if (before || after) && find(before || after).equal?(item)
@@ -206,6 +203,29 @@ module Workspace
         items.delete(item)
         items.insert(index, item)
         [:moved, item, index + 1]
+      end
+
+      # Changes the prompt, inputs or `on_fail` of a queued item, also one on hold. Its id, place, needs, source,
+      # target and hold stay. Recorded as no event.
+      #
+      # @param id [String] an id or a unique prefix
+      # @param prompt [String, nil] see {WorkQueueItem.edited}
+      # @param inputs [Hash{String=>String}] inputs to set; the others stay
+      # @param on_fail [String, nil] `stop` or `continue`
+      # @param if_revision [Integer, nil] refuse unless the queue is at this revision
+      # @return [Array(Symbol, Hash)] `:edited` or `:unchanged` (the same values), and the item
+      # @raise [Workspace::Error] `stale_revision`, `unknown_queue_item`, `ambiguous_queue_item`, `item_starting`,
+      #   `item_active` or `item_not_editable`
+      # @raise [Workspace::UsageError] when the new text of a `go` item is one word
+      def edit(id, prompt: nil, inputs: {}, on_fail: nil, if_revision: nil)
+        check_revision(if_revision)
+        item = find(id)
+        refuse_unless_queued(item, "edit")
+        spec, new_on_fail = WorkQueueItem.edited(item, prompt: prompt, inputs: inputs, on_fail: on_fail)
+        return [:unchanged, item] if spec == item["spec"] && new_on_fail == item["on_fail"]
+        item["spec"] = spec
+        item["on_fail"] = new_on_fail
+        [:edited, item]
       end
 
       # Puts a queued item on hold: a pass passes it over and it keeps its place. The item's `state` stays `queued`.
@@ -525,12 +545,21 @@ module Workspace
         @store.index_in(items, position, current: current)
       end
 
+      def check_revision(if_revision)
+        return unless if_revision && if_revision != revision
+        raise Workspace::Error.new("The work queue is at revision #{revision}, not #{if_revision}.",
+          code: "stale_revision", details: {revision: revision, path: @store.path})
+      end
+
       def refuse_unless_queued(item, verb)
         case item["state"]
         when "queued" then nil
         when "starting"
           raise Workspace::Error.new("Item #{item["id"]} is starting; retry #{verb} once its start has landed.",
             code: "item_starting", details: {id: item["id"]})
+        when "held"
+          raise Workspace::Error.new("Item #{item["id"]} is held: its run waits for a person, which is not the same as on hold. Use work-queue cancel to stop it.",
+            code: "item_active", details: {id: item["id"], state: item["state"]})
         else
           raise Workspace::Error.new("Item #{item["id"]} is #{item["state"]}; use work-queue cancel to stop it.",
             code: "item_active", details: {id: item["id"], state: item["state"]})
@@ -636,6 +665,11 @@ module Workspace
     # @see Transaction#move
     def move(id, **options)
       transaction { |queue| queue.move(id, **options) }
+    end
+
+    # @see Transaction#edit
+    def edit(id, **options)
+      transaction { |queue| queue.edit(id, **options) }
     end
 
     # @see Transaction#put_on_hold

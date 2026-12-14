@@ -4,9 +4,58 @@ module Workspace
     # Why an item is held whose run gave up and left work, or anything else unexpected, in its checkout.
     FAILED_WORK = "failed_work_on_branch"
 
+    # A character, whitespace, another character: what `go` reads as a sentence and not as a ref.
+    SENTENCE = /[^[:space:]][[:space:]]+[^[:space:]]/
+
     # @param item [Hash] a pending item
     # @return [Boolean] whether a pass may start it: it is `queued` and not on hold (`on_hold` is set)
     def self.startable?(item) = item["state"] == "queued" && !item["on_hold"]
+
+    # @param item [Hash] a `go` item
+    # @return [Boolean] whether its argument is text: `--text` was given, or it is a sentence, which `go` reads as text
+    def self.text?(item)
+      spec = item["spec"] || {}
+      spec["text"] ? true : !!spec["argument"]&.match?(SENTENCE)
+    end
+
+    # What an edit of a queued item makes of its `spec` and `on_fail`. Inputs merge by key; `prompt` is a
+    # `workflow` item's prompt and a `go` item's text.
+    #
+    # @param item [Hash]
+    # @param prompt [String, nil] the new text
+    # @param inputs [Hash{String=>String}] inputs to set; the others stay
+    # @param on_fail [String, nil] `stop` or `continue`
+    # @return [Array(Hash, String)] the new spec and `on_fail`; the item is not changed
+    # @raise [Workspace::Error] `item_not_editable` for a `go` item whose argument is a ref (`details.reason` `ref`) or
+    #   that has a checkout (`checkout`), when `prompt` is given
+    # @raise [Workspace::UsageError] when the new text of a `go` item is one word: `go` would read it as a ref, or with `--text` refuse it
+    def self.edited(item, prompt: nil, inputs: {}, on_fail: nil)
+      spec = (item["spec"] || {}).dup
+      unless prompt.nil?
+        if item["kind"] == "go"
+          refuse_text!(item, prompt)
+          spec["argument"] = prompt
+        else
+          spec["prompt"] = prompt
+        end
+      end
+      spec["inputs"] = (spec["inputs"] || {}).merge(inputs) unless inputs.empty?
+      [spec, on_fail || item["on_fail"]]
+    end
+
+    # @api private
+    def self.refuse_text!(item, prompt)
+      reason = if !text?(item) then "ref"
+      elsif item["checkout"] then "checkout"
+      end
+      if reason
+        why = (reason == "ref") ? "its argument names a ticket, pull request or branch, so another text makes a different item" : "its start already chose a checkout and workflow from the old text"
+        raise Workspace::Error.new("Item #{item["id"]} can't take a new prompt: #{why}. Remove the item and add it again.",
+          code: "item_not_editable", details: {id: item["id"], reason: reason})
+      end
+      return if prompt.match?(SENTENCE)
+      raise Workspace::UsageError, "A go item's new text must be a sentence: `go` reads one word as a ticket, pull request or branch, and refuses it with --text."
+    end
 
     # What an item runs, in one line: a workflow item's workflow, ref and prompt, a go item's argument, text and workflow,
     # with runs of whitespace and control characters made one space.

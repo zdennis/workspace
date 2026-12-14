@@ -19,6 +19,7 @@ module Workspace
         "graph" => %i[name project json],
         "rm" => %i[name project json],
         "move" => %i[name project json before after top bottom if_revision],
+        "edit" => %i[name project json prompt input on_fail if_revision],
         "hold" => %i[name project json],
         "release" => %i[name project json],
         "cancel" => %i[name project json and_continue],
@@ -142,22 +143,22 @@ module Workspace
           opts.separator "Run `workspace work-queue VERB --help` for a verb's options."
           opts.separator ""
           opts.on("--name NAME", "Workspace whose queue to use (default: detected from the current directory)") { |v| take(options, :name, v) }
-          opts.on("--project [NAME]", "list, status and history list: every workspace of a project (read only); show, active, add, rm, move, hold, release, skip, cancel, advance, enable, disable and resume: the project's own queue") { |v| take(options, :project, v || true) }
+          opts.on("--project [NAME]", "list, status and history list: every workspace of a project (read only); show, active, add, rm, move, edit, hold, release, skip, cancel, advance, enable, disable and resume: the project's own queue") { |v| take(options, :project, v || true) }
           opts.on("--target WS", "add --project: the member workspace to run the item in, or any (the default)") { |v| take(options, :target, v) }
           opts.on("--top", "add: put the item first among the queued ones; move: move it there") { take(options, :top, true) }
           opts.on("--bottom", "move: move the item to the end") { take(options, :bottom, true) }
           opts.on("--after-current", "add: put the item right after the one that is running") { take(options, :after_current, true) }
           opts.on("--before VALUE", "add and move: place the item before this item id; history list and clear: finished before this date") { |v| take(options, :before, v) }
           opts.on("--after ID", "add and move: place the item after this item id") { |v| take(options, :after, v) }
-          opts.on("--if-revision N", "move: refuse with stale_revision unless the queue's revision is N") { |v| take(options, :if_revision, v) }
+          opts.on("--if-revision N", "move and edit: refuse with stale_revision unless the queue's revision is N") { |v| take(options, :if_revision, v) }
           opts.on("--headless", "add: run the item without a pane") { take(options, :headless, true) }
-          opts.on("--on-fail MODE", "add: stop (pause the queue when it fails, the default) or continue (go on to the next item once the run has failed with no retry left, if the checkout is as the item found it or the item has --worktree, which is how a workflow that commits can go on)") { |v| take(options, :on_fail, v) }
+          opts.on("--on-fail MODE", "add and edit: stop (pause the queue when it fails, the default) or continue (go on to the next item once the run has failed with no retry left, if the checkout is as the item found it or the item has --worktree, which is how a workflow that commits can go on)") { |v| take(options, :on_fail, v) }
           opts.on("--worktree", "add: run the item in a new worktree workspace, made when the item starts and kept afterwards") { take(options, :worktree, true) }
           opts.on("--base REF", "add with --worktree: the branch, tag or commit a new branch starts from (default: origin's default branch)") { |v| take(options, :base, v) }
           opts.on("--dedupe-key KEY", "add: adding the same key again changes nothing") { |v| take(options, :dedupe_key, v) }
           opts.on("--ref REF", "add workflow: the ticket, pull request or branch to start from") { |v| take(options, :ref, v) }
-          opts.on("--prompt TEXT", "add workflow: the task text") { |v| take(options, :prompt, v) }
-          opts.on("--input K=V", "add: a workflow input (repeatable)") { |v| options[:inputs] << v && options[:given] << :input }
+          opts.on("--prompt TEXT", "add workflow: the task text; edit: the new task text") { |v| take(options, :prompt, v) }
+          opts.on("--input K=V", "add and edit: a workflow input (repeatable)") { |v| options[:inputs] << v && options[:given] << :input }
           opts.on("--needs SPEC", "add workflow and add go: SPEC is ID, ID:completed or ID:merged; start the item only after that queued or finished item has succeeded (completed, the default) or is also on the default branch (merged); repeatable") { |v| options[:needs] << v && options[:given] << :needs }
           opts.on("--text", "add go: ARG is free text, not a ticket, pull request or branch") { take(options, :text, true) }
           opts.on("--workflow ID", "add go: the workflow to run instead of the one config picks") { |v| take(options, :workflow, v) }
@@ -214,6 +215,7 @@ module Workspace
           ids = args.dup
           action(invocation, label, options) { @command.rm(ids: ids, name: name, project: options[:project]) }
         when "move" then move(args, options, invocation)
+        when "edit" then edit(args, options, invocation)
         when "hold", "release"
           id = one_id(args, label)
           action(invocation, label, options) { @command.public_send((label == "hold") ? :hold : :release, id: id, name: name, project: options[:project]) }
@@ -335,15 +337,33 @@ module Workspace
         id = one_id(args, "move")
         place = {before: options[:before], after: options[:after], top: options[:top], bottom: options[:bottom]}
         raise UsageError, "Give exactly one of --before, --after, --top and --bottom. Run 'workspace work-queue move --help'." unless place.values.count { |v| v } == 1
-        revision = options[:if_revision]
-        unless revision.nil?
-          raise UsageError, "--if-revision needs a whole number, not '#{revision}'." unless revision.match?(/\A\d+\z/)
-          revision = revision.to_i
-        end
+        revision = revision_of(options)
         action(invocation, "move", options) do
           @command.move(id: id, name: options[:name], project: options[:project], before: options[:before], after: options[:after], top: options[:top] || false,
             bottom: options[:bottom] || false, if_revision: revision)
         end
+      end
+
+      def edit(args, options, invocation)
+        id = one_id(args, "edit")
+        unless options[:given].intersect?(%i[prompt input on_fail])
+          raise UsageError, "work-queue edit needs a change: give --prompt, --input or --on-fail. Run 'workspace work-queue edit --help'."
+        end
+        inputs = parse_inputs(options[:inputs])
+        check_on_fail(options)
+        revision = revision_of(options)
+        action(invocation, "edit", options) do
+          @command.edit(id: id, name: options[:name], project: options[:project], prompt: options[:prompt], inputs: inputs,
+            on_fail: options[:on_fail], if_revision: revision)
+        end
+      end
+
+      # `--if-revision` as an Integer, or nil when it is not given.
+      def revision_of(options)
+        revision = options[:if_revision]
+        return nil if revision.nil?
+        raise UsageError, "--if-revision needs a whole number, not '#{revision}'." unless revision.match?(/\A\d+\z/)
+        revision.to_i
       end
 
       def history_clear(args, options, invocation)

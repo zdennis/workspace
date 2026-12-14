@@ -888,6 +888,73 @@ RSpec.describe Workspace::Commands::WorkQueue do
     end
   end
 
+  describe "#edit" do
+    it "changes a queued workflow item's prompt, inputs and on_fail, keeping its place" do
+      first = queue_item
+      second = store.add(kind: "workflow", spec: {"workflow" => "rpiv", "inputs" => {"a" => "1"}}, on_fail: "stop")[1]["id"]
+      rows = command.edit(id: second[0, 4], prompt: "New text", inputs: {"b" => "2"}, on_fail: "continue")
+      expect(rows).to eq([{"outcome" => "edited", "id" => second, "position" => 2, "kind" => "workflow"}])
+      item = store.snapshot["items"].last
+      expect(item).to include("on_fail" => "continue", "spec" => {"workflow" => "rpiv", "prompt" => "New text", "inputs" => {"a" => "1", "b" => "2"}})
+      expect(store.snapshot["items"].map { |i| i["id"] }).to eq([first, second])
+      expect(output.string).to include("Edited #{second} in 'api-w'")
+    end
+
+    it "says unchanged when the values are the same" do
+      id = queue_item
+      command.edit(id: id, prompt: "Same")
+      expect(command.edit(id: id, prompt: "Same").first).to include("outcome" => "unchanged")
+      expect(output.string).to include("already has these values")
+    end
+
+    it "edits an item of a project's own queue" do
+      project_stores["api"].add(kind: "workflow", spec: {"workflow" => "rpiv"}, target: "any")
+      id = project_stores["api"].snapshot["items"].first["id"]
+      expect(command.edit(id: id, project: "api", prompt: "Text").first).to include("outcome" => "edited", "project" => "api")
+      expect(project_stores["api"].snapshot["items"].first["spec"]["prompt"]).to eq("Text")
+      expect(output.string).to include("project 'api'")
+    end
+
+    it "leaves an item on hold on hold" do
+      id = queue_item
+      command.hold(id: id)
+      command.edit(id: id, prompt: "While waiting")
+      item = store.snapshot["items"].first
+      expect(item["on_hold"]).to include("at")
+      expect(item["spec"]["prompt"]).to eq("While waiting")
+    end
+
+    it "refuses a stale revision and changes nothing" do
+      id = queue_item
+      expect { command.edit(id: id, prompt: "x", if_revision: 99) }.to raise_error(Workspace::Error) { |e| expect(e.code).to eq("stale_revision") }
+      expect(store.snapshot["items"].first["spec"]).to eq("workflow" => "rpiv")
+    end
+
+    {
+      "edit" => ->(c, id) { c.edit(id: id, prompt: "x") },
+      "hold" => ->(c, id) { c.hold(id: id) },
+      "release" => ->(c, id) { c.release(id: id) }
+    }.each do |verb, call|
+      it "refuses an active item with item_active on #{verb}" do
+        id = make_current("active")
+        expect { call.call(command, id) }.to raise_error(Workspace::Error) { |e| expect(e.code).to eq("item_active") }
+      end
+
+      it "refuses a held item with item_active on #{verb} and says its run waits for a person" do
+        id = make_current("held", reason: "gate")
+        expect { call.call(command, id) }.to raise_error(Workspace::Error) { |e|
+          expect(e.code).to eq("item_active")
+          expect(e.message).to include("waits for a person")
+        }
+      end
+    end
+
+    it "refuses a starting item with item_starting" do
+      id = claim_only
+      expect { command.edit(id: id, prompt: "x") }.to raise_error(Workspace::Error) { |e| expect(e.code).to eq("item_starting") }
+    end
+  end
+
   describe "#enable, #disable and #resume" do
     it "toggles the queue and reports no change the second time" do
       expect(command.enable.first["outcome"]).to eq("enabled")

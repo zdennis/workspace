@@ -13,9 +13,6 @@ module Workspace
     # Names a branch when neither the item's text nor its workflow has a letter or digit.
     FALLBACK_NAME = "item"
 
-    # A character, whitespace, another character: what `go` reads as a sentence and not as a ref.
-    SENTENCE = /[^[:space:]][[:space:]]+[^[:space:]]/
-
     # @param git [Workspace::Git]
     # @param start_ref [Workspace::StartRef] finds the main checkout and a ref's branch
     # @param workflow_start [Workspace::Commands::WorkflowStart] checks and starts the run
@@ -148,7 +145,7 @@ module Workspace
       return item.dig("spec", "prompt") unless item["kind"] == "go"
 
       argument = item.dig("spec", "argument")
-      argument if argument&.match?(SENTENCE)
+      argument if argument&.match?(WorkQueueItem::SENTENCE)
     end
 
     def work_on(ref, branch) = ref ? {ref: ref} : {own_branch: branch}

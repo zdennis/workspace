@@ -8,7 +8,7 @@ RSpec.describe Workspace::CLI::WorkQueue do
   let(:row) { {"outcome" => "added", "id" => "3fa9", "position" => 1, "kind" => "workflow"} }
   let(:command) do
     instance_double(Workspace::Commands::WorkQueue,
-      add: [row], add_list: [row], rm: [row], move: [row], hold: [row], release: [row], enable: [row], disable: [row], resume: [row], skip: [row], cancel: [row], advance: [row],
+      add: [row], add_list: [row], rm: [row], move: [row], edit: [row], hold: [row], release: [row], enable: [row], disable: [row], resume: [row], skip: [row], cancel: [row], advance: [row],
       history_clear: [row], action_extra: {"queue" => "app", "revision" => 4},
       watch_list: {exit_code: 0}, watch_active: {exit_code: 0},
       list: {"queues" => [{"workspace" => "app"}], "warnings" => []}, status: {"queues" => [], "warnings" => []},
@@ -342,6 +342,30 @@ RSpec.describe Workspace::CLI::WorkQueue do
       expect(usage_error("hold")).to include("work-queue hold needs an item ID")
       expect(usage_error("release", "a", "b")).to include("Unexpected argument: b")
       expect(usage_error("hold", "3fa9", "--top")).to include("--top does not apply to 'work-queue hold'")
+    end
+  end
+
+  describe "edit" do
+    it "passes the prompt, inputs, on-fail and revision" do
+      run("edit", "3fa9", "--prompt", "Hi there", "--input", "a=1", "--input", "b=x=y", "--on-fail", "continue", "--if-revision", "7", "--project", "api")
+
+      expect(command).to have_received(:edit).with(id: "3fa9", name: nil, project: "api", prompt: "Hi there", inputs: {"a" => "1", "b" => "x=y"}, on_fail: "continue", if_revision: 7)
+    end
+
+    it "takes one change alone, and gives a document under --json" do
+      run("edit", "3fa9", "--on-fail", "stop", "--json")
+
+      expect(command).to have_received(:edit).with(hash_including(prompt: nil, inputs: {}, on_fail: "stop", if_revision: nil))
+      expect(JSON.parse(out.string)["results"].first).to include("id" => "3fa9")
+    end
+
+    it "needs an id and at least one change, and refuses bad values and other flags" do
+      expect(usage_error("edit")).to include("needs an item ID")
+      expect(usage_error("edit", "3fa9")).to include("needs a change: give --prompt, --input or --on-fail")
+      expect(usage_error("edit", "3fa9", "--input", "nokey")).to include("--input needs KEY=VALUE")
+      expect(usage_error("edit", "3fa9", "--on-fail", "maybe")).to include("Unknown --on-fail")
+      expect(usage_error("edit", "3fa9", "--prompt", "x", "--if-revision", "x")).to include("whole number")
+      expect(usage_error("edit", "3fa9", "--prompt", "x", "--top")).to include("--top does not apply to 'work-queue edit'")
     end
   end
 

@@ -2357,6 +2357,32 @@ module Workspace
           ["workspace work-queue move 3fa9 --bottom --if-revision 12", "only if nobody changed the queue since you read revision 12"]
         ]
       },
+      "edit" => {
+        usage: ["work-queue edit ITEM [--prompt TEXT] [--input K=V]... [--on-fail MODE] [--if-revision N] [--name WORKSPACE | --project [NAME]] [--json]"],
+        summary: "Change a queued item before it starts",
+        about: [WQ_ID,
+          "Give at least one of --prompt, --input and --on-fail. --input sets one input and leaves the others as they are.",
+          "--prompt is a `workflow` item's prompt, and the text of a `go` item added as text (with --text, or a sentence);",
+          "the new text of a `go` item must be a sentence too. A `go` item whose argument is a single word",
+          "(a ticket, pull request or branch) can't take --prompt: remove it and add it again. The same for a `go` item whose start was",
+          "interrupted after it chose a checkout; its --input and --on-fail still change. A `go` item added with --worktree and no --text",
+          "reads its sentence when it starts, so a ticket or pull request named in the new sentence decides its branch, and one no longer named does not.",
+          "An item on hold stays on hold; its id, place, needs and source stay. An item from a task list keeps its source, so",
+          "`add --from --retry-failed` later queues the list's text, not the edit. A running, starting or held item can't be edited;",
+          "an edit that changes nothing says `unchanged`."],
+        options: [NAME_OPT, WQ_PROJECT_OPT_ACTION,
+          ["--prompt TEXT", "The new task text"],
+          ["--input K=V", "Set one workflow input (repeatable)"],
+          ["--on-fail MODE", "stop or continue"],
+          ["--if-revision N", "Refuse with stale_revision unless the queue's revision is N"],
+          JSON_OPT],
+        examples: [
+          ["workspace work-queue edit 3fa9 --prompt \"Fix the login page\"", "change the text before the item starts"],
+          ["workspace work-queue edit 3fa9 --input depth=deep --on-fail continue", "change an input and what a failure does"],
+          ["workspace work-queue edit 3fa9 --prompt \"Fix it\" --project api", "edit an item of the project's own queue"],
+          ["workspace work-queue edit 3fa9 --input depth=deep --if-revision 12", "only if nobody changed the queue since you read revision 12"]
+        ]
+      },
       "hold" => {
         usage: ["work-queue hold ITEM [--name WORKSPACE | --project [NAME]] [--json]"],
         summary: "Put a queued item on hold",

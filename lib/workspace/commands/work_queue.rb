@@ -228,6 +228,26 @@ module Workspace
         [row(outcome.to_s, item, place).merge(owner.slice("project"))]
       end
 
+      # Changes what a queued item will run: its prompt (a `workflow` item's prompt, a `go` item's text), inputs
+      # (merged by key) and `on_fail`. An item on hold stays on hold.
+      #
+      # @param id [String] an id or unique prefix
+      # @param prompt [String, nil] the new text
+      # @param inputs [Hash{String=>String}] inputs to set; the others stay
+      # @param on_fail [String, nil] `stop` or `continue`
+      # @param if_revision [Integer, nil] refuse unless the queue is at this revision
+      # @return [Array<Hash>] one row: `edited` or `unchanged`
+      # @raise [Workspace::Error] `stale_revision`, `item_starting`, `item_active`, `item_not_editable`,
+      #   `unknown_queue_item` or `ambiguous_queue_item`
+      # @raise [Workspace::UsageError] when the new text of a `go` item is one word
+      def edit(id:, name: nil, project: nil, prompt: nil, inputs: {}, on_fail: nil, if_revision: nil)
+        owner, label, store, = queue_of(name, project, "edit")
+        outcome, item = store.edit(id, prompt: prompt, inputs: inputs, on_fail: on_fail, if_revision: if_revision)
+        place = store.snapshot["items"].index { |i| i["id"] == item["id"] }&.+(1)
+        @output.puts((outcome == :edited) ? "Edited #{item["id"]} in #{label}; it runs with its new values." : "Item #{item["id"]} already has these values.")
+        [row(outcome.to_s, item, place).merge(owner.slice("project"))]
+      end
+
       # Puts a queued item on hold: a pass passes it over, and it keeps its place.
       #
       # @param id [String] an id or unique prefix

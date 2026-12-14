@@ -14,6 +14,7 @@ workspace work-queue active [--name WORKSPACE | --project [NAME]] [--watch [--in
 workspace work-queue graph [--name WORKSPACE | --project [NAME]] [--json]
 workspace work-queue rm ITEM... [--name WORKSPACE | --project [NAME]] [--json]
 workspace work-queue move ITEM (--before ID | --after ID | --top | --bottom) [--if-revision N] [--name WORKSPACE | --project [NAME]] [--json]
+workspace work-queue edit ITEM [--prompt TEXT] [--input K=V]... [--on-fail MODE] [--if-revision N] [--name WORKSPACE | --project [NAME]] [--json]
 workspace work-queue hold ITEM [--name WORKSPACE | --project [NAME]] [--json]
 workspace work-queue release ITEM [--name WORKSPACE | --project [NAME]] [--json]
 workspace work-queue cancel [ITEM] [--and-continue] [--name WORKSPACE | --project [NAME]] [--json]
@@ -37,22 +38,22 @@ A verb takes only the flags its own usage line and the table name; a flag it doe
 | Option | Description |
 |--------|-------------|
 | `--name NAME` | Workspace whose queue to use (default: detected from the current directory) |
-| `--project [NAME]` | `list`, `status` and `history list`: every workspace of a project (NAME, or the project of the current workspace), read only. `add`, `rm`, `move`, `hold`, `release`, `skip`, `cancel`, `enable`, `disable`, `resume`, `advance` and `history show`: the project's own queue. Excludes `--name` |
+| `--project [NAME]` | `list`, `status` and `history list`: every workspace of a project (NAME, or the project of the current workspace), read only. `add`, `rm`, `move`, `edit`, `hold`, `release`, `skip`, `cancel`, `enable`, `disable`, `resume`, `advance` and `history show`: the project's own queue. Excludes `--name` |
 | `--target WS` | `add --project`: the member workspace the item runs in, or `any` (the default) to let the pass pick one |
 | `--top` | `add`: put the item first among the queued ones. `move`: move it there |
 | `--bottom` | `move`: move the item to the end |
 | `--after-current` | `add`: put the item right after the one that is running |
 | `--before ID` or `--before DATE` | `add` and `move`: place the item before this item id. `history list` and `history clear`: finished before this date (`2026-01-31` or `2026-01-31T09:00:00Z`) |
 | `--after ID` | `add` and `move`: place the item after this item id |
-| `--if-revision N` | `move`: refuse with `stale_revision` unless the queue's revision is N |
+| `--if-revision N` | `move` and `edit`: refuse with `stale_revision` unless the queue's revision is N |
 | `--headless` | `add`: run the item without a pane |
-| `--on-fail MODE` | `add`: `stop` (pause the queue when the item fails, the default) or `continue` (go on to the next item once the run has failed with no retry left, if the checkout is as the item found it or the item has `--worktree`, which is how a workflow that commits can go on; see [below](#failure-pauses-the-queue-and-outlives-the-run)) |
+| `--on-fail MODE` | `add` and `edit`: `stop` (pause the queue when the item fails, the default) or `continue` (go on to the next item once the run has failed with no retry left, if the checkout is as the item found it or the item has `--worktree`, which is how a workflow that commits can go on; see [below](#failure-pauses-the-queue-and-outlives-the-run)) |
 | `--worktree` | `add`: run the item in a new worktree workspace, made when the item starts and kept afterwards; see [below](#an-item-with-its-own-worktree) |
 | `--base REF` | `add --worktree`: the branch, tag or commit a new branch starts from (default: origin's default branch) |
 | `--dedupe-key KEY` | `add`: adding the same key again changes nothing and says `unchanged` |
 | `--ref REF` | `add workflow`: the ticket, pull request or branch to start from |
-| `--prompt TEXT` | `add workflow`: the task text |
-| `--input K=V` | `add`: a workflow input (repeatable) |
+| `--prompt TEXT` | `add workflow`: the task text. `edit`: the new task text |
+| `--input K=V` | `add` and `edit`: a workflow input (repeatable) |
 | `--needs SPEC` | `add workflow` and `add go`: SPEC is `ID`, `ID:completed` or `ID:merged`; start the item only after that queued or finished item has succeeded (`completed`, the default) or its commit is also on the default branch (`merged`); repeatable; not with `--from` or `--from-run`, whose list gives each task's needs |
 | `--text` | `add go`: ARG is free text, not a ticket, pull request or branch |
 | `--workflow ID` | `add go`: the workflow to run instead of the one config picks |
@@ -124,11 +125,19 @@ A daemon that stops while an item is `starting` or `active` starts nothing twice
 
 An item is `queued`, `starting`, `active` or `held`. At most one item is not `queued`, and it comes first. A finished item leaves the queue for history with an outcome: `succeeded`, `failed`, `cancelled`, `skipped`, `interrupted` or `launch_failed`. History is kept for 365 days.
 
-- `starting`: a pass has claimed the item and is starting its run. The claim names the process that holds it. While that process is alive, another pass says the start is in progress and does nothing; run `advance` again once it lands. `rm`, `move`, `skip` and `cancel` refuse a starting item with `item_starting`.
+- `starting`: a pass has claimed the item and is starting its run. The claim names the process that holds it. While that process is alive, another pass says the start is in progress and does nothing; run `advance` again once it lands. `rm`, `move`, `edit`, `hold`, `release`, `skip` and `cancel` refuse a starting item with `item_starting`.
 - `interrupted`: a pass found a `starting` item whose process had died and no run carrying its claim. The item goes to history as `interrupted` and the queue pauses with that reason, since it is not known whether the start did anything. If the run did get made, the pass adopts it and the item goes on as `active`. An item with `--worktree` goes back to `queued` in its place instead, and starts again in the same worktree once the queue is on, not paused and not blocked. It gets 3 starts; when the third is interrupted too, it ends `interrupted`. Stopping a hand-run `advance` with Ctrl-C during a start counts as an interruption too, so run `work-queue disable` as well if the item should not start again.
 - `active`: the item's run is going. When the run completes the item finishes `succeeded`; when it fails or is cancelled the item finishes with that outcome.
 - `on_hold`: not a state of its own. A queued item that a person put on hold with `work-queue hold` keeps `state: "queued"` and its place, and a pass passes it over and starts the next item that can run. `list` and `show` print its state as `on_hold`, its `reason` is `on_hold` whatever its needs say, and `status` counts it as `3 queued (1 on hold)`. An item that needs it waits for it. `work-queue release ITEM` takes it off hold, and it runs in its old place. Holding an item that is on hold, or releasing one that is not, says `unchanged`. Only a queued item can be put on hold or released; `starting`, `active` and `held` items refuse with `item_starting` or `item_active`. A pass that finds every queued item on hold starts nothing and says so, with the `release` command.
 - `held`: the item waits on a person, and `reason` says for what. A held item moves on when its run does, or when you `work-queue skip` it. Which holds pause the queue is under [Holds](#holds-and-pauses).
+
+### Editing an item that has not started
+
+`work-queue edit ITEM` changes a queued item, one on hold too, before its run starts. Give at least one of `--prompt`, `--input` and `--on-fail`; `--if-revision N` refuses with `stale_revision` unless the queue is at that revision. `--input K=V` sets that input and keeps the others. `--prompt` is a `workflow` item's prompt and the text of a `go` item that is text: one added with `--text`, or whose argument is a sentence (`add go "Fix the login page"`). The new text of a `go` item must be a sentence too, since `go` reads a single word as a ticket, pull request or branch. A `workflow` item's `task` input, when it has one, is used in place of its prompt, as after `add`. The checks are those of `add`; the workflow is not looked up. Id, place, needs, target, hold and source stay, and an edit that changes nothing says `unchanged`.
+
+A `go` item whose argument is a single word names a ref, so another text would be a different item: `edit --prompt` refuses it with `item_not_editable` (`details.reason` is `ref`); remove the item and add it again. A `go` item that already has a checkout, put back after an interrupted start, had its ref and workflow chosen from the old text, so it refuses `--prompt` too (`details.reason` is `checkout`); its `--input` and `--on-fail` still change. A `workflow` item with a checkout takes `--prompt`, since its start reads the prompt again; its branch keeps its old name.
+
+A `go` item added with `--worktree` and no `--text` may name a ticket or pull request in its sentence. `go` reads the sentence when the item starts, not when it is added, so the new sentence is read the same way: a ref in it decides the branch, and one that is no longer in it does not. An item of a task list keeps its `source`, so `add --from --retry-failed` later queues the list's text, not the edit. A running, starting or held item refuses with `item_active` or `item_starting`; `held` there means its run waits for a person, which is not `on_hold`.
 
 ### Failure pauses the queue and outlives the run
 
@@ -482,6 +491,9 @@ workspace work-queue resume
 
 # For a script: move an item only if nobody changed the queue since revision 12
 workspace work-queue move 3fa9 --bottom --if-revision 12 --json
+
+# Change the text and one input of an item that has not started
+workspace work-queue edit 3fa9 --prompt "Fix the login page" --input depth=deep
 
 # One line per workspace of the project
 workspace wq status --project

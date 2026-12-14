@@ -22,6 +22,7 @@ Usage: workspace work-queue add workflow ID [--ref REF] [--prompt TEXT] [--input
        workspace work-queue graph [--name WORKSPACE | --project [NAME]] [--json]
        workspace work-queue rm ITEM... [--name WORKSPACE | --project [NAME]] [--json]
        workspace work-queue move ITEM (--before ID | --after ID | --top | --bottom) [--if-revision N] [--name WORKSPACE | --project [NAME]] [--json]
+       workspace work-queue edit ITEM [--prompt TEXT] [--input K=V]... [--on-fail MODE] [--if-revision N] [--name WORKSPACE | --project [NAME]] [--json]
        workspace work-queue hold ITEM [--name WORKSPACE | --project [NAME]] [--json]
        workspace work-queue release ITEM [--name WORKSPACE | --project [NAME]] [--json]
        workspace work-queue cancel [ITEM] [--and-continue] [--name WORKSPACE | --project [NAME]] [--json]
@@ -47,6 +48,7 @@ Subcommands:
   graph          Draw the queue's items with what each needs
   rm             Remove queued items
   move           Move a queued item
+  edit           Change a queued item before it starts
   hold           Put a queued item on hold
   release        Take a queued item off hold
   cancel         Cancel the running item and pause the queue
@@ -62,22 +64,22 @@ Subcommands:
 Run `workspace work-queue VERB --help` for a verb's options.
 
         --name NAME                  Workspace whose queue to use (default: detected from the current directory)
-        --project [NAME]             list, status and history list: every workspace of a project (read only); show, active, add, rm, move, hold, release, skip, cancel, advance, enable, disable and resume: the project's own queue
+        --project [NAME]             list, status and history list: every workspace of a project (read only); show, active, add, rm, move, edit, hold, release, skip, cancel, advance, enable, disable and resume: the project's own queue
         --target WS                  add --project: the member workspace to run the item in, or any (the default)
         --top                        add: put the item first among the queued ones; move: move it there
         --bottom                     move: move the item to the end
         --after-current              add: put the item right after the one that is running
         --before VALUE               add and move: place the item before this item id; history list and clear: finished before this date
         --after ID                   add and move: place the item after this item id
-        --if-revision N              move: refuse with stale_revision unless the queue's revision is N
+        --if-revision N              move and edit: refuse with stale_revision unless the queue's revision is N
         --headless                   add: run the item without a pane
-        --on-fail MODE               add: stop (pause the queue when it fails, the default) or continue (go on to the next item once the run has failed with no retry left, if the checkout is as the item found it or the item has --worktree, which is how a workflow that commits can go on)
+        --on-fail MODE               add and edit: stop (pause the queue when it fails, the default) or continue (go on to the next item once the run has failed with no retry left, if the checkout is as the item found it or the item has --worktree, which is how a workflow that commits can go on)
         --worktree                   add: run the item in a new worktree workspace, made when the item starts and kept afterwards
         --base REF                   add with --worktree: the branch, tag or commit a new branch starts from (default: origin's default branch)
         --dedupe-key KEY             add: adding the same key again changes nothing
         --ref REF                    add workflow: the ticket, pull request or branch to start from
-        --prompt TEXT                add workflow: the task text
-        --input K=V                  add: a workflow input (repeatable)
+        --prompt TEXT                add workflow: the task text; edit: the new task text
+        --input K=V                  add and edit: a workflow input (repeatable)
         --needs SPEC                 add workflow and add go: SPEC is ID, ID:completed or ID:merged; start the item only after that queued or finished item has succeeded (completed, the default) or is also on the default branch (merged); repeatable
         --text                       add go: ARG is free text, not a ticket, pull request or branch
         --workflow ID                add go: the workflow to run instead of the one config picks
@@ -105,6 +107,6 @@ Examples:
   workspace work-queue graph    # the items of this workspace's queue and their needs
   workspace work-queue rm 3fa9    # drop one queued item
   workspace work-queue move 3fa9 --top    # run this one next
-  workspace work-queue hold 3fa9    # let the queue go on without this item
+  workspace work-queue edit 3fa9 --prompt "Fix the login page"    # change the text before the item starts
 --- stderr
 --- end
