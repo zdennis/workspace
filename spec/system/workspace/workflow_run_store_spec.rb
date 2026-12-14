@@ -236,6 +236,132 @@ RSpec.describe Workspace::WorkflowRunStore do
     end
   end
 
+  describe "archive pruning reads" do
+    let(:ids) { %w[wr_a wr_b wr_c wr_d] }
+
+    def finish(id_count = 1)
+      Array.new(id_count) do
+        run = create
+        store.change(run["id"]) { |read| merged(read, "state" => "completed") }
+        run["id"]
+      end
+    end
+
+    def age(id, time)
+      File.utime(time, time, File.join(archive_dir, "#{id}.json"))
+    end
+
+    describe "#archived_ids_by_age" do
+      it "lists archived ids newest first by file time, ignoring runs going and other files" do
+        a, b, c = finish(3)
+        create
+        age(a, Time.utc(2026, 1, 3))
+        age(b, Time.utc(2026, 1, 1))
+        age(c, Time.utc(2026, 1, 2))
+        File.write(File.join(archive_dir, "wr_a.events.jsonl"), "")
+        File.write(File.join(archive_dir, "..bad.json"), "{}")
+
+        expect(store.archived_ids_by_age).to eq([a, c, b])
+      end
+
+      it "breaks a tie on equal times by id, the later id first" do
+        a, b, c = finish(3)
+        [a, b, c].each { |id| age(id, Time.utc(2026, 1, 1)) }
+
+        expect(store.archived_ids_by_age).to eq([c, b, a])
+      end
+
+      it "opens no file and skips one that vanishes meanwhile" do
+        a, b = finish(2)
+        gone = File.join(archive_dir, "#{a}.json")
+        globber = ->(pattern) { Dir.glob(pattern).tap { File.delete(gone) } }
+        racing = described_class.new(dir: runs_dir, archive_dir: archive_dir, globber: globber)
+        expect(File).not_to receive(:open)
+        expect(File).not_to receive(:read)
+
+        expect(racing.archived_ids_by_age).to eq([b])
+      end
+
+      it "is empty with no archive" do
+        expect(store.archived_ids_by_age).to eq([])
+      end
+    end
+
+    describe "#mark_evidence_pruned and #evidence_pruned_at" do
+      it "makes an empty 0600 marker and answers true" do
+        id, = finish
+
+        expect(store.evidence_pruned_at(id)).to be_nil
+        expect(store.mark_evidence_pruned(id)).to be(true)
+
+        marker = File.join(archive_dir, "#{id}.evidence-pruned")
+        expect(File.size(marker)).to eq(0)
+        expect(File.stat(marker).mode & 0o777).to eq(0o600)
+        expect(store.evidence_pruned_at(id)).to match(/\A\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\z/)
+      end
+
+      it "keeps the first time when called again" do
+        id, = finish
+        store.mark_evidence_pruned(id)
+        marker = File.join(archive_dir, "#{id}.evidence-pruned")
+        File.utime(Time.utc(2026, 1, 1), Time.utc(2026, 1, 1), marker)
+
+        expect(store.mark_evidence_pruned(id)).to be(true)
+        expect(store.evidence_pruned_at(id)).to eq("2026-01-01T00:00:00Z")
+      end
+
+      it "makes no marker for an unknown run, a run still going or an id that is not a run id" do
+        going = create["id"]
+        FileUtils.mkdir_p(archive_dir)
+
+        expect(store.mark_evidence_pruned("wr_nope")).to be(false)
+        expect(store.mark_evidence_pruned(going)).to be(false)
+        expect(store.mark_evidence_pruned("../x")).to be(false)
+        expect(store.mark_evidence_pruned(nil)).to be(false)
+        expect(Dir.children(archive_dir)).to eq([])
+        expect(store.evidence_pruned_at("../x")).to be_nil
+      end
+    end
+
+    describe "#delete_archived" do
+      it "removes the events file, the marker, then the run file last" do
+        id, = finish
+        store.record_event(id, "run_started")
+        store.mark_evidence_pruned(id)
+        removed = []
+        allow(File).to receive(:delete).and_wrap_original do |original, *paths|
+          removed.concat(paths.map { |path| File.basename(path) })
+          original.call(*paths)
+        end
+
+        store.delete_archived(id)
+
+        expect(removed).to eq(["#{id}.events.jsonl", "#{id}.evidence-pruned", "#{id}.json"])
+        expect(Dir.children(archive_dir)).to eq([])
+      end
+
+      it "leaves the run file when an earlier removal fails, and works with no events or marker" do
+        id, = finish
+        allow(File).to receive(:delete).and_raise(Errno::EACCES)
+
+        expect { store.delete_archived(id) }.to raise_error(Workspace::Error)
+        expect(File.exist?(File.join(archive_dir, "#{id}.json"))).to be(true)
+
+        allow(File).to receive(:delete).and_call_original
+        store.delete_archived(id)
+        expect(Dir.children(archive_dir)).to eq([])
+      end
+
+      it "touches nothing for an id that is not a run id" do
+        id, = finish
+        store.delete_archived("../x")
+        store.delete_archived(nil)
+
+        expect(File.exist?(File.join(archive_dir, "#{id}.json"))).to be(true)
+      end
+    end
+  end
+
   describe "#count_events" do
     it "counts the lines of one type the block accepts, skipping a line that is not JSON" do
       create

@@ -269,6 +269,65 @@ module Workspace
       !path.nil? && File.exist?(path)
     end
 
+    # The archived run ids, newest first by the state file's time, then by id. Only file times are read:
+    # no file is opened. A file that vanishes meanwhile, or is not a regular file, is skipped.
+    #
+    # @return [Array<String>]
+    def archived_ids_by_age
+      rows = @globber.call(File.join(@archive_dir, "*.json")).filter_map do |path|
+        id = File.basename(path, ".json")
+        stat = File.lstat(path)
+        [stat.mtime, id] if valid_id?(id) && stat.file?
+      rescue SystemCallError
+        nil
+      end
+      rows.sort.reverse.map(&:last)
+    end
+
+    # Makes the empty file that says an archived run's evidence was pruned, only while the run's archive file
+    # is there. A marker already there keeps its first time.
+    #
+    # @param id [String] a run id
+    # @return [Boolean] whether the marker is there
+    def mark_evidence_pruned(id)
+      return false unless archived?(id)
+      begin
+        File.open(pruned_marker(id), File::WRONLY | File::CREAT | File::EXCL | File::NOFOLLOW, 0o600) {}
+      rescue Errno::EEXIST
+        nil
+      end
+      File.lstat(pruned_marker(id)).file?
+    rescue SystemCallError
+      false
+    end
+
+    # @param id [String] a run id
+    # @return [String, nil] when the evidence was pruned (the marker's file time, ISO 8601), or nil
+    def evidence_pruned_at(id)
+      return nil unless valid_id?(id)
+      stat = File.lstat(pruned_marker(id))
+      stat.file? ? stat.mtime.utc.iso8601 : nil
+    rescue SystemCallError
+      nil
+    end
+
+    # Removes an archived run: its events file, its marker, then its state file last, so a crash leaves a run
+    # the next pass still finds.
+    #
+    # @param id [String] a run id
+    # @return [void]
+    # @raise [Workspace::Error] when a file can't be removed
+    def delete_archived(id)
+      return unless valid_id?(id)
+      [File.join(@archive_dir, "#{id}.events.jsonl"), pruned_marker(id), File.join(@archive_dir, "#{id}.json")].each do |path|
+        File.delete(path)
+      rescue Errno::ENOENT
+        nil
+      end
+    rescue SystemCallError => e
+      raise store_error(e)
+    end
+
     # @param id [String] a run id
     # @return [String] the run's history file, wherever the run is now
     def events_path(id)
@@ -369,6 +428,10 @@ module Workspace
       event.is_a?(Hash) ? event : nil
     rescue JSON::ParserError, EncodingError
       nil
+    end
+
+    def pruned_marker(id)
+      File.join(@archive_dir, "#{id}.evidence-pruned")
     end
 
     def valid_id?(id)
