@@ -204,7 +204,9 @@ An open `workspace ask` neither holds the item nor hides a stop. Some holds wait
 
 ### When the workspace is gone
 
-`kill`, `finish` and `prune` leave the workspace's queue as it is. Its items can never start, so close them with [`workspace cleanup --leftovers`](README.cleanup.md#leftovers-of-gone-workspaces). Each one goes to the history as `cancelled` with reason `workspace_gone`, whatever its state was. If the queue was paused, the pause is lifted too. A workspace whose item another process is starting is skipped.
+Items of a workspace that is gone can never start. So [`kill`](README.kill.md#work-queue-items) refuses with `queued_work` while the workspace's queue holds items that would be stranded, or a project's queue holds one pinned to the workspace with `--target`. `kill --force` ends them: queued items are `cancelled` with reason `workspace_gone`, and one whose run is going in another workspace is `skipped` with the same reason, its run left going. An item another process is starting right now refuses with `item_starting`, also with `--force`. The whole table is on [`kill`](README.kill.md#work-queue-items)'s page. `finish` and `projects kill` remove a workspace through `kill` and refuse the same way. An item of a project's queue that needs one ended this way is then `need_failed`.
+
+`prune` leaves the workspace's queue as it is. Close what it left with [`workspace cleanup --leftovers`](README.cleanup.md#leftovers-of-gone-workspaces), which does not look at project queues. Each item goes to the history as `cancelled` with reason `workspace_gone`, whatever its state was. If the queue was paused, the pause is lifted too. A workspace whose item another process is starting is skipped.
 
 ### What `skip` does to a run that is still going
 

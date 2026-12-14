@@ -230,7 +230,7 @@ RSpec.describe Workspace::WorkspaceLeftovers do
   describe "the queue items of a workspace that is to go" do
     let(:runs) { {} }
     let(:run_store) do
-      double("run_store", unarchived: [], finished_since: []).tap do |store|
+      double("run_store", unarchived: [], finished_since: [], unreadable: []).tap do |store|
         allow(store).to receive(:run) { |id| runs.fetch(id) { raise Workspace::Error.new("No workflow run #{id}.", code: "unknown_run", details: {"run_id" => id}) } }
       end
     end
@@ -368,6 +368,15 @@ RSpec.describe Workspace::WorkspaceLeftovers do
       it "refuses when it made no run, and is cancelled" do
         expect(asked).to eq(nothing.merge(items: [{"id" => id, "state" => "starting", "what" => "rpiv", "queue" => own_queue}]))
         expect(ended[:items]).to eq([entry(id, "cancelled", "workspace_gone")])
+      end
+
+      it "is skipped, with a warning that names the files, when a run file can't be read, as its run may be in it" do
+        allow(run_store).to receive(:unreadable).and_return(["/runs/wr_9.json"])
+
+        expect(asked[:items]).to eq([{"id" => id, "state" => "starting", "what" => "rpiv", "queue" => own_queue}])
+        expect(ended).to eq(items: [entry(id, "skipped", "workspace_gone")], runs_going: [], warnings: [
+          "Item #{id} in the queue of gone was being started by a process that is gone, and any run it made can't be told, as these run files can't be read: /runs/wr_9.json. Such a run may still be going; the item is recorded as skipped."
+        ])
       end
 
       it "is judged by the run it made, which history names" do

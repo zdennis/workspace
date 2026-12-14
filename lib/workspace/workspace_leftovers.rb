@@ -138,7 +138,8 @@ module Workspace
     #   :missing     it has no run, or the run's file is gone                goes on    interrupted, unknown_run
     #   :unreadable  its run's file can't be read                            refuses    skipped, workspace_gone
     #
-    # A start that died after it made a run is judged by that run.
+    # A start that died after it made a run is judged by that run. While some run file can't be read, one that seems to
+    # have made none is :unreadable, with no run id.
     def fate(item, name, ends_runs)
       run_id = item.dig("result", "run_id")
       case item["state"]
@@ -146,7 +147,8 @@ module Workspace
       when "starting"
         return Fate.new(kind: :starting) if @reconcile.holder_alive?(item["claimed_by"])
         run = @reconcile.claimed_run(item)
-        return Fate.new(kind: :queued) unless run
+        # Its run may be in one of the files that can't be read, which the search for the claim passes over.
+        return Fate.new(kind: @run_store.unreadable.any? ? :unreadable : :queued) unless run
       else return Fate.new(kind: :queued)
       end
       return Fate.new(kind: :missing) unless run
@@ -195,8 +197,14 @@ module Workspace
                          "run_id" => entry.dig("result", "run_id"), "queue" => queue}
       case fate.kind
       when :going then result[:runs_going] << {"run_id" => fate.run_id, "workspace" => fate.run.workspace, "id" => id, "queue" => queue}
-      when :unreadable then result[:warnings] << "Run #{fate.run_id} of item #{id} in #{label(queue)} can't be read, so it may still be going; the item is recorded as skipped."
+      when :unreadable then result[:warnings] << unreadable_warning(id, fate, queue)
       end
+    end
+
+    def unreadable_warning(id, fate, queue)
+      return "Run #{fate.run_id} of item #{id} in #{label(queue)} can't be read, so it may still be going; the item is recorded as skipped." if fate.run_id
+      "Item #{id} in #{label(queue)} was being started by a process that is gone, and any run it made can't be told, as these run files can't be read: " \
+        "#{@run_store.unreadable.join(", ")}. Such a run may still be going; the item is recorded as skipped."
     end
 
     def label(queue)

@@ -1096,6 +1096,13 @@ module Workspace
         opts.separator "or commits that haven't been pushed anywhere (untracked files don't"
         opts.separator "count). --force skips this check along with the confirmation prompt."
         opts.separator ""
+        opts.separator "Refuses too while its work queue holds items that would never start, while a"
+        opts.separator "project's queue holds one pinned to it, or while the run of a current item is"
+        opts.separator "going in another workspace (queued_work). --force ends the items instead: queued"
+        opts.separator "ones go to the history as cancelled, and a run going elsewhere goes on, its item"
+        opts.separator "recorded as skipped. An item being started right now refuses even with --force"
+        opts.separator "(item_starting); retry once its start has landed."
+        opts.separator ""
         opts.separator "Deletes the local branch too when 'workspace start' created it (git branch -d,"
         opts.separator "which keeps a branch not merged into its upstream, or into HEAD without one)."
         opts.separator "A branch that existed before start is kept. With --force the branch is deleted"
@@ -1106,7 +1113,8 @@ module Workspace
         opts.separator "Options:"
         opts.on("--name NAME", "The worktree workspace to kill (default: the one detected from the current directory)") { |v| name = v }
         opts.on("-f", "--force", "Skip confirmation, skip the uncommitted/unpushed-work check and the open",
-          "pull request check, and delete an unmerged start-created branch (-D)") do
+          "pull request check, end its work queue items, and delete an unmerged",
+          "start-created branch (-D)") do
           force = true
         end
         opts.on("--delete-remote", "Also delete the branch on its upstream remote when start created it (any branch",
@@ -1119,8 +1127,8 @@ module Workspace
         opts.separator "  workspace kill    # after a confirmation, end the worktree workspace you are in: its session and git worktree, and the branch start made if it is merged"
         opts.separator "  workspace kill myproject.worktree-PROJ-123    # the same for a named worktree workspace, from anywhere"
         opts.separator "  workspace kill --name myproject.worktree-PROJ-123 --json    # the same, naming it with a flag; one action document (it still asks first)"
-        opts.separator "  workspace kill -f myproject.worktree-PROJ-123    # skip confirmation and the unsaved-work check, and force-delete the branch start made"
-        opts.separator "  workspace kill -f --json myproject.worktree-PROJ-123    # scripted: no prompt, and the unsaved-work check is skipped too"
+        opts.separator "  workspace kill -f myproject.worktree-PROJ-123    # skip confirmation and the unsaved-work check, end its queue items, and force-delete the branch start made"
+        opts.separator "  workspace kill -f --json myproject.worktree-PROJ-123    # scripted: no prompt; the unsaved-work check is skipped and queue items are ended too"
         opts.separator "  workspace kill --delete-remote    # also delete the branch on its remote"
       end
       parser.parse!(args)
@@ -1142,12 +1150,14 @@ module Workspace
           extra[:asks_withdrawn] = cleared[:asks] if cleared[:asks].to_i > 0
           remote_branch = @kill_command.remote_branch_result
           extra[:remote_branch] = remote_branch if remote_branch
+          extra.merge!(Workspace::Commands::Kill.queue_row(cleared[:queue]))
+          warnings = cleared.dig(:queue, :warnings).to_a
           held = @kill_command.notes_inside_worktree
           if held
-            {results: [action_row(killed, "killed", notes_inside_worktree: held, **extra)], warnings: [Workspace::Commands::Kill.notes_sentence(held)]}
-          else
-            {results: [action_row(killed, "killed", **extra)]}
+            extra[:notes_inside_worktree] = held
+            warnings = [Workspace::Commands::Kill.notes_sentence(held), *warnings]
           end
+          {results: [action_row(killed, "killed", **extra)], warnings: warnings}
         else
           {results: [action_row(target, "cancelled", reason: "declined", message: "Not confirmed; nothing was removed.")], status: "cancelled"}
         end

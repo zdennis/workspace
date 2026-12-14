@@ -12,6 +12,9 @@ require "stringio"
 # parser over a command double that records the call, with its `needs` filled in; actions of other families go
 # through their own parser. Nothing starts a process.
 #
+# `kill` answers with actions on the same queues, so a real `Commands::Kill` over a real `WorkspaceLeftovers` is asked
+# in each state too: for its refusal, and for the row of a forced kill.
+#
 # To cover another state, add its name to STATES and a branch to `put_in_state`. A verb that is new, or built
 # outside the queue's own files, must be offered by some state: the second example fails until the first has
 # seen it. No action is written by hand here: each is one the code printed.
@@ -56,6 +59,7 @@ module WorkQueueNextActionsSpec
   SCOPES = {"workspace" => %w[--name api-w], "project" => %w[--project api]}.freeze
 
   STATES = ["queued", "on hold", "starting", "interrupted", "active", "held at a gate", "held with a failed check", "held as failed_work_on_branch", "paused",
+    "claimant gone",
     "off", "off with limits", "at its limit", "launch_failed", "claim_lost", "finished"].freeze
 
   # What is asked of a queue in each state: read verbs first, then the verbs that change it. A verb the queue
@@ -124,6 +128,7 @@ RSpec.describe "the next actions of the work queue" do
       branch_check: Workspace::WorkQueueBranchCheck.new(git: @checkout_git, guard: guard), daemon_running: ->(_name) { true }, default_stall: -> { 600 }, downtime: nil, clock: clock)
     lock_holder = instance_double(Workspace::LockHolder, start_time: "start-1")
     allow(lock_holder).to receive(:holder_alive?) { @holder_alive }
+    @reconcile = Workspace::WorkQueueReconcile.new(run_store: @run_store, lock_holder: lock_holder, status: status)
     starters = {"workflow" => starter, "go" => starter}
     worktrees = instance_double(Workspace::WorkQueueWorktree)
     branch_of = ->(path) { @checkout_git.head_name(path) }
@@ -210,6 +215,11 @@ RSpec.describe "the next actions of the work queue" do
       @store.transaction { |queue| queue.claim_next(claimed_by: {"pid" => 1, "started" => nil}) }
       @holder_alive = false
       pass
+    when "claimant gone"
+      @store.set_enabled(true)
+      add_item
+      @store.transaction { |queue| queue.claim_next(claimed_by: {"pid" => 1, "started" => nil}) }
+      @holder_alive = false
     when "active" then start_item
     when "held at a gate"
       start_item
@@ -298,15 +308,49 @@ RSpec.describe "the next actions of the work queue" do
     (out.string.lines + err.string.lines).filter_map { |line| parsed(line) } + [refusal].compact
   end
 
-  # The actions of every verb in every state, for a workspace's queue and a project's: `[state, scope, action]`.
+  # The actions of every verb, and of `kill`, in every state, for a workspace's queue and a project's:
+  # `[state, scope, action]`.
   def gathered
     WorkQueueNextActionsSpec::STATES.flat_map do |state|
       WorkQueueNextActionsSpec::SCOPES.keys.flat_map do |scope|
-        build_world(scope)
-        put_in_state(state)
-        WorkQueueNextActionsSpec::VERBS.flat_map { |words| documents_of(words) }.flat_map { |doc| actions_in(doc) }.map { |action| [state, scope, action] }
+        documents = in_state(state, scope) { WorkQueueNextActionsSpec::VERBS.flat_map { |words| documents_of(words) } }
+        documents += ["api-w", "api-w-own"].flat_map { |run_workspace| kill_documents(state, scope, run_workspace) }
+        documents.flat_map { |doc| actions_in(doc) }.map { |action| [state, scope, action] }
       end
     end
+  end
+
+  def in_state(state, scope)
+    build_world(scope)
+    put_in_state(state)
+    yield
+  end
+
+  # What a kill of api-w answers about the queue in +state+, its items pinned there and its run going in
+  # +run_workspace+: the details of its refusal, and the row of a forced one.
+  def kill_documents(state, scope, run_workspace)
+    in_state(state, scope) do
+      @store.transaction { |queue| queue.items.each { |item| item["target"] = "api-w" } } if scope == "project"
+      @run_store.going.each { |run| edit_run(@run_store, run.id) { |hash| hash["workspace"] = run_workspace } }
+      kill = killer
+      [kill_details(kill, force: false), kill_details(kill, force: true), Workspace::Commands::Kill.queue_row(kill.leftovers_result&.dig(:queue)).transform_keys(&:to_s)]
+    end
+  end
+
+  def killer
+    config_path = File.join(@root, "api-w.yml")
+    File.write(config_path, "root: #{@work_path}\n")
+    leftovers = Workspace::WorkspaceLeftovers.new(inbox_for: ->(_) { double("inbox", resolve_all: []) }, ask_store_for: ->(_) { double("asks", withdraw_all: []) },
+      queue_store_for: ->(name) { @stores[name] }, project_queues: -> { @project_stores }, reconcile: @reconcile, run_store: @run_store)
+    Workspace::Commands::Kill.new(git: double("git", worktree_exists?: true, unsaved_work: nil, remove_worktree: nil), project_config: double("config", config_path_for: config_path, remove: nil),
+      project_settings: double("settings", remove: nil), stop_command: double("stop", call: []), project_detector: double("detector"), leftovers: leftovers, output: StringIO.new, input: StringIO.new)
+  end
+
+  def kill_details(kill, force:)
+    kill.call("api-w", force: force, confirm: false)
+    {}
+  rescue Workspace::Error => e
+    e.details
   end
 
   # The words a person would type for an action, its needs filled in by flag or as a positional value.
@@ -360,6 +404,21 @@ RSpec.describe "the next actions of the work queue" do
       when "workflow", "step" then expect { parse_workflow(words) }.not_to raise_error, "#{context} is refused by the parser"
       else raise "#{context}: no parser is known for #{words.first}"
       end
+    end
+  end
+
+  it "gets from kill what clears the way for the item in each state, and what ends a run left going" do
+    offered = lambda do |state, scope, run_workspace = "api-w"|
+      kill_documents(state, scope, run_workspace).map { |doc| actions_in(doc).map { |action| [action["action"], *action["args"]].join(" ") } }
+    end
+
+    WorkQueueNextActionsSpec::SCOPES.each do |scope, flags|
+      queue = flags.join(" ")
+      expect(offered.call("on hold", scope)).to eq([["work-queue rm aaaa1111 #{queue}"], [], []])
+      expect(offered.call("starting", scope)).to eq([["work-queue status #{queue}"], ["work-queue status #{queue}"], []])
+      expect(offered.call("claimant gone", scope)).to eq([["work-queue advance #{queue}"], [], []])
+      expect(offered.call("active", scope)).to eq([[], [], []])
+      expect(offered.call("active", scope, "api-w-own")).to eq([["work-queue cancel aaaa1111 #{queue}"], [], ["workflow cancel wr_1"]])
     end
   end
 

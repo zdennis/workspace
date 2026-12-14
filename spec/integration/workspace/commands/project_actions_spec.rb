@@ -1053,6 +1053,18 @@ RSpec.describe Workspace::Commands::ProjectActions do
         expect(row(payload, "app.worktree-login")).not_to include("worktree_removed")
       end
 
+      it "reports Kill's refusal over queued work as a failed row, its message naming the items" do
+        found = {items: [{"id" => "aaaa1111", "state" => "queued", "what" => "rpiv", "queue" => {"workspace" => "app.worktree-login"}}], starting: [], unreadable: []}
+        kill_errors["app.worktree-login"] = Workspace::Commands::Kill.queued_work_error("app.worktree-login", found)
+
+        result, payload = kill_json
+
+        expect(result).to eq({exit_code: 3})
+        expect(row(payload, "app.worktree-login")).to include("outcome" => "failed", "reason" => "error",
+          "message" => "'app.worktree-login' still has 1 work queue item: aaaa1111.")
+        expect(row(payload, "app.worktree-wip")["outcome"]).to eq("removed")
+      end
+
       [Errno::EACCES.new("/tmp/x"), IOError.new("closed stream")].each do |error|
         it "reports #{error.class} as failed for that member only and carries on" do
           kill_errors["app.worktree-login"] = error

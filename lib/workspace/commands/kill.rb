@@ -29,14 +29,16 @@ module Workspace
       #   is removed, so stop can still kill a session whose name differs from the config name; nil uses the config name
       # @param locks [Workspace::NameMigration, nil] the config is deleted inside the workspace's startup lock
       #   ({NameMigration#hold_if_possible}), so `template apply` never writes it back; nil deletes without it
-      # @param leftovers [#clear, nil] a {Workspace::WorkspaceLeftovers}: closes the project's open inbox items and
-      #   questions once its runs are ended; nil leaves both stores alone
+      # @param leftovers [#queued_work, #cancel_queued, #clear, nil] a {Workspace::WorkspaceLeftovers}: says which work
+      #   queue items stand in the way, ends them once the worktree is removed, and closes the project's open inbox
+      #   items and questions once its runs are ended; nil leaves all three stores alone
       # @param input [IO] input stream for interactive prompts
       def initialize(git:, project_config:, project_settings:, stop_command:, project_detector:, pr_status: nil, window_positions: nil, task_store: nil, event_log: nil, workflow_runs: nil, notes: nil, dev: nil, tmux: nil, locks: nil, leftovers: nil, output: $stdout, input: $stdin)
         @tmux = tmux
         @locks = locks
         @leftovers = leftovers
         @leftovers_result = nil
+        @queue_result = nil
         @dev = dev
         @pr_status = pr_status
         @dev_stopped = false
@@ -79,11 +81,13 @@ module Workspace
       #   `error`; nil when no deletion was asked for
       attr_reader :branch_result
 
-      # What the last {#call} closed for the project in the inbox and question stores. Reset at the start of
-      # every call.
+      # What the last {#call} closed for the project in the inbox, question and work queue stores. Reset at the start
+      # of every call.
       #
-      # @return [Hash, nil] `{inbox:, asks:, warnings:}` from the leftovers collaborator; nil when none was given
-      #   or the call did not get that far
+      # @return [Hash, nil] `{inbox:, asks:, warnings:, queue:}` from the leftovers collaborator, `queue` being what
+      #   {Workspace::WorkspaceLeftovers#cancel_queued} gave (see {.queue_row}); nil when none was given or the call did
+      #   not get that far. When a run could not be ended, `queue` also has `runs_failed`, a `{"run_id", "id"}` for each
+      #   whose item `"id"` was recorded as cancelled, and its `warnings` name the others.
       attr_reader :leftovers_result
 
       # What the last {#call} did with the branch's remote copy when asked to delete it. Reset at the start
@@ -95,6 +99,10 @@ module Workspace
       #   `error`; nil when no remote deletion was asked for
       attr_reader :remote_branch_result
 
+      # A pass is the only thing that settles an item whose claimant died, but it goes on to the queue's next one.
+      ADVANCE_WHY = "It settles the item whose start died, and may start the next item of the queue."
+      private_constant :ADVANCE_WHY
+
       # @param held [Hash] a {#notes_inside_worktree} answer
       # @return [String] the sentence for `warnings` and the text warning
       def self.notes_sentence(held)
@@ -102,19 +110,147 @@ module Workspace
         "The notes directory #{held["dir"]} holds #{count} #{(count == 1) ? "file" : "files"} and is inside the worktree; removing the worktree deletes them."
       end
 
+      # The refusal over a workspace's work queue items. A start that is under way comes first, as nothing overrides
+      # it. The first line of the message stands alone and names every item; the lines after it say what each one is
+      # and how to clear the way.
+      #
+      # @param project [String] the workspace to be removed
+      # @param found [Hash] a {Workspace::WorkspaceLeftovers#queued_work} answer
+      # @param force [Boolean] refuse only over a start under way
+      # @return [Workspace::Error, nil] `item_starting` (`details.id`, `items`, `next_actions`) or `queued_work`
+      #   (`details.items`, `unreadable`, `next_actions`), to be raised; nil when nothing stands in the way. A project's
+      #   queue that can't be read does not refuse, see {.queue_warnings}.
+      def self.queued_work_error(project, found, force: false)
+        return starting_error(project, found[:starting]) if found[:starting].any?
+        own = found[:unreadable].find { |each| each["queue"]["workspace"] }
+        items = found[:items]
+        return if force || (items.empty? && own.nil?)
+        actions = queued_work_actions(items)
+        lines = []
+        if items.any?
+          lines << "'#{project}' still has #{items.size} work queue #{(items.size == 1) ? "item" : "items"}: #{items.map { |item| item["id"] }.join(", ")}."
+          lines.concat(items.map { |item| "  #{item_sentence(item, dead_start: true)}" })
+        end
+        lines << "The work queue of '#{project}' can't be read, so what it holds is unknown: #{unreadable_text(own)}" if own
+        lines << "Nothing was removed. To clear the way, run:" if actions.any?
+        lines.concat(actions.map { |action| "  workspace #{[action["action"], *action["args"]].join(" ")}" })
+        lines << "#{actions.any? ? "Or rerun" : "Rerun"} with --force: queued items are cancelled, and a run that is going in another workspace goes on. " \
+          "--force also skips the unsaved-work check."
+        Workspace::Error.new(lines.join("\n"), code: "queued_work", retry_with: {"flags" => ["--force"], "destructive" => true},
+          details: {"workspace" => project, "items" => items, "unreadable" => [own].compact, "next_actions" => actions})
+      end
+
+      # @param project [String] the workspace to be removed
+      # @param found [Hash] a {Workspace::WorkspaceLeftovers#queued_work} answer
+      # @return [Array<String>] a sentence for each queue that can't be read, safe to print
+      def self.queue_warnings(project, found)
+        found[:unreadable].map do |each|
+          owner = each["queue"]["project"] ? "project #{each["queue"]["project"]}" : "'#{each["queue"]["workspace"]}'"
+          "The work queue of #{owner} can't be read, so any item it holds for '#{project}' is not looked at: #{unreadable_text(each)}"
+        end
+      end
+
+      # @param result [Hash] a {Workspace::WorkspaceLeftovers#cancel_queued} answer
+      # @return [Array<String>] the lines of text output that say what became of each item, safe to print
+      def self.queue_lines(result)
+        result[:items].map { |item| "Ended work queue item #{item["id"]} (#{TerminalText.escape(item["what"])}) as #{item["outcome"]}." } +
+          result[:runs_going].map { |run| "Warning: #{run_going_sentence(run)} End it with: workspace workflow cancel #{run["run_id"]}" } +
+          result[:warnings].map { |warning| "Warning: #{TerminalText.escape(warning)}" }
+      end
+
+      # @param result [Hash, nil] a {Workspace::WorkspaceLeftovers#cancel_queued} answer, with the `:runs_failed` that
+      #   {#leftovers_result} may add
+      # @return [Hash{Symbol => Array}] what a `--json` row adds: `queue_cancelled`, the items ended (`id`, `outcome`,
+      #   `reason`, `run_id`, `queue`), and for a run left going, or one that could not be ended, the `warnings`
+      #   (`run_still_going`) and the `next_actions` that end it; empty when no item was ended
+      def self.queue_row(result)
+        return {} unless result && result[:items].any?
+        row = {queue_cancelled: result[:items].map { |item| item.slice("id", "outcome", "reason", "run_id", "queue") }}
+        told = result[:runs_going].map { |run| [run, run_going_sentence(run)] } + result.fetch(:runs_failed, []).map do |run|
+          [run, "Run #{run["run_id"]} could not be ended and may still be going, though its work queue item #{run["id"]} is recorded as cancelled."]
+        end
+        return row if told.empty?
+        row.merge(warnings: told.map { |_run, message| {"code" => "run_still_going", "message" => message} },
+          next_actions: told.map { |run, _message| NextAction.build("workflow cancel", run["run_id"]) })
+      end
+
+      def self.starting_error(project, starting)
+        ids = starting.map { |item| item["id"] }
+        first = "Work queue #{(ids.size == 1) ? "item" : "items"} #{ids.join(", ")} of '#{project}' #{(ids.size == 1) ? "is" : "are"} being started by another process, so the workspace can't be removed now."
+        lines = [first, *starting.map { |item| "  #{item_sentence(item)}" }, "Retry once the start has landed. --force does not skip this."]
+        actions = starting.map { |item| NextAction.build("work-queue status", *WorkspaceLeftovers.queue_flags(item["queue"])) }
+        Workspace::Error.new(lines.join("\n"), code: "item_starting", retry_with: {"flags" => [], "destructive" => false},
+          details: {"workspace" => project, "id" => ids.first, "items" => starting, "next_actions" => actions})
+      end
+
+      # One `rm` for the queued items of each queue, then what moves each other item on. `rm` and `cancel` both refuse
+      # an item marked as starting; a pass settles one whose claimant died.
+      def self.queued_work_actions(items)
+        queued, others = items.partition { |item| item["state"] == "queued" }
+        removals = queued.group_by { |item| item["queue"] }.map do |queue, group|
+          NextAction.build("work-queue rm", *group.map { |item| item["id"] }, *WorkspaceLeftovers.queue_flags(queue))
+        end
+        removals + others.map do |item|
+          flags = WorkspaceLeftovers.queue_flags(item["queue"])
+          (item["state"] == "starting") ? NextAction.build("work-queue advance", *flags, why: ADVANCE_WHY) : NextAction.build("work-queue cancel", item["id"], *flags)
+        end.uniq
+      end
+
+      # @param dead_start [Boolean] whether the process of an item marked as starting is known to be gone
+      def self.item_sentence(item, dead_start: false)
+        where = " in the queue of project #{item["queue"]["project"]}" if item["queue"]["project"]
+        state = item["state"]
+        if state == "starting" && dead_start
+          state = "marked as starting, but the process that was starting it is gone"
+          advance = " (advance settles it, and may start the next item of the queue)"
+        end
+        sentence = "#{item["id"]} (#{TerminalText.escape(item["what"])}) is #{state}#{where}"
+        return "#{sentence}#{advance}" unless item["run_id"]
+        return "#{sentence}; its run #{item["run_id"]} can't be read, so it may still be going (cancel would only record the item as cancelled, not end the run)" unless item["run_workspace"]
+        "#{sentence}; its run #{item["run_id"]} is going in '#{item["run_workspace"]}' and would go on#{advance || " (cancel ends it)"}"
+      end
+
+      def self.run_going_sentence(run)
+        "Run #{run["run_id"]} of work queue item #{run["id"]} is still going in '#{run["workspace"]}'; it was left alone."
+      end
+
+      def self.unreadable_text(each)
+        message = TerminalText.escape(each["message"])
+        message.include?(each["path"]) ? message : "#{each["path"]}: #{message}"
+      end
+      private_class_method :starting_error, :queued_work_actions, :item_sentence, :run_going_sentence, :unreadable_text
+
+      # Refuses to remove a workspace whose work queue items would never start, or whose current item's run the kill
+      # would leave going ({Workspace::WorkspaceLeftovers#queued_work}). It changes nothing.
+      #
+      # @param project [String] the workspace to be removed
+      # @param force [Boolean] go on over all but a start that is under way
+      # @return [Array<String>] warnings, safe to print: the queues that can't be read, and so were not looked at
+      # @raise [Workspace::Error] `queued_work`, or `item_starting` with +force+ too; see {.queued_work_error}
+      def refuse_queued_work!(project, force: false)
+        return [] unless @leftovers
+        found = @leftovers.queued_work(project, ends_runs: true)
+        error = self.class.queued_work_error(project, found, force: force)
+        raise error if error
+        self.class.queue_warnings(project, found)
+      end
+
       # Kills a worktree project. The order is chosen so nothing is lost and
       # nothing is left half-removed:
       #
-      # 1. check for unsaved work (unless force), before prompting
+      # 1. check for unsaved work (unless force) and for work queue items that stand in the way, before prompting
       # 2. confirm (unless force or confirm: false)
       # 3. stop the worktree's dev environment when it holds the `devenv` lock, so no server is left
       #    running in a directory that is about to go
       # 4. remove the worktree; Git#remove_worktree re-checks for unsaved work
       #    right before removing (unless force), so an edit made while the
-      #    prompt waited is refused rather than deleted
-      # 5. end the project's workflow runs, archive its task, then yield to the caller's block (the
-      #    post_kill hook), then remove the config and settings
-      # 6. stop the session last: this may run inside the very session it
+      #    prompt waited is refused rather than deleted. The queue is checked again before it too
+      # 5. end the project's work queue items, then at once its workflow runs. The items come first, as the agent
+      #    daemon could otherwise see a run end and start the next item in a checkout that is gone
+      # 6. delete the branches asked for, which can fail or wait on a remote
+      # 7. archive the project's task, close its inbox items and questions, yield to the caller's block (the
+      #    post_kill hook), and remove the config and settings
+      # 8. stop the session last: this may run inside the very session it
       #    kills, which ends this process before any later statement runs
       #
       # @param project [String, nil] project/config name, or nil for the workspace +working_dir+ is in (its
@@ -144,19 +280,22 @@ module Workspace
       #   (`open_pull_request`), and so does a pull request state that cannot be read or a checkout already gone
       #   (`pull_request_status_unknown`), before anything is removed; it is asked only when a delete would
       #   run. A remote that cannot delete it is a warning, never a failed kill.
+      # @param cancel_queued [Boolean] end the project's work queue items instead of refusing over them; a start that is
+      #   under way refuses all the same. Apart from +force+ for a caller that discards one and not the other.
       # @yieldparam project [String] the project, after its worktree is removed and
       #   before its config, settings and session go
       # @return [String, nil] the project name, or nil if the user cancelled
       # @raise [Workspace::UnsavedWorkError] if it has unsaved work and force is false
       # @raise [Workspace::Error] `not_in_workspace` when no project is given and none holds +working_dir+,
-      #   or when the project config is not a worktree project
-      def call(project = nil, force: false, confirm: true, quiet: false, working_dir: Dir.pwd, missing_ok: false, warn_inactive: true, outcome: nil, delete_branch: false, delete_remote: false)
+      #   `queued_work` or `item_starting` ({#refuse_queued_work!}), or when the project config is not a worktree project
+      def call(project = nil, force: false, confirm: true, quiet: false, working_dir: Dir.pwd, missing_ok: false, warn_inactive: true, outcome: nil, delete_branch: false, delete_remote: false, cancel_queued: force)
         out = quiet ? StringIO.new : @output
         @notes_inside_worktree = nil
         @dev_stopped = false
         @branch_result = nil
         @remote_branch_result = nil
         @leftovers_result = nil
+        @queue_result = nil
         project ||= @project_detector.detect(working_dir)
         unless project
           raise Workspace::Error.new("No workspace found for #{working_dir}. Run from inside a worktree workspace or name one (--name WS).",
@@ -177,6 +316,7 @@ module Workspace
           unsaved = @git.unsaved_work(worktree_path)
           raise_unsaved_work!(project, worktree_path, unsaved) if unsaved
         end
+        queue_warnings = refuse_queued_work!(project, force: cancel_queued)
 
         delete_remote &&= delete_branch
         branch_plan = plan_branch_deletion(worktree_path) if delete_branch && !missing
@@ -188,6 +328,8 @@ module Workspace
         warn_about_notes(project, missing, out)
 
         if confirm && !force
+          # Before the person answers; without a prompt, the step that could not end the items says it once.
+          queue_warnings.each { |warning| out.puts "Warning: #{warning}" }
           answer = Prompt.ask(@input, out, confirmation_question(branch_plan, remote_plan), retry_flags: ["--force"], destructive: true)&.strip
           unless answer&.match?(/\Ay(es)?\z/i)
             out.puts "Cancelled."
@@ -195,10 +337,12 @@ module Workspace
           end
         end
 
+        stop_dev(worktree_path, out) unless missing
+        # An item added, or a start made, while the prompt waited.
+        refuse_queued_work!(project, force: cancel_queued)
         if missing
           out.puts "Checkout already gone; skipping worktree removal."
         else
-          stop_dev(worktree_path, out)
           out.puts "Removing worktree..."
           begin
             @git.remove_worktree(worktree_path, force: force)
@@ -207,6 +351,10 @@ module Workspace
           end
         end
 
+        # Nothing that can fail or take long comes between these two: the items are recorded as cancelled for runs that
+        # the second one ends.
+        end_queue_items(project, out)
+        end_workflow_runs(project, out)
         finish_branch(branch_plan, force, out) if branch_plan
         finish_remote_branch(remote_plan, out) if remote_plan
         keep_missing_branch(project, out) if delete_branch && missing
@@ -216,7 +364,6 @@ module Workspace
         # The session name lives in the config's `name:`, so read it before the config is removed.
         session_name = @tmux&.session_name_for(project)
         socket = @tmux&.socket_arguments(project)
-        end_workflow_runs(project, out)
         archive_task(project, outcome, out)
         clear_leftovers(project, out)
         yield project if block_given?
@@ -402,6 +549,13 @@ module Workspace
         out.puts "Warning: #{self.class.notes_sentence(@notes_inside_worktree)}" if @notes_inside_worktree
       end
 
+      # Also without `cancel_queued`: the item of a run that ends here, and one added while git removed the worktree.
+      def end_queue_items(project, out)
+        return unless @leftovers
+        @queue_result = @leftovers.cancel_queued(project, ends_runs: true)
+        self.class.queue_lines(@queue_result).each { |line| out.puts line }
+      end
+
       # The worktree is already gone, so a task store that can't be written
       # must not stop the config, settings and session from being cleaned up.
       # WorkflowEngine#workspace_killed never raises.
@@ -409,10 +563,26 @@ module Workspace
         ended = @workflow_runs&.workspace_killed(project, actor: "person")
         return unless ended
         ended["cancelled"].each { |run| out.puts "Cancelled workflow run #{run}." }
-        ended["failed"].each do |run|
-          out.puts "Warning: workflow run #{run} could not be ended (its run file may be malformed). " \
-            "If it holds a lock, free it with `workspace lock clear NAME`."
+        tell_failed_runs(ended["failed"], out) if ended["failed"].any?
+      end
+
+      # The item of such a run was recorded as cancelled just before, since the run was about to be.
+      def tell_failed_runs(runs, out)
+        queue = @queue_result || {items: [], runs_going: [], warnings: []}
+        with_item = []
+        others = []
+        runs.each do |run|
+          warning = "workflow run #{run} could not be ended (its run file may be malformed). If it holds a lock, free it with `workspace lock clear NAME`."
+          item = queue[:items].find { |each| each["run_id"] == run && each["outcome"] == "cancelled" }
+          if item
+            with_item << {"run_id" => run, "id" => item["id"]}
+            out.puts "Warning: #{warning} Its work queue item #{item["id"]} is recorded as cancelled, though the run may still be going."
+          else
+            others << warning
+            out.puts "Warning: #{warning}"
+          end
         end
+        @queue_result = queue.merge(runs_failed: with_item, warnings: queue[:warnings] + others)
       end
 
       def archive_task(project, outcome, out)
@@ -424,7 +594,8 @@ module Workspace
       # After the runs end, so a cancelled run's items keep their `run_ended` reason. The collaborator never raises.
       def clear_leftovers(project, out)
         return unless @leftovers
-        @leftovers_result = result = @leftovers.clear(project, reason: "workspace_killed")
+        result = @leftovers.clear(project, reason: "workspace_killed")
+        @leftovers_result = result.merge(queue: @queue_result)
         inbox = result[:inbox].to_i
         asks = result[:asks].to_i
         item_word = (inbox == 1) ? "item" : "items"
