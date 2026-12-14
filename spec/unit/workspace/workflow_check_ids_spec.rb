@@ -140,6 +140,15 @@ RSpec.describe Workspace::WorkflowCheckIds do
       expect(run(defined: defined, plan_details_for: "app").passed).to be(true)
     end
 
+    it "is undecided, reason unreadable, when the plan exists but can't be read" do
+      write_plan(details: "R1\n")
+      File.chmod(0o000, plan_path)
+      result = run(defined: write("req.md", "R1\n"), plan_details_for: "app")
+      expect(result).to have_attributes(passed: false, reason: "unreadable", undecided: true)
+    ensure
+      File.chmod(0o644, plan_path)
+    end
+
     it "fails with no_plan when the plan file is missing, before reading the defined file" do
       result = run(defined: File.join(dir, "absent.md"), plan_details_for: "app")
       expect(result).to have_attributes(passed: false, reason: "no_plan", message: "check-ids: no plan with tasks at #{plan_path}")
@@ -201,6 +210,22 @@ RSpec.describe Workspace::WorkflowCheckIds do
       end
     end
 
+    it "is undecided when a covered file exists but can't be read" do
+      defined = write("req.md", "R1\n")
+      covered = write("cov.md", "R1\n")
+      File.chmod(0o000, covered)
+      result = run(defined: defined, covered: covered)
+      expect(result).to have_attributes(passed: false, reason: "covered_absent", undecided: true)
+      expect(result.message).to include("can't be read")
+    ensure
+      File.chmod(0o644, covered)
+    end
+
+    it "is a verdict, not undecided, for a missing covered file" do
+      defined = write("req.md", "R1\n")
+      expect(run(defined: defined, covered: File.join(dir, "nope.md"))).to have_attributes(passed: false, undecided: be_falsey)
+    end
+
     it "refuses a covered file that is a link" do
       target = write("real.md", "R1\n")
       File.symlink(target, File.join(dir, "link.md"))
@@ -250,6 +275,7 @@ RSpec.describe Workspace::WorkflowCheckIds do
     covered = write("cov.md", "#{"a" * 40}! R1\n")
     result = run(defined: defined, covered: covered, line_regex: Regexp.new('^(a+)+\1$', timeout: 0.05))
     expect([result.passed, result.reason, result.defined]).to eq([false, "regex_timeout", ["R1"]])
+    expect(result.undecided).to be(true)
   end
 
   it "matches prefixes case-sensitively" do

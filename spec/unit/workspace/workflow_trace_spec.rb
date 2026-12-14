@@ -154,6 +154,17 @@ RSpec.describe Workspace::WorkflowTrace do
     expect(rows.map { |row| row[:tokens] }).to eq([nil, nil, {total: 6, in: 1, out: 2, cache: 3}])
   end
 
+  it "ends a run that gave up in a run_failed row, its tokens staying on the failed step's row" do
+    run = {"id" => "wr_f", "state" => "failed", "steps" => {"a" => {"attempts" => [{"n" => 1, "outcome" => "failed", "ended_at" => "2026-10-01T10:00:30Z", "usage" => {"input_tokens" => 1, "output_tokens" => 2}}]}}}
+    events = [
+      {"n" => 1, "ts" => "2026-10-01T10:00:30Z", "type" => "step_failed", "step" => "a", "attempt" => 1, "cause" => "check"},
+      {"n" => 2, "ts" => "2026-10-01T10:01:00Z", "type" => "run_failed", "step" => "a", "attempt" => 1, "code" => "check_failed", "cause" => "check", "actor" => "daemon"}
+    ]
+    rows = described_class.new.read(run, events, now: now)[:transitions]
+    expect(rows.last).to include(kind: "transition", type: "run_failed", to: "failed", step: "a", attempt: 1, code: "check_failed", cause: "check", actor: "daemon")
+    expect(rows.map { |row| row[:tokens]&.fetch(:total) }).to eq([3, nil])
+  end
+
   it "orders by n even when a ts runs backwards" do
     events = [
       {"n" => 1, "ts" => "2026-10-01T10:00:10Z", "type" => "run_started"},

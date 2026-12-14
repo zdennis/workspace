@@ -1586,7 +1586,7 @@ module Workspace
     # @param unmet [Hash{String=>Object}] the proof `WorkflowRequire#check` found unmet
     # @return [Hash{String=>Object}]
     def self.require_failure(unmet)
-      {"cause" => "require", "require" => unmet["proof"], "detail" => unmet["detail"], "unproven" => unmet["unproven"],
+      {"cause" => "require", "require" => unmet["proof"], "detail" => unmet["detail"], "unproven" => unmet["unproven"], "operation_in_progress" => unmet["operation_in_progress"],
        "required" => unmet["required"], "found" => unmet["found"], "base" => unmet["base"], "paths" => unmet["paths"],
        "reason" => unmet["reason"], "error" => unmet["error"], "exit_code" => unmet["exit_code"], "log" => unmet["log"], "program" => unmet["program"],
        "before" => unmet["before"], "after" => unmet["after"]}
@@ -1606,6 +1606,78 @@ module Workspace
       details = reason["details"]
       details.is_a?(Hash) && details["cause"] == "guard" && details["guard"] == "no_commit" && run["base_sha"].to_s.empty?
     end
+
+    # The `cause`s of a `failed_check` stop that {.gave_up?} takes as the task's own failure. Any cause not named here
+    # (`guard`, `timeout`, `permission_wait`, one added later) is left for a person.
+    GAVE_UP_CAUSES = %w[check require reported].freeze
+
+    # The errors of a fan_out sibling's granted retry that did not run (`details.move`) that {.gave_up?} takes as no
+    # retry left: the run or the step to run again has no attempt left, that step is a sibling that failed for good
+    # (its own failure is read too), or another sibling stopped the group. Any other error (a pane that could not be
+    # bound, say) leaves the retry owed. `target_failed` does not count for a group's move, whose step is outside the
+    # group: that step may have failed with retries left, or on something a person has to look at.
+    GAVE_UP_MOVE_ERRORS = %w[attempts_spent target_failed sibling_stopped].freeze
+
+    # The exit codes with which a command gave a verdict. 126 and 127 mean it could not run, and 128 and up is how a
+    # shell reports a signal, or a tool such as git a fatal error.
+    VERDICT_EXIT_CODES = (1..125)
+
+    # Whether a run has no retry left after a failure of the task itself, so nothing is left to ask a person: it waits,
+    # neither paused nor parked, on `failed_check` for a check that ran and failed, a `require:` proof found unmet, or
+    # a failure the agent reported. A command (a `status:` check, or a `require:` `command` or `exec` proof) gave a
+    # verdict only when its exit code is 1 to 125 ({VERDICT_EXIT_CODES}); any other, or none, waits for a person, as
+    # does a proof that could not be decided (`unproven`), an open attempt or a waiting gate. In a fan_out group every
+    # sibling must have ended, each failed one with such a failure and no retry still owed ({GAVE_UP_MOVE_ERRORS}).
+    #
+    # @param run [WorkflowRun, Hash{String=>Object}] a stored run
+    # @return [Boolean]
+    def self.gave_up?(run)
+      run = run.to_h
+      return false unless run["state"] == "waiting" && !run["paused"] && !run["parked"]
+      return false unless run["steps"].is_a?(Hash) && own_failure?(slot(run, "reason"))
+      group_ids(run).all? { |id| ended_without_person?(run, id) }
+    end
+
+    # The cursor's step, or every sibling of its fan_out group.
+    def self.group_ids(run)
+      return [run["current"]] unless WorkflowRun.step_scoped?(run, run["current"])
+      WorkflowDefinition.group_steps(run["definition"]).values.find { |ids| ids.include?(run["current"]) } || [run["current"]]
+    end
+    private_class_method :group_ids
+
+    # Whether a step ended with nothing for a person to answer: done with no reason stored, or failed by the task.
+    def self.ended_without_person?(run, id)
+      state = run["steps"][id]
+      return false unless state.is_a?(Hash) && state.dig("gate", "state") != "waiting"
+      last = Array(state["attempts"]).last
+      return false if last && !last["ended_at"]
+      reason = slot(run, "reason", id)
+      SIBLING_DONE.include?(state["state"]) ? reason.nil? : state["state"] == "failed" && own_failure?(reason)
+    end
+    private_class_method :ended_without_person?
+
+    def self.own_failure?(reason)
+      return false unless reason.is_a?(Hash) && reason["code"] == "failed_check"
+      details = reason["details"]
+      return false unless details.is_a?(Hash) && GAVE_UP_CAUSES.include?(details["cause"]) && !retry_owed?(details["move"])
+      case details["cause"]
+      when "check" then verdict?(details["exit_code"]) && !details["timed_out"] && !details["error"]
+      when "require" then !details["unproven"] && !details["operation_in_progress"] && (!%w[command exec].include?(details["require"]) || verdict?(details["exit_code"]))
+      else true
+      end
+    end
+    private_class_method :own_failure?
+
+    def self.verdict?(exit_code) = exit_code.is_a?(Integer) && VERDICT_EXIT_CODES.cover?(exit_code)
+    private_class_method :verdict?
+
+    # Whether a failure's `move` (the retry that was granted and did not run) failed on something other than a limit.
+    def self.retry_owed?(move)
+      return false if move.nil?
+      return true unless move.is_a?(Hash) && GAVE_UP_MOVE_ERRORS.include?(move["error"])
+      move["error"] == "target_failed" && !move["group"].nil?
+    end
+    private_class_method :retry_owed?
 
     # The reasons a review round stops the run with, the one list every reader of a stopped round matches against
     # (`review_custom_socket` and the other review codes are errors, not stops).

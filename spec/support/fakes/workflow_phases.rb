@@ -574,7 +574,8 @@ end
 # current step passed or failed, +decide_review+ marks it with the tally's outcome, +advance+ answers the run as given, +finish+ sets the run's end state,
 # +restart_review+ marks the step's round restarted, +end_round+ takes the step's round off (registering the window to
 # close on +ctx+ when +close+), +start_retry+ moves the run to the wait's step, +hold_retry+ marks the wait blocked with the problem's message as
-# the reason, and +retry_pane_problem+ answers the problem it was given. Each records its call; +finished+ keeps
+# the reason, and +retry_pane_problem+ answers the problem it was given. Each records its call; +finish+ registers the
+# close of every review window on +ctx+ for a run that had a review round, as the real one does; +finished+ keeps
 # each run +finish+ was given, as a WorkflowRun.
 class RecordingProgress
   CONTROL_METHODS = %i[calls finished].freeze
@@ -665,6 +666,8 @@ class RecordingProgress
     @finished << Workspace::WorkflowRun.from_h(run)
     hash = Workspace::WorkflowRun.from_h(run).thawed
     @calls << [:finish, hash["id"], state]
+    reviewed = hash["steps"].values.any? { |each| each["review_rounds"].to_i.positive? }
+    ctx.close_review({"workspace" => hash["workspace"], "step" => nil, "round" => nil, "pane" => nil}) if ctx && reviewed
     Workspace::WorkflowRun.from_h(hash.merge("state" => state))
   end
 

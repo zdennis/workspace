@@ -2110,7 +2110,7 @@ RSpec.describe Workspace::WorkflowEngine do
       before do
         allow(guard).to receive(:commits_since) { commit_counts.first }
         allow(guard).to receive(:dirty_paths).and_return([])
-        allow(guard).to receive(:operation_in_progress?).and_return(false)
+        allow(guard).to receive(:operation_state).and_return(:none)
         start(flow, inputs: {})
         engine.turn_ended("wr_1", actor: "agent", pane: "%5")
         artifact("build.md")
@@ -2598,7 +2598,7 @@ RSpec.describe Workspace::WorkflowEngine do
 
     before do
       allow(guard).to receive(:dirty_paths).and_return([])
-      allow(guard).to receive(:operation_in_progress?).and_return(false)
+      allow(guard).to receive(:operation_state).and_return(:none)
       allow(guard).to receive(:commits_since).and_return(1)
       allow(guard).to receive(:remote_head) do
         seen << stored_run(store, "wr_1")["steps"]["build"]["state"] if going_runs(store).any?
@@ -2625,6 +2625,20 @@ RSpec.describe Workspace::WorkflowEngine do
       attempts = stored_run(store, "wr_1")["steps"]["build"]["attempts"]
       expect(attempts.map { |each| each.values_at("n", "outcome", "code") }).to eq([[1, "failed", "require_command"], [2, nil, nil]])
       expect(File.read(attempts.last["prompt_file"])).to include("This step's last attempt failed and it runs again (time 1): a required proof failed (command)")
+    end
+
+    it "retries a step whose require command exits 126 while a retry remains, and leaves it for a person once spent" do
+      start(flow, inputs: {})
+      check_results << {exit_code: 126, timed_out: false}
+      run = engine.turn_ended("wr_1", actor: "agent", pane: "%5")
+      expect(run["state"]).to eq("running")
+      expect(run["loops"]).to eq("build->build" => 1)
+
+      check_results << {exit_code: 126, timed_out: false}
+      run = engine.turn_ended("wr_1", actor: "agent", pane: "%5")
+      expect(run["state"]).to eq("waiting")
+      expect(run["reason"]["details"]).to include("code" => "require_command", "exit_code" => 126)
+      expect(Workspace::WorkflowTransitions.gave_up?(stored_run(store, "wr_1"))).to be(false)
     end
 
     it "takes the baseline with the lock given up, before the line is typed" do
@@ -5499,6 +5513,76 @@ steps:
       expect(history_lines.last).to include("from_state", "to_state", "actor", "cause")
       expect { engine.cancel("wr_1", actor: "person") }.to raise_error(Workspace::Error) { |error| expect(error.code).to eq("run_not_active") }
       expect { engine.turn_ended("wr_1", actor: "agent") }.to raise_error(Workspace::Error) { |error| expect(error.code).to eq("run_not_active") }
+    end
+  end
+
+  describe "#fail_run" do
+    let(:one_attempt) { definition("max_attempts: 1\nsteps:\n  a:\n    prompt: P\n    uses: [test-db]\n    status: bin/check\n") }
+
+    def stop_on_failed_check
+      start(one_attempt, inputs: {})
+      check_results << {exit_code: 1, timed_out: false}
+      engine.turn_ended("wr_1", actor: "agent")
+    end
+
+    def seen(run) = {step: run["current"], attempt: run["steps"][run["current"]]["attempts"].last["n"], since: run["reason"]["since"]}
+
+    it "ends the run as failed: locks released, pane freed, run archived with its attempts, and nothing more can happen to it" do
+      stopped = stop_on_failed_check
+      expect(stopped["reason"]).to include("code" => "failed_check")
+
+      run = engine.fail_run("wr_1", **seen(stopped), actor: "daemon")
+
+      failure = {"step" => "a", "attempt" => 1, "code" => "check_failed", "cause" => "check"}
+      expect(run).to include("state" => "failed", "reason" => nil, "failure" => failure)
+      attempts = ->(each) { each["steps"]["a"]["attempts"].map { |attempt| attempt.except("reasons") } }
+      expect(attempts.call(run)).to eq(attempts.call(stopped))
+      expect(run["ended_at"]).not_to be_nil
+      expect(stored_run(store, "wr_1")).to include("state" => "failed", "failure" => failure)
+      expect(store.going).to be_empty
+      expect(lock_holder("test-db")).to be_nil
+      expect(panes.bound).to eq({})
+      expect(history_lines.last).to include(failure.merge("type" => "run_failed", "actor" => "daemon", "from_state" => "waiting", "to_state" => "failed"))
+      expect { engine.resume("wr_1", actor: "person") }.to raise_error(Workspace::Error) { |error| expect(error.code).to eq("run_not_active") }
+      expect(engine.fail_run("wr_1", **seen(stopped), actor: "daemon")).to be_nil
+    end
+
+    {"was killed by a signal" => {exit_code: nil, timed_out: false}, "timed out" => {exit_code: nil, timed_out: true},
+     "names a program that is not there" => {exit_code: 127, timed_out: false}}.each do |how, result|
+      it "leaves a run whose check #{how} waiting" do
+        start(one_attempt, inputs: {})
+        check_results << result
+        stopped = engine.turn_ended("wr_1", actor: "agent")
+
+        expect(stopped["reason"]).to include("code" => "failed_check", "details" => include(result.compact.transform_keys(&:to_s)))
+        expect(engine.fail_run("wr_1", **seen(stopped), actor: "daemon")).to be_nil
+        expect(stored_run(store, "wr_1")["state"]).to eq("waiting")
+      end
+    end
+
+    {127 => nil, 1 => "failed"}.each do |exit_code, ended|
+      it "#{ended ? "ends" : "leaves waiting"} a run whose require: command exited #{exit_code}" do
+        start(definition("max_attempts: 1\nsteps:\n  a:\n    prompt: P\n    require:\n      - command: test\n"), inputs: {})
+        check_results << {exit_code: exit_code, timed_out: false}
+        stopped = engine.turn_ended("wr_1", actor: "agent")
+
+        expect(stopped["reason"]).to include("code" => "failed_check",
+          "details" => include("cause" => "require", "require" => "command", "exit_code" => exit_code))
+        expect(engine.fail_run("wr_1", **seen(stopped), actor: "daemon")&.fetch("state")).to eq(ended)
+        expect(stored_run(store, "wr_1")["state"]).to eq(ended || "waiting")
+      end
+    end
+
+    it "leaves a run a person resumed in the meantime going" do
+      stopped = stop_on_failed_check
+      engine.resume("wr_1", actor: "person", extra_attempts: 1)
+      before = stored_run(store, "wr_1")
+      lines = history_lines.size
+
+      expect(engine.fail_run("wr_1", **seen(stopped), actor: "daemon")).to be_nil
+
+      expect(stored_run(store, "wr_1")).to eq(before)
+      expect(history_lines.size).to eq(lines)
     end
   end
 

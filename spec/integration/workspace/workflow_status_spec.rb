@@ -711,6 +711,15 @@ RSpec.describe Workspace::WorkflowStatus do
     expect(run["current"]).to include("reason" => nil, "flags" => [])
   end
 
+  it "shows why a run ended as failed, and no failure key on any other run" do
+    create
+    expect(status.run("wr_1")["runs"].first).not_to have_key("failure")
+
+    failure = {"step" => "plan", "attempt" => 1, "code" => "check_failed", "cause" => "check"}
+    edit_run(store, "wr_1") { |run| run.merge!("state" => "failed", "ended_at" => "2026-10-04T12:59:00Z", "reason" => nil, "failure" => failure) }
+    expect(status.run("wr_1")["runs"].first).to include("state" => "failed", "failure" => failure)
+  end
+
   it "shows the run's worktree, running or archived, and null when the run file has none" do
     create
     expect(status.run("wr_1")["runs"].first["worktree"]).to eq("/src/app")

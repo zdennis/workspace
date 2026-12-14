@@ -1184,7 +1184,7 @@ module Workspace
       # @param files [Array<String>] the test files
       # @param match_file [String, nil] a file whose trimmed text the output must hold
       # @param timeout [Integer] seconds the tests may run
-      # @return [Hash{Symbol=>Integer}] `exit_code`: 0 when the tests failed as expected, else 1
+      # @return [Hash{Symbol=>Integer}] `exit_code`: 0 when the tests failed as expected, 126 when they gave no verdict (timed out, could not start, `commands.test` unset), else 1
       def step_expect_fail(cwd:, files:, match_file: nil, timeout: WorkflowExpectFail::DEFAULT_TIMEOUT)
         raise Workspace::Error, "step expect-fail is not available: no check was wired" unless @expect_fail
         result = @expect_fail.call(cwd: cwd, files: files, match_file: match_file, timeout: timeout)
@@ -1195,7 +1195,7 @@ module Workspace
           @output.flush
         end
         (result.passed ? @output : @error_output).puts TerminalText.escape(result.message)
-        {exit_code: result.passed ? 0 : 1}
+        {exit_code: step_exit_code(result)}
       end
 
       # The ID-coverage check (`step check-ids`): one `check-ids:` line (stdout when every ID is covered,
@@ -1209,7 +1209,7 @@ module Workspace
       # @param allow_missing [Boolean] a missing +defined+ file passes
       # @param base_dir [String] what relative paths resolve against
       # @param json [Boolean]
-      # @return [Hash{Symbol=>Integer}] `exit_code`: 0 when every ID is covered, else 1
+      # @return [Hash{Symbol=>Integer}] `exit_code`: 0 when every ID is covered, 126 when a file exists but could not be read, else 1
       def step_check_ids(prefixes:, defined:, base_dir:, covered: nil, plan_details_for: nil, line_regex: nil, allow_missing: false, json: false)
         raise Workspace::Error, "step check-ids is not available: no check was wired" unless @check_ids
         result = @check_ids.call(prefixes: prefixes, defined: defined, covered: covered, plan_details_for: plan_details_for, line_regex: line_regex, allow_missing: allow_missing, base_dir: base_dir)
@@ -1219,7 +1219,7 @@ module Workspace
         else
           (result.passed ? @output : @error_output).puts TerminalText.escape(result.message)
         end
-        {exit_code: result.passed ? 0 : 1}
+        {exit_code: step_exit_code(result)}
       end
 
       # Prints the step the calling pane is on (`step status`).
@@ -1312,6 +1312,12 @@ module Workspace
       end
 
       private
+
+      # 0 for a pass, 126 for an undecided result (a person looks at it), else 1.
+      def step_exit_code(result)
+        return 0 if result.passed
+        result.undecided ? 126 : 1
+      end
 
       def ambiguous_run_error(workspace, going)
         Workspace::Error.new("Several workflow runs are going in workspace #{workspace}: #{ambiguous_run_rows(going).map { |each| each["id"] }.join(", ")}. " \
@@ -1776,7 +1782,7 @@ module Workspace
         end
         running = groups.sum { |each| each["running"] }
         cancelled = groups.sum { |each| each["cancelled"] }
-        @output.puts "PASS-1ST is the share of settled runs that completed with every step passing on its one delivered attempt. Settled: completed, or cancelled or stuck after a miss (a stuck run counts as a miss while it waits)." if groups.any?
+        @output.puts "PASS-1ST is the share of settled runs that completed with every step passing on its one delivered attempt. Settled: completed, ended as failed, or cancelled or stuck after a miss (a stuck run counts as a miss while it waits)." if groups.any?
         @output.puts "#{running} run#{"s" unless running == 1} still going and #{cancelled} cancelled with no miss, left out of PASS-1ST." if running.positive? || cancelled.positive?
         @output.puts "#{result["without_pack"]} run#{"s" unless result["without_pack"] == 1} did not use #{by.sub("pack:", "pack ")} and #{(result["without_pack"] == 1) ? "is" : "are"} in no group." if result["without_pack"].positive?
         @output.puts "#{result["no_attempts"]} run#{"s" unless result["no_attempts"] == 1} never delivered an attempt and #{(result["no_attempts"] == 1) ? "is" : "are"} in no group." if result["no_attempts"].positive?

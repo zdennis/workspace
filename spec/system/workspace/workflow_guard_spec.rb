@@ -1104,6 +1104,35 @@ RSpec.describe Workspace::WorkflowGuard do
       expect(described_class.new(runner: timing_out).commits_since(repo, base["base_sha"])).to be_nil
     end
 
+    describe "a read of the branch's upstream that git can't answer" do
+      before do
+        git("init", "-q", "--bare", File.join(@dir, "origin.git"))
+        git("remote", "add", "origin", File.join(@dir, "origin.git"))
+        git("checkout", "-q", "-b", "pr-7")
+        git("push", "-q", "origin", "pr-7:feature")
+        git("branch", "-q", "--set-upstream-to=origin/feature")
+        git("commit", "-q", "--allow-empty", "-m", "own")
+        git("push", "-q", "origin", "pr-7:feature")
+      end
+
+      # The real git, but for the calls whose command holds +argument+.
+      def guard_with(argument, &answer)
+        runner = ->(command, **opts) { command.include?(argument) ? answer.call : Workspace::TimedProcess.run(command, **opts) }
+        described_class.new(runner: runner).commits_since(repo, base["base_sha"])
+      end
+
+      it "is nil, not 0, when the remote's default branch can't be read" do
+        expect(guard.commits_since(repo, base["base_sha"])).to eq(1)
+        expect(guard_with("refs/remotes/origin/HEAD") { raise Timeout::Error }).to be_nil
+        expect(guard_with("refs/remotes/origin/HEAD") { ["", "fatal: boom", false] }).to be_nil
+      end
+
+      it "is nil when git was killed by a signal (no exit status, nothing on stderr)" do
+        expect(guard_with("refs/remotes/origin/HEAD") { ["", "", nil] }).to be_nil
+        expect(guard_with("symbolic-ref") { ["", "", nil] }).to be_nil
+      end
+    end
+
     it "is nil for no base, a base git does not know, or a value that is not a full commit id" do
       expect(guard.commits_since(repo, nil)).to be_nil
       expect(guard.commits_since(repo, "f" * 40)).to be_nil

@@ -109,6 +109,7 @@ RSpec.describe Workspace::WorkflowExpectFail do
     result = expect_fail.call(cwd: checkout, files: ["spec/a_spec.rb"])
 
     expect(result.passed).to be(false)
+    expect(result.undecided).to be(true)
     expect(result.message).to eq("expect-fail: commands.test is unset for app; set it: workspace config set commands.test \"<test command>\" --name app")
     expect(checker.calls).to be_empty
   end
@@ -138,6 +139,7 @@ RSpec.describe Workspace::WorkflowExpectFail do
       .call(cwd: checkout, files: ["spec/a_spec.rb"])
 
     expect(result.passed).to be(false)
+    expect(result.undecided).to be_falsey
     expect(result.message).to eq("expect-fail: the tests passed (exit 0); a fail-first test must fail before the fix")
     expect(result.output).to eq("1 example, 0 failures\n")
   end
@@ -149,6 +151,7 @@ RSpec.describe Workspace::WorkflowExpectFail do
       .call(cwd: checkout, files: ["spec/a_spec.rb"], timeout: 840)
 
     expect(result.passed).to be(false)
+    expect(result.undecided).to be(true)
     expect(result.message).to eq("expect-fail: tests ran past 840s and were stopped")
   end
 
@@ -159,6 +162,7 @@ RSpec.describe Workspace::WorkflowExpectFail do
       .call(cwd: checkout, files: ["spec/a_spec.rb"])
 
     expect(result.passed).to be(false)
+    expect(result.undecided).to be(true)
     expect(result.message).to eq("expect-fail: the tests could not run: could not run the check (Errno::ENOENT)")
   end
 

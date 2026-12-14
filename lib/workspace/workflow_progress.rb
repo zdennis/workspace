@@ -185,7 +185,7 @@ module Workspace
     # close of one step's window the change registered.
     #
     # @param run [WorkflowRun, Hash{String=>Object}] left as it is
-    # @param state [String] the run's end state, "completed" or "cancelled"
+    # @param state [String] the run's end state, "completed", "cancelled" or "failed"
     # @param ctx [Workspace::WorkflowRunChange::Context, nil] the change's context; nil registers no close
     # @return [WorkflowRun] the run afterwards
     def finish(run, state, ctx: nil) = over(run) { |work| end_run(work, state, ctx) }

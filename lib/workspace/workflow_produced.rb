@@ -14,8 +14,9 @@ module Workspace
 
     # What the check found. `rule` is nil for a file that passes, else
     # `symlink`, `not_regular_file` or `empty`; `exists` is false when nothing
-    # is at the path (a link to nothing is a `symlink`, not missing).
-    Result = Struct.new(:exists, :rule, :mtime) do
+    # is at the path (a link to nothing is a `symlink`, not missing). `unreadable` is true when the strict check could
+    # not tell (an error other than the path being absent, such as `EACCES` or `EIO`); `exists` is false then too.
+    Result = Struct.new(:exists, :rule, :mtime, :unreadable) do
       # @param started [Time, nil] when the attempt began
       # @return [Boolean] whether the file was written during this attempt
       def current?(started)
@@ -37,8 +38,10 @@ module Workspace
       stat = File.lstat(path)
       rule = link_rule(stat) || (stat.size.zero? ? "empty" : nil)
       Result.new(true, rule, stat.mtime)
-    rescue SystemCallError
+    rescue Errno::ENOENT, Errno::ENOTDIR
       Result.new(false, nil, nil)
+    rescue SystemCallError
+      Result.new(false, nil, nil, true)
     end
 
     # What a file's content is when recorded: `sha256` is nil for a file past the size cap.

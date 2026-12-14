@@ -14,6 +14,7 @@ module Workspace
       "step_checks_passed" => "reviewing", "review_started" => "reviewing",
       "step_passed" => "passed", "step_failed" => "failed", "step_skipped" => "skipped", "gate_waiting" => "waiting",
       "run_paused" => "paused", "run_completed" => "completed", "run_cancelled" => "cancelled",
+      "run_failed" => "failed",
       "run_timed_out" => "timed_out"
     }.freeze
 

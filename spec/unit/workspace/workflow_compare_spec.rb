@@ -192,6 +192,15 @@ RSpec.describe Workspace::WorkflowCompare do
       expect(group(read, sha("d1"))).to include("first_try" => 0, "pass_first_percent" => 0)
     end
 
+    it "settles a run the engine ended as failed as a miss" do
+      put("wr_1", attempts: [attempt(1, "failed")], state: "failed")
+      file = File.join(archive_dir, "wr_1.json")
+      File.write(file, JSON.generate(JSON.parse(File.read(file)).merge("failure" => {"step" => "plan", "attempt" => 1, "code" => "check_failed", "cause" => "check"})))
+      put("wr_2", attempts: [attempt(1, "passed")])
+
+      expect(group(read, sha("d1"))).to include("settled" => 2, "first_try" => 1, "pass_first_percent" => 50, "running" => 0, "stuck" => 0)
+    end
+
     it "reads an old run stored with state failed as still going, not as a failure" do
       put("wr_1", attempts: [attempt(1, "failed")], state: "failed")
       put("wr_2", attempts: [attempt(1, "passed")])

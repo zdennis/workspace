@@ -185,6 +185,7 @@ module Workspace
       return unproven("required #{file} to be non-empty, but the run has no artifacts directory recorded") unless dir.is_a?(String) && !dir.empty?
       path = File.join(dir, file)
       result = WorkflowProduced.inspect_file(path, strict: true)
+      return unproven("required #{file} to be non-empty, but the file could not be read") if result.unreadable
       return {"detail" => "required #{file} to be non-empty, found it missing"} unless result.exists
       return {"detail" => "required #{file} to be non-empty, found #{RULE_TEXT.fetch(result.rule, result.rule)}"} if result.rule
       return nil if inside?(File.realpath(path), File.realpath(dir))
@@ -202,7 +203,7 @@ module Workspace
 
     def plan_status(wanted, run)
       dir = @notes_dir_of.call(run.workspace)
-      return unproven("required plan status #{wanted}, but the workspace's notes directory could not be found") if dir.nil?
+      return unproven("required plan status #{wanted}, but the workspace's notes directory could not be found") if dir.nil? || !File.directory?(dir)
       plan = PlanFile.read(File.join(dir, PlanFile::FILE_NAME))
       return {"detail" => "required plan status #{wanted}, found no #{PlanFile::FILE_NAME}"} if plan.nil?
       return unproven("required plan status #{wanted}, but the plan could not be read") if plan.warnings.any? { |w| w["code"] == "unreadable" }
@@ -217,8 +218,14 @@ module Workspace
     def tracked_clean(run)
       paths = @guard.dirty_paths(run.worktree, base: run)
       return unproven("required no changed tracked files, but git could not say") if paths.nil?
-      return {"detail" => "required no changed tracked files, found a rebase, merge, cherry-pick, revert or bisect in progress (or git could not say)"} if @guard.operation_in_progress?(run.worktree)
+      case @guard.operation_state(run.worktree)
+      when :unknown then return unproven("required no changed tracked files, but git could not say whether a rebase, merge, cherry-pick, revert or bisect is in progress")
+      when :found then return {"detail" => "required no changed tracked files, found a rebase, merge, cherry-pick, revert or bisect in progress", "operation_in_progress" => true}
+      end
       return nil if paths.empty?
+      if @guard.dirty_paths(run.worktree, base: run, readable_only: true).to_a.empty?
+        return unproven("required no changed tracked files, but git lists only files that could not be read (#{paths.first(5).join(", ")})")
+      end
       {"detail" => "required no changed tracked files, found #{"at least " if paths.size >= WorkflowGuard::MAX_PATHS}#{paths.size} (#{paths.first(5).join(", ")})", "paths" => paths}
     end
 
@@ -307,7 +314,10 @@ module Workspace
       return [record, unproven("#{wanted}, but it ran past #{pending["timeout"]} seconds and was stopped (log #{log})").merge(found)] if result[:timed_out]
       return [record, unproven(too_long(wanted, used, files)).merge("program" => program)] if result[:error].to_s.include?("E2BIG")
       return [record, unproven("#{wanted}, but it #{result[:error] || "did not finish"}").merge("program" => program)] unless result[:exit_code]
-      [record, {"detail" => "#{wanted}, found exit #{result[:exit_code]} (log #{log})", "exit_code" => result[:exit_code]}.merge(found)]
+      unmet = {"detail" => "#{wanted}, found exit #{result[:exit_code]} (log #{log})", "exit_code" => result[:exit_code]}.merge(found)
+      unlisted = unlisted_variables(facts, lists)
+      return [record, unmet] if unlisted.empty?
+      [record, unmet.merge(unproven("#{unmet["detail"]}, but git could not list the files for #{unlisted.join(", ")}, which the program may read"))]
     rescue SystemCallError => e
       [{}, unproven("#{wanted}, but the changed-file lists could not be written (#{e.class})").merge("program" => program)]
     end
@@ -322,6 +332,13 @@ module Workspace
       lists["run.changed.files"] = run_changed if run_changed
       lists["changed.tests"] = tests_among(changed, facts["test_files"]) if changed && facts["test_files"].any?
       lists
+    end
+
+    # The variables left unset because git could not list their files, though their starting commit is recorded. A
+    # program may read one without the template naming it, so its failure says nothing then.
+    def unlisted_variables(facts, lists)
+      {"changed.files" => "head_before", "run.changed.files" => "base_sha"}
+        .filter_map { |name, base| "$#{EXEC_LISTS.fetch(name)[1]}" if facts[base] && !lists.key?(name) }
     end
 
     def tests_among(paths, globs)
@@ -370,18 +387,27 @@ module Workspace
       return unproven("required an inbox item #{template}, but no inbox is available") unless @inbox_for
       key = WorkflowDefinition.render(template, {"run" => run.id, "workspace" => run.workspace}.merge(run.inputs.to_h.transform_keys { |name| "inputs.#{name}" }))
       return unproven("required an inbox item #{template}, but it renders to #{key.inspect[0, 80]}, which is not a valid dedupe key") unless key.match?(KEY_PATTERN)
-      item = @inbox_for.call(run.workspace).list.find { |each| each["dedupe_key"] == key }
       wanted = "required an inbox item with dedupe key #{key} in workspace #{run.workspace}'s inbox"
-      return {"detail" => "#{wanted}, found none (an item added with --project or --global is in another inbox and does not count)"} unless item
-      return nil if updated_since?(item, attempt.started_at)
-      {"detail" => "#{wanted}, updated since this attempt began at #{attempt.started_at}, found one last updated at #{item["updated_at"].inspect} " \
+      begin
+        items = @inbox_for.call(run.workspace).list(strict: true).select { |each| each["dedupe_key"] == key }
+      rescue Workspace::Error => e
+        return unproven("#{wanted}, but the inbox could not be read").merge("error" => e.message[0, 300])
+      end
+      return {"detail" => "#{wanted}, found none (an item added with --project or --global is in another inbox and does not count)"} if items.empty?
+      since = items.map { |item| updated_since?(item, attempt.started_at) }
+      return nil if since.include?(true)
+      if (index = since.index(nil))
+        return unproven("#{wanted}, but its update time #{items[index]["updated_at"].inspect} could not be compared with this attempt's start #{attempt.started_at.inspect}")
+      end
+      {"detail" => "#{wanted}, updated since this attempt began at #{attempt.started_at}, found one last updated at #{items.first["updated_at"].inspect} " \
         "(adding to a key whose item is done or dismissed changes nothing: pass --reopen)"}
     end
 
+    # @return [Boolean, nil] nil when either time can't be read
     def updated_since?(item, started_at)
       Time.iso8601(item["updated_at"].to_s).to_i >= Time.iso8601(started_at.to_s).to_i
     rescue ArgumentError
-      false
+      nil
     end
 
     def remote_unchanged(attempt)
