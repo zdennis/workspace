@@ -315,7 +315,7 @@ New per-file detail goes there, never here.
 - `lib/workspace/bundle_installer.rb` — Installs a bundle under the install lock: plan, command gate, then library, snapshot and settings.
 - `lib/workspace/bundle_status.rb` — Compares each recorded bundle with the disk, offline: what is missing, changed or unreadable.
 - `lib/workspace/bundle_remover.rb` — Takes an installed bundle back out: settings, snapshot, library entries, then its record.
-- `lib/workspace/commands/bundle.rb` — The `bundle` verbs: `install`, its text, and the commands a refusal prints.
+- `lib/workspace/commands/bundle.rb` — The `bundle` verbs `install`, `list` and `remove`: their text, and the commands a refusal prints.
 
 ### Locks, plan, spine, inbox (`docs/architecture/locks-plan-spine-inbox.md`)
 

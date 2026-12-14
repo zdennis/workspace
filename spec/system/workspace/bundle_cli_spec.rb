@@ -39,7 +39,7 @@ RSpec.describe "workspace bundle through build_cli" do
     err = StringIO.new
     status = 0
     begin
-      Workspace.build_cli(output: out, error_output: err, input: StringIO.new, env: {}, bundle_source_runner: gh).run(args)
+      Workspace.build_cli(output: out, error_output: err, input: StringIO.new, env: {}, tmux: FakeTmux.new, bundle_source_runner: gh).run(args)
     rescue SystemExit => e
       status = e.status
     end
@@ -82,5 +82,101 @@ RSpec.describe "workspace bundle through build_cli" do
 
     document = JSON.parse(workspace("bundle", "install", "acme/bundles/team", "--yes", "--json").first)
     expect(document).to include("status" => "ok", "results" => [include("outcome" => "installed", "commit" => commit, "ref" => nil)])
+  end
+
+  # Every file under the throwaway HOME with its bytes, but for the locks, the event log and the bundle record, which stay.
+  def tree
+    Dir.glob("**/*", File::FNM_DOTMATCH, base: @home).select { |path| File.file?(File.join(@home, path)) }
+      .reject { |path| path.end_with?(".lock", "bundles.json") }.to_h { |path| [path, File.binread(File.join(@home, path))] }
+  end
+
+  it "installs, lists and removes a bundle, and leaves the tree as it was" do
+    write_bundle(File.join(@home, "team"))
+    expect(workspace("bundle").first).to eq("No bundles are installed. Install one with: workspace bundle install SOURCE\n")
+    before = tree
+
+    workspace("bundle", "install", "./team", "--yes")
+    expect(tree).not_to eq(before)
+    expect(workspace("bundle")).to eq(["team 1.0 from #{@home}/team: installed\n", "", 0])
+    expect(JSON.parse(workspace("bundle", "list", "--json").first)["bundles"]).to contain_exactly(include("id" => "team", "state" => "installed", "missing" => [], "projects" => []))
+
+    installed = tree
+    out, err, status = workspace("bundle", "remove", "team", "--dry-run")
+    expect([err, status]).to eq(["", 0])
+    expect(out).to eq("Would remove bundle team 1.0.\n  workflow ship: would be removed\n  play/kickoff: would be removed\nThis was a dry run. Nothing was removed.\n")
+    expect(tree).to eq(installed)
+
+    expect(workspace("bundle", "remove", "team")).to eq(["Removed bundle team 1.0.\n  workflow ship: removed\n  play/kickoff: removed\n", "", 0])
+    expect(tree).to eq(before)
+    out, err, status = workspace("bundle", "remove", "team")
+    expect([out, err, status]).to eq(["", "Error: No installed bundle has the id team. None is installed.\n", 1])
+  end
+
+  it "names a deleted entry in the list and in doctor, and keeps an edited one on a removal" do
+    write_bundle(File.join(@home, "team"))
+    workspace("bundle", "install", "./team", "--yes")
+    entry = File.join(@home, ".config", "workspace", "library", "global", "play", "kickoff.md")
+
+    File.write(entry, "# Mine\n")
+    expect(workspace("bundle", "list").first).to end_with(": installed\n  changed: library play/kickoff\n")
+    expect(workspace("bundle", "remove", "team", "--dry-run").first).to include("play/kickoff: stays, since you changed it")
+
+    File.delete(entry)
+    expect(workspace("bundle", "list").first).to end_with(": incomplete\n  missing: library play/kickoff\n")
+    check = JSON.parse(workspace("doctor", "--json", "--headless").first)["checks"].find { |each| each["id"] == "bundles" }
+    expect(check).to include("status" => "warn", "fix_command" => "workspace bundle install #{@home}/team")
+    expect(workspace("bundle", "install", "./team").last).to eq(0)
+    expect(workspace("bundle", "list").first).to end_with(": installed\n")
+  end
+
+  context "with settings" do
+    let(:shop) { File.join(@home, "shop") }
+    let(:settings_path) { File.join(@home, ".config", "workspace", "projects", "shop.yml") }
+
+    before do
+      system("git", "init", "-q", shop, exception: true)
+      FileUtils.mkdir_p([File.join(@home, ".config", "tmuxinator"), File.dirname(settings_path)])
+      File.write(File.join(@home, ".config", "tmuxinator", "workspace.shop.yml"), "name: shop\nroot: #{shop}\nwindows:\n  - main:\n")
+      File.write(settings_path, "commands:\n  test: rake\n")
+      files.replace("bundle.yml" => "id: team\nversion: \"1.0\"\n", "project-defaults/project.yml" => "commands:\n  test: bin/test\n  lint: bin/lint\n")
+      write_bundle(File.join(@home, "team"))
+      Dir.chdir(shop) { expect(workspace("bundle", "install", "../team", "--yes").last).to eq(0) }
+    end
+
+    def bundle_check = JSON.parse(workspace("doctor", "--json", "--headless").first)["checks"].find { |each| each["id"] == "bundles" }
+
+    it "puts a setting that was taken out back with the fix doctor gives, or stops warning once it has a value of the person's own" do
+      expect(bundle_check).to include("status" => "ok")
+      expect(workspace("config", "unset", "--scope", "project", "--name", "shop", "commands.lint").last).to eq(0)
+
+      expect(workspace("bundle").first).to end_with(": incomplete\n  missing: setting shop commands.lint\n")
+      expect(bundle_check).to include("status" => "warn", "fix" => include("inside the project shop"))
+      Dir.chdir(shop) { expect(workspace("bundle", "install", "#{@home}/team").last).to eq(0) }
+      expect(bundle_check).to include("status" => "ok")
+
+      expect(workspace("config", "set", "--scope", "project", "--name", "shop", "commands.lint", "mine").last).to eq(0)
+      expect(bundle_check).to include("status" => "ok")
+      expect(workspace("bundle").first).to end_with(": installed\n  changed: setting shop commands.lint\n")
+    end
+
+    it "refuses a checkout workspace doesn't know, and installs there after the command the refusal names" do
+      blog = File.join(@home, "blog")
+      system("git", "init", "-q", blog, exception: true)
+
+      _out, err, status = Dir.chdir(blog) { workspace("bundle", "install", "../team", "--yes") }
+      expect([err, status]).to match([include("add it first with `workspace add PATH`"), 1])
+      expect(workspace("add", blog).last).to eq(0)
+      out, _err, status = Dir.chdir(blog) { workspace("bundle", "install", "../team", "--yes") }
+      expect(status).to eq(0)
+      expect(out).to include("settings of the project blog")
+    end
+
+    it "takes out only the settings the bundle wrote" do
+      out, _err, status = workspace("bundle", "remove", "team")
+
+      expect(status).to eq(0)
+      expect(out).to start_with("Removed bundle team 1.0.\n  settings of the project shop (#{settings_path}):\n    commands.lint: taken out (was \"bin/lint\")\nBacked up the old settings to ")
+      expect(YAML.load_file(settings_path)).to eq("commands" => {"test" => "rake"})
+    end
   end
 end

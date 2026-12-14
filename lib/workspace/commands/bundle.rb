@@ -5,13 +5,18 @@ module Workspace
     class Bundle
       DONE = {"installed" => "Installed bundle %s", "updated" => "Updated bundle %s"}.freeze
       PLANNED = {"installed" => "Would install bundle %s", "updated" => "Would update bundle %s"}.freeze
-      private_constant :DONE, :PLANNED
+      STAYS = {"kept" => "since you changed it", "shared" => "since it was there before the bundle"}.freeze
+      private_constant :DONE, :PLANNED, :STAYS
 
       # @param installer [Workspace::BundleInstaller]
-      # @param output [IO] receives what was installed
+      # @param status [Workspace::BundleStatus]
+      # @param remover [Workspace::BundleRemover]
+      # @param output [IO] receives what was installed, listed or removed
       # @param error_output [IO] receives warnings, and the commands of a refused install beside its error
-      def initialize(installer:, output: $stdout, error_output: $stderr)
+      def initialize(installer:, status:, remover:, output: $stdout, error_output: $stderr)
         @installer = installer
+        @status = status
+        @remover = remover
         @output = output
         @error_output = error_output
       end
@@ -35,7 +40,75 @@ module Workspace
         raise
       end
 
+      # Lists the installed bundles, each with what is missing, changed or can't be read. It needs no network.
+      #
+      # @param json [Boolean] print nothing; the caller prints the rows
+      # @return [Array<Hash{String=>Object}>] every field of each {BundleStatus::Row}
+      # @raise [Workspace::Error] `bundle_record_unreadable`
+      def list(json: false)
+        rows = @status.call.map { |row| row.to_h.transform_keys(&:to_s) }
+        return rows if json
+        @output.puts "No bundles are installed. Install one with: workspace bundle install SOURCE" if rows.empty?
+        rows.each { |row| print_listed(row) }
+        rows
+      end
+
+      # Takes an installed bundle back out. It never asks.
+      #
+      # @param id [String]
+      # @param dry_run [Boolean] say what would happen and remove nothing
+      # @param json [Boolean] print nothing; the caller prints the row or the error, which have it all
+      # @return [Hash{String=>Object}] as {BundleRemover#remove} answers it
+      # @raise [Workspace::Error] what {BundleRemover#remove} raises
+      def remove(id, dry_run: false, json: false)
+        row = @remover.remove(id, dry_run: dry_run)
+        print_removal(row) unless json
+        row
+      rescue Error => e
+        print_backups(@error_output, (e.details || {})["backups"] || []) unless json
+        raise
+      end
+
       private
+
+      def print_listed(row)
+        @output.puts "#{row["id"]} #{safe(row["version"])} from #{origin(row.merge("commit" => row["commit"]&.slice(0, 12)))}: #{row["state"]}"
+        {"missing" => "missing", "changed" => "changed", "unreadable" => "can't be read"}.each do |key, text|
+          row[key].each { |item| @output.puts "  #{text}: #{safe(item)}" }
+        end
+      end
+
+      def print_removal(row)
+        @output.puts "#{row["dry_run"] ? "Would remove" : "Removed"} bundle #{safe(row["id"])} #{safe(row["version"])}."
+        part_rows(row).each { |name, outcome| @output.puts "  #{safe(name)}: #{removal_text(outcome, row["dry_run"])}" }
+        row["projects"].each { |project| print_project_removal(project, row["dry_run"]) }
+        print_backups(@output, row["backups"])
+        @output.puts "This was a dry run. Nothing was removed." if row["dry_run"]
+      end
+
+      def removal_text(outcome, dry_run)
+        case outcome
+        when "removed" then dry_run ? "would be removed" : "removed"
+        when "absent" then "gone already"
+        else "stays, #{STAYS.fetch(outcome)}"
+        end
+      end
+
+      def print_project_removal(project, dry_run)
+        return @output.puts("  project #{safe(project["project"])}: its settings file is gone already") if project["file"] == "absent"
+        return if project["settings"].empty? && project["file"] != "deleted"
+        @output.puts "  settings of the project #{safe(project["project"])} (#{safe(project["path"])}):"
+        project["settings"].each { |row| @output.puts "    #{safe(setting_removal_text(row, dry_run))}" }
+        @output.puts "    #{dry_run ? "the file would be" : "the file was"} deleted, since the bundle made it and nothing else is in it" if project["file"] == "deleted"
+      end
+
+      def setting_removal_text(row, dry_run)
+        case row["outcome"]
+        when "removed" then "#{row["key"]}: #{"would be " if dry_run}taken out (was #{row["old"].inspect})"
+        when "absent" then "#{row["key"]}: gone already"
+        else "#{row["key"]}: stays #{row["old"].inspect}, #{STAYS.fetch(row["outcome"])}"
+        end
+      end
 
       def print_install(row)
         @output.puts "#{headline(row)}."
@@ -62,13 +135,17 @@ module Workspace
       end
 
       def print_parts(row)
-        parts = row["workflows"].map { |each| ["workflow #{each["name"]}", each["outcome"]] } +
-          row["steps"].map { |each| ["step library #{each["name"]}", each["outcome"]] } +
-          row["library"].map { |each| [each["ref"], each["outcome"]] }
-        parts.each do |name, outcome|
+        part_rows(row).each do |name, outcome|
           text = part_text(outcome, row["dry_run"])
           @output.puts "  #{safe(name)}: #{text}" if text
         end
+      end
+
+      # @return [Array<Array(String, String)>] name and outcome of each workflow, step library and library entry
+      def part_rows(row)
+        row["workflows"].map { |each| ["workflow #{each["name"]}", each["outcome"]] } +
+          row["steps"].map { |each| ["step library #{each["name"]}", each["outcome"]] } +
+          row["library"].map { |each| [each["ref"], each["outcome"]] }
       end
 
       def part_text(outcome, dry_run)

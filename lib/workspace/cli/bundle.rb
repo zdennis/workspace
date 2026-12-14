@@ -1,13 +1,16 @@
+require "json"
 require "optparse"
 
 module Workspace
   class CLI
-    # The `bundle` verb: parses its arguments and hands the parsed values to {Commands::Bundle}, which
+    # The `bundle` family: parses its arguments and hands the parsed values to {Commands::Bundle}, which
     # prints the text. It writes and exits only through the {Invocation} it is given.
     class Bundle
       # The flags each `bundle` verb takes; any other given flag is refused.
       SUBCOMMANDS = {
-        "install" => %i[yes dry_run json]
+        "install" => %i[yes dry_run json],
+        "list" => %i[json],
+        "remove" => %i[dry_run json]
       }.freeze
 
       # @param bundle_command [Workspace::Commands::Bundle, nil] the verbs; nil refuses `bundle`
@@ -35,8 +38,7 @@ module Workspace
         parser.parse!(args)
         return invocation.output.puts(parser.help) if options[:help]
 
-        subcommand = args.shift
-        return invocation.output.puts(parser.help) unless subcommand
+        subcommand = args.shift || "list"
         flags = SUBCOMMANDS[subcommand]
         raise UsageError, "Unknown bundle subcommand: #{subcommand}. Run 'workspace bundle --help'." unless flags
         options[:given].uniq.each do |key|
@@ -46,6 +48,8 @@ module Workspace
 
         case subcommand
         when "install" then install(args, options, invocation)
+        when "list" then list(args, options, invocation)
+        when "remove" then remove(args, options, invocation)
         end
       end
 
@@ -64,6 +68,24 @@ module Workspace
         end
       end
 
+      def list(args, options, invocation)
+        refuse_extra(args, "list")
+        rows = @command.list(json: options[:json] || false)
+        invocation.output.puts JSON.generate(JsonEnvelope.document("bundles", rows)) if options[:json]
+      end
+
+      def remove(args, options, invocation)
+        id = args.shift
+        raise UsageError, "bundle remove needs the ID of an installed bundle. Run 'workspace bundle list' to see them." if id.to_s.strip.empty?
+        refuse_extra(args, "remove")
+
+        json = options[:json] || false
+        @common.run_action(invocation, "bundle remove", json: json) do
+          row = @command.remove(id, dry_run: options[:dry_run] || false, json: json)
+          {exit_code: 0, results: [@common.action_row(nil, "removed", **row.transform_keys(&:to_sym))], status: row["dry_run"] ? "dry_run" : nil}
+        end
+      end
+
       def refuse_extra(args, subcommand)
         raise UsageError, "Unexpected argument: #{args.first}. Run 'workspace bundle #{subcommand} --help'." unless args.empty?
       end
@@ -72,14 +94,15 @@ module Workspace
         OptionParser.new do |opts|
           opts.banner = HelpPages.overview_usage(HelpPages::BUNDLE)
           opts.separator ""
-          opts.separator "A bundle is one directory of workflows, library entries and project settings, installed as a whole."
+          opts.separator "A bundle is one directory of workflows, library entries and project settings, installed, listed and removed as a whole."
+          opts.separator "With no verb it lists the installed bundles."
           opts.separator ""
           opts.separator "Subcommands:"
           HelpPages.overview_verbs(HelpPages::BUNDLE).each { |line| opts.separator line }
           opts.separator "Run `workspace bundle VERB --help` for a verb's options."
           opts.separator ""
-          opts.on("--yes", HelpPages::BUNDLE_YES_OPT.last) { take(options, :yes, true) }
-          opts.on("--dry-run", HelpPages::BUNDLE_DRY_RUN_OPT.last) { take(options, :dry_run, true) }
+          opts.on("--yes", "#{HelpPages::BUNDLE_YES_OPT.last} (install)") { take(options, :yes, true) }
+          opts.on("--dry-run", "Say what would happen; change nothing (install, remove)") { take(options, :dry_run, true) }
           opts.on("--json", "Print one JSON document") { take(options, :json, true) }
           opts.on("-h", "--help", "Show this help") { options[:help] = true }
           opts.separator ""

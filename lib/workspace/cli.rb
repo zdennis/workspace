@@ -565,7 +565,7 @@ module Workspace
           alfred          Manage the Alfred workflow for workspace focus
           ask             Record a question an unattended agent hit, with its default (this workspace's, or ask [WS])
           binding         Bind a pane to a workflow run, a PR review or a play, so it survives /clear and compaction
-          bundle          Install a directory of workflows, library entries and project settings as a whole, from a path or GitHub
+          bundle          Install, list or remove a directory of workflows, library entries and project settings as a whole
           capabilities    Print what this CLI supports, as feature revisions (for scripts and the UI)
           capture         Print a tmux pane's scrollback buffer to stdout
           cleanup         Detect and remove zombie sessions from state (--dry-run reports only)

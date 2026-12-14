@@ -40,7 +40,8 @@ module Workspace
     #
     # @param id [String]
     # @param dry_run [Boolean] answer the same rows and change nothing
-    # @return [Hash{String=>Object}] "id", "version", "dry_run", "workflows" (rows of "name" and "outcome"), "library"
+    # @return [Hash{String=>Object}] "id", "version", "dry_run", "workflows" and "steps" (rows of "name" and "outcome"; the
+    #   step libraries are those of the snapshot, so there are none when it is gone), "library"
     #   (rows of "ref" and "outcome"), "projects" (rows of "project", "path" of the settings file, "file" and
     #   "settings", itself rows of "key", "outcome", "old" and "new") and "backups" (paths, none in a dry run). A project's "file"
     #   is `deleted`, `written`, `unchanged` or `absent`.
@@ -55,6 +56,7 @@ module Workspace
         record = @store.find(id) || raise(not_found(id))
         projects = record["projects"].sort.map { |name, entry| undo(name, entry) }
         workflows = workflow_rows(record)
+        steps = step_rows(id)
         # The null device holds no entries, so every recorded one counts as dropped.
         library = @library_installer.check_directory(File::NULL, owned: record["library"]).rows
         unless dry_run
@@ -64,7 +66,7 @@ module Workspace
           library = library.map { |row| row.change? ? delete_entry(row) : row }
           @store.delete(id)
         end
-        {"id" => id, "version" => record["version"], "dry_run" => dry_run, "workflows" => workflows,
+        {"id" => id, "version" => record["version"], "dry_run" => dry_run, "workflows" => workflows, "steps" => steps,
          "library" => library.map { |row| {"ref" => row.ref, "outcome" => outcome(row)} },
          "projects" => projects.map { |project| project_row(project) }, "backups" => backups}
       end
@@ -88,6 +90,13 @@ module Workspace
       record["workflows"].keys.sort.map do |id|
         {"name" => id, "outcome" => (dir && File.file?(File.join(dir, "workflows", "#{id}.yml"))) ? REMOVED : ABSENT}
       end
+    end
+
+    # The record doesn't name the step libraries, so the snapshot does.
+    def step_rows(id)
+      dir = @store.current_snapshot_dir(id)
+      return [] unless dir
+      Dir.glob("*.yml", base: File.join(dir, "workflows", "steps")).sort.map { |file| {"name" => File.basename(file, ".yml"), "outcome" => REMOVED} }
     end
 
     def undo(name, entry)

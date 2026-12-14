@@ -530,6 +530,9 @@ RSpec.describe Workspace::ShellInit do
       steps = Workspace::CLI::Workflow::STEP_SUBCOMMANDS.join(" ")
       expect(zsh_text).to include("wf_list=(#{steps})")
       expect(bash_text).to include(%(wf_list="#{steps}"))
+      bundles = Workspace::CLI::Bundle::SUBCOMMANDS.keys.join(" ")
+      expect(zsh_text).to include("wf_list=(#{bundles})")
+      expect(bash_text).to include(%(wf_list="#{bundles}"))
     end
 
     it "prints the work-queue verbs, equal to the CLI's, for both work-queue and wq" do
@@ -568,6 +571,11 @@ RSpec.describe Workspace::ShellInit do
         expect(bash_tab(%w[workspace step ex])).to eq(%w[expect-fail])
         expect(bash_tab(%w[workspace step check])).to eq(%w[check-ids])
         expect(bash_tab(["workspace", "step", "expect-fail", ""])).to eq([])
+      end
+
+      it "offers the bundle verbs" do
+        expect(bash_tab(["workspace", "bundle", ""])).to eq(Workspace::CLI::Bundle::SUBCOMMANDS.keys)
+        expect(bash_tab(["workspace", "bundle", "install", ""])).to eq([])
       end
 
       it "offers only valid ids after workflow start, and runs nothing for an odd one" do
@@ -621,6 +629,11 @@ RSpec.describe Workspace::ShellInit do
       it "offers the step verbs, then files" do
         expect(zsh_tab(["workspace", "step", ""])).to eq(Workspace::CLI::Workflow::STEP_SUBCOMMANDS.map { |w| "add #{w}" } + ["rc=0"])
         expect(zsh_tab(["workspace", "step", "expect-fail", ""])).to eq(["files", "rc=0"])
+      end
+
+      it "offers the bundle verbs, then files" do
+        expect(zsh_tab(["workspace", "bundle", ""])).to eq(Workspace::CLI::Bundle::SUBCOMMANDS.keys.map { |w| "add #{w}" } + ["rc=0"])
+        expect(zsh_tab(["workspace", "bundle", "install", ""])).to eq(["files", "rc=0"])
       end
 
       it "offers only valid ids after workflow start, and runs nothing for an odd one" do

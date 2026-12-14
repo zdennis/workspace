@@ -1,24 +1,28 @@
 # workspace bundle
 
-Install one directory of workflows, library entries and project settings as a whole. The directory is checked in full first, so a bundle is installed complete or not at all.
+Install one directory of workflows, library entries and project settings as a whole, see what is installed, and take it out again. The directory is checked in full first, and one fault refuses all of it.
 
 ```sh
 workspace bundle install acme/bundles/team --dry-run    # read what it holds; install nothing
 workspace bundle install acme/bundles/team --yes        # install it, and accept its commands
+workspace bundle                                        # list what is installed
+workspace bundle remove team                            # take it out again
 ```
 
 ## Usage
 
 ```sh
 workspace bundle install SOURCE [--yes] [--dry-run] [--json]
+workspace bundle [list] [--json]
+workspace bundle remove ID [--dry-run] [--json]
 ```
 
 ## Options
 
 | Option | Description |
 |--------|-------------|
-| `--yes` | Accept the new and changed commands of the bundle |
-| `--dry-run` | Say what would happen and install nothing. It lists the commands and never refuses because of them |
+| `--yes` | `install`: accept the new and changed commands of the bundle |
+| `--dry-run` | `install`, `remove`: say what would happen and change nothing. A dry run of an install lists the commands and never refuses because of them |
 | `--json` | Print one JSON document |
 
 ## Details
@@ -67,7 +71,7 @@ A bundle at the root of a repository is not accepted: `acme/bundles` alone is re
 
 - **Workflows** are found like any other, after your own files and `workflows.sources` and before the presets. `workflow show` gives their place as `bundle:ID`.
 - **Library entries** are written to the global library.
-- **Settings** are written to the settings of the project you are in. Run the install inside that project's checkout; elsewhere, a bundle with settings is refused (`bundle_project_unknown`).
+- **Settings** are written to the settings of the project you are in. Run the install inside that project's checkout; elsewhere, a bundle with settings is refused (`bundle_project_unknown`). A checkout is a project once workspace has a config for it: [`workspace add PATH`](README.add.md) writes one.
 
 Run the same command again to update. Files the new version dropped are deleted, unless you edited them. When nothing is different, nothing is written. If an install was interrupted, the same command finishes it.
 
@@ -133,17 +137,91 @@ Installed bundle team 1.2.0 from /src/team.
 Warning: commands.test in the project shop stays "rake"; the bundle has "bin/test".
 ```
 
-A setting is written when the project has no value for it. A value you have stays, and a warning names it. To take the bundle's value, run `workspace config unset KEY` and install again.
+A setting is written when the project has no value for it. A value you have stays, and a warning names it. The warning comes back on every install while the two values differ. To take the bundle's value, run `workspace config unset KEY` and install again.
 
 A later version changes a setting only while it still has the value the bundle wrote. A setting the new version dropped is taken out on the same condition. An update does this in every project the bundle was installed in. A project whose settings file is gone is left alone, and the output says so.
 
 The old settings file is copied aside before each write, and the output names the copy.
 
+### See what is installed
+
+```
+$ workspace bundle
+ops 2.1 from acme/bundles/ops at main (commit 4f0c2a91d3be): installed
+  changed: library play/oncall
+team 1.2.0 from /src/team: incomplete
+  missing: setting shop commands.lint
+```
+
+`workspace bundle` and `workspace bundle list` are the same. The list compares each bundle with what is on disk. It changes nothing and does not look at the source, so it can't say that there is a newer version.
+
+| State | Meaning |
+|---|---|
+| `installed` | Everything the bundle installed is there |
+| `incomplete` | Something is missing. Run the same install again to put it back |
+| `interrupted` | The last install never finished. Run the same install again to finish it, or remove the bundle |
+
+Below a bundle, each line names one thing: what is `missing`, what was `changed` since the install, and what `can't be read`. They are called `workflow ID`, `library KIND/NAME`, `setting PROJECT KEY` and `settings PROJECT` (a whole settings file). `snapshot` is the copy of the bundle that workspace keeps, with its workflows; `workflows` means that another file in there changed, such as a step library. A change is no fault when you made it.
+
+Good to know before you install again:
+
+- The install reads what the source holds now. A source without a fixed tag or commit can bring a newer version, and then needs `--yes` for its new commands.
+- A missing setting is put back only in the project you run the install in. So a setting you took out on purpose comes back. To keep it out of use, give it a value of your own: `workspace config set --scope project --name shop commands.lint VALUE`. It then counts as changed, and an install leaves it alone.
+- A library entry you edited stops the install (`library_entry_exists`). Rename or delete yours first.
+
+[`workspace doctor`](README.doctor.md#bundles) has a row for the installed bundles, and warns about the last two states.
+
+### Take a bundle out
+
+```
+$ workspace bundle remove team
+Removed bundle team 1.2.0.
+  workflow ship: removed
+  step library lint: removed
+  play/kickoff: stays, since you changed it
+  skill/deploy: stays, since it was there before the bundle
+  settings of the project shop (/Users/me/.config/workspace/projects/shop.yml):
+    commands.lint: taken out (was "bin/lint")
+    commands.test: stays "rake", since you changed it
+Backed up the old settings to /Users/me/.config/workspace/projects/shop.yml.workspace-backup-…
+```
+
+A removal works from any directory, needs no network and covers every project the bundle was installed in. It does not ask first; `--dry-run` shows the same lines and removes nothing.
+
+- **What you changed stays**, and so does what was there before the bundle. Each has a line with the reason.
+- **The bundle's workflows always go**, also when you edited the installed copy.
+- **What is gone already** is no error. The line says so.
+- **A settings file** is copied aside before it is written. It is deleted only when the bundle made it and nothing else is in it.
+
+If a removal stops partway, run the same command again to finish. The bundle stays in the list until then.
+
+A few cases you may meet:
+
+- A project whose settings file you renamed by hand is not found, so the bundle's settings stay in the renamed file. Take them out with `workspace config unset`.
+- When one of your `library.sources` lists the same entry, the removal takes the entry out, and the next `workspace library install` writes it again.
+- A skill, spine or template that can't be deleted in full is left as `NAME.old-PID` in the library. The error names it; delete it by hand.
+- When your settings file is a link, a write replaces the link with a real file. The file it led to stays as it was.
+
 ### Runs that are going
 
-A run keeps the workflow it started with, so an install does not change its steps or commands. It does read library packs as they are now, so a step that starts after the install gets the new text of a pack. Wait for going runs to end if that matters.
+A run keeps the workflow it started with, so an install or a removal does not change its steps or commands. It does read library packs as they are now: a step that starts after an install gets the new text of a pack, and a step that needs a pack you removed can't start. Wait for going runs to end if that matters.
 
 ### JSON
+
+`bundle list --json` prints `{"schema_version": 1, "ok": true, "bundles": [...], "warnings": []}`. Each bundle has `id`, `version`, `source`, `ref`, `commit` (in full), `state`, the lists `missing`, `changed` and `unreadable` with the names [above](#see-what-is-installed), and `projects`, the names of the projects it was installed in (empty for a bundle without settings). The exit code is 0 whatever the states are.
+
+`bundle remove --json` prints an [action document](README.json.md#actions) with one row. Its `outcome` is `removed`, also in a dry run, where `dry_run` is `true` and the document's `status` is `dry_run`.
+
+| Key | What it holds |
+|---|---|
+| `id`, `version` | Which bundle |
+| `workflows`, `steps` | `name` and `outcome`. `steps` are the step libraries; the list is empty when the installed copy of the bundle is gone |
+| `library` | `ref` and `outcome` |
+| `projects` | `project`, `path` (the settings file), `file` (`deleted`, `written`, `unchanged` or `absent`) and `settings`: `key`, `outcome`, `old` and `new` |
+| `backups` | Paths of the settings files copied aside |
+
+Each part's `outcome` is `removed`, `kept` (you changed it, or it can't be read), `shared` (it was there before the bundle) or `absent` (gone already).
+
 
 `bundle install --json` prints an [action document](README.json.md#actions) with one row:
 
@@ -160,11 +238,11 @@ A run keeps the workflow it started with, so an install does not change its step
 
 Warnings are in the document's `warnings`, each with `code` and `message`: `bundle_setting_kept`, `bundle_source_changed` (the bundle was installed from another source before) and `shadowed` (two places have a workflow of the same id).
 
-A refusal for commands is the error document, with every new and changed one in `details.commands`, the commit in `details.commit`, and `--yes` in `retry.flags`.
+A refusal for commands is the error document, with `--yes` in `retry.flags`. Its `details` have `prompt` (the question to put to a person), `bundle` (the id), `source`, `ref`, `commit`, and `commands`, with every new and changed one.
 
 ### Errors
 
-Nothing is installed after an error, except for the last two.
+Nothing is changed after an error, except for the last three.
 
 | Code | When |
 |------|------|
@@ -172,11 +250,13 @@ Nothing is installed after an error, except for the last two.
 | `bundle_source_invalid`, `bundle_source_local_missing`, `bundle_source_gh_missing`, `bundle_source_failed` | The source can't be used or read |
 | `bundle_invalid`, `bundle_forbidden` | Something in the bundle is wrong, or never allowed. `details.problems` |
 | `bundle_needs_unmet` | Something in `needs` is missing. `details.missing` |
-| `bundle_project_unknown` | The bundle has settings, and the directory is in no project |
+| `bundle_project_unknown` | The bundle has settings, and the directory is in no project. Run it inside the project's checkout, after `workspace add PATH` when workspace doesn't know it yet |
 | `bundle_conflict`, `library_entry_exists` | Another bundle, or your own library, holds the same thing. `details.problems` |
 | `bundle_record_unreadable` | The record of installed bundles is damaged |
-| `bundle_settings_changed` | A settings file was edited during the install. Run it again to finish |
+| `bundle_not_found` | `remove`: no installed bundle has that id. `details.installed` lists the ids |
+| `bundle_settings_changed` | A settings file was edited during the install or removal. Run it again to finish |
 | `bundle_install_failed` | A file could not be written. Run it again to finish |
+| `bundle_remove_failed` | A file could not be read or deleted. Run the removal again to finish |
 
 The full list is in [README.json.md](README.json.md).
 
@@ -191,4 +271,10 @@ workspace bundle install https://github.com/acme/bundles/tree/v1.2.0/team --yes
 
 # In a script: show the commands that still need a yes
 workspace bundle install acme/bundles/team --json | jq -r '.details.commands[]? | "\(.change) \(.place): \(.new)"'
+
+# The bundles that need another install, with where they came from
+workspace bundle list --json | jq -r '.bundles[] | select(.state != "installed") | "\(.id) \(.source)"'
+
+# See what a removal would leave behind
+workspace bundle remove team --dry-run
 ```

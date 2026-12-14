@@ -164,7 +164,7 @@ RSpec.describe Workspace::BundlePlanner do
     end
 
     it "refuses project defaults outside a project" do
-      expect(refusal(working_dir: @root)).to have_attributes(code: "bundle_project_unknown", details: {"bundle" => "team", "source" => bundle})
+      expect(refusal(working_dir: @root)).to have_attributes(code: "bundle_project_unknown", message: include("workspace add PATH"), details: {"bundle" => "team", "source" => bundle})
       expect(refusal(working_dir: File.join(@root, "gone")).code).to eq("bundle_project_unknown")
     end
 

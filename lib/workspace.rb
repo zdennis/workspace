@@ -1698,9 +1698,10 @@ module Workspace
     bundle_planner = BundlePlanner.new(store: bundle_store, fetcher: BundleFetcher.new(runner: bundle_source_runner || GithubSourceClient.method(:run)),
       library_installer: library_source_installer, project_defaults: project_defaults, project_settings: project_settings, needs: workflow_needs,
       workflow_project: workflow_project, git: git, config: config, workflow_sources: workflow_source_dirs)
-    bundle_installer = BundleInstaller.new(store: bundle_store, planner: bundle_planner, library_installer: library_source_installer,
-      settings_file: BundleSettingsFile.new(project_settings: project_settings, file_backup: file_backup))
-    bundle_command = Commands::Bundle.new(installer: bundle_installer, output: output, error_output: error_output)
+    bundle_settings_file = BundleSettingsFile.new(project_settings: project_settings, file_backup: file_backup)
+    bundle_installer = BundleInstaller.new(store: bundle_store, planner: bundle_planner, library_installer: library_source_installer, settings_file: bundle_settings_file)
+    bundle_remover = BundleRemover.new(store: bundle_store, library_installer: library_source_installer, project_settings: project_settings, settings_file: bundle_settings_file)
+    bundle_command = Commands::Bundle.new(installer: bundle_installer, status: bundle_status, remover: bundle_remover, output: output, error_output: error_output)
     bundle_family = CLI::Bundle.new(bundle_command: bundle_command, common: common, working_dir: working_dir)
     plan_spine_family = CLI::PlanSpine.new(plan_command: plan_command, plan_dispatch_command: plan_dispatch_command, plan_task_command: plan_task_command,
       spine_command: spine_command, spine_init_command: spine_init_command, spine_start_command: spine_start_command, goal_command: goal_command,

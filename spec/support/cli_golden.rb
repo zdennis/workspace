@@ -14,7 +14,7 @@ module HelpExamplesSpec
     "agent-run queue", "agent-run queue list", "agent-run queue cancel", "agent-run examples",
     "alfred", "alfred install", "alfred uninstall", "alfred info",
     "ask", "ask list", "ask answer", "ask deliver", "ask withdraw",
-    "bundle", "bundle install",
+    "bundle", "bundle install", "bundle list", "bundle remove",
     "binding", "binding set", "binding show", "binding clear",
     "capabilities", "capture", "cleanup", "fan-out", "current", "deactivate", "dir", "doctor",
     "config", "config show", "config set", "config get", "config unset", "config edit", "config keys", "config validate",

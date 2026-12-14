@@ -226,6 +226,10 @@ module Workspace
             wf_list=(done status expect-fail check-ids)
             compadd -a wf_list
             return 0
+          elif [ "${words[2]}" = bundle ] && [ "$CURRENT" -eq 3 ]; then
+            wf_list=(install list remove)
+            compadd -a wf_list
+            return 0
           fi
           _files || :
           return 0
@@ -262,6 +266,8 @@ module Workspace
             wf_list="add list show active graph rm move edit hold release cancel enable disable resume skip advance status history"
           elif [ "${COMP_WORDS[1]}" = step ] && [ "$COMP_CWORD" -eq 2 ]; then
             wf_list="done status expect-fail check-ids"
+          elif [ "${COMP_WORDS[1]}" = bundle ] && [ "$COMP_CWORD" -eq 2 ]; then
+            wf_list="install list remove"
           fi
           for wf_word in $wf_list; do
             case "$wf_word" in

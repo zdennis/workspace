@@ -4834,6 +4834,41 @@ module Workspace
           ["workspace bundle install ./team-bundle", "install a bundle you are writing; stops when a command is new or changed"],
           ["workspace bundle install acme/bundles/team --json", "for a script: a refusal lists the new and changed commands in details.commands"]
         ]
+      },
+      "list" => {
+        usage: ["bundle list [--json]"],
+        summary: "List the installed bundles, and what is missing or changed since the install",
+        about: [
+          "`workspace bundle` alone is the same. It compares each bundle with what is on disk, changes nothing and needs no",
+          "network, so it doesn't say whether the source has a newer version.",
+          "",
+          "The state is installed, incomplete (something is missing) or interrupted (the install never finished). Run the same",
+          "`bundle install` again to put back what is missing or to finish. What you changed is named too; that is no fault."
+        ],
+        options: [JSON_OPT],
+        examples: [
+          ["workspace bundle list", "see which bundles you have, at which version, and whether they are whole"],
+          ["workspace bundle list --json | jq -r '.bundles[] | select(.state != \"installed\") | .id'", "for a script: the bundles that need another install"],
+          ["workspace bundle list --json | jq -r '.bundles[] | \"\\(.id) \\(.source)\"'", "for a script: where each installed bundle came from"]
+        ]
+      },
+      "remove" => {
+        usage: ["bundle remove ID [--dry-run] [--json]"],
+        summary: "Take an installed bundle back out",
+        about: [
+          "ID is the id `workspace bundle list` shows. Its workflows, library entries and settings go, in every project it was",
+          "installed in. It doesn't ask first.",
+          "",
+          "What you changed since the install stays, and so does what was there before the bundle; each is named with the",
+          "reason. A settings file is copied aside before it is written, and the output names the copy. When a removal stops",
+          "partway, run it again to finish. A workflow run that is going keeps its steps."
+        ],
+        options: [["--dry-run", "Say what would happen; remove nothing"], JSON_OPT],
+        examples: [
+          ["workspace bundle remove team --dry-run", "see what would go and what would stay, and remove nothing"],
+          ["workspace bundle remove team", "take the bundle out, also when its install was interrupted"],
+          ["workspace bundle remove team --json", "for a script: each part with its outcome: removed, kept, shared or absent"]
+        ]
       }
     }.freeze
 

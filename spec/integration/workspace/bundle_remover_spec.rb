@@ -119,7 +119,7 @@ RSpec.describe Workspace::BundleRemover do
     expect(store.all).to eq([])
     expect(result).to eq(
       "id" => "team", "version" => "1.0", "dry_run" => false,
-      "workflows" => [{"name" => "ship", "outcome" => "removed"}],
+      "workflows" => [{"name" => "ship", "outcome" => "removed"}], "steps" => [{"name" => "lint", "outcome" => "removed"}],
       "library" => [{"ref" => "play/review", "outcome" => "removed"}, {"ref" => "skill/deploy", "outcome" => "removed"}],
       "projects" => [
         {"project" => "blog", "path" => settings_path("blog"), "file" => "written", "settings" => [{"key" => "commands.test", "outcome" => "removed", "old" => "bin/test", "new" => nil}]},
@@ -311,6 +311,7 @@ RSpec.describe Workspace::BundleRemover do
     result = remover.remove("team")
 
     expect(result["workflows"]).to eq([{"name" => "ship", "outcome" => "absent"}])
+    expect(result["steps"]).to eq([])
     expect(outcomes(result["library"], "ref")).to eq("play/review" => "absent", "skill/deploy" => "removed")
     expect(result["projects"]).to eq([{"project" => "shop", "path" => settings_path, "file" => "absent", "settings" => [{"key" => "commands.test", "outcome" => "absent", "old" => nil, "new" => nil}]}])
     expect(File.exist?(settings_path)).to be false

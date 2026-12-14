@@ -9,7 +9,9 @@ RSpec.describe Workspace::Commands::Bundle do
      "workflows" => [], "steps" => [], "library" => [], "projects" => [], "skipped_projects" => [], "commands" => [], "warnings" => [], "backups" => []}
   end
   let(:installer) { instance_double(Workspace::BundleInstaller) }
-  let(:command) { described_class.new(installer: installer, output: out, error_output: err) }
+  let(:status) { instance_double(Workspace::BundleStatus) }
+  let(:remover) { instance_double(Workspace::BundleRemover) }
+  let(:command) { described_class.new(installer: installer, status: status, remover: remover, output: out, error_output: err) }
 
   def install(changes = {}, **options)
     allow(installer).to receive(:install).and_return(row.merge(changes))
@@ -149,5 +151,108 @@ RSpec.describe Workspace::Commands::Bundle do
     refuse("confirmation_required", {"commands" => [change("a", "x", "y")], "backups" => ["/b"]}, json: true)
 
     expect([out.string, err.string]).to eq(["", ""])
+  end
+
+  describe "#list" do
+    def listed(id = "team", **changes)
+      Workspace::BundleStatus::Row.new(id: id, version: "1.0", source: "/src/#{id}", ref: nil, commit: nil, state: "installed",
+        missing: [], changed: [], unreadable: [], projects: [], **changes)
+    end
+
+    it "prints a line for each bundle, and one for each part that is missing, changed or can't be read" do
+      allow(status).to receive(:call).and_return([listed("ops", source: "acme/bundles/ops", ref: "main", commit: "0123456789abcdef"),
+        listed(version: "2\e[2J", state: "incomplete", missing: ["library play/a", "workflow ship"], changed: ["setting shop commands.test"], unreadable: ["settings blog"])])
+
+      command.list
+
+      expect(out.string).to eq(<<~TEXT)
+        ops 1.0 from acme/bundles/ops at main (commit 0123456789ab): installed
+        team 2\\e[2J from /src/team: incomplete
+          missing: library play/a
+          missing: workflow ship
+          changed: setting shop commands.test
+          can't be read: settings blog
+      TEXT
+    end
+
+    it "says when there is none, and how to install one" do
+      allow(status).to receive(:call).and_return([])
+
+      expect(command.list).to eq([])
+      expect(out.string).to eq("No bundles are installed. Install one with: workspace bundle install SOURCE\n")
+    end
+
+    it "answers every field of a row, and prints nothing for --json" do
+      allow(status).to receive(:call).and_return([listed(commit: "0123456789abcdef", projects: ["shop"])])
+
+      expect(command.list(json: true)).to eq([{"id" => "team", "version" => "1.0", "source" => "/src/team", "ref" => nil, "commit" => "0123456789abcdef", "state" => "installed",
+                                               "missing" => [], "changed" => [], "unreadable" => [], "projects" => ["shop"]}])
+      expect(out.string).to eq("")
+    end
+  end
+
+  describe "#remove" do
+    let(:settings) do
+      [{"key" => "commands.lint", "outcome" => "removed", "old" => "bin/lint", "new" => nil}, {"key" => "commands.test", "outcome" => "kept", "old" => "rake", "new" => "rake"},
+        {"key" => "dev.up", "outcome" => "absent", "old" => nil, "new" => nil}, {"key" => "notes.dir", "outcome" => "shared", "old" => "n", "new" => "n"}]
+    end
+    let(:removal) do
+      {"id" => "team", "version" => "1.0", "dry_run" => false, "workflows" => [{"name" => "ship", "outcome" => "removed"}], "steps" => [{"name" => "lint", "outcome" => "removed"}],
+       "library" => [{"ref" => "play/a", "outcome" => "kept"}, {"ref" => "play/b", "outcome" => "shared"}, {"ref" => "play/c", "outcome" => "absent"}],
+       "projects" => [{"project" => "gone", "path" => "/p/gone.yml", "file" => "absent", "settings" => settings.first(1)},
+         {"project" => "quiet", "path" => "/p/quiet.yml", "file" => "unchanged", "settings" => []},
+         {"project" => "shop", "path" => "/p/shop.yml", "file" => "written", "settings" => settings}],
+       "backups" => ["/p/shop.yml.bak"]}
+    end
+
+    it "names each part with what came of it, the reason it stays, and the backups" do
+      allow(remover).to receive(:remove).and_return(removal)
+
+      expect(command.remove("team")).to eq(removal)
+      expect(remover).to have_received(:remove).with("team", dry_run: false)
+      expect(out.string).to eq(<<~TEXT)
+        Removed bundle team 1.0.
+          workflow ship: removed
+          step library lint: removed
+          play/a: stays, since you changed it
+          play/b: stays, since it was there before the bundle
+          play/c: gone already
+          project gone: its settings file is gone already
+          settings of the project shop (/p/shop.yml):
+            commands.lint: taken out (was "bin/lint")
+            commands.test: stays "rake", since you changed it
+            dev.up: gone already
+            notes.dir: stays "n", since it was there before the bundle
+        Backed up the old settings to /p/shop.yml.bak
+      TEXT
+    end
+
+    it "says that a dry run removed nothing" do
+      project = {"project" => "shop", "path" => "/p/shop.yml", "file" => "deleted", "settings" => settings.first(1)}
+      allow(remover).to receive(:remove).and_return(removal.merge("dry_run" => true, "library" => [], "projects" => [project], "backups" => []))
+
+      command.remove("team", dry_run: true)
+
+      expect(out.string).to eq(<<~TEXT)
+        Would remove bundle team 1.0.
+          workflow ship: would be removed
+          step library lint: would be removed
+          settings of the project shop (/p/shop.yml):
+            commands.lint: would be taken out (was "bin/lint")
+            the file would be deleted, since the bundle made it and nothing else is in it
+        This was a dry run. Nothing was removed.
+      TEXT
+    end
+
+    it "prints the backups made before an error, and nothing for an error without details or for --json" do
+      allow(remover).to receive(:remove).and_raise(Workspace::Error.new("stopped", code: "bundle_remove_failed", details: {"backups" => ["/p/shop.yml.bak"]}))
+      expect { command.remove("team", json: true) }.to raise_error(Workspace::Error, "stopped")
+      expect(err.string).to eq("")
+      expect { command.remove("team") }.to raise_error(Workspace::Error, "stopped")
+      allow(remover).to receive(:remove).and_raise(Workspace::Error.new("damaged", code: "bundle_record_unreadable"))
+      expect { command.remove("team") }.to raise_error(Workspace::Error, "damaged")
+
+      expect([out.string, err.string]).to eq(["", "Backed up the old settings to /p/shop.yml.bak\n"])
+    end
   end
 end

@@ -289,7 +289,7 @@ module Workspace
     # A refresh from a checkout that is gone still reaches the recorded projects.
     def check_project(defaults, recorded, place, refresh, id, source)
       return if place.project || !wanted?(defaults) || (refresh && recorded && recorded["projects"].any?)
-      raise Error.new("Bundle #{id} has project defaults, and this directory is in no project workspace knows. Run `workspace bundle install #{source}` inside the project's checkout.",
+      raise Error.new("Bundle #{id} has project defaults, and this directory is in no project workspace knows. Run `workspace bundle install #{source}` inside the project's checkout. If that is a checkout workspace doesn't know yet, add it first with `workspace add PATH`.",
         code: "bundle_project_unknown", details: {"bundle" => id, "source" => source})
     end
 
