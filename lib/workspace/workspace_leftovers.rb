@@ -95,20 +95,21 @@ module Workspace
     # @param ends_runs [Boolean] whether the command cancels the runs that are going in the workspace, right after this
     # @return [Hash] `:items`, a `{"id", "what", "outcome", "reason", "run_id", "queue"}` for each item ended;
     #   `:runs_going`, a `{"run_id", "workspace", "id", "queue"}` for each run left going, `"id"` being its item's;
-    #   `:warnings`, sentences
+    #   `:warnings`, sentences. Items that left a queue whose history could not be written are only in `:warnings`, with
+    #   their ids and the runs left going.
     def cancel_queued(name, ends_runs:)
       result = {items: [], runs_going: [], warnings: []}
       queues_of(name).each do |queue, store|
+        ended = []
         # A look with no lock first, so that no project's queue is locked for nothing.
         next if queue["project"] && items_for(store.peek["items"], queue, name).empty?
-        ended = store.transaction do |transaction|
-          all = items_for(transaction.items, queue, name).map { |item| end_item(transaction, item, fate(item, name, ends_runs), queue) }
+        store.transaction do |transaction|
+          items_for(transaction.items, queue, name).each { |item| ended << end_item(transaction, item, fate(item, name, ends_runs), queue) }
           transaction.resume if queue["workspace"]
-          all
         end
         ended.each { |entry, fate| tell_ended(result, entry, fate, queue) }
       rescue => e
-        result[:warnings] << "Could not end the items of #{name} in #{label(queue)}: #{e.message}"
+        result[:warnings].concat(lost_warnings(name, queue, store, ended, e) || ["Could not end the items of #{name} in #{label(queue)}: #{e.message}"])
       end
       result
     end
@@ -190,7 +191,7 @@ module Workspace
     def tell_ended(result, entry, fate, queue)
       id = entry["id"]
       if fate.kind == :starting
-        result[:warnings] << "Item #{id} is still being started by another process, so it was left in #{label(queue)}."
+        result[:warnings] << starting_warning(id, queue)
         return
       end
       result[:items] << {"id" => id, "what" => what(entry), "outcome" => entry["outcome"], "reason" => entry["reason"],
@@ -201,10 +202,38 @@ module Workspace
       end
     end
 
-    def unreadable_warning(id, fate, queue)
-      return "Run #{fate.run_id} of item #{id} in #{label(queue)} can't be read, so it may still be going; the item is recorded as skipped." if fate.run_id
+    def starting_warning(id, queue) = "Item #{id} is still being started by another process, so it was left in #{label(queue)}."
+
+    def unreadable_warning(id, fate, queue) = "#{unreadable_run(id, fate, queue)}; the item is recorded as skipped."
+
+    def unreadable_run(id, fate, queue)
+      return "Run #{fate.run_id} of item #{id} in #{label(queue)} can't be read, so it may still be going" if fate.run_id
       "Item #{id} in #{label(queue)} was being started by a process that is gone, and any run it made can't be told, as these run files can't be read: " \
-        "#{@run_store.unreadable.join(", ")}. Such a run may still be going; the item is recorded as skipped."
+        "#{@run_store.unreadable.join(", ")}. Such a run may still be going"
+    end
+
+    # The store writes the queue before the history, so an error may come once the items have left the queue. Its message
+    # then speaks of the queue file, and its cause names the history.
+    #
+    # @param ended [Array<Array(Hash, Fate)>] what {#end_item} gave before the error
+    # @return [Array<String>, nil] the sentences for items that are in neither file; nil when they are still in the queue
+    def lost_warnings(name, queue, store, ended, error)
+      gone = ended.reject { |_entry, fate| fate.kind == :starting }
+      ids = gone.map { |entry, _fate| entry["id"] }
+      return if ids.empty? || store.peek["items"].any? { |item| ids.include?(item["id"]) }
+      one = ids.size == 1
+      first = "#{one ? "Item" : "Items"} #{ids.join(", ")} of #{name} #{one ? "was" : "were"} taken out of #{label(queue)}, but could not be written to its history: #{(error.cause || error).message}"
+      [first, *ended.filter_map { |entry, fate| lost_detail(entry["id"], fate, queue) }]
+    rescue
+      nil
+    end
+
+    def lost_detail(id, fate, queue)
+      case fate.kind
+      when :starting then starting_warning(id, queue)
+      when :going then "Run #{fate.run_id} of item #{id} was left going in '#{fate.run.workspace}'."
+      when :unreadable then "#{unreadable_run(id, fate, queue)}."
+      end
     end
 
     def label(queue)

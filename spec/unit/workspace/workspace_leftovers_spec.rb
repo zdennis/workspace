@@ -589,6 +589,56 @@ RSpec.describe Workspace::WorkspaceLeftovers do
       expect(File.read(own.path)).to eq("{not json")
     end
 
+    describe "when the history can't be written" do
+      # A directory where the file should be.
+      def break_history(*files) = files.each { |file| Dir.mkdir(File.join(tmpdir, "#{file}.jsonl")) }
+
+      it "says that the items left the queue, with their ids and the run left going, and goes on with the others" do
+        active = activate(own, "r1")
+        queued = add(own)
+        pinned = add(app, target: "gone")
+        a_run("r1", workspace: "gone-own")
+        break_history("history-gone", "project-history-app")
+
+        result = ended
+
+        expect(result).to match(items: [], runs_going: [], warnings: [
+          match(/\AItems #{active}, #{queued} of gone were taken out of the queue of gone, but could not be written to its history: Is a directory .*\/history-gone\.jsonl/),
+          "Run r1 of item #{active} was left going in 'gone-own'.",
+          match(/\AItem #{pinned} of gone was taken out of the queue of project app, but could not be written to its history: Is a directory .*\/project-history-app\.jsonl/)
+        ])
+        expect([own, app].map { |store| store.snapshot["items"] }).to eq([[], []])
+      end
+
+      it "names a run that can't be read" do
+        id = activate(own, "r1")
+        unreadable_run("r1")
+        break_history("history-gone")
+
+        expect(ended[:warnings]).to match([start_with("Item #{id} of gone was taken out of the queue of gone, but"),
+          "Run r1 of item #{id} in the queue of gone can't be read, so it may still be going."])
+      end
+
+      it "does not count an item that stays, as its start is under way, among those taken out" do
+        starting, = claim(own)
+        queued = add(own)
+        allow(lock_holder).to receive(:holder_alive?).and_return(true)
+        break_history("history-gone")
+
+        expect(ended[:warnings]).to match([start_with("Item #{queued} of gone was taken out of the queue of gone, but"),
+          "Item #{starting} is still being started by another process, so it was left in the queue of gone."])
+        expect(own.peek["items"].map { |item| item["id"] }).to eq([starting])
+      end
+    end
+
+    it "says that the items could not be ended when the queue can't be written, as they are still in it" do
+      id = add(own)
+      allow(Workspace::AtomicFile).to receive(:write).and_raise(Errno::ENOSPC)
+
+      expect(ended).to match(items: [], runs_going: [], warnings: [start_with("Could not end the items of gone in the queue of gone: ")])
+      expect(own.peek["items"].map { |item| item["id"] }).to eq([id])
+    end
+
     it "cuts a long summary short" do
       own.add(kind: "go", spec: {"argument" => "fix it " * 40})
       expect(asked[:items].first["what"].length).to eq(80)
