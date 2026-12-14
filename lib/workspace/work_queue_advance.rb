@@ -66,7 +66,7 @@ module Workspace
       begin
         run_id = starter.call(item, workspace: workspace, checkout: checkout, note: "Started by work-queue item #{id} (claim #{claim})")
       rescue Workspace::Error => e
-        return launch_failed(store, item, workspace, launch_reason(e), e.message, run: @reconcile.claimed_run(item))
+        return launch_failed(store, item, workspace, @reconcile.launch_reason(e), e.message, run: @reconcile.claimed_run(item))
       end
       store.transaction do |queue|
         next row("started", item, run_id: run_id, next_actions: [NextAction.build("workflow status", run_id)]) if queue.record_run(id, claim: claim, run_id: run_id) == :recorded
@@ -92,12 +92,6 @@ module Workspace
       queue.pause("claim_lost")
       actions = run_id ? [NextAction.build("workflow status", run_id)] : []
       row("claim_lost", item, reason: "claim_lost", run_id: run_id, next_actions: actions + [resume(workspace)])
-    end
-
-    def launch_reason(error)
-      return "usage_error" if error.is_a?(UsageError) && error.code == "usage"
-      return "start_failed" if error.code == "error"
-      error.code
     end
 
     def resume(workspace)

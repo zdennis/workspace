@@ -125,6 +125,16 @@ module Workspace
       nil
     end
 
+    # The reason a queue item records when its starter raised.
+    #
+    # @param error [Workspace::Error]
+    # @return [String] the error's code, `usage_error` for a code-less {UsageError}, `start_failed` for a code-less {Error}
+    def launch_reason(error)
+      return "usage_error" if error.is_a?(UsageError) && error.code == "usage"
+      return "start_failed" if error.code == "error"
+      error.code
+    end
+
     private
 
     def read_run(id)

@@ -266,6 +266,16 @@ RSpec.describe Workspace::WorkQueueProjectAdvance do
       expect(started).to be_empty
     end
 
+    {Workspace::Error.new("no", code: "checkout_has_run") => "checkout_has_run", Workspace::Error.new("no") => "start_failed",
+     Workspace::UsageError.new("no") => "usage_error"}.each do |error, reason|
+      it "finishes the item launch_failed as #{reason} when its starter raises and made no run" do
+        first = enabled_queue.first
+        starters["workflow"] = ->(_item, **) { raise error }
+        expect(pass.first).to include("outcome" => "launch_failed", "id" => first, "reason" => reason, "workspace" => "app")
+        expect(store.snapshot["paused"]).to include("reason" => "launch_failed")
+      end
+    end
+
     it "records launch_failed for a kind with no starter" do
       starters.delete("workflow")
       first = enabled_queue.first

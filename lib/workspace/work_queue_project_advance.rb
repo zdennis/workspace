@@ -170,7 +170,7 @@ module Workspace
         run_id = starter.call(item, workspace: member.workspace, checkout: checkout,
           note: "Started by work-queue item #{id} (claim #{claim}) in #{member.workspace}")
       rescue Workspace::Error => e
-        return launch_failed(store, item, project, member, launch_reason(e), e.message, run: @reconcile.claimed_run(item))
+        return launch_failed(store, item, project, member, @reconcile.launch_reason(e), e.message, run: @reconcile.claimed_run(item))
       end
       store.transaction do |queue|
         if queue.record_run(id, claim: claim, run_id: run_id) == :recorded
