@@ -18,8 +18,25 @@ RSpec.describe Workspace::WorkQueueAdvance do
       end
     end
   end
+  let(:after_ending) { [] }
+  # Ends a waiting run as {WorkflowEngine#fail_run} does, once, then calls what +after_ending+ holds.
+  let(:engine) do
+    lock = Mutex.new
+    double("engine").tap do |engine|
+      allow(engine).to receive(:fail_run) do |id, step:, attempt:, **|
+        ended = lock.synchronize do
+          run = run_store.run(id).to_h
+          run["state"] == "waiting" && run_store.add(run.merge("state" => "failed", "reason" => nil, "failure" => {"step" => step, "attempt" => attempt, "cause" => "check"})).to_h
+        end
+        after_ending.each(&:call)
+        ended || nil
+      end
+    end
+  end
+  let(:branch_check) { double("branch_check", call: Workspace::WorkQueueBranchCheck::Result.new(safe: true, detail: {})) }
   let(:look) do
     Workspace::WorkQueueLook.new(run_store: run_store, status: status, needs_me: Workspace::WorkflowNeedsMe.new(clock: -> { now }),
+      engine: engine, branch_check: branch_check,
       daemon_running: ->(_workspace) { true }, default_stall: -> { 600 }, downtime: nil, clock: -> { now })
   end
   let(:started) { [] }
@@ -561,6 +578,82 @@ RSpec.describe Workspace::WorkQueueAdvance do
 
       expect(event_log.types).to eq([["work_queue_item_finished", first], ["work_queue_item_started", "bbbb2222"]])
       expect(started.size).to eq(2)
+    end
+  end
+
+  describe "going on past a run that gave up" do
+    let(:failed) { {"code" => "failed_check", "since" => (now - 60).iso8601, "details" => {"cause" => "check", "exit_code" => 1}} }
+
+    def gave_up
+      first = enabled_queue(2, on_fail: "continue").first
+      pass
+      with_run("run-1", step: {"state" => "failed", "attempts" => [{"n" => 1, "ended_at" => (now - 60).iso8601}]}, reason: failed)
+      first
+    end
+
+    def expect_gone_on(first)
+      expect(history.entries.map { |entry| [entry["id"], entry["outcome"], entry["reason"], entry.dig("result", "error")] }).to eq([[first, "failed", "failed", "s1 failed: check"]])
+      expect(item("bbbb2222")).to include("state" => "active", "result" => include("run_id" => "run-2"))
+      expect(store.snapshot["paused"]).to be_nil
+      expect(started.size).to eq(2)
+    end
+
+    it "finishes the item and starts the next in one pass, with git read and the run ended while the queue's lock is free" do
+      first = gave_up
+      free = []
+      look_at_lock = lambda do
+        File.open("#{store.path}.lock", File::RDWR | File::CREAT) { |file| free << (file.flock(File::LOCK_EX | File::LOCK_NB) == 0) }
+      end
+      allow(branch_check).to receive(:call) { look_at_lock.call && Workspace::WorkQueueBranchCheck::Result.new(safe: true, detail: {}) }
+      after_ending << look_at_lock
+
+      expect(pass.map { |row| row.values_at("outcome", "id", "reason") }).to eq([["failed", first, "failed"], ["started", "bbbb2222", nil]])
+      expect_gone_on(first)
+      expect(free).to eq([true, true])
+    end
+
+    it "finishes the item with the same error on the next pass when one died after the run ended" do
+      first = gave_up
+      after_ending << -> { raise Interrupt }
+      expect { pass }.to raise_error(Interrupt)
+      expect(run_store.run("run-1").state).to eq("failed")
+      expect(item(first)["state"]).to eq("active")
+
+      expect(pass.map { |row| row["outcome"] }).to eq(%w[failed started])
+      expect_gone_on(first)
+      expect(engine).to have_received(:fail_run).once
+    end
+
+    it "finishes the item in the same pass when the engine ended the run and then raised" do
+      first = gave_up
+      after_ending << -> { raise Workspace::Error, "a review window would not close" }
+
+      expect(pass.map { |row| row["outcome"] }).to eq(%w[failed started])
+      expect_gone_on(first)
+    end
+
+    it "finishes the item once, with the same error, when two passes race" do
+      allow(lock_holder).to receive(:holder_alive?).and_return(true)
+      first = gave_up
+      both = Queue.new
+      # Each pass waits here for the other, so both have read the item and the run before either ends it.
+      allow(branch_check).to receive(:call) do
+        both << true
+        Thread.pass until both.size >= 2
+        Workspace::WorkQueueBranchCheck::Result.new(safe: true, detail: {})
+      end
+      look
+      advance
+      Array.new(2) { Thread.new { pass } }.each(&:join)
+
+      expect_gone_on(first)
+    end
+
+    it "records no error for a failed run that names no failure" do
+      gave_up
+      with_run("run-1", state: "failed")
+      pass
+      expect(history.entries.first).to include("outcome" => "failed", "result" => include("error" => nil))
     end
   end
 

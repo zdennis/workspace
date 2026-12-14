@@ -11,11 +11,14 @@ RSpec.describe Workspace::WorkQueueLook do
   let(:daemon) { [true] }
   let(:stall) { [600] }
   let(:downtime) { instance_double(Workspace::WorkflowDowntime, spans: []) }
+  let(:engine) { instance_double(Workspace::WorkflowEngine, fail_run: nil) }
+  let(:branch_check) { instance_double(Workspace::WorkQueueBranchCheck) }
   let(:margin) { described_class::SWEEP_MARGIN }
   let(:cancel) { {"action" => "workflow cancel", "args" => ["wr_1"], "needs" => []} }
 
   subject(:look) do
     described_class.new(run_store: run_store, status: status, needs_me: Workspace::WorkflowNeedsMe.new(clock: -> { now }),
+      engine: engine, branch_check: branch_check,
       daemon_running: ->(workspace) { workspace == "app" && daemon.first }, default_stall: -> { stall.first }, downtime: downtime, clock: -> { now })
   end
 
@@ -379,6 +382,7 @@ RSpec.describe Workspace::WorkQueueLook do
 
     it "reads the clock as it is when no downtime is kept" do
       bare = described_class.new(run_store: run_store, status: status, needs_me: Workspace::WorkflowNeedsMe.new(clock: -> { now }),
+        engine: engine, branch_check: branch_check,
         daemon_running: ->(_) { true }, default_stall: -> { 600 }, downtime: nil, clock: -> { now })
       allow(status).to receive(:run).and_return({"runs" => [status_row(current: idle)]})
 
@@ -439,6 +443,147 @@ RSpec.describe Workspace::WorkQueueLook do
 
     it "is going with no row" do
       expect(see).to going
+    end
+  end
+
+  describe "a run that gave up under --on-fail continue" do
+    let(:since) { ago(30) }
+    let(:failed) { {"code" => "failed_check", "since" => since, "details" => {"cause" => "check", "code" => "check_failed", "exit_code" => 1}} }
+    let(:stored) { run_hash(step: step_hash("failed", attempt: {"n" => 3, "ended_at" => since}), state: "waiting", reason: failed) }
+    let(:shown) { status_row(current: {"reason" => reason("failed_check", since: since)}) }
+    let(:dirty) { {"problem" => "dirty", "paths" => ["a.rb"]} }
+    let(:snapshots) { [queue_of(item)] }
+
+    before do
+      item.merge!("on_fail" => "continue", "start_branch" => "feature/x")
+      # The first read of the queue, then the next; the last one is given again.
+      allow(queue).to receive(:snapshot) { (snapshots.size > 1) ? snapshots.shift : snapshots.first }
+      checkout(true)
+    end
+
+    def queue_of(*items, paused: nil) = {"paused" => paused && {"reason" => paused, "at" => ago(5)}, "items" => items}
+
+    def checkout(safe, detail = {})
+      allow(branch_check).to receive(:call).and_return(Workspace::WorkQueueBranchCheck::Result.new(safe: safe, detail: detail))
+    end
+
+    def decision = look.call(queue).decision
+
+    def in_the_way(detail)
+      have_attributes(outcome: :hold, reason: "failed_work_on_branch", pause: true, detail: detail,
+        next_actions: [{"action" => "workflow status", "args" => ["wr_1"], "needs" => []}])
+    end
+
+    def not_ended = expect(engine).not_to(have_received(:fail_run))
+
+    it "ends the run as it was read, once the checkout is found as the item left it, and leaves the rest to the pass" do
+      expect(decision).to unknown
+
+      expect(branch_check).to have_received(:call).with(have_attributes(id: "wr_1"), branch: "feature/x").once
+      expect(engine).to have_received(:fail_run).with("wr_1", step: "build", attempt: 3, since: since, actor: "daemon").once
+      expect(status).not_to have_received(:run)
+    end
+
+    it "ends the run of an item held for another reason, and of a queue that is off or paused for another reason" do
+      snapshots.replace([queue_of(item.merge("state" => "held", "reason" => "turn_ended_incomplete"), paused: "turn_ended_incomplete")])
+      expect(decision).to unknown
+      expect(engine).to have_received(:fail_run).once
+    end
+
+    it "holds for what is in the way, and does not end the run" do
+      checkout(false, dirty)
+
+      expect(decision).to in_the_way(dirty)
+      not_ended
+    end
+
+    it "holds as unreadable when git can't be run" do
+      allow(branch_check).to receive(:call).and_raise(Errno::ENOENT.new("git"))
+
+      expect(decision).to in_the_way({"problem" => "unreadable"})
+      not_ended
+    end
+
+    it "asks neither git nor the engine under --on-fail stop, or with no on_fail" do
+      ["stop", nil].each do |mode|
+        item["on_fail"] = mode
+        expect(decision).to stopped("failed_check")
+      end
+      expect(branch_check).not_to have_received(:call)
+      not_ended
+    end
+
+    it "asks neither for a run that has not given up, which keeps its own name" do
+      [failed.merge("details" => {"cause" => "guard"}), failed.merge("details" => {"cause" => "timeout"}), failed.merge("code" => "budget_spent"),
+        failed.merge("code" => "run_timed_out")].each do |stop|
+        expect(see(stored: stored.merge("reason" => stop), shown: status_row(current: {"reason" => reason(stop["code"])}))).to stopped(stop["code"])
+      end
+      expect(branch_check).not_to have_received(:call)
+      not_ended
+    end
+
+    it "does not end the run of an item skipped, cancelled or changed while git was read" do
+      [queue_of, queue_of({"id" => "i2", "state" => "queued"}), queue_of(item.merge("state" => "held", "reason" => "paused"))].each do |later|
+        snapshots.replace([queue_of(item), later])
+        expect(decision).to unknown
+      end
+      not_ended
+    end
+
+    it "is unknown when the engine finds the run resumed meanwhile, or can't end it" do
+      expect(decision).to unknown
+
+      allow(engine).to receive(:fail_run).and_raise(Workspace::Error.new("busy"))
+      expect(decision).to unknown
+    end
+
+    describe "already held for what was in the way" do
+      let(:held) { item.merge("state" => "held", "reason" => "failed_work_on_branch", "detail" => dirty) }
+
+      it "keeps the run while the queue is paused, and says the checkout is clear" do
+        snapshots.replace([queue_of(held, paused: "failed_work_on_branch")])
+        expect(decision).to in_the_way({"problem" => "cleared"})
+
+        snapshots.replace([queue_of(held, paused: "cancelled")])
+        expect(decision).to in_the_way({"problem" => "cleared"})
+        not_ended
+      end
+
+      it "keeps the run while the queue is paused over it, though a pause of the run renamed the hold" do
+        snapshots.replace([queue_of(held.merge("reason" => "paused"), paused: "failed_work_on_branch")])
+
+        expect(decision).to in_the_way({"problem" => "cleared"})
+        not_ended
+      end
+
+      it "brings what is in the way up to date" do
+        snapshots.replace([queue_of(held, paused: "failed_work_on_branch")])
+        checkout(false, {"problem" => "switched"})
+
+        expect(decision).to in_the_way({"problem" => "switched"})
+      end
+
+      it "ends the run once the queue is resumed and the checkout is clear" do
+        snapshots.replace([queue_of(held)])
+
+        expect(decision).to unknown
+        expect(engine).to have_received(:fail_run).once
+      end
+
+      it "keeps the run when the queue pauses between the two reads" do
+        snapshots.replace([queue_of(held), queue_of(held, paused: "failed_work_on_branch")])
+
+        expect(decision).to unknown
+        not_ended
+      end
+
+      it "goes by the other rules once the run no longer stands as given up" do
+        snapshots.replace([queue_of(held, paused: "failed_work_on_branch")])
+
+        expect(see(stored: run_hash, shown: status_row)).to going
+        expect(see(stored: run_hash(state: "waiting"), shown: status_row(current: {"reason" => reason("waiting_agent_input")}))).to stopped("waiting_agent_input")
+        not_ended
+      end
     end
   end
 

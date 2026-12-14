@@ -29,6 +29,7 @@ RSpec.describe Workspace::WorkQueueLook do
 
   subject(:look) do
     described_class.new(run_store: store, status: status, needs_me: Workspace::WorkflowNeedsMe.new(clock: clock),
+      engine: instance_double(Workspace::WorkflowEngine), branch_check: instance_double(Workspace::WorkQueueBranchCheck),
       daemon_running: ->(_) { true }, default_stall: -> { 600 }, downtime: nil, clock: clock)
   end
 

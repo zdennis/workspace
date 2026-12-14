@@ -2,7 +2,11 @@ require "time"
 
 module Workspace
   # Says whether the run of a work queue's current item is still going or waits for a person, for a queue pass to ask
-  # before it takes the queue's lock. It reads the item, its run and the run's status, and changes nothing.
+  # before it takes the queue's lock. It reads the item, its run and the run's status.
+  #
+  # It changes one thing: the run of an `--on-fail continue` item that gave up ({WorkflowTransitions.gave_up?}) is
+  # ended as `failed` when its checkout is as the item found it ({WorkQueueBranchCheck}), so the pass finishes the item
+  # and goes on. That can't be undone, so when the checkout is not untouched the item is held for a person instead.
   #
   # It starts from the rows {WorkflowNeedsMe} gives for the run and leaves out the ones something else will still
   # move: a lock wait, an automatic retry that is pending, a stall or an idle turn the next sweep decides, and a
@@ -29,9 +33,10 @@ module Workspace
     # @!attribute [r] pause
     #   @return [Boolean] whether the queue pauses too
     # @!attribute [r] detail
-    #   @return [Hash{String=>Object}, nil] `{"step" => ID}` for a gate on a step that is not the run's cursor
+    #   @return [Hash{String=>Object}, nil] `{"step" => ID}` for a gate on a step that is not the run's cursor; what is in
+    #     the way for {WorkQueueItem::FAILED_WORK}, or `{"problem" => "cleared"}` once nothing is
     # @!attribute [r] next_actions
-    #   @return [Array<Hash>] the status row's own actions
+    #   @return [Array<Hash>] the status row's own actions; `workflow status` for {WorkQueueItem::FAILED_WORK}
     Decision = Data.define(:outcome, :reason, :pause, :detail, :next_actions) do
       def initialize(outcome:, reason: nil, pause: false, detail: nil, next_actions: []) = super
 
@@ -77,14 +82,18 @@ module Workspace
     # @param run_store [WorkflowRunStore]
     # @param status [WorkflowStatus]
     # @param needs_me [WorkflowNeedsMe]
+    # @param engine [WorkflowEngine] ends a run that gave up (`fail_run`)
+    # @param branch_check [WorkQueueBranchCheck] whether a run's checkout is as the item found it
     # @param daemon_running [#call] given a workspace, whether its agent daemon runs
     # @param default_stall [#call] returns the idle seconds that decide a step whose definition sets no `stall:`, or nil for none
     # @param downtime [WorkflowDowntime, nil] its spans are cut from the times measured here (nil: none)
     # @param clock [#call] returns the current Time
-    def initialize(run_store:, status:, needs_me:, daemon_running:, default_stall:, downtime:, clock: -> { Time.now })
+    def initialize(run_store:, status:, needs_me:, engine:, branch_check:, daemon_running:, default_stall:, downtime:, clock: -> { Time.now })
       @run_store = run_store
       @status = status
       @needs_me = needs_me
+      @engine = engine
+      @branch_check = branch_check
       @daemon_running = daemon_running
       @default_stall = default_stall
       @downtime = downtime
@@ -94,14 +103,17 @@ module Workspace
     # @param store [WorkQueueStore]
     # @return [Seen, nil] nil when no item is current with a run that can be read
     def call(store)
-      item = store.snapshot["items"].find { |each| WorkQueueStore::CURRENT_STATES.include?(each["state"]) }
+      queue = store.snapshot
+      item = current_item(queue)
       run = item && read_run(item.dig("result", "run_id"))
       return nil unless run
       Seen.new(item_id: item["id"], item_state: item["state"], item_reason: item["reason"], run_id: run.id,
-        fingerprint: self.class.fingerprint(run), decision: decide(item, run))
+        fingerprint: self.class.fingerprint(run), decision: gave_up?(item, run) ? after_giving_up(store, queue, item, run) : decide(item, run))
     end
 
     private
+
+    def current_item(queue) = queue["items"].find { |each| WorkQueueStore::CURRENT_STATES.include?(each["state"]) }
 
     # The fingerprint is taken here too, so a run file too damaged for one reads as no run.
     def read_run(id)
@@ -111,6 +123,43 @@ module Workspace
       run
     rescue *READ_ERRORS
       nil
+    end
+
+    def gave_up?(item, run)
+      item["on_fail"] == "continue" && WorkflowTransitions.gave_up?(run)
+    rescue *READ_ERRORS
+      false
+    end
+
+    # Ends the run when the pass may go on past it, else holds the item. The item is read again after git, for one
+    # skipped or changed meanwhile, and the engine ends the run only as it was read here. The answer is then unknown
+    # whether the run was ended or not: the pass reads a `failed` run itself, as one does after a pass that died here.
+    def after_giving_up(store, queue, item, run)
+      checked = check_checkout(item, run)
+      return failed_work(run, checked.detail) unless checked.safe?
+      return failed_work(run, {"problem" => "cleared"}) if left_to_person?(queue, item)
+      latest = store.snapshot
+      return UNKNOWN if current_item(latest) != item || left_to_person?(latest, item)
+      @engine.fail_run(run.id, step: run.current, attempt: run.current_step.last_attempt&.n, since: run.reason_for(run.current)["since"], actor: "daemon")
+      UNKNOWN
+    rescue *READ_ERRORS
+      UNKNOWN
+    end
+
+    def check_checkout(item, run)
+      @branch_check.call(run, branch: item["start_branch"])
+    rescue *READ_ERRORS
+      WorkQueueBranchCheck::Result.new(safe: false, detail: {"problem" => "unreadable"})
+    end
+
+    # Whether the queue paused over this item's leftover work and nobody has resumed it: the person may be about to
+    # resume the run. The queue's reason is read too, since a `workflow pause` renames the item's hold.
+    def left_to_person?(queue, item)
+      !queue["paused"].nil? && [item["reason"], queue["paused"]["reason"]].include?(WorkQueueItem::FAILED_WORK)
+    end
+
+    def failed_work(run, detail)
+      Decision.new(outcome: :hold, reason: WorkQueueItem::FAILED_WORK, pause: true, detail: detail, next_actions: [NextAction.build("workflow status", run.id)])
     end
 
     def decide(item, run)

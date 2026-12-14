@@ -43,10 +43,14 @@ RSpec.describe Workspace::WorkQueueProjectAdvance do
   let(:panes) { FakeWorkflowPanes.new }
   let(:snapshot_client) { instance_double(Workspace::AgentSnapshotClient) }
   let(:notes) { instance_double(Workspace::Commands::Notes, info: {"dir" => File.join(@dir, "notes")}) }
+  let(:engine) { instance_double(Workspace::WorkflowEngine) }
+  # The checkout each run's worktree is in, untouched since its run began unless a spec changes it.
+  let(:checkout_git) { instance_double(Workspace::Git, rev_parse: "a" * 40, head_name: "feature/x", status_entries: {}, commits_since: []) }
   let(:look) do
     real = Workspace::WorkflowStatus.new(store: run_store, panes: panes, snapshot_client: snapshot_client, ask_store_for: ->(_) { raise "the look reads no questions" },
       gate_note: Workspace::WorkflowGateNote.new(notes: notes), clock: clock)
     Workspace::WorkQueueLook.new(run_store: run_store, status: real, needs_me: Workspace::WorkflowNeedsMe.new(clock: clock),
+      engine: engine, branch_check: Workspace::WorkQueueBranchCheck.new(git: checkout_git, guard: instance_double(Workspace::WorkflowGuard, operation_state: :none)),
       daemon_running: ->(name) { daemons_up.include?(name) }, default_stall: -> { 600 }, downtime: nil, clock: clock)
   end
   let(:daemons_up) { %w[app app.wt] }
@@ -65,7 +69,7 @@ RSpec.describe Workspace::WorkQueueProjectAdvance do
     described_class.new(store_factory: ->(_name) { store }, run_store: run_store, starters: starters, lock_holder: lock_holder, status: status, look: look,
       catalog: catalog, lock_namespace: lock_namespace, workflow_catalog: nil, agent_running: ->(name) { daemons_up.include?(name) },
       here: ->(member) { Workspace::Commands::WorkflowStart::Here.new(workspace: member.workspace, path: member.path, caller_pane: nil) },
-      lock_names: lock_names, clock: queue_clock)
+      lock_names: lock_names, branch_of: ->(path) { checkout_git.head_name(path) }, clock: queue_clock)
   end
 
   before { FileUtils.mkdir_p([main_path, worktree_path, state_dir]) }
@@ -159,6 +163,50 @@ RSpec.describe Workspace::WorkQueueProjectAdvance do
     expect(rows.map { |row| [row["outcome"], row["id"], row["workspace"]] }).to eq([["succeeded", first, nil], ["started", second, "app"]])
     expect(history.entries.map { |entry| entry.values_at("id", "outcome") }).to eq([[first, "succeeded"]])
     expect(run_store.run("wr_1").state).to eq("completed")
+  end
+
+  describe "a run in a member that gave up under --on-fail continue" do
+    before do
+      store.add(kind: "workflow", spec: {"workflow" => "gated"}, target: "app.wt", on_fail: "continue")
+      add
+      store.set_enabled(true)
+      pass
+      edit_run(run_store, "wr_1") do |run|
+        run["state"] = "waiting"
+        run["reason"] = {"code" => "failed_check", "since" => now.first.iso8601, "details" => {"cause" => "check", "exit_code" => 1}}
+        run["steps"]["build"] = {"state" => "failed", "attempts" => [{"n" => 1, "started_at" => now.first.iso8601, "ended_at" => now.first.iso8601, "head" => {"before" => "a" * 40}}]}
+      end
+      allow(engine).to receive(:fail_run) do |id, step:, attempt:, **|
+        edit_run(run_store, id) { |run| run.merge!("state" => "failed", "reason" => nil, "ended_at" => now.first.iso8601, "failure" => {"step" => step, "attempt" => attempt, "cause" => "check"}) }
+      end
+    end
+
+    it "reads the run's own worktree, ends the run and starts the next item in the same pass" do
+      allow(checkout_git).to receive(:head_name).with(main_path).and_return("main")
+
+      expect(pass.map { |row| row.values_at("outcome", "id", "reason") }).to eq([%w[failed aaaa1111 failed], ["started", "bbbb2222", nil]])
+      expect(checkout_git).to have_received(:rev_parse).with(worktree_path, "HEAD").once
+      expect(checkout_git).to have_received(:status_entries).with(worktree_path).once
+      expect(engine).to have_received(:fail_run).with("wr_1", step: "build", attempt: 1, since: now.first.iso8601, actor: "daemon").once
+      expect(history.entries.first).to include("outcome" => "failed", "result" => include("error" => "build failed: check"))
+      expect(store.snapshot["paused"]).to be_nil
+    end
+
+    it "holds the item and pauses the project's queue for changes in that worktree, and offers commands a project queue takes" do
+      allow(checkout_git).to receive(:status_entries).with(worktree_path).and_return({unstaged: ["a.rb"]})
+
+      rows = pass
+      expect(rows.map { |row| row.values_at("outcome", "id", "reason", "run_id") }).to eq([%w[held aaaa1111 failed_work_on_branch wr_1]])
+      expect(rows.first["next_actions"].map { |each| [each["action"], *each["args"]] }).to eq([["workflow status", "wr_1"], ["workflow cancel", "wr_1"]])
+      expect(item("aaaa1111")["detail"]).to include("problem" => "dirty", "paths" => ["a.rb"], "branch" => "feature/x")
+      expect(store.snapshot["paused"]).to include("reason" => "failed_work_on_branch")
+      expect(engine).not_to have_received(:fail_run)
+      expect(started.size).to eq(1)
+
+      allow(checkout_git).to receive(:status_entries).with(worktree_path).and_return({})
+      expect(pass.first["next_actions"].map { |each| [each["action"], *each["args"]] })
+        .to eq([["work-queue resume", "--project", "app"], ["workflow status", "wr_1"], ["workflow cancel", "wr_1"]])
+    end
   end
 
   describe "a run in a member that waits for a person" do

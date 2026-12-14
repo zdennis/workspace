@@ -1,6 +1,9 @@
 module Workspace
   # Pure reads of one work queue item Hash: what it runs in one line and the next actions it offers.
   module WorkQueueItem
+    # Why an item is held whose run gave up and left work, or anything else unexpected, in its checkout.
+    FAILED_WORK = "failed_work_on_branch"
+
     # What an item runs, in one line: a workflow item's workflow, ref and prompt, a go item's argument, text and workflow,
     # with runs of whitespace and control characters made one space.
     #
@@ -29,9 +32,15 @@ module Workspace
       when "starting" then [NextAction.build("work-queue status", *name)]
       else
         skip = (item["state"] == "held") ? [NextAction.build("work-queue skip", item["id"], *name)] : []
-        [(run_action(item) if run_id), *skip, NextAction.build("work-queue cancel", item["id"], *name)].compact
+        resume = cleared?(item) ? [NextAction.build("work-queue resume", *name)] : []
+        [*resume, (run_action(item) if run_id), *skip, NextAction.build("work-queue cancel", item["id"], *name)].compact
       end
     end
+
+    # @param item [Hash]
+    # @return [Boolean] whether the item is still held for what its failed run left though nothing is in the way any
+    #   more, so that resuming the queue makes it go on
+    def self.cleared?(item) = item["reason"] == FAILED_WORK && item.dig("detail", "problem") == "cleared"
 
     # What a person does next about the run of a started item: approve the gate it is held at, naming the step when the
     # item's detail does (`workflow approve RUN` alone reads the run's current step only), else read its status.
@@ -57,7 +66,7 @@ module Workspace
       detail = item["detail"]
       return nil unless detail.is_a?(Hash)
       case item["reason"]
-      when "failed_work_on_branch" then branch_text(detail, flags)
+      when FAILED_WORK then branch_text(detail, flags)
       when "gate" then gate_text(detail, item["run_id"] || item.dig("result", "run_id"))
       end
     end
@@ -75,6 +84,7 @@ module Workspace
       text = case detail["problem"]
       when "cleared" then return "The checkout is clear; `#{["workspace work-queue resume", *flags].join(" ")}` goes on."
       when "unreadable" then "Git could not be read in the checkout."
+      when "operation" then "A #{present?(detail["operation"]) ? shown(detail["operation"].tr("_", "-")) : "git operation"} is unfinished in the checkout."
       when "unknown_start" then "The start of the run was not recorded, so the checkout can't be told from the task's work."
       when "switched" then switched_text(detail["branch"], detail["start_branch"])
       when "commits" then commits_text(detail["commits"])

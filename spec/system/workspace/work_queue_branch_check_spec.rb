@@ -12,7 +12,7 @@ RSpec.describe Workspace::WorkQueueBranchCheck do
       "steps" => {"s1" => {"attempts" => [{"n" => 1, "started_at" => "2026-12-13T10:00:00Z", "head" => {"before" => start, "after" => nil}}]}})
   end
 
-  subject(:check) { described_class.new(git: git) }
+  subject(:check) { described_class.new(git: git, guard: Workspace::WorkflowGuard.new) }
 
   def result(branch: "main") = check.call(run, branch: branch)
 
@@ -76,6 +76,50 @@ RSpec.describe Workspace::WorkQueueBranchCheck do
     write("debug.log", "ignored\n")
 
     expect(result).to be_safe
+  end
+
+  describe "with an operation left unfinished and a clean tree" do
+    # `side` and `main` both change app.rb, so bringing one into the other conflicts.
+    before do
+      sh("switch", "-q", "-c", "side")
+      commit_file("app.rb", "theirs\n", "theirs")
+      sh("switch", "-q", "main")
+      commit_file("app.rb", "ours\n", "ours")
+      commit_file("app.rb", "ours again\n", "ours again")
+      start
+    end
+
+    def keep_ours
+      sh("checkout", "--ours", "app.rb")
+      sh("add", "app.rb")
+      expect(sh("status", "--porcelain")).to eq("")
+      expect(rev("HEAD")).to eq(start)
+    end
+
+    it "names a merge resolved to ours and not committed, and a revert and a cherry-pick left the same way" do
+      {"merge" => %w[merge side], "cherry_pick" => %w[cherry-pick side], "revert" => %w[revert --no-edit HEAD~1]}.each do |name, command|
+        _, finished = sh_status(*command)
+        expect(finished).to be(false)
+        keep_ours
+
+        expect(result).not_to be_safe
+        expect(result.detail).to include("problem" => "operation", "operation" => name, "commits" => [], "paths" => [])
+        sh(name.tr("_", "-"), "--abort")
+        expect(result).to be_safe
+      end
+    end
+
+    it "names a bisect that was started and not reset" do
+      sh("bisect", "start")
+
+      expect(result.detail).to include("problem" => "operation", "operation" => "bisect")
+    end
+
+    it "names a stopped rebase, ahead of the detached HEAD it leaves" do
+      sh_status("rebase", "side")
+
+      expect(result.detail).to include("problem" => "operation", "operation" => "rebase", "branch" => "HEAD")
+    end
   end
 
   it "is unreadable when the directory is gone" do

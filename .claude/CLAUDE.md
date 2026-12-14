@@ -270,7 +270,7 @@ New per-file detail goes there, never here.
 - `lib/workspace/work_queue_advance.rb` — One advance pass of a work queue: reconciles the current item from its run, then claims, starts and records the next.
 - `lib/workspace/work_queue_reconcile.rb` — The reconcile and claim-liveness half of a work-queue pass, shared by the per-workspace and project passes.
 - `lib/workspace/work_queue_branch_check.rb` — Says whether a run's checkout is as its work queue item found it: branch, start commit and a clean tree.
-- `lib/workspace/work_queue_look.rb` — Says whether the run of a queue's current item is going or waits for a person, or that it could not tell; read before a pass takes the queue's lock.
+- `lib/workspace/work_queue_look.rb` — Says whether the run of a queue's current item is going or waits for a person, or that it could not tell, before a pass takes the queue's lock; ends a run that gave up under `--on-fail continue` when its checkout is untouched.
 - `lib/workspace/work_queue_project_advance.rb` — `WorkQueueProjectAdvance#call(project:, members:)`: one pass of a project's work queue, starting each item in the first member that can take it.
 - `lib/workspace/work_queue_desk.rb` — The agent daemon's part that starts `work-queue advance` after a turn ends and on its scan.
 - `lib/workspace/work_queue_project_desk.rb` — The agent daemon's sibling desk that starts `work-queue advance --project` for the workspace's project, triggered the same way.

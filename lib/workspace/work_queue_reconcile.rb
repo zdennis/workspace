@@ -80,7 +80,7 @@ module Workspace
         queue.finish(item["id"], outcome: "succeeded")
         return row("succeeded", item, run_id: id)
       when "failed", "cancelled"
-        queue.finish(item["id"], outcome: run.state, reason: run.state)
+        queue.finish(item["id"], outcome: run.state, reason: run.state, error: failure_text(run))
         return row(run.state, item, reason: run.state, run_id: id) if item["on_fail"] == "continue"
         queue.pause(run.state)
         return row(run.state, item, reason: run.state, run_id: id, next_actions: [resume(name)])
@@ -150,6 +150,12 @@ module Workspace
       nil
     end
 
+    # What the engine recorded when it ended the run as failed, so every pass that finishes the item writes the same text.
+    def failure_text(run)
+      failure = run.to_h["failure"]
+      "#{failure["step"]} failed: #{failure["cause"]}" if failure.is_a?(Hash)
+    end
+
     def interrupted(queue, item, name, reason)
       queue.finish(item["id"], outcome: "interrupted", reason: reason)
       queue.pause(reason)
@@ -161,7 +167,7 @@ module Workspace
     def held_by(queue, item, run_id, decision, name)
       held = hold(queue, item, decision.reason, detail: decision.detail)
       queue.pause(decision.reason) if held && decision.pause
-      row("held", item, reason: decision.reason, run_id: run_id, next_actions: decision.pause ? with_give_up(decision.next_actions, item, name) : decision.next_actions)
+      row("held", item, reason: decision.reason, run_id: run_id, next_actions: decision.pause ? stop_actions(decision.next_actions, item, name) : decision.next_actions)
     end
 
     # The item's row when no look can be used. A held item keeps its reason: renaming it for one pass would make the
@@ -169,7 +175,7 @@ module Workspace
     def undecided(queue, item, run, name)
       if item["state"] == "held"
         actions = [WorkQueueItem.run_action(item)]
-        actions = with_give_up(actions, item, name) unless UNPAUSED_HOLDS.include?(item["reason"])
+        actions = stop_actions(actions, item, name) unless UNPAUSED_HOLDS.include?(item["reason"])
         return row("held", item, reason: item["reason"], run_id: run.id, next_actions: actions)
       end
       return active_row(item, run.id) unless run.current_step&.gate_waiting?
@@ -191,8 +197,10 @@ module Workspace
       row("active", item, run_id: run_id, next_actions: [NextAction.build("workflow status", run_id)])
     end
 
-    # The run's own actions may already hold the one that gives up on the item.
-    def with_give_up(actions, item, name)
+    # A hold that pauses the queue offers a way to give up on the item, which the run's own actions may already hold,
+    # and first the queue's resume once nothing is in the way any more.
+    def stop_actions(actions, item, name)
+      actions = [resume(name), *actions] if WorkQueueItem.cleared?(item)
       give_up = @give_up.call(item, name)
       actions.include?(give_up) ? actions : actions + [give_up]
     end

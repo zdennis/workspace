@@ -3,10 +3,11 @@ require "tmpdir"
 RSpec.describe Workspace::WorkQueueBranchCheck do
   let(:dir) { Dir.mktmpdir }
   let(:clean) { {staged: [], unstaged: [], untracked: [], unmerged: [], intent_to_add: [], submodule: [], deleted: []} }
-  let(:git) { double("git", head_name: "feature", rev_parse: "bbb", status_entries: clean, commits_since: []) }
+  let(:git) { double("git", head_name: "feature", rev_parse: "bbb", status_entries: clean, commits_since: [], operation_in_progress: nil, rebase_in_progress?: false) }
   let(:run) { run_with(dir, [["s1", 1, "2026-12-13T10:00:00Z", "bbb"]]) }
 
-  subject(:check) { described_class.new(git: git) }
+  subject(:check) { described_class.new(git: git, guard: guard) }
+  let(:guard) { instance_double(Workspace::WorkflowGuard, operation_state: :none) }
 
   after { FileUtils.remove_entry(dir) if File.exist?(dir) }
 
@@ -155,6 +156,23 @@ RSpec.describe Workspace::WorkQueueBranchCheck do
 
     expect(result.detail).to include("problem" => "dirty", "paths_total" => 26)
     expect(result.detail["paths"].size).to eq(20)
+  end
+
+  it "is unsafe for an operation git has no name for, and names none" do
+    allow(guard).to receive(:operation_state).with(dir).and_return(:found)
+
+    result = check.call(run, branch: "feature")
+    expect(result).not_to be_safe
+    expect(result.detail).to include("problem" => "operation")
+    expect(result.detail).not_to have_key("operation")
+  end
+
+  it "is unreadable when git can't say whether an operation is under way" do
+    allow(guard).to receive(:operation_state).and_return(:unknown)
+
+    result = check.call(run, branch: "feature")
+    expect(result).not_to be_safe
+    expect(result.detail["problem"]).to eq("unreadable")
   end
 
   it "counts a path listed twice once" do

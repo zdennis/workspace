@@ -36,6 +36,18 @@ RSpec.describe Workspace::WorkQueueItem do
       expect(argv(item).first).to eq(["workflow status", "wr_1"])
     end
   end
+  it "offers work-queue resume only once nothing is in the way of a failed run" do
+    offers = lambda do |reason, problem|
+      item = {"id" => "ab", "state" => "held", "reason" => reason, "detail" => {"problem" => problem}, "result" => {"run_id" => "wr_1"}}
+      described_class.item_actions(item, "alpha").map { |each| [each["action"], *each["args"]] }
+    end
+
+    expect(offers.call("failed_work_on_branch", "cleared").first).to eq(["work-queue resume", "--name", "alpha"])
+    expect(offers.call("failed_work_on_branch", "cleared").map(&:first)).to eq(["work-queue resume", "workflow status", "work-queue skip", "work-queue cancel"])
+    expect(offers.call("failed_work_on_branch", "dirty").map(&:first)).not_to include("work-queue resume")
+    expect(offers.call("stalled", "cleared").map(&:first)).not_to include("work-queue resume")
+  end
+
   describe ".detail_text" do
     it "is nil for an item with no detail, an unknown reason or a detail it does not read" do
       expect(described_class.detail_text({"reason" => "gate"})).to be_nil
@@ -75,6 +87,11 @@ RSpec.describe Workspace::WorkQueueItem do
       expect(text("switched", "branch" => "x")).to eq("Branch x is checked out, not the one the item started on.")
       expect(text("switched", "start_branch" => "y")).to eq("Another branch is checked out; the item started on y.")
       expect(text("moved", "start" => "", "head" => nil)).to eq("HEAD moved since the run began.")
+    end
+
+    it "names an unfinished operation in words, with the paths it left" do
+      expect(text("operation", "operation" => "cherry_pick")).to eq("A cherry-pick is unfinished in the checkout.")
+      expect(text("operation", "paths" => ["a.rb"], "paths_total" => 1)).to eq("A git operation is unfinished in the checkout. Changed paths: a.rb.")
     end
 
     it "cuts shas in the moved sentence to 8 characters" do

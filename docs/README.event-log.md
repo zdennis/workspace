@@ -68,8 +68,8 @@ A [work queue](README.work-queue.md#watching-a-queue) records each transition on
 |------|-----------|--------|
 | `work_queue_item_started` | an item's run was recorded, or adopted after the pass that started it died | `id`, `kind`, `what` (what it runs, in one line: the item's workflow, ref and prompt or text, cut to 80 characters), `run_id` |
 | `work_queue_item_finished` | an item left the queue for its history | `id`, `outcome` (`succeeded`, `failed`, `cancelled`, `skipped`, `interrupted`, `launch_failed`), `reason`, `run_id` (`null` when no run was made) |
-| `work_queue_item_held` | an active item began to wait on a person | `id`, `reason` (`gate`, `parked`, `paused`, or the code of the run's stop, such as `failed_check` or `waiting_agent_input`) |
-| `work_queue_paused` | the queue paused; not written again while it stays paused | `reason` (`failed`, `cancelled`, `launch_failed`, `claim_lost`, `interrupted`, `unknown_run`, or the code of the stop the item is held for, such as `failed_check` or `waiting_agent_input`), `id` (the current item, `null` for none) |
+| `work_queue_item_held` | an active item began to wait on a person | `id`, `reason` (`gate`, `parked`, `paused`, `failed_work_on_branch`, or the code of the run's stop, such as `failed_check` or `waiting_agent_input`) |
+| `work_queue_paused` | the queue paused; not written again while it stays paused | `reason` (`failed`, `cancelled`, `launch_failed`, `claim_lost`, `interrupted`, `unknown_run`, `failed_work_on_branch`, or the code of the stop the item is held for, such as `failed_check` or `waiting_agent_input`), `id` (the current item, `null` for none) |
 | `work_queue_resumed` | a paused queue was resumed (`resume`, `skip`, `cancel --and-continue`) | none |
 
 A held item that goes back to `active` writes no line. `what` is the one place these lines carry the item's own text (its prompt or text), cut to 80 characters.

@@ -46,7 +46,7 @@ RSpec.describe "a work queue from add to history over real runs" do
   let(:checker) { ->(**) { check_results.shift || {exit_code: 0, timed_out: false} } }
   let(:git) { FakeGit.new(worktree_branch: "feature/x") }
   let(:guard) do
-    instance_double(Workspace::WorkflowGuard, base: {"base_sha" => "0" * 40, "base_guard" => {}}, head: "1" * 40, check: nil, config_change: nil,
+    instance_double(Workspace::WorkflowGuard, base: {"base_sha" => "0" * 40, "base_guard" => {}}, head: "1" * 40, check: nil, config_change: nil, operation_state: :none,
       round_snapshot: {"head" => "1" * 40, "tree_sha256" => "t" * 64}, round_check: nil)
   end
   let(:notes) { instance_double(Workspace::Commands::Notes, info: {"dir" => notes_dir}) }
@@ -60,11 +60,12 @@ RSpec.describe "a work queue from add to history over real runs" do
       edit_run(store, run_id) { |run| run["steps"][run["current"]]["review"].merge!("pane" => "%9", "delivery" => nil) }
     end
   end
+  let(:evidence) { Workspace::WorkflowEvidence.new(dir: File.join(state_dir, ".workflows", "evidence"), clock: clock) }
   let(:engine) do
     Workspace.build_workflow_engine(store: store, resources: resources, composer: FakeStepComposer.new, panes: panes, checker: checker,
       commands_config: instance_double(Workspace::CommandsConfig, for_project: {test: "bin/test", lint: nil}),
       lineage: instance_double(Workspace::WorkspaceLineage, resolve: Workspace::WorkspaceLineage::Lineage.new(name: "app")), git: git,
-      guard: guard, excludes: Workspace::GitExclude.new(git: git), gate_note: gate_note, env_stopper: ->(**) {},
+      guard: guard, attempt_record: Workspace::WorkflowAttemptRecord.new(guard: guard, clock: clock, evidence: evidence), excludes: Workspace::GitExclude.new(git: git), gate_note: gate_note, env_stopper: ->(**) {},
       workspace_known: ->(_name) { false }, event_log: instance_double(Workspace::EventLog, record: nil),
       task_store: instance_double(Workspace::TaskStore, active_for: {"id" => "t1"}), transcript: transcript, review_round: review_round,
       review_tally: RecordingReviewTally.new(outcome: :rejected, reviews: [{"reviewer" => "skeptic", "verdict" => "rejected"}]), clock: clock)
@@ -148,6 +149,7 @@ RSpec.describe "a work queue from add to history over real runs" do
   end
   let(:workflow_command) do
     Workspace::Commands::Workflow.new(lint: nil, catalog: catalog, engine: engine, status: status, store: store, panes: panes, files: nil, run_files: nil,
+      attempts: Workspace::WorkflowAttempts.new, trace: Workspace::WorkflowTrace.new,
       process_tree: nil, lock_holder: liveness, clock: clock, output: gate, error_output: err)
   end
   let(:workflow_start) { instance_double(Workspace::Commands::WorkflowStart, locate_project: {project_workspace: "app"}, check_agent!: nil) }
@@ -163,13 +165,16 @@ RSpec.describe "a work queue from add to history over real runs" do
     ids = item_ids
     ->(name) { Workspace::WorkQueueStore.new(path: File.join(state_dir, name, "work-queue.json"), history: history_for.call(name), clock: queue_clock, id_generator: -> { ids.shift }) }
   end
+  # The queue's checkout as the branch check reads it: untouched, at the head the engine's guard records, until a spec changes it.
+  let(:checkout_git) { instance_double(Workspace::Git, rev_parse: "1" * 40, head_name: "feature/x", status_entries: {}, commits_since: []) }
   let(:look) do
     Workspace::WorkQueueLook.new(run_store: store, status: status, needs_me: Workspace::WorkflowNeedsMe.new(clock: clock),
+      engine: engine, branch_check: Workspace::WorkQueueBranchCheck.new(git: checkout_git, guard: guard),
       daemon_running: ->(_workspace) { true }, default_stall: -> { 600 }, downtime: nil, clock: clock)
   end
   let(:advance) do
     Workspace::WorkQueueAdvance.new(store_factory: store_for, run_store: store, starters: starters.to_h, lock_holder: lock_holder, status: status,
-      look: look, clock: queue_clock)
+      look: look, branch_of: ->(path) { checkout_git.head_name(path) }, clock: queue_clock)
   end
   let(:project_config) { instance_double(Workspace::ProjectConfig) }
   let(:checkout) do
@@ -501,6 +506,163 @@ RSpec.describe "a work queue from add to history over real runs" do
               expect_held_and_paused("turn_ended_incomplete")
             end
           end
+        end
+      end
+    end
+
+    describe "because it gave up" do
+      def give_up(mode = "continue")
+        start_one("checked", mode)
+        check_results << {exit_code: 1, timed_out: false}
+        expect(end_turn["reason"]).to include("code" => "failed_check")
+      end
+
+      def commit(subject = "half done")
+        allow(checkout_git).to receive_messages(rev_parse: "2" * 40, commits_since: [{"sha" => "2222222", "subject" => subject}])
+      end
+
+      def clean = allow(checkout_git).to(receive_messages(rev_parse: "1" * 40, commits_since: []))
+
+      it "ends the run and the item as failed and starts the next item in one pass, when the checkout is untouched" do
+        give_up
+        attempts = -> { run("wr_1").dig("steps", "verify", "attempts").map { |attempt| attempt.except("reasons") } }
+        before = attempts.call
+
+        expect(wq_json("advance")["results"].map { |row| row.values_at("outcome", "id", "reason", "run_id") })
+          .to eq([%w[failed aaaa1111 failed wr_1], ["started", "bbbb2222", nil, "wr_2"]])
+        expect(run("wr_1")).to include("state" => "failed", "failure" => include("step" => "verify", "cause" => "check"))
+        expect(attempts.call).to eq(before)
+        expect(panes.bound["%5"]).to include(run_id: "wr_2")
+        expect(queue["state"]).to eq("on")
+        expect(wq_json("history", "show", "aaaa1111")["entry"]).to include("outcome" => "failed", "result" => include("run_id" => "wr_1", "error" => "verify failed: check"))
+      end
+
+      it "leaves the failed run to be read through status, attempts and trace, with its evidence" do
+        give_up
+        wq_json("advance")
+
+        expect(status.run("wr_1")["runs"].first).to include("id" => "wr_1", "state" => "failed")
+        out.truncate(0)
+        out.rewind
+        workflow_command.attempts(run: "wr_1", json: true)
+        attempt = JSON.parse(out.string)["attempts"].first
+        expect(attempt).to include("step" => "verify", "attempt" => 1, "outcome" => "failed")
+        prompt = run("wr_1").dig("steps", "verify", "attempts", 0, "evidence").find { |each| each["kind"] == "prompt" }
+        expect(File.read(File.join(state_dir, ".workflows", "evidence", "wr_1", prompt["name"]))).to include("Test First task.")
+        out.truncate(0)
+        out.rewind
+        workflow_command.trace(run: "wr_1", json: true)
+        expect(out.string).to include("run_failed")
+      end
+
+      it "holds and pauses naming the commits made, leaves the run waiting, and takes the item back once the run is resumed" do
+        give_up
+        commit
+
+        row = advance_row
+        expect(row).to include("outcome" => "held", "id" => "aaaa1111", "reason" => "failed_work_on_branch", "run_id" => "wr_1")
+        expect(row["next_actions"].map { |action| [action["action"], *action["args"]] }).to eq([["workflow status", "wr_1"], ["work-queue skip", "aaaa1111", "--name", workspace]])
+        expect(current).to include("state" => "held", "detail" => include("problem" => "commits", "commits" => [{"sha" => "2222222", "subject" => "half done"}]))
+        expect(queue).to include("state" => "paused", "paused_reason" => "failed_work_on_branch")
+        expect(run("wr_1")["state"]).to eq("waiting")
+
+        engine.resume("wr_1", actor: "person")
+        pane("working")
+        expect(advance_row).to include("outcome" => "active", "id" => "aaaa1111")
+        expect(current).to include("state" => "active", "reason" => nil)
+        expect(current).not_to have_key("detail")
+        expect(end_turn["state"]).to eq("completed")
+        expect(wq_json("advance")["results"].map { |each| each["outcome"] }).to eq(%w[succeeded unchanged])
+      end
+
+      it "holds and pauses naming the branch when another is checked out with no commit" do
+        give_up
+        allow(checkout_git).to receive(:head_name).and_return("other")
+
+        expect_held_and_paused("failed_work_on_branch")
+        expect(current["detail"]).to include("problem" => "switched", "branch" => "other", "start_branch" => "feature/x")
+        expect(run("wr_1")["state"]).to eq("waiting")
+      end
+
+      it "writes nothing on a second pass over an unchanged hold" do
+        give_up
+        commit
+        expect_held_and_paused("failed_work_on_branch")
+        before = store_for.call(workspace).snapshot
+
+        expect_held_and_paused("failed_work_on_branch")
+        expect(store_for.call(workspace).snapshot).to eq(before)
+      end
+
+      it "waits for the queue to be resumed once the checkout is clear, then goes on" do
+        give_up
+        commit
+        expect_held_and_paused("failed_work_on_branch")
+        clean
+        expect(advance_row["next_actions"].map { |action| [action["action"], *action["args"]] })
+          .to eq([["work-queue resume", "--name", workspace], ["workflow status", "wr_1"], ["work-queue skip", "aaaa1111", "--name", workspace]])
+        expect(wq_json("active")["next_actions"].first).to include("action" => "work-queue resume", "args" => ["--name", workspace])
+        expect(queue).to include("state" => "paused", "paused_reason" => "failed_work_on_branch")
+        expect(current["detail"]).to eq("problem" => "cleared")
+        expect(run("wr_1")["state"]).to eq("waiting")
+
+        wq_json("resume")
+        expect(wq_json("advance")["results"].map { |row| row["outcome"] }).to eq(%w[failed started])
+        expect(run("wr_1")["state"]).to eq("failed")
+      end
+
+      it "stays held, starts nothing and does not pause again when the queue is resumed with the work still there" do
+        give_up
+        commit
+        expect_held_and_paused("failed_work_on_branch")
+        wq_json("resume")
+        commit("more")
+
+        expect_held("failed_work_on_branch")
+        expect(current["detail"]["commits"]).to eq([{"sha" => "2222222", "subject" => "more"}])
+        expect(queue["state"]).to eq("on")
+        expect(store.going.map(&:id)).to eq(["wr_1"])
+      end
+
+      it "holds under the run's next stop when a resumed run stops for another reason" do
+        give_up
+        commit
+        expect_held_and_paused("failed_work_on_branch")
+        engine.resume("wr_1", actor: "person")
+        last_message[0] = "WORKFLOW_STATUS: needs_input — which database?"
+        end_turn(transcript_path: "/t.jsonl")
+
+        expect_held("waiting_agent_input")
+        expect(current).not_to have_key("detail")
+      end
+
+      {"off" => "disable", "paused for another reason" => "pause"}.each do |how, verb|
+        it "ends the run and the item and starts nothing while the queue is #{how}" do
+          give_up
+          (verb == "pause") ? store_for.call(workspace).pause("person") : wq_json(verb)
+
+          expect(wq_json("advance")["results"].map { |row| row["outcome"] }).to eq(%w[failed unchanged])
+          expect(run("wr_1")["state"]).to eq("failed")
+          expect(store.going).to be_empty
+        end
+      end
+
+      it "holds as failed_check under --on-fail stop, and looks at no checkout" do
+        give_up("stop")
+
+        expect_held_and_paused("failed_check")
+        expect(run("wr_1")["state"]).to eq("waiting")
+        %i[rev_parse status_entries commits_since].each { |read| expect(checkout_git).not_to have_received(read) }
+      end
+
+      {"a guard" => ["failed_check", {"cause" => "guard", "guard" => "head_moved"}], "a step's timeout" => ["failed_check", {"cause" => "timeout"}],
+       "a spent budget" => ["budget_spent", {}], "the run's timeout" => ["run_timed_out", {}]}.each do |what, (code, details)|
+        it "holds and pauses under its own name for a stop by #{what}" do
+          give_up
+          edit_run(store, "wr_1") { |run| run["reason"].merge!("code" => code, "details" => {"step" => "verify"}.merge(details)) }
+
+          expect_held_and_paused(code)
+          expect(run("wr_1")["state"]).to eq("waiting")
         end
       end
     end
