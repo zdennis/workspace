@@ -201,7 +201,7 @@ module Workspace
               return 0
             fi
           elif [ "$CURRENT" -eq 2 ]; then
-            wf_list=(init doctor launch start stop add add-project kill rename finish relaunch restore focus deactivate reactivate tile resize capture fan-out agent agentd lock dev parent notes plan ticket skills spine journey goal pr rebase push promote projects project go template capabilities daemon sessions review snapshot ask inbox hooks session-event agent-run handoff pipeline run library lib instructions workflow step work-queue wq ai run-and-report report-run-status layout config tmux statusline current list-projects list status repair cleanup prune set-command event-log events digest next work cockpit whereis lookup dir alfred self-update shell-init version help)
+            wf_list=(init doctor launch start stop add add-project kill rename finish relaunch restore focus deactivate reactivate tile resize capture fan-out agent agentd lock dev parent notes plan ticket skills spine journey goal pr rebase push promote projects project go template capabilities daemon sessions review snapshot ask inbox hooks session-event agent-run handoff pipeline run library lib bundle instructions workflow step work-queue wq ai run-and-report report-run-status layout config tmux statusline current list-projects list status repair cleanup prune set-command event-log events digest next work cockpit whereis lookup dir alfred self-update shell-init version help)
             compadd -a wf_list
             return 0
           elif [ "${words[2]}" = workflow ]; then
@@ -224,6 +224,10 @@ module Workspace
             return 0
           elif [ "${words[2]}" = step ] && [ "$CURRENT" -eq 3 ]; then
             wf_list=(done status expect-fail check-ids)
+            compadd -a wf_list
+            return 0
+          elif [ "${words[2]}" = bundle ] && [ "$CURRENT" -eq 3 ]; then
+            wf_list=(install list remove)
             compadd -a wf_list
             return 0
           fi
@@ -249,7 +253,7 @@ module Workspace
               wf_list="$(_workspace_wf_ids)"
             fi
           elif [ "$COMP_CWORD" -eq 1 ]; then
-            wf_list="init doctor launch start stop add add-project kill rename finish relaunch restore focus deactivate reactivate tile resize capture fan-out agent agentd lock dev parent notes plan ticket skills spine journey goal pr rebase push promote projects project go template capabilities daemon sessions review snapshot ask inbox hooks session-event agent-run handoff pipeline run library lib instructions workflow step work-queue wq ai run-and-report report-run-status layout config tmux statusline current list-projects list status repair cleanup prune set-command event-log events digest next work cockpit whereis lookup dir alfred self-update shell-init version help"
+            wf_list="init doctor launch start stop add add-project kill rename finish relaunch restore focus deactivate reactivate tile resize capture fan-out agent agentd lock dev parent notes plan ticket skills spine journey goal pr rebase push promote projects project go template capabilities daemon sessions review snapshot ask inbox hooks session-event agent-run handoff pipeline run library lib bundle instructions workflow step work-queue wq ai run-and-report report-run-status layout config tmux statusline current list-projects list status repair cleanup prune set-command event-log events digest next work cockpit whereis lookup dir alfred self-update shell-init version help"
           elif [ "${COMP_WORDS[1]}" = workflow ]; then
             if [ "$COMP_CWORD" -eq 2 ]; then
               wf_list="list show graph validate add update remove edit install uninstall run start render check simulate status events files attempts trace audit stats compare insights learn sweep recover resume cancel pause unpause approve reject"
@@ -262,6 +266,8 @@ module Workspace
             wf_list="add list show active graph rm move edit hold release cancel enable disable resume skip advance status history"
           elif [ "${COMP_WORDS[1]}" = step ] && [ "$COMP_CWORD" -eq 2 ]; then
             wf_list="done status expect-fail check-ids"
+          elif [ "${COMP_WORDS[1]}" = bundle ] && [ "$COMP_CWORD" -eq 2 ]; then
+            wf_list="install list remove"
           fi
           for wf_word in $wf_list; do
             case "$wf_word" in

@@ -172,6 +172,44 @@ module Workspace
       Digest::SHA256.hexdigest(files_of(path).map { |rel| "#{rel}\0#{Digest::SHA256.file(File.join(root, rel)).hexdigest}\n" }.join)
     end
 
+    # A digest of an entry, to tell whether it is still what was installed: a file's
+    # bytes, or every file of a directory by relative path, dot files included and
+    # `.DS_Store` left out. In a directory, a file its owner can execute is marked, so
+    # losing or gaining that bit changes the digest; a single file's is not, since {#write}
+    # doesn't keep it. Other mode bits and empty directories don't count. A link inside a
+    # directory counts as a link and is never followed, so the directory differs from one
+    # that holds a real file there.
+    #
+    # @param path [String]
+    # @return [String, nil] sha256; nil when there is nothing at +path+, or it is a link
+    # @raise [SystemCallError] when a file or directory can't be read
+    def self.digest(path)
+      stat = begin
+        File.lstat(path)
+      rescue Errno::ENOENT, Errno::ENOTDIR
+        nil
+      end
+      return nil if stat.nil? || stat.symlink?
+      return Digest::SHA256.file(path).hexdigest unless stat.directory?
+      Digest::SHA256.hexdigest(digest_lines(path.b).sort.join)
+    end
+
+    # One line per file and link under `root`. Reads each directory itself, since `Dir.glob`
+    # leaves out one it can't read without saying so.
+    def self.digest_lines(root, prefix = "".b)
+      Dir.children(root).map(&:b).flat_map do |name|
+        next [] if name == ".DS_Store"
+        full = File.join(root, name)
+        rel = prefix + name
+        stat = File.lstat(full)
+        next digest_lines(full, "#{rel}/") if stat.directory?
+        next ["#{rel}\0link #{Digest::SHA256.hexdigest(File.readlink(full))}\n"] if stat.symlink?
+        mark = (stat.mode & 0o100).zero? ? "" : "executable "
+        ["#{rel}\0#{mark}#{Digest::SHA256.file(full).hexdigest}\n"]
+      end
+    end
+    private_class_method :digest_lines
+
     # Removes a file, a symlink (never its target) or a directory tree.
     #
     # @param path [String]

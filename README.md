@@ -94,6 +94,7 @@ workspace <subcommand> [options]
 | alfred | [README](docs/README.alfred.md) | Manage the Alfred workflow for workspace focus |
 | ask | [README](docs/README.ask.md) | Record a question an unattended agent hit, with its default; list/answer/withdraw them |
 | binding | [README](docs/README.binding.md) | Bind a pane to a workflow run, PR review or play, so it, and the packs it was sent, survive `/clear` and compaction |
+| bundle | [README](docs/README.bundle.md) | Install a directory of workflows, library entries and project settings as a whole, from a path or GitHub at one commit (`install`); new and changed commands are printed and need `--yes`. List what is installed and what is missing or changed (`list`), and take a bundle out (`remove`) |
 | capabilities | [README](docs/README.capabilities.md) | Print what this CLI supports, as feature revisions (for scripts and the UI) |
 | capture | [README](docs/README.capture.md) | Print a tmux pane's scrollback buffer to stdout, or as JSON (`--json`, `--follow`) |
 | cleanup | [README](docs/README.cleanup.md) | Detect and remove zombie sessions from state, or close what gone workspaces left open |
@@ -149,7 +150,7 @@ workspace <subcommand> [options]
 | repair | [README](docs/README.repair.md) | Rebuild state from live iTerm windows |
 | resize | [README](docs/README.resize.md) | Resize tmux panes for a running project |
 | hooks | [README](docs/README.hooks.md) | Remove workspace's hooks from a coding agent's settings (`hooks uninstall --agent codex`) |
-| self-update | [README](docs/README.self-update.md) | After upgrading workspace, restart every agent daemon, re-install the library and workflow sources and add missing run summaries |
+| self-update | [README](docs/README.self-update.md) | After upgrading workspace, restart every agent daemon, re-install the library and workflow sources, bring the installed bundles up to date and add missing run summaries |
 | session-event | [README](docs/README.session-event.md) | Forward one coding-agent hook event to a workspace's agent daemon |
 | review | [README](docs/README.review.md) | Show a workspace's finished work for review, or list the workspaces that are ready |
 | snapshot | [README](docs/README.snapshot.md) | Print everything a UI polls (projects, panes, git, questions, locks, dev) as one JSON document |

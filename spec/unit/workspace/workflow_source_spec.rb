@@ -41,6 +41,7 @@ RSpec.describe Workspace::WorkflowSource do
   it "refuses a non-github URL" do
     expect { parse("https://gitlab.com/a/b/c") }.to raise_error(Workspace::UsageError, /not a github.com URL/)
     expect { parse("http://github.com/a/b/c") }.to raise_error(Workspace::UsageError, /not a github.com URL/)
+    expect { parse("file:///tmp/flows/team") }.to raise_error(Workspace::UsageError, /not a github.com URL/)
   end
 
   it "refuses an entry with no owner or repository" do

@@ -297,8 +297,22 @@ require_relative "workspace/library_source_dirs"
 require_relative "workspace/github_source_client"
 require_relative "workspace/library_source_fetcher"
 require_relative "workspace/workflow_source_fetcher"
+require_relative "workspace/workflow_source_check"
 require_relative "workspace/workflow_source_installer"
 require_relative "workspace/library_source_installer"
+require_relative "workspace/bundle_store"
+require_relative "workspace/bundle_yaml"
+require_relative "workspace/bundle_manifest"
+require_relative "workspace/bundle_contents"
+require_relative "workspace/bundle_fetcher"
+require_relative "workspace/bundle_commands"
+require_relative "workspace/bundle_settings"
+require_relative "workspace/bundle_parts_in_use"
+require_relative "workspace/bundle_planner"
+require_relative "workspace/bundle_settings_file"
+require_relative "workspace/bundle_installer"
+require_relative "workspace/bundle_status"
+require_relative "workspace/bundle_remover"
 require_relative "workspace/focus_config"
 require_relative "workspace/workflow_defaults"
 require_relative "workspace/workflow_default_needs"
@@ -311,6 +325,7 @@ require_relative "workspace/workflow_imports"
 require_relative "workspace/review_round_path"
 require_relative "workspace/workflow_review_spec"
 require_relative "workspace/workflow_fan_out_spec"
+require_relative "workspace/workflow_needs_parser"
 require_relative "workspace/workflow_definition"
 require_relative "workspace/workflow_argv"
 require_relative "workspace/workflow_exec_program"
@@ -480,6 +495,7 @@ require_relative "workspace/commands/spine_start"
 require_relative "workspace/commands/projects"
 require_relative "workspace/commands/groups"
 require_relative "workspace/commands/project_defaults"
+require_relative "workspace/commands/bundle"
 require_relative "workspace/commands/review"
 require_relative "workspace/agent_resume_command"
 require_relative "workspace/commands/restore"
@@ -543,6 +559,7 @@ require_relative "workspace/cli/plan_spine"
 require_relative "workspace/cli/work_queue"
 require_relative "workspace/cli/template"
 require_relative "workspace/cli/project"
+require_relative "workspace/cli/bundle"
 require_relative "workspace/cli/session_event_wiring"
 require_relative "workspace/cli/session_event_entry"
 require_relative "workspace/cli/hook_deadline"
@@ -939,12 +956,13 @@ module Workspace
   # @param task_store [Workspace::TaskStore, nil] the task store `start`, `finish`, `kill` and `rename` share; nil builds the one over the state directory
   # @param skill_source [Workspace::SkillSource, nil] where skill links and the sweep schedule's program come from; nil builds one over the installation directory
   # @param library_source_runner [#call, nil] runs the `gh` calls of the REF-less `library install`, as +workflow_source_runner+ does; nil runs the real one
+  # @param bundle_source_runner [#call, nil] runs the `gh` calls of `bundle install`, as +workflow_source_runner+ does; nil runs the real one
   # @param workflow_source_runner [#call, nil] runs the `gh` calls of `workflow install`: `(argv, chdir:, timeout:)` answering `[stdout, stderr, success]`; nil runs the real one
   # @param osascript [#call, nil] runs the AppleScript `ITerm` and `WindowManager` send: `(script)` answering an `OsascriptRunner::Result`; nil runs the real `osascript`
   # @param ui_osascript [#call, nil] runs the JXA script of `ui status`, the same way; nil runs the real `osascript -l JavaScript`
   # @param detacher [Workspace::DetachedSpawn, nil] starts the background run of a `relaunch` that includes the caller's own workspace; nil builds the real one
   # @return [Workspace::CLI] a fully-wired CLI instance
-  def self.build_cli(output: $stdout, error_output: $stderr, input: $stdin, env: ENV, logger: nil, launchctl: nil, exit_handler: nil, editor_launcher: nil, tmux: nil, task_store: nil, skill_source: nil, workflow_source_runner: nil, library_source_runner: nil, osascript: nil, ui_osascript: nil, sleeper: nil, detacher: nil)
+  def self.build_cli(output: $stdout, error_output: $stderr, input: $stdin, env: ENV, logger: nil, launchctl: nil, exit_handler: nil, editor_launcher: nil, tmux: nil, task_store: nil, skill_source: nil, workflow_source_runner: nil, library_source_runner: nil, bundle_source_runner: nil, osascript: nil, ui_osascript: nil, sleeper: nil, detacher: nil)
     # The cockpit's raw-mode key reads need the stream itself, not the prompt wrapper.
     terminal_input = input
     input = PromptInput.new(input, no_input: PromptInput.env_truthy?(env))
@@ -1052,7 +1070,8 @@ module Workspace
     layout_command = Commands::Layout.new(state: state, tmux: tmux, project_settings: project_settings, output: output)
     resize_command = Commands::Resize.new(tmux: tmux, layout_command: layout_command, output: output, error_output: error_output)
     workflow_source_dirs = WorkflowSourceDirs.new(config_resolver: config_resolver, state_dir: config.state_dir)
-    workflow_source_installer = WorkflowSourceInstaller.new(config: config, source_dirs: workflow_source_dirs, state_dir: config.state_dir,
+    bundle_store = BundleStore.new(state_dir: config.state_dir)
+    workflow_source_installer = WorkflowSourceInstaller.new(config: config, source_dirs: workflow_source_dirs, state_dir: config.state_dir, bundles: bundle_store.method(:workflow_dirs),
       fetcher: WorkflowSourceFetcher.new(runner: workflow_source_runner || WorkflowSourceFetcher.method(:run)))
     init_command = Commands::Init.new(config: config, hook_installer: hook_installer, workflow_installer: workflow_source_installer,
       agent_commands: agent_commands, library: library, output: output, error_output: error_output, input: input)
@@ -1170,7 +1189,7 @@ module Workspace
     ui_app_probe = UiAppProbe.new(osascript: ui_osascript || OsascriptRunner.new(command: ["osascript", "-l", "JavaScript"]))
     ui_command = Commands::Ui.new(output: output, notes: notes_command, app_probe: ui_app_probe)
     workspace_checkout = WorkspaceCheckout.new(git: git, project_config: project_config, project_detector: project_detector)
-    library_source_installer = LibrarySourceInstaller.new(store: library.global_store, state_dir: config.state_dir,
+    library_source_installer = LibrarySourceInstaller.new(store: library.global_store, state_dir: config.state_dir, owners: bundle_store.method(:library_owners), lock: bundle_store.method(:with_lock),
       source_dirs: LibrarySourceDirs.new(config_resolver: config_resolver, state_dir: config.state_dir),
       fetcher: LibrarySourceFetcher.new(runner: library_source_runner || GithubSourceClient.method(:run)))
     library_command = Commands::Library.new(library: library, output: output, input: input, event_log: event_log,
@@ -1297,7 +1316,7 @@ module Workspace
         [e.message, nil]
       end,
       source: skill_source, ruby: RbConfig.ruby, which: Which.method(:path), uid: Process.uid, log_path: config.sweep_log_path)
-    workflow_catalog = WorkflowCatalog.new(config: config, sources: workflow_source_dirs)
+    workflow_catalog = WorkflowCatalog.new(config: config, sources: workflow_source_dirs, bundles: bundle_store.method(:workflow_dirs))
     workflow_project = WorkflowProject.new(project_detector: project_detector, project_config: project_config, git: git, start_ref: start_ref, config: config, error_output: error_output)
     workflow_needs_me = WorkflowNeedsMe.new
     protected_branch = ProtectedBranch.new(git: git)
@@ -1359,7 +1378,6 @@ module Workspace
       )
     end
     workflow_command = build_workflow_command.call(output: output, error_output: error_output)
-    self_update_command = Commands::SelfUpdate.new(daemon: daemon_command, library: library_command, workflow: workflow_command, output: output, error_output: error_output, env: env)
     workflow_nudger = WorkflowNudger.new(store: workflow_store, panes: workflow_panes, executable: File.expand_path("../bin/workspace", __dir__),
       log_path: ->(workspace) { config.agent_log_path(workspace) }, holder_alive: round_holder.method(:alive?), downtime: workflow_downtime, logger: logger, error_output: error_output)
     kill_command = Commands::Kill.new(git: git, pr_status: PullRequestStatus.new, project_config: project_config, project_settings: project_settings, stop_command: stop_command, window_positions: window_positions, notes: notes_command, project_detector: project_detector, task_store: task_store, event_log: event_log, workflow_runs: workflow_engine, dev: dev_command, tmux: tmux, locks: name_migration, leftovers: workspace_leftovers, output: output, input: input)
@@ -1437,7 +1455,8 @@ module Workspace
       backups: TmuxinatorBackupStore.new(config: config, writer: tmuxinator_config_writer), locks: name_migration,
       project_config: project_config, tmux: tmux, differ: TextDiff.new,
       retention: TmuxinatorBackupConfig.new(config_resolver: config_resolver, error_output: error_output))
-    doctor = Doctor.new(config: config, state: state, command_probe: Doctor::CommandProbe.new, app_probe: Doctor::AppProbe.new, hook_installer: hook_installer, hooks_config: hooks_config, project_detector: project_detector, git: git, pipeline_config: pipeline_config, permission_policy_config: permission_policy_config, launch_mode: launch_mode, project_settings: project_settings, plan: plan_command, snapshot_client: agent_snapshot_client, project_catalog: project_catalog, agent_commands: agent_commands, project_config: project_config, main_agent: main_agent, file_backup: file_backup, writer: tmuxinator_config_writer, event_log: event_log, skills: skills_command, library: library, template_validator: template_validator, template_status: template_status, template_apply: template_apply, run_health: WorkflowRunHealth.new(store: workflow_store, liveness: run_liveness, lock_dir: config.lock_dir), review_orphans: workflow_review_orphans, tmux: tmux, daemon_stopper: agent_daemon_stopper, process_tree: daemon_process_tree, sweep_schedule: sweep_schedule, alert_config: alert_config, gone_workspaces: gone_workspaces, default_needs: WorkflowDefaultNeeds.new(catalog: workflow_catalog, defaults: workflow_defaults, project: workflow_project, git: git, needs: workflow_needs), sweep_last_path: config.workflow_sweep_last_path, sweep_log_path: config.sweep_log_path, output: output, env: env)
+    bundle_status = BundleStatus.new(store: bundle_store, library_store: library.global_store, project_settings: project_settings)
+    doctor = Doctor.new(config: config, state: state, command_probe: Doctor::CommandProbe.new, app_probe: Doctor::AppProbe.new, hook_installer: hook_installer, hooks_config: hooks_config, project_detector: project_detector, git: git, pipeline_config: pipeline_config, permission_policy_config: permission_policy_config, launch_mode: launch_mode, project_settings: project_settings, plan: plan_command, snapshot_client: agent_snapshot_client, project_catalog: project_catalog, agent_commands: agent_commands, project_config: project_config, main_agent: main_agent, file_backup: file_backup, writer: tmuxinator_config_writer, event_log: event_log, skills: skills_command, library: library, template_validator: template_validator, template_status: template_status, template_apply: template_apply, run_health: WorkflowRunHealth.new(store: workflow_store, liveness: run_liveness, lock_dir: config.lock_dir), review_orphans: workflow_review_orphans, tmux: tmux, daemon_stopper: agent_daemon_stopper, process_tree: daemon_process_tree, sweep_schedule: sweep_schedule, alert_config: alert_config, gone_workspaces: gone_workspaces, default_needs: WorkflowDefaultNeeds.new(catalog: workflow_catalog, defaults: workflow_defaults, project: workflow_project, git: git, needs: workflow_needs), bundle_status: bundle_status, sweep_last_path: config.workflow_sweep_last_path, sweep_log_path: config.sweep_log_path, output: output, env: env)
     events_command = Commands::Events.new(
       stream_factory: -> { EventStream.new(lifecycle_path: config.event_log_file, hook_dir: config.hook_events_dir) }, output: output
     )
@@ -1676,6 +1695,16 @@ module Workspace
     project_defaults_command = Commands::ProjectDefaults.new(project_defaults: project_defaults, project_settings: project_settings,
       workspace_checkout: workspace_checkout, file_backup: file_backup, output: output, error_output: error_output)
     project_family = CLI::Project.new(project_defaults_command: project_defaults_command, common: common, working_dir: working_dir)
+    bundle_parts_in_use = BundlePartsInUse.new(catalog: workflow_catalog)
+    bundle_planner = BundlePlanner.new(parts_in_use: bundle_parts_in_use, store: bundle_store, fetcher: BundleFetcher.new(runner: bundle_source_runner || GithubSourceClient.method(:run)),
+      library_installer: library_source_installer, project_defaults: project_defaults, project_settings: project_settings, needs: workflow_needs,
+      workflow_project: workflow_project, git: git, config: config, workflow_sources: workflow_source_dirs)
+    bundle_settings_file = BundleSettingsFile.new(project_settings: project_settings, file_backup: file_backup)
+    bundle_installer = BundleInstaller.new(store: bundle_store, planner: bundle_planner, library_installer: library_source_installer, settings_file: bundle_settings_file)
+    bundle_remover = BundleRemover.new(parts_in_use: bundle_parts_in_use, store: bundle_store, library_installer: library_source_installer, project_settings: project_settings, settings_file: bundle_settings_file)
+    bundle_command = Commands::Bundle.new(installer: bundle_installer, status: bundle_status, remover: bundle_remover, store: bundle_store, output: output, error_output: error_output)
+    self_update_command = Commands::SelfUpdate.new(daemon: daemon_command, library: library_command, workflow: workflow_command, bundle: bundle_command, output: output, error_output: error_output, env: env)
+    bundle_family = CLI::Bundle.new(bundle_command: bundle_command, common: common, working_dir: working_dir)
     plan_spine_family = CLI::PlanSpine.new(plan_command: plan_command, plan_dispatch_command: plan_dispatch_command, plan_task_command: plan_task_command,
       spine_command: spine_command, spine_init_command: spine_init_command, spine_start_command: spine_start_command, goal_command: goal_command,
       status_scope: status_scope, project_detector: project_detector, launcher: launcher, common: common, names: names, working_dir: working_dir)
@@ -1779,7 +1808,7 @@ module Workspace
       launcher: launcher,
       relauncher: relauncher,
       agent_hook_setup: agent_hook_setup,
-      families: {workflow: workflow_family, agent: agent_family, agent_run: agent_run_family, ai: ai_family, pipeline: pipeline_family, plan_spine: plan_spine_family, template: template_family, project: project_family, work_queue: work_queue_family},
+      families: {workflow: workflow_family, agent: agent_family, agent_run: agent_run_family, ai: ai_family, pipeline: pipeline_family, plan_spine: plan_spine_family, template: template_family, project: project_family, bundle: bundle_family, work_queue: work_queue_family},
       working_dir: working_dir,
       config: config,
       state: state,

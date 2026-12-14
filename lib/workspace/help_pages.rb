@@ -328,7 +328,7 @@ module Workspace
         about: [
           "Each id on its own line, in the order the ids resolve (alphabetical). --table prints one row",
           "per definition instead: the id, the source naming where the file was found (project, global,",
-          "source:N or builtin) and the description: key, else the title. A definition that can't be read",
+          "source:N, bundle:ID or builtin) and the description: key, else the title. A definition that can't be read",
           "says INVALID with its first problem. The file each id resolves to is in --json and in",
           "`workflow show ID --source`. See docs/README.workflow.md."
         ],
@@ -372,9 +372,9 @@ module Workspace
           "Definitions are YAML files, found in this order: ~/.config/workspace/projects/NAME/workflows/ID.yml (the",
           "project of the current workspace or --name; a worktree reads its parent project's), then",
           "~/.config/workspace/workflows/ID.yml, then each directory of the workflows.sources config key in list order",
-          "(source:1, source:2, ...), then the presets that ship with workspace (rpiv, rpiv-auto-approve,",
+          "(source:1, source:2, ...), then each installed bundle's workflows (bundle:ID), then the presets that ship with workspace (rpiv, rpiv-auto-approve,",
           "rpiv-auto-approve-v2, pr-feedback, investigate, explore, explore-to-queue, explore-parallel, bugfix, deliver). A file in an earlier place hides the same id in a later one; each row",
-          "says which (project, global, source:N or builtin). Nothing is read from a repository. See docs/README.workflow.md.",
+          "says which (project, global, source:N, bundle:ID or builtin). Nothing is read from a repository. See docs/README.workflow.md.",
           "",
           "A definition with extends: ID starts from another workflow's steps; show prints the result, with an",
           "\"Extends:\" line for each parent (source and path). --json adds \"extends\" and \"resolved_sha256\", the digest",
@@ -4804,12 +4804,81 @@ module Workspace
       }
     }.freeze
 
+    BUNDLE_YES_OPT = ["--yes", "Accept the new and changed commands of the bundle"].freeze
+    BUNDLE_DRY_RUN_OPT = ["--dry-run", "Say what would happen; install nothing"].freeze
+
+    BUNDLE = {
+      "install" => {
+        usage: ["bundle install SOURCE [--yes] [--dry-run] [--json]"],
+        summary: "Install a bundle, or bring an installed one up to date",
+        about: [
+          "SOURCE is a local directory (it starts with /, ~/, ./ or ../), owner/repo/path, or a GitHub address with a branch,",
+          "tag or commit: https://github.com/OWNER/REPO/tree/REF/PATH. Every file is read at one commit. A bundle at the root",
+          "of a repository is refused: it needs a path.",
+          "",
+          "A bundle holds a bundle.yml and one or more of workflows/, library/ and project-defaults/project.yml. Everything is",
+          "checked before anything is installed, and one fault refuses the whole bundle. A bundle with settings must be",
+          "installed inside the project's checkout. A setting the project has already keeps its value, with a warning.",
+          "",
+          "It prints every command workspace would run that is new or changed since the last install. Without --yes it then",
+          "stops, installs nothing and exits 1 (confirmation_required). It never asks. So a first install needs --yes when the",
+          "bundle has any command. Skills, agents and plays are text you trust: they can tell an agent to run things, and they",
+          "are not in that list.",
+          "",
+          "Hooks, permission rules and links are always refused (bundle_forbidden). See docs/README.bundle.md."
+        ],
+        options: [BUNDLE_YES_OPT, BUNDLE_DRY_RUN_OPT, JSON_OPT],
+        examples: [
+          ["workspace bundle install acme/bundles/team --dry-run", "read what a bundle would install and every command it holds, and install nothing"],
+          ["workspace bundle install https://github.com/acme/bundles/tree/v1.2.0/team --yes", "install the version you read, and accept its commands"],
+          ["workspace bundle install ./team-bundle", "install a bundle you are writing; stops when a command is new or changed"],
+          ["workspace bundle install acme/bundles/team --json", "for a script: a refusal lists the new and changed commands in details.commands"]
+        ]
+      },
+      "list" => {
+        usage: ["bundle list [--json]"],
+        summary: "List the installed bundles, and what is missing or changed since the install",
+        about: [
+          "`workspace bundle` alone is the same. It compares each bundle with what is on disk, changes nothing and needs no",
+          "network, so it doesn't say whether the source has a newer version.",
+          "",
+          "The state is installed, incomplete (something is missing) or interrupted (the install never finished). Run the same",
+          "`bundle install` again to put back what is missing or to finish. What you changed is named too; that is no fault.",
+          "For removing (the removal never finished), run `bundle remove` again."
+        ],
+        options: [JSON_OPT],
+        examples: [
+          ["workspace bundle list", "see which bundles you have, at which version, and whether they are whole"],
+          ["workspace bundle list --json | jq -r '.bundles[] | select(.state == \"incomplete\" or .state == \"interrupted\") | .id'", "for a script: the bundles that need another install"],
+          ["workspace bundle list --json | jq -r '.bundles[] | \"\\(.id) \\(.source)\"'", "for a script: where each installed bundle came from"]
+        ]
+      },
+      "remove" => {
+        usage: ["bundle remove ID [--dry-run] [--json]"],
+        summary: "Take an installed bundle back out",
+        about: [
+          "ID is the id `workspace bundle list` shows. Its workflows, library entries and settings go, in every project it was",
+          "installed in. It doesn't ask first.",
+          "",
+          "What you changed since the install stays, and so does what was there before the bundle; each is named with the",
+          "reason. A settings file is copied aside before it is written, and the output names the copy. When a removal stops",
+          "partway, run it again to finish. A workflow run that is going keeps its steps."
+        ],
+        options: [["--dry-run", "Say what would happen; remove nothing"], JSON_OPT],
+        examples: [
+          ["workspace bundle remove team --dry-run", "see what would go and what would stay, and remove nothing"],
+          ["workspace bundle remove team", "take the bundle out, also when its install was interrupted"],
+          ["workspace bundle remove team --json", "for a script: each part with its outcome: removed, kept, shared or absent"]
+        ]
+      }
+    }.freeze
+
     # The tables by command; the specs and the routing tests read them.
     COMMANDS = {
       "plan" => PLAN, "daemon" => DAEMON, "workflow" => WORKFLOW, "library" => LIBRARY, "spine" => SPINE,
       "binding" => BINDING, "step" => STEP, "review" => REVIEW, "pr" => PR, "ticket" => TICKET, "goal" => GOAL, "template" => TEMPLATE, "work-queue" => WORK_QUEUE,
       "notes" => NOTES, "instructions" => INSTRUCTIONS, "ui" => UI, "event-log" => EVENT_LOG, "projects" => PROJECTS,
-      "projects group" => GROUPS, "project" => PROJECT, "config" => CONFIG, "layout" => LAYOUT, "ask" => ASK, "inbox" => INBOX,
+      "projects group" => GROUPS, "project" => PROJECT, "bundle" => BUNDLE, "config" => CONFIG, "layout" => LAYOUT, "ask" => ASK, "inbox" => INBOX,
       "agent-run" => AGENT_RUN, "handoff" => HANDOFF, "ai" => AI, "lock" => LOCK, "dev" => DEV, "pipeline" => PIPELINE,
       "skills" => SKILLS
     }.freeze

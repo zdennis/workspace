@@ -4,7 +4,7 @@ require "json"
 module Workspace
   # Gets the files of one `workflows.sources` entry. A local entry is checked and
   # answered in place: nothing is copied. A GitHub entry is read with `gh api`
-  # (one directory listing, then one raw fetch per `.yml` file) and written, with
+  # (one directory listing, a second for a `steps/` directory, then one raw fetch per `.yml` file) and written, with
   # a `manifest.json`, into the directory the caller gives (`into:`; the installer
   # stages there and owns the swap into the cache directory
   # `<state_dir>/.workflows-sources/<sha256-of-entry>/`). Credentials stay with
@@ -74,10 +74,15 @@ module Workspace
     def remote(entry, parsed, dir)
       FileUtils.mkdir_p(dir)
       files = {}
-      parsed, items = @client.resolve(entry, parsed) { |candidate| listing(entry, candidate) }
+      parsed, (items, step_items) = @client.resolve(entry, parsed) { |candidate| listing(entry, candidate) }
       items.each do |item|
         AtomicFile.write(File.join(dir, item["name"]), @client.raw(entry, parsed, item["path"]), perm: 0o644)
         files[item["name"]] = item["sha"]
+      end
+      FileUtils.mkdir_p(File.join(dir, "steps")) unless step_items.empty?
+      step_items.each do |item|
+        AtomicFile.write(File.join(dir, "steps", item["name"]), @client.raw(entry, parsed, item["path"]), perm: 0o644)
+        files["steps/#{item["name"]}"] = item["sha"]
       end
       manifest = @client.manifest(entry, parsed, files)
       AtomicFile.write(File.join(dir, MANIFEST), JSON.pretty_generate(manifest) + "\n", perm: 0o644)
@@ -86,10 +91,21 @@ module Workspace
 
     def listing(entry, parsed)
       doc = @client.directory(entry, parsed)
-      if doc.any? { |item| item.is_a?(Hash) && item["type"] == "dir" && item["name"] == "steps" }
-        raise @client.failed(entry, "GitHub sources cannot carry step libraries yet; #{parsed.path} has a steps/ directory", nil)
+      steps = doc.find { |item| item.is_a?(Hash) && item["name"] == "steps" }
+      files = doc.select { |item| usable_file?(item) }.sort_by { |item| item["name"] }
+      [files, steps ? step_files(entry, parsed, steps) : []]
+    end
+
+    # The `.yml` files of the source's `steps/` directory, listed at the same commit. A `steps` that
+    # is a link or a file, or a `.yml` item in it that is a link, refuses the source.
+    def step_files(entry, parsed, steps)
+      unless steps["type"] == "dir" && steps["path"].is_a?(String)
+        raise @client.failed(entry, "#{parsed.path}/steps is a #{(steps["type"] == "symlink") ? "link" : steps["type"]}; a source's steps/ must be a real directory", nil)
       end
-      doc.select { |item| usable_file?(item) }.sort_by { |item| item["name"] }
+      items = @client.directory(entry, parsed, steps["path"]).select { |item| item.is_a?(Hash) && item["name"].to_s.end_with?(".yml") }
+      link = items.find { |item| item["type"] == "symlink" }
+      raise @client.failed(entry, "steps/#{link["name"]} is a link; a source's step library files must be real files", nil) if link
+      items.select { |item| usable_file?(item) }.sort_by { |item| item["name"] }
     end
 
     def usable_file?(item)

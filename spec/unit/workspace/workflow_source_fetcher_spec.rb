@@ -1,5 +1,6 @@
 require "tmpdir"
 require "json"
+require "digest"
 require "spec_helper"
 
 RSpec.describe Workspace::WorkflowSourceFetcher do
@@ -15,10 +16,16 @@ RSpec.describe Workspace::WorkflowSourceFetcher do
       {"type" => "dir", "name" => "sub.yml", "path" => "wf/sub.yml", "sha" => "sha-d"}]
   end
   let(:responses) { {} }
+
+  def sha(ref) = Digest::SHA1.hexdigest(ref)
   let(:runner) do
     ->(argv, chdir:, timeout:) do
       calls << argv
-      key = argv.last
+      if argv.last.include?("/commits/")
+        next responses.fetch(argv.last) if responses.key?(argv.last)
+        next ["#{sha(CGI.unescape(argv.last.split("/commits/").last))}\n", "", true]
+      end
+      key = argv.last.sub("?ref=#{sha("HEAD")}", "")
       next responses.fetch(key) if responses.key?(key)
       next [JSON.generate(listing), "", true] unless argv.include?("-H")
       ["body of #{key}\n", "", true]
@@ -45,25 +52,27 @@ RSpec.describe Workspace::WorkflowSourceFetcher do
       fetcher.fetch(url, into: ref_stage)
 
       manifest = JSON.parse(File.read(File.join(ref_stage, "manifest.json")))
-      expect(manifest).to eq("source" => url, "ref" => "v2", "files" => {"a.yml" => "sha-a", "b.yml" => "sha-b"},
+      expect(manifest).to eq("source" => url, "ref" => "v2", "commit" => sha("v2"), "files" => {"a.yml" => "sha-a", "b.yml" => "sha-b"},
         "installed_at" => "2026-11-09T12:00:00Z")
     end
 
     it "finds a ref holding slashes by trying longer refs while GitHub says the ref is unknown" do
       url = "https://github.com/acme/widgets/tree/me/topic/wf"
-      responses["repos/acme/widgets/contents/topic/wf?ref=me"] = ["", "gh: No commit found for the ref me (HTTP 404)", false]
+      responses["repos/acme/widgets/commits/me"] = ["", "gh: No commit found for SHA: me (HTTP 422)", false]
       result = fetcher.fetch(url, into: stage)
 
       manifest = JSON.parse(File.read(File.join(stage, "manifest.json")))
       expect(manifest["ref"]).to eq("me/topic")
-      expect(calls.map(&:last)).to include("repos/acme/widgets/contents/wf?ref=me%2Ftopic",
-        "repos/acme/widgets/contents/wf/a.yml?ref=me%2Ftopic")
+      expect(manifest["commit"]).to eq(sha("me/topic"))
+      expect(calls.map(&:last)).to include("repos/acme/widgets/commits/me%2Ftopic",
+        "repos/acme/widgets/contents/wf?ref=#{sha("me/topic")}",
+        "repos/acme/widgets/contents/wf/a.yml?ref=#{sha("me/topic")}")
       expect(result.dir).to eq(stage)
     end
 
     it "stops at the first split when the failure is not an unknown ref" do
       url = "https://github.com/acme/widgets/tree/me/topic/wf"
-      responses["repos/acme/widgets/contents/topic/wf?ref=me"] = ["", "gh: Bad credentials (HTTP 401)", false]
+      responses["repos/acme/widgets/commits/me"] = ["", "gh: Bad credentials (HTTP 401)", false]
 
       expect { fetcher.fetch(url, into: stage) }.to raise_error(Workspace::Error, /Bad credentials/)
       expect(calls.size).to eq(1)
@@ -71,19 +80,60 @@ RSpec.describe Workspace::WorkflowSourceFetcher do
 
     it "reports the last split's failure when no split names a ref" do
       url = "https://github.com/acme/widgets/tree/no/such/wf"
-      responses["repos/acme/widgets/contents/such/wf?ref=no"] = ["", "gh: No commit found for the ref no (HTTP 404)", false]
-      responses["repos/acme/widgets/contents/wf?ref=no%2Fsuch"] = ["", "gh: No commit found for the ref no/such (HTTP 404)", false]
+      responses["repos/acme/widgets/commits/no"] = ["", "gh: No commit found for SHA: no (HTTP 422)", false]
+      responses["repos/acme/widgets/commits/no%2Fsuch"] = ["", "gh: No commit found for SHA: no/such (HTTP 422)", false]
 
-      expect { fetcher.fetch(url, into: stage) }.to raise_error(Workspace::Error, %r{ref no/such})
+      expect { fetcher.fetch(url, into: stage) }.to raise_error(Workspace::Error, %r{SHA: no/such})
       expect(calls.size).to eq(2)
     end
 
     it "asks for the raw body with the Accept header on every file" do
       fetcher.fetch(entry, into: stage)
 
-      raw = calls.select { |argv| argv.include?("-H") }
+      raw = calls.select { |argv| argv.include?("-H") && !argv.last.include?("/commits/") }
       expect(raw.size).to eq(2)
       expect(raw).to all(include("Accept: application/vnd.github.raw"))
+    end
+
+    it "asks once for HEAD's commit when no ref is given, with the sha Accept header" do
+      fetcher.fetch(entry, into: stage)
+
+      commit_calls = calls.select { |argv| argv.last.include?("/commits/") }
+      expect(commit_calls).to eq([["gh", "api", "-H", "Accept: application/vnd.github.sha", "repos/acme/widgets/commits/HEAD"]])
+    end
+
+    it "reads the listing and every file at that one commit" do
+      fetcher.fetch(entry, into: stage)
+
+      reads = calls.reject { |argv| argv.last.include?("/commits/") }.map(&:last)
+      expect(reads.size).to eq(3)
+      expect(reads).to all(end_with("?ref=#{sha("HEAD")}"))
+    end
+
+    it "gives one commit's files even when the branch moves after the lookup" do
+      ref_url = "https://github.com/acme/widgets/tree/main/wf"
+      moved = ->(argv, chdir:, timeout:) do
+        calls << argv
+        next ["#{sha("old")}\n", "", true] if argv.last.include?("/commits/")
+        next ["", "gh: Not Found", false] unless argv.last.end_with?("?ref=#{sha("old")}")
+        next [JSON.generate(listing), "", true] unless argv.include?("-H")
+        ["body\n", "", true]
+      end
+
+      result = described_class.new(runner: moved, clock: -> { now }).fetch(ref_url, into: stage)
+
+      expect(result.manifest["commit"]).to eq(sha("old"))
+      expect(Dir.children(stage).sort).to eq(%w[a.yml b.yml manifest.json])
+    end
+
+    it "refuses a reply that is not a commit id" do
+      responses["repos/acme/widgets/commits/HEAD"] = ["<html>nope</html>\n", "", true]
+
+      expect { fetcher.fetch(entry, into: stage) }.to raise_error(Workspace::Error) { |e|
+        expect(e.code).to eq("workflow_source_failed")
+        expect(e.message).to include("no commit id")
+      }
+      expect(calls.size).to eq(1)
     end
 
     it "skips dot-files, directories and non-yml files in the listing" do
@@ -92,26 +142,56 @@ RSpec.describe Workspace::WorkflowSourceFetcher do
       expect(Dir.children(stage).sort).to eq(%w[a.yml b.yml manifest.json])
     end
 
-    it "refuses a source whose directory holds a steps/ directory, before fetching any file" do
-      with_steps = listing + [{"type" => "dir", "name" => "steps", "path" => "wf/steps", "sha" => "sha-s"}]
-      responses["repos/acme/widgets/contents/wf"] = [JSON.generate(with_steps), "", true]
+    describe "a steps/ directory" do
+      let(:steps_dir) { {"type" => "dir", "name" => "steps", "path" => "wf/steps", "sha" => "sha-s"} }
+      let(:steps_listing) do
+        [{"type" => "file", "name" => "z.yml", "path" => "wf/steps/z.yml", "sha" => "sha-z"},
+          {"type" => "file", "name" => "notes.md", "path" => "wf/steps/notes.md", "sha" => "sha-n"},
+          {"type" => "dir", "name" => "deep.yml", "path" => "wf/steps/deep.yml", "sha" => "sha-d"}]
+      end
 
-      expect { fetcher.fetch(entry, into: stage) }.to raise_error(Workspace::Error) { |e|
-        expect(e.code).to eq("workflow_source_failed")
-        expect(e.message).to include("cannot carry step libraries")
-      }
-      expect(calls.size).to eq(1)
-      expect(File.exist?(File.join(stage, "a.yml"))).to be(false)
+      before do
+        responses["repos/acme/widgets/contents/wf"] = [JSON.generate(listing + [steps_dir]), "", true]
+        responses["repos/acme/widgets/contents/wf/steps"] = [JSON.generate(steps_listing), "", true]
+      end
+
+      it "fetches the .yml files into steps/ at the one commit and keys the manifest by steps/NAME.yml" do
+        result = fetcher.fetch(entry, into: stage)
+
+        expect(Dir.children(File.join(stage, "steps"))).to eq(%w[z.yml])
+        expect(File.read(File.join(stage, "steps", "z.yml"))).to eq("body of repos/acme/widgets/contents/wf/steps/z.yml\n")
+        expect(result.manifest["files"]).to eq("a.yml" => "sha-a", "b.yml" => "sha-b", "steps/z.yml" => "sha-z")
+        reads = calls.reject { |argv| argv.last.include?("/commits/") }.map(&:last)
+        expect(reads).to all(end_with("?ref=#{sha("HEAD")}"))
+      end
+
+      it "refuses a steps entry that is a link, before fetching any file" do
+        responses["repos/acme/widgets/contents/wf"] = [JSON.generate(listing + [steps_dir.merge("type" => "symlink")]), "", true]
+
+        expect { fetcher.fetch(entry, into: stage) }.to raise_error(Workspace::Error) { |e|
+          expect(e.code).to eq("workflow_source_failed")
+          expect(e.message).to include("steps is a link")
+        }
+        expect(calls.size).to eq(2)
+        expect(File.exist?(File.join(stage, "a.yml"))).to be(false)
+      end
+
+      it "refuses a steps entry that is a file" do
+        responses["repos/acme/widgets/contents/wf"] = [JSON.generate(listing + [steps_dir.merge("type" => "file")]), "", true]
+
+        expect { fetcher.fetch(entry, into: stage) }.to raise_error(Workspace::Error, /steps is a file/)
+      end
+
+      it "refuses a .yml link inside steps/" do
+        responses["repos/acme/widgets/contents/wf/steps"] = [JSON.generate(steps_listing + [{"type" => "symlink", "name" => "l.yml", "path" => "wf/steps/l.yml", "sha" => "x"}]), "", true]
+
+        expect { fetcher.fetch(entry, into: stage) }.to raise_error(Workspace::Error, /steps\/l.yml is a link/)
+        expect(File.exist?(File.join(stage, "a.yml"))).to be(false)
+      end
     end
 
-    it "does not mind a file named steps" do
-      ok = listing + [{"type" => "file", "name" => "steps", "path" => "wf/steps", "sha" => "x"}]
-      responses["repos/acme/widgets/contents/wf"] = [JSON.generate(ok), "", true]
-
-      expect(fetcher.fetch(entry, into: stage).local).to be(false)
-    end
-
-    it "raises on a later file failure and leaves the staging directory to the caller" do
+    it "raises on a later file failure
+ and leaves the staging directory to the caller" do
       responses["repos/acme/widgets/contents/wf/b.yml"] = ["", "HTTP 404", false]
 
       expect { fetcher.fetch(entry, into: stage) }.to raise_error(Workspace::Error) { |e| expect(e.code).to eq("workflow_source_failed") }

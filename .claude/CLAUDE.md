@@ -25,6 +25,7 @@ New per-file detail goes there, never here.
 - `lib/workspace/workflow_review_spec.rb` — Parses the `reviewers:` and step `review:` parts of a workflow definition.
 - `lib/workspace/workflow_fan_out_spec.rb` — Checks a `fan_out` group's siblings for checkout contention: guards and `produces` overlap.
 - `lib/workspace/workflow_definition.rb` — One workflow definition (YAML): checks every key, collects problems and fills defaults, `on_fail: stop` included.
+- `lib/workspace/workflow_needs_parser.rb` — The strict parse of a definition's `needs:` mapping, and the plain relative path rule.
 - `lib/workspace/workflow_extends.rb` — Resolves a definition's `extends:` against its parent definitions.
 - `lib/workspace/workflow_imports.rb` — Resolves a definition's step `import:` entries against step library files and lays the host step's keys over each.
 - `lib/workspace/workflow_lint.rb` — `workflow validate`'s checks that need the person's setup, as warnings.
@@ -72,7 +73,7 @@ New per-file detail goes there, never here.
 - `lib/workspace/workflow_review_round.rb` — Delivers a review round: opens or reuses the review window and types the instructions.
 - `lib/workspace/workflow_review_orphans.rb` — Finds and closes left-over review windows.
 - `lib/workspace/review_verdict_proof.rb` — Proves a verdict file was written by the review pane, from the hook event log.
-- `lib/workspace/review_branch_moved.rb` — Whether a review round's branch head moved since the attempt's stored remote reading; an absent or unread baseline checks nothing, an unread fresh read is a problem, never a move.
+- `lib/workspace/review_branch_moved.rb` — Whether a review round's branch head moved since the attempt's stored remote reading.
 - `lib/workspace/review_output_gate.rb` — Decides what of a review's output is actionable and what its verdict resolves to.
 - `lib/workspace/workflow_guard.rb` — Checks that a `guard:` step left the checkout alone; also review-round snapshots.
 - `lib/workspace/workflow_require.rb` — Checks a step's `require:` proofs.
@@ -113,7 +114,7 @@ New per-file detail goes there, never here.
 - `lib/workspace/workflow_turn_stuck.rb` — Which pane a step waits on, and whether its recorded hang stands, from the run and a pane row.
 - `lib/workspace/workflow_sweep_rows.rb` — Helpers the two sweep classes share for building rows.
 - `lib/workspace/workflow_sweep_actions.rb` — Turns a sweep's rows into the `next_actions` of `workflow sweep --json`.
-- `lib/workspace/workflow_recover.rb` — `workflow recover`: after a reboot, restores workspaces whose going runs no person holds, restarts mid-turn steps (limited per run) and wakes runs between turns.
+- `lib/workspace/workflow_recover.rb` — `workflow recover`: after a reboot, restores workspaces whose going runs no person holds and wakes or restarts the runs.
 - `lib/workspace/sweep_schedule.rb` — The opt-in launchd entry that runs `workflow sweep`.
 - `lib/workspace/workflow_check.rb` — Runs a step's `status:` command with a time limit, logging output.
 - `lib/workspace/status_scope.rb` — The one rule for which workspaces a status command reports on.
@@ -123,19 +124,20 @@ New per-file detail goes there, never here.
 - `lib/workspace/workflow_nudger.rb` — The daemon's part that starts `workflow advance` when a bound pane's turn ends.
 - `lib/workspace/workflow_config.rb` — Reads the global default workflow packs.
 - `lib/workflows/` — The workflow presets that ship (rpiv, rpiv-auto-approve, rpiv-auto-approve-v2, pr-feedback, investigate, explore, explore-to-queue, explore-parallel, bugfix, deliver).
-- `lib/workspace/commands/workflow.rb` — The `workflow` and `step` subcommands: shows definitions, starts a run in a workspace's agent pane, shows where runs stand, and lets a person move one (resume, cancel, approve, reject) or the run's own agent report on its step.
+- `lib/workspace/commands/workflow.rb` — The `workflow` and `step` subcommands: definitions, starting runs, status, and a person's or agent's moves on a run.
 - `lib/workspace/workflow_argv.rb` — Turns the string of a `require: exec:` entry into an argument vector, checks it, and fills in its placeholders.
 - `lib/workspace/workflow_exec_program.rb` — The one rule for whether the program of a `require: exec:` entry (argument 1 of its argv) can run.
 - `lib/workspace/workflow_files.rb` — The one writer of a user's workflow definitions, `config.workflows_dir/ID.yml`.
-- `lib/workspace/workflow_run_files.rb` — Lists the files a workflow run keeps, from the run's own JSON: each attempt's prompt and check and proof logs (when recorded) and each step's `produces` entries.
+- `lib/workspace/workflow_run_files.rb` — Lists the files a workflow run keeps, from the run's own JSON: attempt logs and each step's `produces` entries.
 - `lib/workspace/workflow_source.rb` — The semantic parse of one `workflows.sources` entry.
 - `lib/workspace/workflow_source_dirs.rb` — Answers the directories the catalog reads workflow sources from: one slot per entry of the global `workflows.sources`, in list order.
 - `lib/workspace/library_source_dirs.rb` — Answers the directories the library reads library sources from: one slot per entry of the global `library.sources`, in list order.
 - `lib/workspace/github_source_client.rb` — The `gh api` mechanics a source fetcher shares: runner and timeout, `/tree/` split resolution, endpoints, listings and the manifest shape.
 - `lib/workspace/library_source_fetcher.rb` — Gets the files of one `library.sources` entry: one body file per entry of each library kind.
-- `lib/workspace/library_source_installer.rb` — Installs the `library.sources` entries into the global library: checks every entry first, refuses a bad or conflicting source whole, writes the rest, removes what a source dropped.
+- `lib/workspace/library_source_installer.rb` — Installs the `library.sources` entries into the global library, refusing a bad or conflicting source whole.
 - `lib/workspace/workflow_source_fetcher.rb` — Gets the files of one `workflows.sources` entry.
 - `lib/workspace/workflow_source_installer.rb` — Installs the `workflows.sources` entries: stages each one, checks every `.yml` file in it and refuses a source with any bad file whole.
+- `lib/workspace/workflow_source_check.rb` — Checks one staged directory of workflow definitions as a named catalog layer, and says which ids it would shadow.
 
 ### Agent daemon (`docs/architecture/agentd.md`)
 
@@ -191,26 +193,26 @@ New per-file detail goes there, never here.
 - `lib/workspace/core/agent_protocol.rb` — The agent daemon's socket messages in one pure module.
 - `spec/support/agentd_parts_helper.rb` — Spec helper that builds a `Commands::Agent` through the real builders.
 - `lib/workspace/agent_snapshot_client.rb` — Asks one workspace's agent daemon for its session snapshot over the daemon's Unix socket, with a bound on how long it waits for the reply.
-- `lib/workspace/agent_status_requests.rb` — The status requests one agent daemon has open: at most one per pane, each tied to the pane's id and the pid tmux started in it, and each expiring.
+- `lib/workspace/agent_status_requests.rb` — The status requests one agent daemon has open: at most one per pane, each expiring.
 - `lib/workspace/agentd_config.rb` — Reads the `agentd:` block from a project's YAML config, as written by `workspace config set agentd.poll_interval <duration>`.
 - `lib/workspace/commands/agent_status.rb` — `agent status request` and `agent status post`: asking an agent pane for a status line, and an agent answering.
 - `lib/workspace/commands/handoff.rb` — `handoff check|new`: types a save-state prompt into a pane over its context threshold, then starts a fresh agent session.
-- `lib/workspace/commands/hooks.rb` — `hooks uninstall --agent KIND`: takes workspace's hooks back out of a coding agent's own settings file, leaving the person's own hooks and every other key as they were.
-- `lib/workspace/commands/restart_agent.rb` — Asks a workspace's agent daemon to restart the coding agent in one named pane: type `/clear`, confirm its context usage dropped, then type a prompt.
+- `lib/workspace/commands/hooks.rb` — `hooks uninstall --agent KIND`: takes workspace's hooks out of a coding agent's settings file, leaving the rest.
+- `lib/workspace/commands/restart_agent.rb` — Asks a workspace's agent daemon to restart the coding agent in one named pane.
 - `lib/workspace/commands/session_event.rb` — Receives one hook event from a coding agent and forwards it to that workspace's agent daemon.
 - `lib/workspace/delivery_log.rb` — The file hook events the daemon never got are recorded in: one line each, newest last, so a hook that reaches no daemon is findable without --debug.
-- `lib/workspace/handoff_config.rb` — Reads the `handoff:` block from a project's YAML config, as written by `workspace config set handoff.threshold <pct>` (and the two prompt override keys).
-- `lib/workspace/hook_event_log.rb` — One agent daemon's high-rate log of hook events: `<dir>/<workspace>.jsonl`, one typed JSON line per tool call, permission request and its end, notification, sub-agent, session and prompt, plus the `agent_status` lines agents post (`agent status post`).
-- `lib/workspace/hooks_config.rb` — Reads the global `codex.hooks.install` key, as written by `workspace config set`: whether `start` installs workspace's hooks into Codex's user-level `hooks.json`.
-- `lib/workspace/tool_input_summary.rb` — The short, safe summary of a tool call's input that `tool_started` and `tool_finished` lines carry as `input`: the first line of a Bash command, the file a file tool works on, a search's pattern, a fetch's URL.
-- `lib/workspace/commands/daemon.rb` — Reads and controls a workspace's agent daemon from outside it: whether it is answering and which process it is, the tail of its log, and a restart that stops it and starts a fresh one detached.
+- `lib/workspace/handoff_config.rb` — Reads the `handoff:` block from a project's YAML config (`handoff.threshold` and the two prompt keys).
+- `lib/workspace/hook_event_log.rb` — One agent daemon's log of hook events: `<dir>/<workspace>.jsonl`, one typed JSON line each.
+- `lib/workspace/hooks_config.rb` — Reads the global `codex.hooks.install` key: whether `start` installs workspace's hooks into Codex's `hooks.json`.
+- `lib/workspace/tool_input_summary.rb` — The short, safe summary of a tool call's input that `tool_started` and `tool_finished` lines carry.
+- `lib/workspace/commands/daemon.rb` — Reads and controls a workspace's agent daemon from outside: status, log tail and restart.
 - `lib/workspace/commands/ensure_agent.rb` — Makes sure a workspace has an agent daemon (`agentd`) answering on its socket, starting one detached when it doesn't.
 - `lib/workspace/daemon_watch.rb` — One stream of a workspace's workflow decision lines and its runs' events, oldest first, with one cursor that resumes both.
 - `lib/workspace/permission_policy.rb` — Decides allow, ask or deny for an agent tool call from layered rules, deny first, matching each piece of a Bash command.
 - `lib/workspace/permission_policy_config.rb` — Builds the permission policy for a workspace from every config layer and its bound run, or nothing on any error.
 - `lib/workspace/goal_reader.rb` — Reads one workspace's goal for the agent daemon from its own monitor, plan, spine, asks and runs, never running git per call.
-- `lib/workspace/goal_watch.rb` — The daemon's fan-out subscriber that records `goal_changed` in the event log when a workspace's goal state, waiting_on, step or next event changes, debounced.
-- `lib/workspace/work_watch.rb` — The daemon's fan-out subscriber that records `work_changed` in the event log when a work item of a workspace is new, changes state or reason code, or is gone, debounced.
+- `lib/workspace/goal_watch.rb` — The daemon's fan-out subscriber that records `goal_changed` in the event log when a goal changes, debounced.
+- `lib/workspace/work_watch.rb` — The daemon's fan-out subscriber that records `work_changed` in the event log when a work item changes, debounced.
 
 ### Templates (`docs/architecture/template.md`)
 
@@ -233,14 +235,14 @@ New per-file detail goes there, never here.
 - `lib/workspace/legacy_tmuxinator_templates.rb` — Shas of shipped tmuxinator templates, to tell an edited installed copy from a stock one.
 - `lib/workspace/tmuxinator_template_config.rb` — Reads which tmuxinator template set a workspace selects.
 - `lib/library/template/default/` — The built-in `default` tmuxinator template set.
-- `lib/workspace/tmuxinator_report.rb` — Builds the document behind `workspace tmux show --json`: a workspace's tmuxinator file as session fields, windows and panes, with what each pane's command looks like and what tmux is running now.
+- `lib/workspace/tmuxinator_report.rb` — Builds the document behind `workspace tmux show --json`: a tmuxinator file as session, windows and panes.
 - `lib/workspace/commands/update_pane_command.rb` — Updates a pane's shell command in a project's tmuxinator config file.
 
 ### CLI (`docs/architecture/cli.md`)
 
 - `bin/workspace` — Entry point; calls `Workspace.build_cli.run(ARGV)`.
 - `lib/workspace.rb` — Module root and the `build_cli` composition root, plus the public `build_agentd_parts`, `build_agent_daemon` and `build_workflow_engine` builders.
-- `lib/workspace/errors.rb` — `Workspace::Error` and its subclasses (`UsageError`, `ConfigParseError`, `UnsavedWorkError`), carrying the stable `code`, `details` and `retry` of the `--json` error envelope; loads alone.
+- `lib/workspace/errors.rb` — `Workspace::Error` and its subclasses, carrying the stable `code`, `details` and `retry` of the `--json` error envelope.
 - `lib/workspace/cli.rb` — CLI dispatch, OptionParser definitions and simple command methods; routes verbs to family parsers.
 - `lib/workspace/cli/invocation.rb` — `CLI::Invocation`, the frozen value of one run (streams, exit handler, flags, env).
 - `lib/workspace/cli/common.rb` — `CLI::Common`, the shared output, exit, help, JSON-error and editor helpers.
@@ -253,12 +255,13 @@ New per-file detail goes there, never here.
 - `lib/workspace/cli/agent.rb` — `CLI::Agent`, the `agent`, `agentd`, `daemon`, `sessions` and `review` verb family parser.
 - `lib/workspace/cli/agent_run.rb` — `CLI::AgentRun`, the `agent-run` and `handoff` verb family parser.
 - `lib/workspace/cli/ai.rb` — `CLI::Ai`, the `ai` verb family parser.
-- `lib/workspace/commands/self_update.rb` — `self-update`: restarts the agent daemons, then re-installs library and workflow sources, continuing past a failed step.
+- `lib/workspace/commands/self_update.rb` — `self-update`: restarts the agent daemons, then re-installs library and workflow sources and the bundles, continuing past a failed step.
 - `lib/workspace/cli/project.rb` — `CLI::Project`, the `project` verb family parser: `project defaults [install|export]` and the flags each takes.
 - `lib/workspace/commands/ai.rb` — The `ai` verbs: `list`/`status` rows over the daemon's snapshot (raw-tmux agents included, not restartable) and `restart` through the daemon.
 - `lib/workspace/commands/ai_monitor.rb` — `ai monitor`: binds the calling pane to the `ai-monitor` pack and execs the default agent on it.
-- `lib/workspace/cli/session_event_wiring.rb` — `CLI::SessionEventWiring.build`, the one construction of `Commands::SessionEvent` and its guards, which takes the objects `build_cli` shares and builds the rest, without needing `lib/workspace.rb`.
-- `lib/workspace/cli/session_event_entry.rb` — The fast `session-event` path `bin/workspace` takes before loading `lib/workspace`: checks the argv, loads only the hook's files and builds the command through `SessionEventWiring`, passing SessionStart, SessionEnd and PermissionRequest to the full CLI.
+- `lib/workspace/cli/bundle.rb` — `CLI::Bundle`, the `bundle` verb family parser.
+- `lib/workspace/cli/session_event_wiring.rb` — `CLI::SessionEventWiring.build`, the one construction of `Commands::SessionEvent` and its guards.
+- `lib/workspace/cli/session_event_entry.rb` — The fast `session-event` path `bin/workspace` takes before loading `lib/workspace`.
 - `lib/workspace/cli/hook_deadline.rb` — `CLI::HookDeadline`, the thread that ends a `session-event` process with exit 0 when its run takes too long.
 - `lib/workspace/cli/pipeline.rb` — `CLI::Pipeline`, the deprecated `pipeline` verb family.
 - `lib/workspace/cli/plan_spine.rb` — `CLI::PlanSpine`, the `plan`, `spine`/`journey` and `goal` verb family parser.
@@ -269,7 +272,7 @@ New per-file detail goes there, never here.
 - `script/record-cli-golden` — Rewrites the CLI golden fixtures.
 - `script/record-cli-coverage OUT` — Records the CLI specs' coverage of `commands/` files.
 - `spec/support/cli_test_helpers.rb` — The CLI's spec fakes and `CLITestHelpers.build_cli`.
-- `lib/workspace/help_json.rb` — `--help --json`: decides whether a command line truly asks for a help page in JSON, and turns the page text the command prints into one document, so the JSON and the text are the same words and cannot drift.
+- `lib/workspace/help_json.rb` — `--help --json`: turns the help page text into one JSON document, so text and JSON can't drift.
 
 ### Work queue (`docs/architecture/work-queue.md`)
 
@@ -283,7 +286,7 @@ New per-file detail goes there, never here.
 - `lib/workspace/work_queue_task_list.rb` — Parses and checks a `tasks.json` task list, naming every problem at once, and orders its tasks by `needs`.
 - `lib/workspace/work_queue_task_adds.rb` — Adds a checked task list to a work queue in one transaction, all or none, and says what came of each task.
 - `lib/workspace/work_queue_task_list_source.rb` — Finds a task list in a file or a run's `tasks.json`.
-- `lib/workspace/work_queue_limits.rb` — The one reading of a work queue's used runs and tokens against its limits, with the pause at the limit and the enable action that asks for new ones.
+- `lib/workspace/work_queue_limits.rb` — The one reading of a work queue's used runs and tokens against its limits, with the pause and the enable action.
 - `lib/workspace/start_queue_adapter.rb` — The queue store factory and daemon ensurer `start` holds, in place of `Commands::WorkQueue`.
 - `lib/workspace/work_queue_starters.rb` — The `workflow` and `go` starters of a queue item, run in the queue workspace's checkout.
 - `lib/workspace/work_queue_worktree.rb` — Chooses a queue item's own worktree, stores it on the item under its claim, then starts the run in it.
@@ -292,11 +295,28 @@ New per-file detail goes there, never here.
 - `lib/workspace/work_queue_branch_check.rb` — Says whether a run's checkout is as its work queue item found it: branch, start commit and a clean tree.
 - `lib/workspace/work_queue_look.rb` — Says, before a pass takes the queue's lock, whether the current item's run is going or waits for a person; may end one that gave up.
 - `lib/workspace/work_queue_member_rule.rb` — Says which members of a project a queue item may ever run in, and why not in the others.
-- `lib/workspace/work_queue_project_advance.rb` — `WorkQueueProjectAdvance#call(project:, members:)`: one pass of a project's work queue, starting each item in the first member that can take it.
+- `lib/workspace/work_queue_project_advance.rb` — `WorkQueueProjectAdvance#call(project:, members:)`: one pass of a project's work queue.
 - `lib/workspace/work_queue_desk.rb` — The agent daemon's part that starts `work-queue advance` after a turn ends and on its scan.
 - `lib/workspace/work_queue_project_desk.rb` — The agent daemon's sibling desk that starts `work-queue advance --project` for the workspace's project, triggered the same way.
 - `lib/workspace/commands/work_queue.rb` — `work-queue` verbs over a workspace's queue and history: add, list, show, skip, cancel, advance and the rest.
 - `lib/workspace/cli/work_queue.rb` — `CLI::WorkQueue`, the `work-queue` (`wq`) verb family parser: checks each verb's flags, parses dates and wraps results as documents.
+
+### Bundles (`docs/architecture/bundle.md`)
+
+- `lib/workspace/bundle_store.rb` — The record of installed bundles, their snapshots and the install lock.
+- `lib/workspace/bundle_yaml.rb` — Reads a bundle's YAML text, refusing what YAML readers disagree on.
+- `lib/workspace/bundle_manifest.rb` — Parses `bundle.yml`: id, version, needs and description.
+- `lib/workspace/bundle_contents.rb` — Refuses what a bundle may never install: hooks, loosened permissions, agent settings files, links.
+- `lib/workspace/bundle_fetcher.rb` — Copies a whole bundle, from GitHub at one commit or a local directory, into a staging directory.
+- `lib/workspace/bundle_commands.rb` — Lists every command a bundle holds, by place, and what changed between two lists.
+- `lib/workspace/bundle_settings.rb` — Pure merge and undo of a bundle's settings in one project's settings.
+- `lib/workspace/bundle_parts_in_use.rb` — Names the workflows outside a bundle that build on parts a removal or an update takes away.
+- `lib/workspace/bundle_planner.rb` — Stages a bundle, checks it whole and plans what an install changes, without installing.
+- `lib/workspace/bundle_settings_file.rb` — Writes or deletes a project's settings file for a bundle, under its lock, unless it changed.
+- `lib/workspace/bundle_installer.rb` — Installs a bundle under the install lock: plan, command gate, then library, snapshot and settings.
+- `lib/workspace/bundle_status.rb` — Compares each recorded bundle with the disk, offline: what is missing, changed or unreadable.
+- `lib/workspace/bundle_remover.rb` — Takes an installed bundle back out: settings, snapshot, library entries, then its record.
+- `lib/workspace/commands/bundle.rb` — The `bundle` verbs `install`, `list` and `remove`: their text, and the commands a refusal prints.
 
 ### Locks, plan, spine, inbox (`docs/architecture/locks-plan-spine-inbox.md`)
 
@@ -337,21 +357,21 @@ New per-file detail goes there, never here.
 - `lib/workspace/run_result_cleaner.rb` — Removes old run files in `~/.workspace-runs`.
 - `lib/workspace/commands/ask.rb` — Records a question an unattended agent hits, along with the default it took, so the agent can keep going instead of blocking on a person.
 - `lib/workspace/commands/dev.rb` — Starts, stops, and inspects a repository's single dev environment, guarded by the repo-wide `devenv` lock.
-- `lib/workspace/commands/goal.rb` — `goal show [REF]` and `goal list`: where a goal is at each level (the goal, its journey stage, its workflow step, the agent's turn, the tool call), what it waits for and on whom.
+- `lib/workspace/commands/goal.rb` — `goal show [REF]` and `goal list`: where a goal is at each level, what it waits for and on whom.
 - `lib/workspace/commands/lock.rb` — Coordinates agents sharing a resource (first: edits to a shared worktree) through one flock-guarded lock store per repository.
-- `lib/workspace/commands/plan_task.rb` — `workspace plan task add|set-state|set-title|move`: changes one task line of a workspace's plan so people, agents and the app need not edit the Markdown by hand.
-- `lib/workspace/commands/spine_init.rb` — `spine init`: copies a spine template (a library entry of kind `spine`) into the `spine/` folder of a workspace's notes directory, filling `{{WORKSPACE}}`, `{{BRANCH}}` and `{{TITLE}}`.
+- `lib/workspace/commands/plan_task.rb` — `workspace plan task add|set-state|set-title|move`: changes one task line of a workspace's plan.
+- `lib/workspace/commands/spine_init.rb` — `spine init`: copies a spine template into the notes directory's `spine/` folder, filling its placeholders.
 - `lib/workspace/goal_state.rb` — The goal's one `state`, who it waits on and the event that moves it on, worked out from the plan, run and pane states.
 - `lib/workspace/goal_levels.rb` — Picks a goal's stage, pane, turn and step from a snapshot member, its run and its plan.
 - `lib/workspace/lock_audit_log.rb` — Append-only audit log for one lock namespace, written to `locks.jsonl` next to that namespace's `locks.json`.
-- `lib/workspace/lock_enforcer.rb` — Denies an Edit/Write/MultiEdit/NotebookEdit tool call when this namespace's `edit` lock is held by another agent, and releases every lock this agent holds when its session ends or is cleared.
-- `lib/workspace/lock_reaper.rb` — Reaps crashed lock holders and waiters from the session-monitor daemon, so `workspace lock status` and `workspace sessions` stop showing a dead agent's hold even when no lock op comes along to reap it.
-- `lib/workspace/plan_progress_watcher.rb` — Watches one workspace's plan file and records `plan_progress` in the event log when its `## Tasks` checklist changes, however the file was edited (a plan verb, an agent, an editor).
-- `lib/workspace/spine_config.rb` — Reads `spine.template` and `spine.auto`, as written by `workspace config set`: which spine template `spine init` and `start` use, and whether `start` runs `spine init` on its own.
+- `lib/workspace/lock_enforcer.rb` — Denies an edit tool call when another agent holds the `edit` lock, and releases an agent's locks when its session ends.
+- `lib/workspace/lock_reaper.rb` — Reaps crashed lock holders and waiters from the session-monitor daemon.
+- `lib/workspace/plan_progress_watcher.rb` — Watches a workspace's plan file and records `plan_progress` in the event log when its `## Tasks` change.
+- `lib/workspace/spine_config.rb` — Reads `spine.template` and `spine.auto`: which spine template `spine init` and `start` use, and whether `start` inits.
 - `lib/workspace/spine_evaluator.rb` — The verdict on a workspace's stages: a port of the app's `src/core/spine/model.ts`, so the CLI and the app judge a stage alike.
 - `lib/workspace/spine_facts.rb` — The plan, branch, pull request, review and pane facts a workspace's stages are judged against, by the same rules as the app.
 - `lib/workspace/spine_owner_report.rb` — Records `spine_changed` with `change: "owner_finished"` when the agent that owns a started stage ends its turn.
-- `lib/workspace/spine_writer.rb` — Rewrites frontmatter keys of one spine stage file: any set of `status`, `note` and `owner`, plus `updated` and `updated_by` on every write, and resets a `check:` on a status change.
+- `lib/workspace/spine_writer.rb` — Rewrites frontmatter keys of one spine stage file, stamping `updated` and `updated_by` on every write.
 
 ### Panes and session monitor (`docs/architecture/panes.md`)
 
@@ -381,10 +401,10 @@ New per-file detail goes there, never here.
 - `lib/workspace/capture_text.rb` — The pure line, cap, cursor and screen-diff rules of `capture --json` and `capture --follow --json`.
 - `lib/workspace/capture_follow.rb` — The polling loop of `capture --follow --json`: diffs each capped screen and writes one flushed JSON line per change.
 - `lib/workspace/commands/capture.rb` — Reads a tmux pane's scrollback buffer and writes it to output.
-- `lib/workspace/commands/sessions.rb` — Shows which panes in a workspace are running a coding agent, whether each is working, idle, or waiting on a person, and what sub-agents they have started.
-- `lib/workspace/commands/wait_until_content.rb` — Polls a tmux pane's scrollback until it contains a target string, then execs a follow-up command so it replaces this process and owns the terminal (direct Ctrl-C, untouched STDIN/STDOUT/STDERR).
+- `lib/workspace/commands/sessions.rb` — Shows which panes run a coding agent, whether each is working, idle or waiting, and its sub-agents.
+- `lib/workspace/commands/wait_until_content.rb` — Polls a tmux pane's scrollback until it holds a target string, then execs a follow-up command.
 - `lib/workspace/session_workspace.rb` — The one map from a tmux session to the workspace whose agentd owns it.
-- `lib/workspace/tmuxinator_config_names.rb` — Lists the sorted workspace names that have a tmuxinator config, template files left out; a stand-in for `ProjectConfig` where only `available_projects` is needed.
+- `lib/workspace/tmuxinator_config_names.rb` — Lists the sorted workspace names that have a tmuxinator config, a stand-in for `ProjectConfig#available_projects`.
 - `lib/workspace/tmux_pane.rb` — Resolves a pane specification to a tmux pane index.
 - `lib/workspace/transcript_label.rb` — Reads the title and last prompt Claude Code keeps in a session's transcript, so `sessions --json` can label a pane by what it is doing.
 - `lib/workspace/scan_slot_limiter.rb` — Bounds how many session monitors scan at once, machine-wide.
@@ -392,10 +412,10 @@ New per-file detail goes there, never here.
 - `lib/workspace/commands/resize.rb` — Resizes tmux panes for a running workspace project.
 - `lib/workspace/commands/statusline.rb` — `statusline`: Claude Code's `statusLine` command; records the pane's context reading and prints the status line.
 - `lib/workspace/context_reasons.rb` — Shared reason strings and fix hint for a coding-agent pane whose context usage percentage can't be determined right now.
-- `lib/workspace/context_store.rb` — Persists the most recent context-window reading for each tmux pane running `workspace statusline`, so `sessions --json` and `workspace handoff check` can report it without depending on Claude's status line having just rendered.
+- `lib/workspace/context_store.rb` — Persists the latest context-window reading for each pane running `workspace statusline`.
 - `lib/workspace/statusline_renderer.rb` — Builds Claude Code's status line: model, directory, git branch, a context usage bar, session cost, and turn duration.
 - `lib/workspace/commands/restore.rb` — `restore`: brings back the coding-agent panes a reboot or tmux restart took, from the session ledger.
-- `lib/workspace/commands/send.rb` — Types into one named pane of a workspace's tmux session, straight through tmux (no agent daemon needed): either literal text, or tmux key names such as `Escape` or `C-c`.
+- `lib/workspace/commands/send.rb` — Types literal text or tmux key names into one named pane of a workspace's session, straight through tmux.
 - `lib/workspace/commands/fan_out.rb` — Sends one message to the main agent pane of every running workspace that matches.
 - `lib/workspace/commands/run.rb` — Sends a shell command to a specific pane in a running project's tmux session.
 
@@ -476,7 +496,7 @@ New per-file detail goes there, never here.
 - `lib/workspace/timed_process.rb` — Runs one command with a time limit and no prompt.
 - `lib/workspace/tty_processes.rb` — Lists the command names of the processes on one `/dev/ttysN` terminal, through `ps`.
 - `lib/workspace/gateway_window_match.rb` — The strict rule for whether an iTerm window is a leftover tmux -CC gateway window, from its screen, launch commands and tty commands.
-- `lib/workspace/gateway_window_closer.rb` — After a stop kills its tmux sessions, closes each target's iTerm window, by recorded uid or by a detached gateway window match, and warns instead of failing.
+- `lib/workspace/gateway_window_closer.rb` — After a stop kills its tmux sessions, closes each target's iTerm window, warning instead of failing.
 - `lib/workspace/commands/pull_request.rb` — `pr create`: finds or creates the branch's pull request.
 - `lib/workspace/workspace_checkout.rb` — Resolves the workspace, checkout path and branch a command works on.
 - `lib/workspace/commands/rebase.rb` — `rebase --onto local|update|remote`.
@@ -512,24 +532,24 @@ New per-file detail goes there, never here.
 - `spec/unit/dependency_direction_spec.rb` — Checks the tree against the dependency-direction rules and the allow-list.
 - `lib/workspace/terminal_text.rb` — The one escaper for text printed to a terminal.
 - `script/hook-timeline` — Times a headless Claude Code session's hooks through logging shims and prints per-hook medians, the PreToolUse-to-PostToolUse gap X and the predicted Read delta.
-- `script/hook-latency` — Prints n, median and p90 of a workspace's tool_started-to-tool_finished delta from its hook event log, or with `--process N` the median wall time of `session-event` run in a throwaway HOME.
-- `script/permission-replay` — Replays logged Bash permission dialogs through `PermissionPolicy` offline, under today's config and an optional `--rules` candidate, to measure what a rule set would auto-allow.
-- `script/r4-damaged-run` — Applies damaged-run-file and stale-lock faults to a run holding a lock in a throwaway HOME and prints how each `bin/workspace` command met them, as a Markdown table or `--json`.
-- `script/r2-reboot-drill` — Runs the R2 reboot drill in a throwaway HOME under `/tmp`: a no-remote clone, a headless lab workspace, calculator2 runs killed at research, plan review or verify and then recovered, and a per-kill table.
-- `script/side-by-side-specs` — Runs the suite alone and in pairs in two throwaway worktrees of one commit, records each run, and reports wall times, load and the spec files that failed only side by side, as text or `--json`.
+- `script/hook-latency` — Prints n, median and p90 of a workspace's tool_started-to-tool_finished delta, or `session-event` wall time.
+- `script/permission-replay` — Replays logged Bash permission dialogs through `PermissionPolicy` offline, to measure what a rule set would allow.
+- `script/r4-damaged-run` — Applies damaged-run-file and stale-lock faults to a run in a throwaway HOME and prints how each command met them.
+- `script/r2-reboot-drill` — Runs the R2 reboot drill in a throwaway HOME: runs killed at a step, then recovered, with a per-kill table.
+- `script/side-by-side-specs` — Runs the suite alone and in pairs in two throwaway worktrees and reports wall times and side-by-side failures.
 
 - State tracked in `~/.workspace-state.json`
 - Configs installed to `~/.config/tmuxinator/`
-- `lib/workspace/bookkeeping_exclude.rb` — Keeps the files workspace writes for its own bookkeeping out of `git status` and review diffs: its `.workspace-backup-*` copies, and a settings file it created.
+- `lib/workspace/bookkeeping_exclude.rb` — Keeps the files workspace writes for its own bookkeeping out of `git status` and review diffs.
 - `lib/workspace/branch_name_picker.rb` — Asks a headless coding agent for a short branch name for a piece of free text.
 - `lib/workspace/byte_size.rb` — Parses byte sizes for config values: a byte count or a number with a KB, MB or GB suffix.
-- `lib/workspace/commands/binding.rb` — Binds a tmux pane to a workflow run, a PR review or a library play, so the SessionStart hook can remind the agent in that pane of its subject after a restart, `/clear`, resume or compaction.
+- `lib/workspace/commands/binding.rb` — Binds a tmux pane to a workflow run, a PR review or a library play, for the SessionStart hook's reminder.
 - `lib/workspace/commands/capabilities.rb` — Prints what this CLI can do, so a caller can ask instead of comparing version numbers.
 - `lib/workspace/commands/claude.rb` — Deactivates and reactivates Claude in project tmux panes.
 - `lib/workspace/commands/cleanup.rb` — Detects and removes zombie sessions from state.
 - `lib/workspace/commands/cleanup_leftovers.rb` — `cleanup --leftovers`: closes what gone workspaces left open.
 - `lib/workspace/commands/config.rb` — Sets, reads, and unsets a config key by dotted key (`workspace config set/get/unset`), so callers don't need to hand-edit YAML.
-- `lib/workspace/commands/finish.rb` — Finishes a worktree project: verifies its branch is clean and fully pushed (optionally opening a PR with `gh`), then removes it the same way Commands::Kill does.
+- `lib/workspace/commands/finish.rb` — Finishes a worktree project: verifies its branch is clean and pushed (optionally opening a PR), then removes it like Kill.
 - `lib/workspace/commands/focus.rb` — Brings a project's iTerm window to the front, optionally shaking or highlighting it.
 - `lib/workspace/commands/groups.rb` — `projects group create|add|list|show`: named groups of repositories ({Workspace::ProjectGroups}).
 - `lib/workspace/commands/instructions.rb` — `workspace instructions compose`: prints the instructions built from library packs for the pane and project it is run in.
@@ -539,42 +559,42 @@ New per-file detail goes there, never here.
 - `lib/workspace/commands/lookup.rb` — Finds workspace project names by worktree path or branch name.
 - `lib/workspace/commands/parent.rb` — Prints the parent workspace of the current (or given) workspace.
 - `lib/workspace/commands/project_actions.rb` — Project-wide actions: one verb applied to every workspace in a project (a repository's main checkout plus its linked worktrees).
-- `lib/workspace/commands/projects.rb` — Lists projects (each repository's main checkout plus its linked worktrees, with the workspaces (tmuxinator configs) that belong to it) and shows one project's local facts.
+- `lib/workspace/commands/projects.rb` — Lists projects (a main checkout plus its linked worktrees and their workspaces) and shows one project's local facts.
 - `lib/workspace/commands/prune.rb` — Removes worktree-backed workspace projects whose associated GitHub PR is closed or merged.
 - `lib/workspace/commands/remove.rb` — Deletes a plain project's generated files: its tmuxinator config, its project settings file and its state entry.
 - `lib/workspace/commands/repair.rb` — Rebuilds workspace state from live iTerm windows.
-- `lib/workspace/commands/review.rb` — Collects what a person needs to review a coding agent's finished work: `show` for one workspace, `list` for the workspaces of a project that are ready.
+- `lib/workspace/commands/review.rb` — Collects what a person needs to review an agent's finished work: `show` for one workspace, `list` for a project.
 - `lib/workspace/commands/run_and_report.rb` — Runs a shell command as a Ruby subprocess, captures stdout/stderr/exit, stores the result via RunResultStore, and returns the RunResult.
-- `lib/workspace/commands/snapshot.rb` — Prints everything a UI polls for in one document: every project (or the named workspaces), each member's running state, git facts, agent panes, open questions and pipeline entries, plus the repo-wide locks and dev environment.
+- `lib/workspace/commands/snapshot.rb` — Prints everything a UI polls for in one document: projects, members, panes, asks, locks and dev environment.
 - `lib/workspace/commands/start.rb` — Creates a git worktree and launches it as a workspace project, queueing workflows on its work queue.
 - `lib/workspace/commands/stop.rb` — Stops workspace projects and their tmux sessions.
-- `lib/workspace/config_file.rb` — Reads one config YAML file for `config show/validate --json`, reporting a file that can't be parsed as data (message, line, column) instead of raising, and recording where each key sits so a problem can point at it.
-- `lib/workspace/config_report.rb` — Builds the documents behind `workspace config show --json` and `workspace config validate --json`: every {ConfigSchema} key with the value a workspace reads and the layer it comes from, and the problems in the files that workspace reads.
+- `lib/workspace/config_file.rb` — Reads one config YAML file for `config show/validate --json`, reporting a parse failure instead of raising.
+- `lib/workspace/config_report.rb` — Builds the documents behind `config show --json` and `config validate --json`.
 - `lib/workspace/core/config_layering.rb` — The one rule for which config layer a key is read from: the order the layers are consulted in and which one wins.
 - `lib/workspace/core/config_resolver.rb` — Reads config keys through the layering rule ({ConfigLayering}) for the readers that act on config.
 - `lib/workspace/core/logger.rb` — Minimal debug logger for the workspace CLI.
-- `lib/workspace/launch_mode.rb` — Decides whether `launch`, `start` and `doctor` run headless: plain tmux sessions started in the background, with no iTerm2, AppleScript or window-tool involved.
+- `lib/workspace/launch_mode.rb` — Decides whether `launch`, `start` and `doctor` run headless, as plain tmux sessions with no iTerm2.
 - `lib/workspace/project_agents.rb` — Turns an agent daemon's session snapshot into the compact per-workspace agent facts `workspace projects show` reports.
 - `lib/workspace/project_detector.rb` — Detects the current workspace project from the working directory.
-- `lib/workspace/project_facts.rb` — Gathers the per-member and per-project facts `workspace projects show` reports: running and headless state, open asks, pipeline entries, the repo-wide locks, the dev environment and each running workspace's agent states.
+- `lib/workspace/project_facts.rb` — Gathers the per-member and per-project facts `workspace projects show` reports.
 - `lib/workspace/project_settings.rb` — Reads and writes per-project YAML configuration from ~/.config/workspace/projects/.
 - `lib/workspace/push_failure.rb` — Turns the stderr of a failed `git push` into a {Workspace::Error} with a stable code, `details.permanent`, and, for a temporary failure, a `retry` hint.
 - `lib/workspace/run_result.rb` — Immutable `RunResult` struct (uuid, project, command, status, stdout, stderr, times) for a watched or direct run.
 - `lib/workspace/run_result_store.rb` — Reads and writes run results to ~/.workspace-runs/.
-- `lib/workspace/start_file_copies.rb` — Copies the parent project's `start.copy_files` — gitignored config files such as `.env` or `config/database.yml` — from the main checkout into a worktree, once, when `start` sets the worktree up.
+- `lib/workspace/start_file_copies.rb` — Copies the parent project's `start.copy_files` from the main checkout into a new worktree, once.
 - `lib/workspace/version.rb` — `Workspace::VERSION`, the release version string.
 - `lib/workspace/warn.rb` — Writes warning messages, colorizing them yellow when the destination is a terminal.
 - `lib/workspace/event_log.rb` — Append-only JSONL event log of workspace state and agent activity; the state file is replayed from it.
 - `lib/workspace/event_stream.rb` — Reads the lifecycle event log and every agent daemon's hook event file as one stream, and keeps the cursor that resumes it.
 - `lib/workspace/events_config.rb` — Reads the global `events:` block, as written by `workspace config set`.
 - `lib/workspace/project_defaults_config.rb` — Reads the global `project.defaults_dir` key, as written by `workspace config set`.
-- `lib/workspace/project_defaults.rb` — Finds a repository's project defaults file, checks it against the config schema, compares it with a project's settings and installs it into a project that has none.
+- `lib/workspace/project_defaults.rb` — Finds a repository's project defaults file, checks it against the config schema and installs it into a project.
 - `lib/workspace/commands/project_defaults.rb` — `project defaults show|install|export`: a repository's defaults file against the settings of one workspace's project.
 - `lib/workspace/commands/events.rb` — `workspace events`: the lifecycle event log and every agent daemon's hook event file, read as one stream (see {Workspace::EventStream}).
-- `lib/workspace/commands/digest_command.rb` — `Commands::DigestCommand`, `workspace digest`: folds the event streams past a stored cursor into the digest store, then prints the situations, the strip line, or follows each change.
+- `lib/workspace/commands/digest_command.rb` — `workspace digest`: folds events past a stored cursor into the digest store, then prints or follows them.
 - `lib/workspace/hook_runner.rb` — Executes hook scripts defined in project configuration.
-- `lib/workspace/delivery_facts.rb` — Where a branch's commits have got to, from local git only (no fetch, no `gh`): pushed to its upstream, and on the default branch by {Workspace::Git#branch_vs_base}'s one rule.
-- `lib/workspace/liveness.rb` — Answers "is this workspace's tmux session still there?" for tracked projects, so `list` and `status` can tell a running workspace from a stale state-file entry.
+- `lib/workspace/delivery_facts.rb` — Where a branch's commits have got to, from local git only: pushed to its upstream, and on the default branch.
+- `lib/workspace/liveness.rb` — Answers whether a tracked workspace's tmux session is still there, so `list` and `status` skip stale entries.
 - `lib/workspace/commands/init.rb` — Sets up workspace: creates the config directories, the global config and the agent hooks.
 - `lib/workspace/commands/tile.rb` — Tiles all active windows for a project (base + worktrees) across the screen.
 - `lib/workspace/window_positions.rb` — Where each workspace's window last sat, one `window.json` per workspace in its state directory, so a later launch can put the window back.
@@ -582,12 +602,12 @@ New per-file detail goes there, never here.
 - `lib/workspace/digest_fold.rb` — The digest's pure reducer from event lines and re-read facts to opened, updated and resolved situations; it does no I/O.
 - `lib/workspace/digest_reads.rb` — The digest's read-only re-reads of runs, inbox, asks, queues and panes, in the facts shape `DigestFold` takes.
 - `lib/workspace/digest_document.rb` — The digest's counts, `--since` and `--class` filters, JSON document and strip line over a `DigestStore` state.
-- `lib/workspace/cockpit_model.rb` — The cockpit's pure reducer over digest documents and follow lines: open situations by class, counts, selection and the action keys each situation offers.
+- `lib/workspace/cockpit_model.rb` — The cockpit's pure reducer over digest documents and follow lines: situations by class, counts, selection and action keys.
 - `lib/workspace/cockpit_view.rb` — The cockpit's pure frame renderer: header strip, grouped rows, selected-row detail, overlays, status and footer, cut to a width and height.
 - `lib/workspace/cockpit_terminal.rb` — The cockpit's io/console adapter: raw mode, the alternate screen, key decoding, terminal size and whole-frame drawing.
-- `lib/workspace/commands/cockpit.rb` — `Commands::Cockpit`, `workspace cockpit`: one frame with `once:`, else the key loop over the digest document and an in-process follow thread stopped through its sleeper.
+- `lib/workspace/commands/cockpit.rb` — `workspace cockpit`: one frame with `once:`, else the key loop over the digest document and a follow thread.
 - `lib/workspace/work_items.rb` — Builds one workspace's work items (goal, runs, queue items) with a state, reason and actions as argv, from existing outputs only.
-- `lib/workspace/work_reader.rb` — Reads one workspace's runs, goal, queue and tmux block, skipping any source that fails, and builds its work items; holds the CLI's daemon-snapshot adapter.
+- `lib/workspace/work_reader.rb` — Reads one workspace's runs, goal, queue and tmux block, skipping any source that fails, and builds its work items.
 - `lib/workspace/commands/work.rb` — `workspace work`: lists every work item over all workspaces or one project, counts dormant ones, and adds the digest counts.
 - `lib/workspace/commands/next.rb` — `workspace next`: the cross-workspace what's-next rollup over the work reader, one document of per-workspace items and next actions.
 
@@ -602,7 +622,7 @@ New per-file detail goes there, never here.
 
 ## Subcommands
 
-init, doctor, launch, start, add, stop, kill, finish, relaunch, restore, focus, list, status, whereis, shell-init, agent, daemon, pipeline, sessions, review, snapshot, session-event, lock, dev, parent, notes, plan, ticket, skills, spine, pr, rebase, push, promote, go, projects, project, ask, inbox, capabilities, ui, binding, library, instructions, workflow, step, rename, template, fan-out
+init, doctor, launch, start, add, stop, kill, finish, relaunch, restore, focus, list, status, whereis, shell-init, agent, daemon, pipeline, sessions, review, snapshot, session-event, lock, dev, parent, notes, plan, ticket, skills, spine, pr, rebase, push, promote, go, projects, project, ask, inbox, capabilities, ui, binding, library, bundle, instructions, workflow, step, rename, template, fan-out
 
 ## Adding a Subcommand
 
@@ -696,6 +716,7 @@ Do not run the whole suite while working or before a commit. GitHub Actions runs
    - `lib/workspace/cli.rb`, `help_pages.rb`, `json_envelope.rb`, `output_gate.rb`, `error_codes.rb`, or `build_cli` in `lib/workspace.rb`: add `spec/system/workspace/cli_spec.rb`, `spec/system/workspace_spec.rb`, and the specs that build the CLI (`grep -rlE 'build_cli|CLI\.new' spec/integration spec/system`).
    - A new, renamed or removed verb (a `SUBCOMMANDS` list in `cli.rb` or `cli/*.rb`): also `lib/workspace/shell_init.rb`'s completion word lists and `spec/system/workspace/shell_init_spec.rb`.
    - A verb's changed exit code, output or flags: the specs that run it by name, not by class (`grep -rl 'expect-fail' spec` for `step expect-fail`).
+   - A file the fast hook path loads (the lists in `lib/workspace/cli/session_event_entry.rb`), or a constant moved out of one into a new file: `spec/system/workspace/session_event_parity_spec.rb`, since that path loads only the files it lists.
    - A file in `spec/support/`: every spec that uses the helper (grep its name).
    - A changed public method signature: `spec/unit/fake_contract_spec.rb`, which holds the spec fakes to the real classes' parameters.
    - A new or changed spec file: add `spec/unit/no_peeking_spec.rb`, which reads every spec as text.

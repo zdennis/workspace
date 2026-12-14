@@ -13,7 +13,8 @@ module Workspace
     # @!attribute splits [Array<Array(String, String)>, nil] for a `/tree/` URL, every way to read the rest
     #   as `[ref, path]`, shortest ref first (the first is +ref+ and +path+). A ref may hold slashes
     #   (`tree/zdennis/topic/dir`), which only GitHub can settle, so the fetcher tries them in order; nil otherwise
-    Parsed = Struct.new(:kind, :owner, :repo, :ref, :path, :splits, keyword_init: true)
+    # @!attribute commit [String, nil] the commit id +ref+ resolved to; nil until the client has asked GitHub, and for a local source
+    Parsed = Struct.new(:kind, :owner, :repo, :ref, :path, :splits, :commit, keyword_init: true)
 
     GITHUB_HOSTS = %w[github.com www.github.com].freeze
     URL = %r{\A(?<scheme>[a-z][a-z0-9+.-]*)://(?<host>[^/]+)(?<rest>/.*)?\z}i
@@ -34,6 +35,8 @@ module Workspace
         end
         return from_segments(text, segments(m[:rest].to_s), url: true)
       end
+
+      raise UsageError, "source #{text.inspect} is not a github.com URL" if text.include?("://")
 
       from_segments(text, segments(text), url: false)
     end

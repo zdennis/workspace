@@ -29,6 +29,13 @@ RSpec.describe Workspace::ProjectDefaults do
     e.details["problems"]
   end
 
+  describe ".leaves" do
+    it "names each leaf by its dotted key, with lists and empty mappings as values" do
+      hash = {"a" => {"b" => {"c" => [1, 2]}, "d" => nil}, "e" => {}, "f" => false}
+      expect(described_class.leaves(hash)).to eq("a.b.c" => [1, 2], "a.d" => nil, "e" => {}, "f" => false)
+    end
+  end
+
   describe "#locate" do
     it "builds the path from the lowercased owner and repo" do
       expect(defaults.locate("/co")).to eq(dir: defaults_dir, owner: "acme", repo: "app", path: File.join(defaults_dir, "acme", "app", "project.yml"))

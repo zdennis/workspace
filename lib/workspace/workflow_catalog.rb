@@ -4,19 +4,36 @@ require "yaml"
 module Workspace
   # Finds workflow definitions by id: for a project, a file in the user's
   # `~/.config/workspace/projects/NAME/workflows/` first, then
-  # `~/.config/workspace/workflows/`, then the presets that ship with workspace
-  # (`lib/workflows/`). A file of the same id in an earlier directory replaces a
+  # `~/.config/workspace/workflows/`, then the listed `workflows.sources`, then the installed bundles, then the
+  # presets that ship with workspace (`lib/workflows/`). A file of the same id in an earlier directory replaces a
   # later one, which is how a preset is changed: copy it there and edit it.
   #
-  # Definitions are read only from the user's config and the install, never from a
-  # repository: a step's `status:` is a shell command, so a checked-in file would let
+  # Definitions are read only from the user's config, what the user installed and the presets, never from the
+  # repository being worked on: a step's `status:` is a shell command, so a checked-in file would let
   # a branch or a fork run code on the developer's machine. Every reader takes the
   # `project:` it works for, or nil for the user directory and presets alone.
   class WorkflowCatalog
     # Where a definition can come from, in the order they are searched. Each
     # `workflows.sources` entry is its own layer, "source:N" (N the 1-based position in
-    # the list), between "global" and "builtin"; see {#ordered_sources}.
+    # the list), between "global" and "builtin"; each installed bundle is a layer "bundle:ID"
+    # after the listed sources and before "builtin"; see {#ordered_sources}.
     SOURCES = %w[project global builtin].freeze
+
+    # The layer name of an installed bundle's definitions.
+    #
+    # @param id [String] the bundle's id
+    # @return [String] "bundle:ID"
+    def self.bundle_layer(id)
+      "bundle:#{id}"
+    end
+
+    # Whether a layer holds definitions the person did not write, so what they reference stays inside the layer's directory.
+    #
+    # @param layer [String, nil]
+    # @return [Boolean]
+    def self.confined_layer?(layer)
+      layer == "builtin" || layer.to_s.start_with?("source:", "bundle:")
+    end
 
     # The project a workspace's definitions come from: the parent project of a worktree
     # workspace (the rule {Workspace::ConfigResolver} reads project settings by), else the
@@ -31,10 +48,12 @@ module Workspace
 
     # @param config [Workspace::Config] names the directories
     # @param sources [#call, nil] answers an Array with a directory per `workflows.sources` entry, in list order, nil for one not there; nil adds no source layer
+    # @param bundles [#call, nil] answers a Hash of bundle id to the directory of its definitions, read on every lookup; nil adds no bundle layers
     # @param globber [#call] lists the paths matching a glob pattern, as +Dir.glob+ does
-    def initialize(config:, sources: nil, globber: Dir.method(:glob))
+    def initialize(config:, sources: nil, bundles: nil, globber: Dir.method(:glob))
       @config = config
       @sources = sources
+      @bundles = bundles
       @globber = globber
     end
 
@@ -94,7 +113,7 @@ module Workspace
     #
     # @param id [String]
     # @param project [String, nil]
-    # @return [Array(String, String), nil] "project", "global", "source:N" or "builtin" and the path, or nil when no file has that id
+    # @return [Array(String, String), nil] "project", "global", "source:N", "bundle:ID" or "builtin" and the path, or nil when no file has that id
     #   (including an id that could not be a file name)
     def locate(id, project: nil)
       return nil unless IdPatterns::WORKFLOW_ID.match?(id)
@@ -147,7 +166,7 @@ module Workspace
     # or a preset. A layer the catalog does not have ("file", "stdin", or "project" with no project) searches from the top.
     #
     # @param name [String] the library step's name
-    # @param layer [String] the importing file's layer: "project", "global", "source:N" or "builtin"
+    # @param layer [String] the importing file's layer: "project", "global", "source:N", "bundle:ID" or "builtin"
     # @param project [String, nil] the project whose layer is on top
     # @return [Hash{String=>Object}] "path" (nil when no layer has the file), "layer" (where it was found), "searched"
     #   (each layer tried, in order, as "layer" and "path") and "shadows" (the lower layers' files of that name)
@@ -157,6 +176,7 @@ module Workspace
       all = dirs(project)
       names = all.keys
       names = names.drop(names.index(layer)) if all.key?(layer)
+      names = names.reject { |each| each.start_with?("bundle:") && each != layer } if layer.to_s.start_with?("bundle:")
       names.each do |each|
         path = File.join(all.fetch(each), "steps", "#{name}.yml")
         if found["path"]
@@ -183,14 +203,14 @@ module Workspace
       end
     end
 
-    # The directory a definition's file references must stay inside: a source's or the presets' own directory,
-    # symlinks followed, since neither is the person's own file; nil for the other layers.
+    # The directory a definition's file references must stay inside: a source's, a bundle's or the presets' own directory,
+    # symlinks followed, since none is the person's own file; nil for the other layers.
     #
     # @param source [String] the definition's layer
     # @param project [String, nil]
     # @return [String, nil]
     def confine_dir(source, project = nil)
-      return nil unless source == "builtin" || source.to_s.start_with?("source:")
+      return nil unless self.class.confined_layer?(source)
       dir = dirs(project)[source]
       return nil unless dir
       File.realpath(dir)
@@ -203,7 +223,7 @@ module Workspace
     #
     # @param path [String]
     # @param project [String, nil]
-    # @return [String, nil] "project", "global", "source:N", "builtin", or nil when it is in none
+    # @return [String, nil] "project", "global", "source:N", "bundle:ID", "builtin", or nil when it is in none
     def library_scope_of(path, project: nil)
       dir = File.dirname(File.expand_path(path))
       found = dirs(project).find { |_, each| same_dir?(File.join(each, "steps"), dir) }&.first
@@ -253,18 +273,29 @@ module Workspace
       found
     end
 
+    # Whether the user's or the preset's +id+ that a lookup finds first builds on the one of the same id in +layer+, by
+    # extending its own id.
+    #
+    # @param id [String]
+    # @param layer [String] such as `bundle:ID`
+    # @return [Boolean]
+    def extends_own_id_in?(id, layer)
+      source = locate(id)&.first
+      !source.nil? && declared_parent(id) == id && parent(id, below: source)&.fetch("source") == layer
+    end
+
     # Which directory a definition file sits in, for a file read by path (`validate`).
     #
     # @param path [String]
     # @param project [String, nil]
-    # @return [String, nil] "project", "global", "builtin", or nil when it is in none
+    # @return [String, nil] a layer's name ("project", "global", "source:N", "bundle:ID" or "builtin"), or nil when it is in none
     def scope_of(path, project: nil)
       dir = File.dirname(File.expand_path(path))
       dirs(project).find { |_, each| File.expand_path(each) == dir }&.first
     end
 
     # The names of the layers searched, first to last: "project" (when the project has a directory), "global",
-    # "source:1", "source:2", ... and "builtin".
+    # "source:1", "source:2", ..., "bundle:ID" for each installed bundle, and "builtin".
     #
     # @param project [String, nil]
     # @return [Array<String>]
@@ -313,7 +344,7 @@ module Workspace
     # is not an id, or a directory), which no id finds.
     #
     # @param project [String, nil]
-    # @return [Array<Hash{String=>Object}>] "id", "title", "description", "use_when", "applies_to", "source" ("project", "global" or "builtin"),
+    # @return [Array<Hash{String=>Object}>] "id", "title", "description", "use_when", "applies_to", "source" ("project", "global", "source:N", "bundle:ID" or "builtin"),
     #   "project" (the project's name for a project definition, else nil), "path",
     #   "sha256" and "problems" (empty when valid), sorted by id
     def list(project: nil)
@@ -420,7 +451,13 @@ module Workspace
     # under the config (see {Workspace::Config#project_workflows_dir}) has no directory.
     def dirs(project = nil)
       own = project && @config.project_workflows_dir(project)
-      (own ? {"project" => own} : {}).merge("global" => @config.workflows_dir).merge(source_dirs).merge("builtin" => @config.builtin_workflows_dir)
+      (own ? {"project" => own} : {}).merge("global" => @config.workflows_dir).merge(source_dirs).merge(bundle_dirs).merge("builtin" => @config.builtin_workflows_dir)
+    end
+
+    # "bundle:ID" => directory, for each installed bundle that has definitions.
+    def bundle_dirs
+      return {} unless @bundles
+      @bundles.call.to_h { |id, dir| [self.class.bundle_layer(id), dir] }
     end
 
     # "source:N" => directory, for each listed source whose directory exists, N counting the listed ones.

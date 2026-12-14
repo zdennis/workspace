@@ -23,7 +23,9 @@ RSpec.describe "workspace workflow uninstall through build_cli" do
   let(:exits) { [] }
   let(:runner) do
     lambda do |argv, chdir:, timeout:|
-      if argv.include?("-H")
+      if argv.last.include?("/commits/")
+        ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n", "", true]
+      elsif argv.include?("-H")
         ["title: Remote\nsteps:\n  a:\n    prompt: P\n", "", true]
       else
         [JSON.generate([{"type" => "file", "name" => "remote.yml", "path" => "wf/remote.yml", "sha" => "r1"}]), "", true]

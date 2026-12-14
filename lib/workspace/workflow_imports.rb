@@ -183,9 +183,9 @@ module Workspace
     #   first `<layer>/steps/NAME.yml` from that layer down, or nil), "layer" (where it was found), "searched" (each
     #   layer tried, in order: "layer" and "path") and "shadows" (the lower-layer files of that name it passed over);
     #   nil means bare names can't be checked here
-    # @param layer [String] the host's layer, as the lookup knows it ("project", "global", "source:N", "builtin", "file" or "stdin")
+    # @param layer [String] the host's layer, as the lookup knows it ("project", "global", "source:N", "bundle:ID", "builtin", "file" or "stdin")
     # @param base_dir [String, nil] the directory a `PATH#NAME` is read against (the host file's directory)
-    # @param confine_dir [String, nil] for a source or builtin host: its layer directory; a `PATH#NAME` that is absolute,
+    # @param confine_dir [String, nil] for a source, bundle or builtin host: its layer directory; a `PATH#NAME` that is absolute,
     #   starts with `~`, or lands outside it once symlinks are followed is refused
     def initialize(lookup:, layer:, base_dir:, confine_dir: nil)
       @lookup = lookup

@@ -186,7 +186,7 @@ module Workspace
 
       # Lists every workflow definition the catalog can find: each id on its own line
       # (the catalog already returns them sorted by id), or with `table:` a grid of
-      # id, source (project, global, source:N or builtin) and a description (the
+      # id, source (project, global, source:N, bundle:ID or builtin) and a description (the
       # definition's `description:`, else its title). An unusable definition's
       # description names its first problem instead.
       #
@@ -414,8 +414,8 @@ module Workspace
         written = @files.add(id, text, dry_run: dry_run)
         note = if found&.first == "project"
           "; the project definition at #{found.last} hides it in #{project}"
-        elsif found&.first&.start_with?("source:")
-          "; the source definition at #{found.last} shadows it"
+        elsif found&.first&.start_with?("source:", "bundle:")
+          "; it shadows the #{found.first} definition at #{found.last}"
         elsif found&.first == "builtin"
           "; it shadows the preset of the same id"
         end
@@ -2141,7 +2141,7 @@ module Workspace
       end
 
       def print_install_row(row)
-        @output.puts "source:#{row["index"]} #{TerminalText.escape(row["source"])}: #{row["outcome"]}"
+        @output.puts "source:#{row["index"]} #{TerminalText.escape(row["source"])}: #{row["outcome"]}#{" at #{row["commit"][0, 12]}" if row["commit"]}"
         if row["outcome"] == "refused"
           row["problems"].each { |problem| @output.puts "  #{TerminalText.escape(problem["file"])}: #{TerminalText.escape(problem["message"])} (#{problem["code"]})" }
           @output.puts "  nothing from this source was installed; the cache keeps its previous version."
@@ -2149,6 +2149,9 @@ module Workspace
         end
         {"installed" => "new", "changed" => "changed", "removed" => "removed"}.each do |key, label|
           row[key].each { |id| @output.puts "  #{label}: #{TerminalText.escape(id)} (source:#{row["index"]})" }
+        end
+        {"steps_installed" => "new step", "steps_changed" => "changed step", "steps_removed" => "removed step"}.each do |key, label|
+          row[key].each { |name| @output.puts "  #{label}: #{TerminalText.escape(name)} (source:#{row["index"]})" }
         end
         @output.puts "  workflows: #{row["workflows"].map { |id| TerminalText.escape(id) }.join(", ")}" if row["workflows"].any? && row["outcome"] != "installed"
       end

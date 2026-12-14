@@ -19,9 +19,12 @@ RSpec.describe "workflow install over a real cache directory" do
   let(:entries) { [] }
   let(:responses) { {} }
   let(:calls) { [] }
+  let(:commit) { "a" * 40 }
   let(:runner) do
     ->(argv, chdir:, timeout:) do
       calls << argv
+      next ["#{commit}\n", "", true] if argv.last.include?("/commits/")
+      next [JSON.generate(responses.fetch(:steps_listing)), "", true] if !argv.include?("-H") && argv.last.include?("contents/wf/steps?")
       next [JSON.generate(responses.fetch(:listing)), "", true] unless argv.include?("-H")
       [responses.fetch(:files).fetch(argv.last.split("/").last.sub(/\?.*/, "")), "", true]
     end
@@ -33,8 +36,9 @@ RSpec.describe "workflow install over a real cache directory" do
   end
   let(:resolver) { double(view: double(raw: entries.join(","))) }
   let(:source_dirs) { Workspace::WorkflowSourceDirs.new(config_resolver: resolver, state_dir: state, home: @dir) }
+  let(:bundle_dirs) { {} }
   let(:installer) do
-    Workspace::WorkflowSourceInstaller.new(config: config, source_dirs: source_dirs, state_dir: state,
+    Workspace::WorkflowSourceInstaller.new(config: config, source_dirs: source_dirs, state_dir: state, bundles: -> { bundle_dirs },
       fetcher: Workspace::WorkflowSourceFetcher.new(runner: runner, home: @dir, clock: -> { Time.utc(2026, 11, 9) }))
   end
   let(:command) do
@@ -69,6 +73,32 @@ RSpec.describe "workflow install over a real cache directory" do
     expect(out.string).to include("No workflows.sources are set")
   end
 
+  describe "an installed bundle" do
+    let(:entries) { [local("src")] }
+    let(:bundle_dirs) { {"pack" => local("bundle/workflows")} }
+
+    before { write(local("bundle/workflows"), "shared", step_yaml) }
+
+    it "lets a listed source extend a bundle definition" do
+      write(local("src"), "child", "extends: shared\ntitle: Child\n")
+
+      row = command.install
+
+      expect(row["sources"].first["problems"]).to eq([])
+      expect(row["outcome"]).to eq("unchanged")
+    end
+
+    it "refuses the same extends when the bundle is not installed" do
+      bundle_dirs.clear
+      write(local("src"), "child", "extends: shared\ntitle: Child\n")
+
+      row = command.install
+
+      expect(row["sources"].first["outcome"]).to eq("refused")
+      expect(row["sources"].first["problems"].map { |problem| problem["message"] }.join).to include("shared")
+    end
+  end
+
   describe "a local source" do
     let(:entries) { [local("src")] }
 
@@ -78,7 +108,7 @@ RSpec.describe "workflow install over a real cache directory" do
       row = command.install
 
       expect(row["outcome"]).to eq("unchanged")
-      expect(row["sources"].first).to include("kind" => "local", "outcome" => "local", "workflows" => ["ship"], "path" => local("src"))
+      expect(row["sources"].first).to include("kind" => "local", "outcome" => "local", "workflows" => ["ship"], "path" => local("src"), "ref" => nil, "commit" => nil)
       expect(File.exist?(state)).to be(false)
       expect(Dir.exist?(global_dir)).to be(false)
     end
@@ -238,6 +268,23 @@ RSpec.describe "workflow install over a real cache directory" do
       expect(Dir.exist?(global_dir)).to be(false)
     end
 
+    it "reports the ref and commit the files were read at, in the row and the text" do
+      row = command.install
+
+      expect(row["sources"].first).to include("ref" => nil, "commit" => "a" * 40)
+      expect(out.string).to include("source:1 #{entries.first}: installed at #{"a" * 12}\n")
+    end
+
+    it "keeps an unchanged outcome and stores the newer commit when only the commit moved" do
+      command.install
+      allow(self).to receive(:commit).and_return("b" * 40)
+
+      row = command.install
+
+      expect(row["sources"].first).to include("outcome" => "unchanged", "commit" => "b" * 40)
+      expect(JSON.parse(File.read(File.join(cache, "manifest.json")))["commit"]).to eq("b" * 40)
+    end
+
     it "reports no change on an identical re-run" do
       command.install
 
@@ -257,6 +304,56 @@ RSpec.describe "workflow install over a real cache directory" do
 
       expect(source).to include("installed" => ["new"], "changed" => ["ship"], "removed" => ["extra"])
       expect(Dir.children(cache).sort).to eq(%w[manifest.json new.yml ship.yml])
+    end
+
+    describe "with a steps/ library" do
+      let(:responses) do
+        {listing: [{"type" => "file", "name" => "ship.yml", "path" => "wf/ship.yml", "sha" => "s1"},
+          {"type" => "dir", "name" => "steps", "path" => "wf/steps", "sha" => "d1"}],
+         steps_listing: [{"type" => "file", "name" => "research.yml", "path" => "wf/steps/research.yml", "sha" => "r1"}],
+         files: {"ship.yml" => "title: T\nsteps:\n  research:\n    import: research\n",
+                 "research.yml" => "schema_version: 0.1\nsteps:\n  research:\n    prompt: R\n"}}
+      end
+
+      it "caches the step file, resolves the import and names the step apart from the workflows" do
+        source = command.install["sources"].first
+
+        expect(source).to include("outcome" => "installed", "problems" => [], "installed" => ["ship"], "steps_installed" => ["research"], "steps_changed" => [], "steps_removed" => [])
+        expect(File.read(File.join(cache, "steps", "research.yml"))).to include("prompt: R")
+        expect(JSON.parse(File.read(File.join(cache, "manifest.json")))["files"].keys.sort).to eq(%w[ship.yml steps/research.yml])
+        expect(out.string).to include("new step: research (source:1)")
+      end
+
+      it "counts a changed step file alone as a change and names no workflow" do
+        command.install
+        responses[:steps_listing] = [{"type" => "file", "name" => "research.yml", "path" => "wf/steps/research.yml", "sha" => "r2"}]
+        responses[:files] = responses[:files].merge("research.yml" => "schema_version: 0.1\nsteps:\n  research:\n    prompt: R2\n")
+
+        row = command.install
+
+        expect(row["outcome"]).to eq("installed")
+        expect(row["sources"].first).to include("installed" => [], "changed" => [], "removed" => [], "steps_changed" => ["research"])
+        expect(out.string).to include("changed step: research (source:1)")
+      end
+
+      it "drops a step file the source no longer has from the cache" do
+        command.install
+        responses[:steps_listing] = []
+        responses[:files] = responses[:files].merge("ship.yml" => step_yaml)
+
+        source = command.install["sources"].first
+
+        expect(source).to include("steps_removed" => ["research"], "problems" => [])
+        expect(File.exist?(File.join(cache, "steps", "research.yml"))).to be(false)
+      end
+
+      it "refuses a link in steps/ and keeps the previous cache" do
+        command.install
+        responses[:steps_listing] = [{"type" => "symlink", "name" => "research.yml", "path" => "wf/steps/research.yml", "sha" => "r3"}]
+
+        expect { command.install }.to raise_error(Workspace::Error, /is a link/)
+        expect(File.read(File.join(cache, "steps", "research.yml"))).to include("prompt: R")
+      end
     end
 
     it "keeps the previous cache when the new version has an invalid file" do

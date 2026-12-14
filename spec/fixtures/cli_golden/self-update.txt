@@ -1,19 +1,26 @@
 ### workspace self-update --help
 --- exit 0
 --- stdout
-Usage: workspace self-update [--json]
+Usage: workspace self-update [--yes] [--json]
 
 Bring the running system in line with the installed binary, in this order:
 restart every agent daemon, re-install the library sources, re-install the
-workflow sources, then add a summary line for every archived workflow run that has
-none (`workflow learn backfill`). A failed step does not stop the next; the command exits
-non-zero when any step failed (3 when only some did, with --json).
+workflow sources, install every installed bundle again from its source, then add a
+summary line for every archived workflow run that has none (`workflow learn backfill`).
+A failed step does not stop the next; the command exits non-zero when any step failed
+(3 when only some did, with --json).
 
+A bundle with new or changed commands is left as it is and fails its step: the commands
+are printed, with the install that accepts them. --yes accepts them for every bundle,
+without a chance to read them first.
+
+        --yes                        Accept the new and changed commands of every installed bundle
         --json                       Print one JSON action document with a row per step
     -h, --help                       Show this help
 
 Examples:
-  workspace self-update    # after upgrading workspace, restart daemons and re-sync library and workflows
+  workspace self-update    # after upgrading workspace, restart daemons and re-sync library, workflows and bundles
+  workspace self-update --yes    # the same, when you trust every bundle's source to change its commands
   workspace self-update --json | jq -r '.results[] | select(.outcome == "failed") | .reason'    # why a step failed
   workspace self-update --json > /dev/null || echo 'some step failed'    # a script's check: exit 1 when all failed, 3 when some did
 --- stderr
@@ -21,7 +28,7 @@ Examples:
 ### workspace self-update --help --json
 --- exit 0
 --- stdout
-{"usage":["workspace self-update [--json]"],"description":"","options":[],"examples":[{"command":"workspace self-update","scenario":"after upgrading workspace, restart daemons and re-sync library and workflows"},{"command":"workspace self-update --json | jq -r '.results[] | select(.outcome == \"failed\") | .reason'","scenario":"why a step failed"},{"command":"workspace self-update --json > /dev/null || echo 'some step failed'","scenario":"a script's check: exit 1 when all failed, 3 when some did"}],"sections":[{"heading":"Bring the running system in line with the installed binary, in this order","text":"restart every agent daemon, re-install the library sources, re-install the\nworkflow sources, then add a summary line for every archived workflow run that has\nnone (`workflow learn backfill`). A failed step does not stop the next; the command exits\nnon-zero when any step failed (3 when only some did, with --json).\n\n        --json                       Print one JSON action document with a row per step\n    -h, --help                       Show this help"}]}
+{"usage":["workspace self-update [--yes] [--json]"],"description":"","options":[],"examples":[{"command":"workspace self-update","scenario":"after upgrading workspace, restart daemons and re-sync library, workflows and bundles"},{"command":"workspace self-update --yes","scenario":"the same, when you trust every bundle's source to change its commands"},{"command":"workspace self-update --json | jq -r '.results[] | select(.outcome == \"failed\") | .reason'","scenario":"why a step failed"},{"command":"workspace self-update --json > /dev/null || echo 'some step failed'","scenario":"a script's check: exit 1 when all failed, 3 when some did"}],"sections":[{"heading":"Bring the running system in line with the installed binary, in this order","text":"restart every agent daemon, re-install the library sources, re-install the\nworkflow sources, install every installed bundle again from its source, then add a\nsummary line for every archived workflow run that has none (`workflow learn backfill`).\nA failed step does not stop the next; the command exits non-zero when any step failed\n(3 when only some did, with --json).\n\nA bundle with new or changed commands is left as it is and fails its step: the commands\nare printed, with the install that accepts them. --yes accepts them for every bundle,\nwithout a chance to read them first.\n\n        --yes                        Accept the new and changed commands of every installed bundle\n        --json                       Print one JSON action document with a row per step\n    -h, --help                       Show this help"}]}
 --- stderr
 --- end
 ### workspace self-update --bogus
@@ -48,6 +55,9 @@ No library.sources are set; add one with `workspace config set library.sources`.
 ==> Workflow sources: workspace workflow install
 No workflows.sources are set; add one with `workspace config set workflows.sources`.
 ✓ Workflow sources ok
+==> Bundles: workspace bundle install SOURCE
+No bundles are installed.
+✓ Bundles ok
 ==> Run summaries: workspace workflow learn backfill
 Run summaries: 0 added, 0 already there. File: $HOME/.local/state/workspace/.workflows/runs-summary.jsonl
 ✓ Run summaries ok

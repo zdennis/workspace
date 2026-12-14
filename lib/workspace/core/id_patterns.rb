@@ -5,6 +5,9 @@ module Workspace
     # Library entry names: lowercase letters, digits and hyphens.
     LIBRARY_NAME = /\A[a-z0-9]+(-[a-z0-9]+)*\z/
 
+    # Bundle ids: a library name of 40 characters at most; they become directory names.
+    BUNDLE_ID = /\A(?=.{1,40}\z)[a-z0-9]+(-[a-z0-9]+)*\z/
+
     # Workflow and step ids: they become file names and binding fields.
     WORKFLOW_ID = /\A[a-z0-9][a-z0-9_-]{0,39}\z/
 

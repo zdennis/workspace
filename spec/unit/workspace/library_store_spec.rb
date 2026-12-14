@@ -200,6 +200,84 @@ RSpec.describe Workspace::LibraryStore do
     end
   end
 
+  describe ".digest" do
+    def tree(name, files)
+      root = File.join(@dir, name)
+      FileUtils.mkdir_p(root)
+      files.each do |rel, body|
+        FileUtils.mkdir_p(File.dirname(File.join(root, rel)))
+        File.write(File.join(root, rel), body)
+      end
+      root
+    end
+
+    it "is the same for two directories with the same files, whatever their .DS_Store, other mode bits and empty directories" do
+      one = tree("one", "SKILL.md" => "a", "scripts/run.sh" => "b", ".hidden/x" => "c")
+      two = tree("two", ".hidden/x" => "c", "scripts/run.sh" => "b", "SKILL.md" => "a", ".DS_Store" => "z", "scripts/.DS_Store" => "z")
+      File.chmod(0o600, File.join(two, "scripts/run.sh"))
+      FileUtils.mkdir_p(File.join(two, "empty"))
+
+      expect(described_class.digest(one)).to match(/\A\h{64}\z/)
+      expect(described_class.digest(two)).to eq(described_class.digest(one))
+    end
+
+    it "changes when a dot file is added, a file is renamed or its bytes change" do
+      base = described_class.digest(tree("base", "SKILL.md" => "a", "b.txt" => "b"))
+
+      expect(described_class.digest(tree("dot", "SKILL.md" => "a", "b.txt" => "b", ".env" => ""))).not_to eq(base)
+      expect(described_class.digest(tree("renamed", "SKILL.md" => "a", "c.txt" => "b"))).not_to eq(base)
+      expect(described_class.digest(tree("edited", "SKILL.md" => "a", "b.txt" => "B"))).not_to eq(base)
+    end
+
+    it "changes when a file in a directory becomes executable for its owner, but not for a single file" do
+      root = tree("skill", "run.sh" => "a")
+      file = File.join(root, "run.sh")
+      before = [described_class.digest(root), described_class.digest(file)]
+      File.chmod(0o755, file)
+
+      expect(described_class.digest(root)).not_to eq(before[0])
+      expect(described_class.digest(file)).to eq(before[1])
+    end
+
+    it "raises for a directory inside that can't be read, instead of leaving it out" do
+      root = tree("locked", "SKILL.md" => "a", "inner/x.md" => "b")
+      File.chmod(0o000, File.join(root, "inner"))
+
+      expect { described_class.digest(root) }.to raise_error(Errno::EACCES)
+    ensure
+      File.chmod(0o700, File.join(root, "inner"))
+    end
+
+    it "digests a single file by its bytes" do
+      root = tree("files", "a.md" => "same", "b.md" => "same", "c.md" => "other")
+      digests = %w[a.md b.md c.md].map { |name| described_class.digest(File.join(root, name)) }
+
+      expect(digests[0]).to eq(digests[1])
+      expect(digests[2]).not_to eq(digests[0])
+    end
+
+    it "gives nil for a link, even to the same content, and for nothing at all" do
+      root = tree("real", "SKILL.md" => "a")
+      File.symlink(root, File.join(@dir, "linked"))
+      File.symlink(File.join(@dir, "gone"), File.join(@dir, "dangling"))
+
+      expect(%w[linked dangling missing].map { |name| described_class.digest(File.join(@dir, name)) }).to eq([nil, nil, nil])
+    end
+
+    it "tells a link inside a directory from a file with the same content" do
+      real = tree("real", "SKILL.md" => "a", "note.md" => "n")
+      linked = tree("linked", "SKILL.md" => "a")
+      File.symlink(File.join(real, "note.md"), File.join(linked, "note.md"))
+
+      expect(described_class.digest(linked)).not_to eq(described_class.digest(real))
+      expect(described_class.digest(linked)).not_to eq(described_class.digest(tree("without", "SKILL.md" => "a")))
+    end
+
+    it "reads a file name that isn't ASCII" do
+      expect(described_class.digest(tree("names", "café/✓.md" => "a", "b.md" => "b"))).to match(/\A\h{64}\z/)
+    end
+  end
+
   describe ".snapshot" do
     it "maps a file to its bytes and a directory to its files by relative path, through links" do
       dir = File.join(@dir, "tree")

@@ -185,7 +185,9 @@ RSpec.describe "gh callers" do
     let(:runner) do
       ->(argv, chdir:, timeout:) do
         calls << argv
-        if argv.include?("-H")
+        if argv.last.include?("/commits/")
+          ["bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n", "", true]
+        elsif argv.include?("-H")
           ["name: x\n", "", true]
         else
           [JSON.generate([{"type" => "file", "name" => "a.yml", "path" => "wf/a.yml", "sha" => "s1"}]), "", true]
@@ -197,22 +199,24 @@ RSpec.describe "gh callers" do
       expect(runner_keyword(described_class, :runner)).to eq([:key, :runner])
     end
 
-    it "lists the directory, then fetches each yml raw, with ?ref= when the source names a ref" do
+    it "lists the directory, then fetches each yml raw, at the commit its ref names" do
       Dir.mktmpdir do |dir|
         described_class.new(runner: runner).fetch("https://github.com/acme/widgets/tree/v1/wf", into: dir)
 
         expect(calls).to eq([
-          %w[gh api repos/acme/widgets/contents/wf?ref=v1],
-          ["gh", "api", "-H", "Accept: application/vnd.github.raw", "repos/acme/widgets/contents/wf/a.yml?ref=v1"]
+          ["gh", "api", "-H", "Accept: application/vnd.github.sha", "repos/acme/widgets/commits/v1"],
+          %W[gh api repos/acme/widgets/contents/wf?ref=#{"b" * 40}],
+          ["gh", "api", "-H", "Accept: application/vnd.github.raw", "repos/acme/widgets/contents/wf/a.yml?ref=#{"b" * 40}"]
         ])
       end
     end
 
-    it "leaves ?ref= off for the default branch" do
+    it "reads the default branch at its HEAD commit" do
       Dir.mktmpdir do |dir|
         described_class.new(runner: runner).fetch("acme/widgets/wf", into: dir)
 
-        expect(calls.map(&:last)).to eq(%w[repos/acme/widgets/contents/wf repos/acme/widgets/contents/wf/a.yml])
+        expect(calls.map(&:last)).to eq(%W[repos/acme/widgets/commits/HEAD repos/acme/widgets/contents/wf?ref=#{"b" * 40}
+          repos/acme/widgets/contents/wf/a.yml?ref=#{"b" * 40}])
       end
     end
 

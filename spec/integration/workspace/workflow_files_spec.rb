@@ -355,6 +355,20 @@ RSpec.describe Workspace::WorkflowFiles do
       expect { files.remove("flow") }.to raise_error(Workspace::Error) { |e| expect(e.code).to eq("builtin_workflow") }
     end
 
+    it "refuses a bundle's definition alone with unknown_workflow, naming the bundle" do
+      File.delete(target)
+      bundle_dir = File.join(dir, "bundle", "workflows")
+      FileUtils.mkdir_p(bundle_dir)
+      File.write(File.join(bundle_dir, "flow.yml"), text)
+      bundled = Workspace::WorkflowCatalog.new(config: config, bundles: -> { {"pack" => bundle_dir} })
+      files = described_class.new(config: config, catalog: bundled)
+
+      expect { files.remove("flow") }.to raise_error(Workspace::Error) { |e|
+        expect([e.code, e.details["scope"], e.message]).to match(["unknown_workflow", "bundle:pack", /bundle:pack at .*flow\.yml/])
+      }
+      expect(File.exist?(File.join(bundle_dir, "flow.yml"))).to be(true)
+    end
+
     it "refuses an unknown id with unknown_workflow, and a bad id with invalid_workflow" do
       expect { files.remove("nope") }.to raise_error(Workspace::Error) { |e| expect(e.code).to eq("unknown_workflow") }
       expect { files.remove("../evil") }.to raise_error(Workspace::Error) { |e| expect(e.code).to eq("invalid_workflow") }

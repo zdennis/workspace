@@ -37,8 +37,8 @@ module Workspace
     INPUT_PATTERN = /\A[a-z][a-z0-9_]*\z/
 
     TOP_KEYS = %w[schema_version id title description version use_when applies_to extends replace inputs include instructions max_attempts stall redeliver budget timeout timeout_action deny permissions hang_guard needs reviewers steps].freeze
-    NEEDS_LISTS = %w[files programs remotes packs].freeze
-    NEEDS_KEYS = (NEEDS_LISTS + ["workspace"]).freeze
+    NEEDS_LISTS = WorkflowNeedsParser::LISTS
+    NEEDS_KEYS = WorkflowNeedsParser::KEYS
 
     STEP_KEYS = %w[title prompt prompt_file include produces status gate guard require uses on_fail context timeout on_timeout max_attempts review after execution_mode skip_when skip_reason on_repeat].freeze
 
@@ -135,7 +135,7 @@ module Workspace
     # @return [String] the workflow's id (its file name without `.yml`)
     attr_reader :id
 
-    # @return [String] where the definition was read from: "project", "global", "source:N" or "builtin" when
+    # @return [String] where the definition was read from: "project", "global", "source:N", "bundle:ID" or "builtin" when
     #   the catalog resolved it, "file" or "stdin" when it was parsed outside one
     attr_reader :source
 
@@ -157,7 +157,7 @@ module Workspace
     # @param chain [Array, nil] for {WorkflowExtends}: the id and file of each definition being read, outermost first
     # @param import_lookup [#call, nil] the lookup {WorkflowImports} finds a bare-name `import:` with, given a name and
     #   `layer:` (this definition's +source+); nil leaves each bare-name import not checked
-    # @param confine_dir [String, nil] for a source or builtin definition: its layer directory, which every
+    # @param confine_dir [String, nil] for a source, bundle or builtin definition: its layer directory, which every
     #   `PATH.yml#NAME` import must stay inside
     # @return [Workspace::WorkflowDefinition]
     # @raise [Workspace::Error] code `invalid_workflow`, with every problem in `details["problems"]`
@@ -898,66 +898,7 @@ module Workspace
     end
 
     def needs_from(value)
-      return {} if value.nil?
-      unless value.is_a?(Hash)
-        problem "needs must be a mapping, got #{value.inspect[0, 60]}"
-        return {}
-      end
-      unknown_keys(value, NEEDS_KEYS, "needs")
-      needs = {}
-      NEEDS_LISTS.each do |key|
-        next unless value.key?(key)
-        list = needs_list(key, value[key])
-        needs[key] = list if list.any?
-      end
-      features = needs_features(value["workspace"]) if value.key?("workspace")
-      needs["workspace"] = features if features&.any?
-      needs
-    end
-
-    def needs_list(key, value)
-      return [] if value.nil?
-      unless value.is_a?(Array)
-        problem "needs #{key} must be a list, got #{value.inspect[0, 60]}"
-        return []
-      end
-      value.select { |item|
-        reason = needs_item_problem(key, item)
-        problem "needs #{key} entry #{item.inspect[0, 60]} #{reason}" if reason
-        reason.nil?
-      }.uniq
-    end
-
-    def needs_item_problem(key, item)
-      return "must be text" unless item.is_a?(String) && !item.empty?
-      case key
-      when "files"
-        return "must not hold {{ (placeholders are not filled here)" if item.include?("{{")
-        "must be a plain relative path" unless plain_relative_path?(item)
-      when "programs"
-        "must be a bare program name (no slash, space, or leading ~ or -)" if item.match?(%r{[/\s]|\A[~-]}) || item.match?(/[[:cntrl:]]/)
-      when "remotes"
-        "must be a remote name (no leading -, space or control character)" if item.start_with?("-") || item.match?(/\s/) || item.match?(/[[:cntrl:]]/)
-      when "packs"
-        "must be a library name (lowercase letters, digits and single hyphens)" unless IdPatterns::LIBRARY_NAME.match?(item)
-      end
-    end
-
-    def needs_features(value)
-      return {} if value.nil?
-      unless value.is_a?(Hash)
-        problem "needs workspace must be a mapping of feature name to revision, got #{value.inspect[0, 60]}"
-        return {}
-      end
-      value.each_with_object({}) do |(name, revision), features|
-        if !name.is_a?(String) || name.strip.empty?
-          problem "needs workspace feature name #{name.inspect[0, 40]} must be text"
-        elsif revision.is_a?(Integer) && revision >= 1
-          features[name] = revision
-        else
-          problem "needs workspace #{name.to_s[0, 40]} must be a whole number of 1 or more, got #{revision.inspect[0, 40]}"
-        end
-      end
+      WorkflowNeedsParser.new(report: method(:problem)).parse(value)
     end
 
     def text_or_nil(value, where)
@@ -1367,7 +1308,7 @@ module Workspace
     def require_value_ok?(name, wanted, where, inputs)
       ok = case name
       when "commits" then wanted.is_a?(Integer) && wanted.between?(1, 1000)
-      when "nonempty" then plain_relative_path?(wanted)
+      when "nonempty" then WorkflowNeedsParser.plain_relative_path?(wanted)
       when "plan_status" then PlanFile::STATUSES.include?(wanted)
       when "command" then CommandsConfig::ROLES.include?(wanted)
       when "inbox_item" then inbox_key_ok?(wanted, where, inputs)
@@ -1391,14 +1332,6 @@ module Workspace
       unknown.each { |name| problem "#{where}: require inbox_item uses {{#{name}}}, which it can't fill in (known: #{WorkflowRequire::KEY_VARIABLES.map { |v| "{{#{v}}}" }.join(", ")} and {{inputs.NAME}})" }
       return true if unknown.any? # already reported
       template.gsub(PLACEHOLDER, "x").match?(WorkflowRequire::KEY_PATTERN)
-    end
-
-    # A normal relative path: no control character (NUL included), no empty, `.` or `..` part (so no `a//b`,
-    # `./x`, a leading or trailing `/`), no part with a leading or trailing space, and not starting with `~`.
-    def plain_relative_path?(path)
-      return false unless path.is_a?(String) && path.valid_encoding? && !path.empty?
-      return false if path.match?(/[[:cntrl:]]/) || path.start_with?("~")
-      path.split("/", -1).none? { |part| part.empty? || part == "." || part == ".." || part != part.strip }
     end
 
     def uses_from(value, where)

@@ -25,7 +25,7 @@ RSpec.describe Workspace::LibrarySourceInstaller do
           FileUtils.mkdir_p(File.dirname(File.join(into, rel)))
           File.write(File.join(into, rel), text)
         end
-        manifest = {"source" => entry, "ref" => nil, "files" => spec["files"].transform_values { |t| t.hash.to_s }, "installed_at" => "t"}
+        manifest = {"source" => entry, "ref" => nil, "commit" => "c" * 40, "files" => spec["files"].transform_values { |t| t.hash.to_s }, "installed_at" => "t"}
         File.write(File.join(into, "manifest.json"), JSON.generate(manifest))
         Workspace::LibrarySourceFetcher::Result.new(dir: into, local: false, manifest: manifest)
       end
@@ -56,6 +56,7 @@ RSpec.describe Workspace::LibrarySourceInstaller do
       expect(store.read("play", "a")).to eq("# A\n")
       expect(store.read("skill", "tdd")).to eq("# T\n")
       expect(File.file?(File.join(cache("acme/lib"), "manifest.json"))).to be(true)
+      expect(report["sources"][0]).to include("ref" => nil, "commit" => "c" * 40)
       expect(Dir.glob("#{cache("acme/lib")}.*")).to be_empty
     end
 
@@ -88,7 +89,7 @@ RSpec.describe Workspace::LibrarySourceInstaller do
 
       report = installer.install
 
-      expect(report["sources"][0]).to include("kind" => "local", "path" => local, "outcome" => "installed")
+      expect(report["sources"][0]).to include("kind" => "local", "path" => local, "outcome" => "installed", "ref" => nil, "commit" => nil)
       expect(store.read("play", "x")).to eq("# X\n")
       expect(File.exist?(File.join(state_dir, ".library-sources"))).to be(false)
     end

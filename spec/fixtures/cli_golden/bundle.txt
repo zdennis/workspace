@@ -1,0 +1,159 @@
+### workspace bundle --help
+--- exit 0
+--- stdout
+Usage: workspace bundle install SOURCE [--yes] [--dry-run] [--json]
+       workspace bundle list [--json]
+       workspace bundle remove ID [--dry-run] [--json]
+
+A bundle is one directory of workflows, library entries and project settings, installed, listed and removed as a whole.
+With no verb it lists the installed bundles.
+
+Subcommands:
+  install  Install a bundle, or bring an installed one up to date
+  list     List the installed bundles, and what is missing or changed since the install
+  remove   Take an installed bundle back out
+Run `workspace bundle VERB --help` for a verb's options.
+
+        --yes                        Accept the new and changed commands of the bundle (install)
+        --dry-run                    Say what would happen; change nothing (install, remove)
+        --json                       Print one JSON document
+    -h, --help                       Show this help
+
+Examples:
+  workspace bundle install acme/bundles/team --dry-run    # read what a bundle would install and every command it holds, and install nothing
+  workspace bundle install https://github.com/acme/bundles/tree/v1.2.0/team --yes    # install the version you read, and accept its commands
+  workspace bundle install ./team-bundle    # install a bundle you are writing; stops when a command is new or changed
+  workspace bundle list    # see which bundles you have, at which version, and whether they are whole
+  workspace bundle list --json | jq -r '.bundles[] | select(.state == "incomplete" or .state == "interrupted") | .id'    # for a script: the bundles that need another install
+  workspace bundle list --json | jq -r '.bundles[] | "\(.id) \(.source)"'    # for a script: where each installed bundle came from
+  workspace bundle remove team --dry-run    # see what would go and what would stay, and remove nothing
+  workspace bundle remove team    # take the bundle out, also when its install was interrupted
+  workspace bundle remove team --json    # for a script: each part with its outcome: removed, kept, shared or absent
+--- stderr
+--- end
+### workspace bundle --help --json
+--- exit 0
+--- stdout
+{"usage":["workspace bundle install SOURCE [--yes] [--dry-run] [--json]","workspace bundle list [--json]","workspace bundle remove ID [--dry-run] [--json]"],"description":"A bundle is one directory of workflows, library entries and project settings, installed, listed and removed as a whole.\nWith no verb it lists the installed bundles.","options":[],"examples":[{"command":"workspace bundle install acme/bundles/team --dry-run","scenario":"read what a bundle would install and every command it holds, and install nothing"},{"command":"workspace bundle install https://github.com/acme/bundles/tree/v1.2.0/team --yes","scenario":"install the version you read, and accept its commands"},{"command":"workspace bundle install ./team-bundle","scenario":"install a bundle you are writing; stops when a command is new or changed"},{"command":"workspace bundle list","scenario":"see which bundles you have, at which version, and whether they are whole"},{"command":"workspace bundle list --json | jq -r '.bundles[] | select(.state == \"incomplete\" or .state == \"interrupted\") | .id'","scenario":"for a script: the bundles that need another install"},{"command":"workspace bundle list --json | jq -r '.bundles[] | \"\\(.id) \\(.source)\"'","scenario":"for a script: where each installed bundle came from"},{"command":"workspace bundle remove team --dry-run","scenario":"see what would go and what would stay, and remove nothing"},{"command":"workspace bundle remove team","scenario":"take the bundle out, also when its install was interrupted"},{"command":"workspace bundle remove team --json","scenario":"for a script: each part with its outcome: removed, kept, shared or absent"}],"sections":[{"heading":"Subcommands","text":"install  Install a bundle, or bring an installed one up to date\n  list     List the installed bundles, and what is missing or changed since the install\n  remove   Take an installed bundle back out\nRun `workspace bundle VERB --help` for a verb's options.\n\n        --yes                        Accept the new and changed commands of the bundle (install)\n        --dry-run                    Say what would happen; change nothing (install, remove)\n        --json                       Print one JSON document\n    -h, --help                       Show this help"}]}
+--- stderr
+--- end
+### workspace bundle install --help
+--- exit 0
+--- stdout
+Usage: workspace bundle install SOURCE [--yes] [--dry-run] [--json]
+
+Install a bundle, or bring an installed one up to date.
+
+SOURCE is a local directory (it starts with /, ~/, ./ or ../), owner/repo/path, or a GitHub address with a branch,
+tag or commit: https://github.com/OWNER/REPO/tree/REF/PATH. Every file is read at one commit. A bundle at the root
+of a repository is refused: it needs a path.
+
+A bundle holds a bundle.yml and one or more of workflows/, library/ and project-defaults/project.yml. Everything is
+checked before anything is installed, and one fault refuses the whole bundle. A bundle with settings must be
+installed inside the project's checkout. A setting the project has already keeps its value, with a warning.
+
+It prints every command workspace would run that is new or changed since the last install. Without --yes it then
+stops, installs nothing and exits 1 (confirmation_required). It never asks. So a first install needs --yes when the
+bundle has any command. Skills, agents and plays are text you trust: they can tell an agent to run things, and they
+are not in that list.
+
+Hooks, permission rules and links are always refused (bundle_forbidden). See docs/README.bundle.md.
+
+Options:
+    --yes                        Accept the new and changed commands of the bundle
+    --dry-run                    Say what would happen; install nothing
+    --json                       Print one JSON document
+    -h, --help                   Show this help
+
+Examples:
+  workspace bundle install acme/bundles/team --dry-run    # read what a bundle would install and every command it holds, and install nothing
+  workspace bundle install https://github.com/acme/bundles/tree/v1.2.0/team --yes    # install the version you read, and accept its commands
+  workspace bundle install ./team-bundle    # install a bundle you are writing; stops when a command is new or changed
+  workspace bundle install acme/bundles/team --json    # for a script: a refusal lists the new and changed commands in details.commands
+--- stderr
+--- end
+### workspace bundle install --help --json
+--- exit 0
+--- stdout
+{"usage":["workspace bundle install SOURCE [--yes] [--dry-run] [--json]"],"description":"Install a bundle, or bring an installed one up to date.\n\nSOURCE is a local directory (it starts with /, ~/, ./ or ../), owner/repo/path, or a GitHub address with a branch,\ntag or commit: https://github.com/OWNER/REPO/tree/REF/PATH. Every file is read at one commit. A bundle at the root\nof a repository is refused: it needs a path.\n\nA bundle holds a bundle.yml and one or more of workflows/, library/ and project-defaults/project.yml. Everything is\nchecked before anything is installed, and one fault refuses the whole bundle. A bundle with settings must be\ninstalled inside the project's checkout. A setting the project has already keeps its value, with a warning.\n\nIt prints every command workspace would run that is new or changed since the last install. Without --yes it then\nstops, installs nothing and exits 1 (confirmation_required). It never asks. So a first install needs --yes when the\nbundle has any command. Skills, agents and plays are text you trust: they can tell an agent to run things, and they\nare not in that list.\n\nHooks, permission rules and links are always refused (bundle_forbidden). See docs/README.bundle.md.","options":[{"flags":"--yes","description":"Accept the new and changed commands of the bundle"},{"flags":"--dry-run","description":"Say what would happen; install nothing"},{"flags":"--json","description":"Print one JSON document"},{"flags":"-h, --help","description":"Show this help"}],"examples":[{"command":"workspace bundle install acme/bundles/team --dry-run","scenario":"read what a bundle would install and every command it holds, and install nothing"},{"command":"workspace bundle install https://github.com/acme/bundles/tree/v1.2.0/team --yes","scenario":"install the version you read, and accept its commands"},{"command":"workspace bundle install ./team-bundle","scenario":"install a bundle you are writing; stops when a command is new or changed"},{"command":"workspace bundle install acme/bundles/team --json","scenario":"for a script: a refusal lists the new and changed commands in details.commands"}]}
+--- stderr
+--- end
+### workspace bundle list --help
+--- exit 0
+--- stdout
+Usage: workspace bundle list [--json]
+
+List the installed bundles, and what is missing or changed since the install.
+
+`workspace bundle` alone is the same. It compares each bundle with what is on disk, changes nothing and needs no
+network, so it doesn't say whether the source has a newer version.
+
+The state is installed, incomplete (something is missing) or interrupted (the install never finished). Run the same
+`bundle install` again to put back what is missing or to finish. What you changed is named too; that is no fault.
+For removing (the removal never finished), run `bundle remove` again.
+
+Options:
+    --json                       Print one JSON document
+    -h, --help                   Show this help
+
+Examples:
+  workspace bundle list    # see which bundles you have, at which version, and whether they are whole
+  workspace bundle list --json | jq -r '.bundles[] | select(.state == "incomplete" or .state == "interrupted") | .id'    # for a script: the bundles that need another install
+  workspace bundle list --json | jq -r '.bundles[] | "\(.id) \(.source)"'    # for a script: where each installed bundle came from
+--- stderr
+--- end
+### workspace bundle list --help --json
+--- exit 0
+--- stdout
+{"usage":["workspace bundle list [--json]"],"description":"List the installed bundles, and what is missing or changed since the install.\n\n`workspace bundle` alone is the same. It compares each bundle with what is on disk, changes nothing and needs no\nnetwork, so it doesn't say whether the source has a newer version.\n\nThe state is installed, incomplete (something is missing) or interrupted (the install never finished). Run the same\n`bundle install` again to put back what is missing or to finish. What you changed is named too; that is no fault.\nFor removing (the removal never finished), run `bundle remove` again.","options":[{"flags":"--json","description":"Print one JSON document"},{"flags":"-h, --help","description":"Show this help"}],"examples":[{"command":"workspace bundle list","scenario":"see which bundles you have, at which version, and whether they are whole"},{"command":"workspace bundle list --json | jq -r '.bundles[] | select(.state == \"incomplete\" or .state == \"interrupted\") | .id'","scenario":"for a script: the bundles that need another install"},{"command":"workspace bundle list --json | jq -r '.bundles[] | \"\\(.id) \\(.source)\"'","scenario":"for a script: where each installed bundle came from"}]}
+--- stderr
+--- end
+### workspace bundle remove --help
+--- exit 0
+--- stdout
+Usage: workspace bundle remove ID [--dry-run] [--json]
+
+Take an installed bundle back out.
+
+ID is the id `workspace bundle list` shows. Its workflows, library entries and settings go, in every project it was
+installed in. It doesn't ask first.
+
+What you changed since the install stays, and so does what was there before the bundle; each is named with the
+reason. A settings file is copied aside before it is written, and the output names the copy. When a removal stops
+partway, run it again to finish. A workflow run that is going keeps its steps.
+
+Options:
+    --dry-run                    Say what would happen; remove nothing
+    --json                       Print one JSON document
+    -h, --help                   Show this help
+
+Examples:
+  workspace bundle remove team --dry-run    # see what would go and what would stay, and remove nothing
+  workspace bundle remove team    # take the bundle out, also when its install was interrupted
+  workspace bundle remove team --json    # for a script: each part with its outcome: removed, kept, shared or absent
+--- stderr
+--- end
+### workspace bundle remove --help --json
+--- exit 0
+--- stdout
+{"usage":["workspace bundle remove ID [--dry-run] [--json]"],"description":"Take an installed bundle back out.\n\nID is the id `workspace bundle list` shows. Its workflows, library entries and settings go, in every project it was\ninstalled in. It doesn't ask first.\n\nWhat you changed since the install stays, and so does what was there before the bundle; each is named with the\nreason. A settings file is copied aside before it is written, and the output names the copy. When a removal stops\npartway, run it again to finish. A workflow run that is going keeps its steps.","options":[{"flags":"--dry-run","description":"Say what would happen; remove nothing"},{"flags":"--json","description":"Print one JSON document"},{"flags":"-h, --help","description":"Show this help"}],"examples":[{"command":"workspace bundle remove team --dry-run","scenario":"see what would go and what would stay, and remove nothing"},{"command":"workspace bundle remove team","scenario":"take the bundle out, also when its install was interrupted"},{"command":"workspace bundle remove team --json","scenario":"for a script: each part with its outcome: removed, kept, shared or absent"}]}
+--- stderr
+--- end
+### workspace bundle --bogus
+--- exit 1
+--- stdout
+--- stderr
+invalid option: --bogus
+--- end
+### workspace bundle --bogus --json
+--- exit 1
+--- stdout
+{"schema_version":1,"ok":false,"error":"invalid option: --bogus","code":"usage"}
+--- stderr
+--- end
+### workspace bundle
+--- exit 0
+--- stdout
+No bundles are installed. Install one with: workspace bundle install SOURCE
+--- stderr
+--- end

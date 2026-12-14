@@ -3,7 +3,7 @@ require "tmpdir"
 
 module CLITestHelpers
   # The named overrides only Workspace.build_cli takes.
-  BUILD_CLI_OVERRIDES = %i[launchctl tmux task_store skill_source workflow_source_runner library_source_runner osascript ui_osascript].freeze
+  BUILD_CLI_OVERRIDES = %i[launchctl tmux task_store skill_source workflow_source_runner library_source_runner bundle_source_runner osascript ui_osascript].freeze
   # The keywords Workspace.build_cli and Workspace::CLI.new both take.
   STREAM_KEYWORDS = %i[output error_output input env logger exit_handler editor_launcher].freeze
   # The commands .cli_parts gives the CLI::Agent family instead of Workspace::CLI.new.
@@ -39,10 +39,10 @@ module CLITestHelpers
   # (AGENT_RUN_FAMILY_KEYWORDS) to CLI::AgentRun, whose #prompt CLI::Agent hands `agent run`, and
   # the pipeline family's (PIPELINE_FAMILY_KEYWORDS) to CLI::Pipeline, and the plan and spine
   # family's (PLAN_SPINE_FAMILY_KEYWORDS) to CLI::PlanSpine, which shares +status_scope:+ with
-  # CLI::Workflow, as build_cli wires them, and the template family's (TEMPLATE_FAMILY_KEYWORDS) to CLI::Template, +work_queue_command:+ to CLI::WorkQueue and +project_defaults_command:+ to CLI::Project;
+  # CLI::Workflow, as build_cli wires them, and the template family's (TEMPLATE_FAMILY_KEYWORDS) to CLI::Template, +work_queue_command:+ to CLI::WorkQueue and +project_defaults_command:+ to CLI::Project and +bundle_command:+ to CLI::Bundle;
   # CLI::Common, CLI::Launcher, CLI::Relauncher (or the +relauncher:+ given; its tmux is +relauncher_tmux:+, else a quiet FakeTmux; its detacher +relauncher_detacher:+, else none, so a detach is refused; its program this Ruby and `bin/workspace`; logs under +relauncher_log_dir:+, else `/relaunch-logs`, named `20260102T030405Z-4242.log`) and the AgentMessageClient the agent-run and pipeline families
   # share (unless given as +agent_client:+) are built over the same keywords.
-  def self.cli_parts(lineage: nil, workflow_command: nil, workflow_project: nil, agent_client: nil, status_scope: nil, editor_launcher: nil, interactive: nil, relauncher: nil, relauncher_tmux: nil, relauncher_detacher: nil, relauncher_log_dir: nil, work_queue_command: nil, ai_command: nil, project_defaults_command: nil, **keywords)
+  def self.cli_parts(lineage: nil, workflow_command: nil, workflow_project: nil, agent_client: nil, status_scope: nil, editor_launcher: nil, interactive: nil, relauncher: nil, relauncher_tmux: nil, relauncher_detacher: nil, relauncher_log_dir: nil, work_queue_command: nil, ai_command: nil, project_defaults_command: nil, bundle_command: nil, **keywords)
     agent_commands = AGENT_FAMILY_KEYWORDS.to_h { |key| [key, keywords.delete(key)] }
     agent_run_commands = AGENT_RUN_FAMILY_KEYWORDS.to_h { |key| [key, keywords.delete(key)] }
     pipeline_keywords = PIPELINE_FAMILY_KEYWORDS.to_h { |key| [key, keywords.delete(key)] }.compact
@@ -75,9 +75,10 @@ module CLITestHelpers
     template = Workspace::CLI::Template.new(**template_commands, relauncher: relauncher, common: common, names: names, working_dir: keywords[:working_dir])
     work_queue = Workspace::CLI::WorkQueue.new(work_queue_command: work_queue_command, common: common)
     project = Workspace::CLI::Project.new(project_defaults_command: project_defaults_command, common: common, working_dir: keywords[:working_dir])
+    bundle = Workspace::CLI::Bundle.new(bundle_command: bundle_command, common: common, working_dir: keywords[:working_dir])
     ai = Workspace::CLI::Ai.new(ai_command: ai_command, project_detector: keywords[:project_detector], common: common,
       names: names, working_dir: keywords[:working_dir])
-    keywords.merge(common: common, names: names, launcher: launcher, relauncher: relauncher, families: {workflow: workflow, agent: agent, agent_run: agent_run, ai: ai, pipeline: pipeline, plan_spine: plan_spine, template: template, project: project, work_queue: work_queue})
+    keywords.merge(common: common, names: names, launcher: launcher, relauncher: relauncher, families: {workflow: workflow, agent: agent, agent_run: agent_run, ai: ai, pipeline: pipeline, plan_spine: plan_spine, template: template, project: project, bundle: bundle, work_queue: work_queue})
   end
 
   # A LaunchMode whose automatic choice is fixed, so specs never depend on the

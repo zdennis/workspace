@@ -27,7 +27,8 @@ RSpec.describe "workspace library install through build_cli" do
   let(:runner) do
     names = -> { held }
     lambda do |argv, chdir:, timeout:|
-      key = argv.last
+      next ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n", "", true] if argv.last.include?("/commits/")
+      key = argv.last.sub(/\?ref=\h{40}\z/, "")
       next ["# #{key.split("/").last}\n", "", true] if argv.include?("-H")
       next [JSON.generate([{"type" => "dir", "name" => "play", "path" => "root/play"}]), "", true] if key == "repos/acme/lib/contents/root"
       if key == "repos/acme/lib/contents/root/play"
@@ -138,6 +139,7 @@ RSpec.describe "workspace library install through build_cli" do
     run_cli("config", "set", "library.sources", "acme/lib/root", "--scope", "global")
     run_cli("library", "install", "--json")
     expect(JSON.parse(out.string)["results"].first["entries"].map { |e| e["ref"] }).to eq(%w[play/one play/two])
+    expect(JSON.parse(out.string)["results"].first).to include("ref" => nil, "commit" => "a" * 40)
 
     held.replace(%w[one])
     run_cli("library", "install", "--json")
@@ -145,7 +147,7 @@ RSpec.describe "workspace library install through build_cli" do
 
     held.replace(%w[]).push("three")
     run_cli("library", "install")
-    expect(out.string).to include("removed: play/one", "installed: play/three")
+    expect(out.string).to include("removed: play/one", "installed: play/three", "source:1 acme/lib/root: installed at #{"a" * 12}\n")
   end
 
   describe "refusal codes, --force and --source" do

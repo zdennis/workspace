@@ -13,6 +13,15 @@ RSpec.describe Workspace::IdPatterns do
     end
   end
 
+  describe "BUNDLE_ID" do
+    it "accepts library names up to 40 characters and refuses the rest" do
+      expect(["team", "my-bundle-2", "a" * 40]).to all(match(described_class::BUNDLE_ID))
+      ["a" * 41, "a_b", "a--b", "a.b", "..", "", "a\nb", "a/b"].each do |id|
+        expect(id).not_to match(described_class::BUNDLE_ID)
+      end
+    end
+  end
+
   describe "WORKFLOW_ID" do
     it "accepts ids up to 40 characters" do
       expect(%w[rpiv a pr-feedback step_1 1x]).to all(match(described_class::WORKFLOW_ID))

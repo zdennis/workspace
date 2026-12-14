@@ -31,7 +31,8 @@ RSpec.describe Workspace::LibrarySourceInstaller do
   end
   let(:runner) do
     ->(argv, chdir:, timeout:) do
-      key = argv.last
+      next ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n", "", true] if argv.last.include?("/commits/")
+      key = argv.last.sub(/\?ref=\h{40}\z/, "")
       next ["# #{key.split("/").last(2).join("/")}\n", "", true] if argv.include?("-H")
       next [JSON.generate(listings.fetch(key)), "", true] if listings.key?(key)
       ["", "gh: Not Found", false]

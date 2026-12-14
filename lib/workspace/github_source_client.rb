@@ -6,9 +6,9 @@ require "timeout"
 module Workspace
   # The `gh api` mechanics a fetcher of a GitHub-hosted source shares, whatever the source holds:
   # the injected runner with its time limit, the `/tree/` split resolution, the contents endpoint,
-  # raw file reads, directory listings and the manifest shape. What a source's files are, which of
-  # them to keep and where they go stay with the fetcher (`WorkflowSourceFetcher`,
-  # `LibrarySourceFetcher`). Credentials stay with `gh`; none is read here.
+  # raw file reads, directory and whole-tree listings and the manifest shape. What a source's files
+  # are, which of them to keep and where they go stay with the fetcher (`WorkflowSourceFetcher`,
+  # `LibrarySourceFetcher`, `BundleFetcher`). Credentials stay with `gh`; none is read here.
   class GithubSourceClient
     # Seconds one `gh` call may take.
     DEFAULT_TIMEOUT = 30.0
@@ -18,8 +18,15 @@ module Workspace
 
     RAW_ACCEPT = "Accept: application/vnd.github.raw".freeze
 
+    # The largest file the raw media type serves.
+    RAW_MAX_BYTES = 100 * 1024 * 1024
+
+    SHA_ACCEPT = "Accept: application/vnd.github.sha".freeze
+
+    COMMIT_ID = /\A(\h{40}|\h{64})\z/
+
     # GitHub's answer when a ref names no branch, tag or commit.
-    UNKNOWN_REF = /No commit found for the ref/
+    UNKNOWN_REF = /No commit found for (the ref|SHA:)/
 
     # Runs a command without a prompt, stopped when +timeout+ passes.
     #
@@ -43,12 +50,14 @@ module Workspace
     end
 
     # Tries each `[ref, path]` split of a `/tree/` URL in turn (shortest ref first) while GitHub
-    # says the ref does not exist. Git can't hold both `a` and `a/b` as refs, so at most one split
-    # names a real one; any other failure stops at once.
+    # says the ref does not exist. For each split it first asks which commit the ref names (`HEAD`
+    # for no ref), so every later read of the source is at that one commit. Git can't hold
+    # both `a` and `a/b` as branches, or both as tags, so more than one split names a real ref only when a tag and
+    # a branch overlap that way; the shortest wins. Any other failure stops at once.
     #
     # @param entry [String] the source entry, for errors
     # @param parsed [WorkflowSource::Parsed]
-    # @yieldparam candidate [WorkflowSource::Parsed] +parsed+ with one split's ref and path
+    # @yieldparam candidate [WorkflowSource::Parsed] +parsed+ with one split's ref and path, and its +commit+
     # @yieldreturn [Object] what the caller reads at that split (it raises a `*_source_failed` error
     #   when GitHub does not know the ref)
     # @return [Array(WorkflowSource::Parsed, Object)] the split that worked and the block's answer
@@ -57,6 +66,7 @@ module Workspace
       splits.each_with_index do |(ref, path), i|
         candidate = WorkflowSource::Parsed.new(**parsed.to_h.merge(ref: ref, path: path)).freeze
         begin
+          candidate = WorkflowSource::Parsed.new(**candidate.to_h.merge(commit: commit_of(entry, candidate))).freeze
           return [candidate, yield(candidate)]
         rescue Workspace::Error => e
           raise unless i < splits.size - 1 && e.details.to_h["stderr"].to_s.match?(UNKNOWN_REF)
@@ -75,15 +85,33 @@ module Workspace
       raise failed(entry, "gh returned an unreadable directory listing", nil)
     end
 
+    # Lists everything below the directory of +parsed+ in one call, at its commit.
+    #
+    # @param parsed [WorkflowSource::Parsed] a split {#resolve} gave, with its +commit+
+    # @return [Array<Hash>] GitHub's entries: `path` (relative to the directory), `mode` (`100755` is executable,
+    #   `120000` a link), `type` (`blob`, `tree`, or `commit` for a submodule) and, for a blob, `size`
+    # @raise [Workspace::Error] `<kind>_source_failed`, also when GitHub cut the listing short
+    def tree(entry, parsed)
+      object = ERB::Util.url_encode("#{parsed.commit}:#{parsed.path}")
+      doc = JSON.parse(gh(entry, ["gh", "api", "repos/#{parsed.owner}/#{parsed.repo}/git/trees/#{object}?recursive=1"]))
+      entries = doc["tree"] if doc.is_a?(Hash)
+      raise failed(entry, "gh returned an unreadable file listing", nil) unless entries.is_a?(Array) && entries.all? { |each| each.is_a?(Hash) && each["path"].is_a?(String) }
+      raise failed(entry, "#{parsed.path} holds too many files for GitHub to list in full", nil) unless doc["truncated"] == false
+
+      entries
+    rescue JSON::ParserError
+      raise failed(entry, "gh returned an unreadable file listing", nil)
+    end
+
     # @param path [String] a file's path inside the repository
-    # @return [String] the file's text
+    # @return [String] the file's bytes, unchanged, whatever its encoding says
     def raw(entry, parsed, path)
       gh(entry, ["gh", "api", "-H", RAW_ACCEPT, endpoint(parsed, path)])
     end
 
-    # @return [Hash] `{source, ref, files, installed_at}`
+    # @return [Hash] `{source, ref, commit, files, installed_at}`; `ref` is as typed, `commit` is what was read
     def manifest(entry, parsed, files)
-      {"source" => entry, "ref" => parsed.ref, "files" => files, "installed_at" => @clock.call.utc.iso8601}
+      {"source" => entry, "ref" => parsed.ref, "commit" => parsed.commit, "files" => files, "installed_at" => @clock.call.utc.iso8601}
     end
 
     # @return [Workspace::Error] `<kind>_source_failed`, with gh's +stderr+ in its details when given
@@ -95,10 +123,19 @@ module Workspace
 
     private
 
+    def commit_of(entry, parsed)
+      ref = ERB::Util.url_encode(parsed.ref || "HEAD")
+      reply = gh(entry, ["gh", "api", "-H", SHA_ACCEPT, "repos/#{parsed.owner}/#{parsed.repo}/commits/#{ref}"]).strip
+      raise failed(entry, "gh returned no commit id for #{parsed.ref || "HEAD"}", nil) unless reply.match?(COMMIT_ID)
+
+      reply
+    end
+
     def endpoint(parsed, path)
       segments = path.split("/").map { |s| ERB::Util.url_encode(s) }.join("/")
       url = "repos/#{parsed.owner}/#{parsed.repo}/contents/#{segments}"
-      parsed.ref ? "#{url}?ref=#{ERB::Util.url_encode(parsed.ref)}" : url
+      ref = parsed.commit || parsed.ref
+      ref ? "#{url}?ref=#{ERB::Util.url_encode(ref)}" : url
     end
 
     def gh(entry, argv)
