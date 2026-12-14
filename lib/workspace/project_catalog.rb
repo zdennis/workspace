@@ -224,10 +224,17 @@ module Workspace
 
     def entry_for(name)
       root = @project_config.project_root_for(name)
-      path = (root.is_a?(String) && !root.empty?) ? File.expand_path(root) : nil
+      path = expand_root(root)
       exists = !path.nil? && File.directory?(path)
       path = real(path) if exists
       {name: name, path: path || "", exists: exists, layout: exists ? @git.checkout_layout(path) : nil}
+    end
+
+    # nil for a root that names no path, such as `~user/x` for a user that doesn't exist.
+    def expand_root(root)
+      File.expand_path(root) if root.is_a?(String) && !root.empty?
+    rescue ArgumentError
+      nil
     end
 
     def member_for(entry, kind)

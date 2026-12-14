@@ -580,7 +580,8 @@ module Workspace
 
       require "yaml"
       config = YAML.safe_load_file(path)
-      config&.dig("root")
+      root = config["root"] if config.is_a?(Hash)
+      root if root.is_a?(String)
     rescue Psych::Exception
       nil
     end
