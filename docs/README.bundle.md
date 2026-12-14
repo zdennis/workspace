@@ -138,6 +138,12 @@ Two more cases are refused because of what is there already:
 Installed bundle team 1.2.0 from /src/team.
   settings of the project shop (/Users/me/.config/workspace/projects/shop.yml):
     commands.lint: set to "bin/lint" (not set before)
+Commands:
+  new: project-defaults/project.yml commands.lint
+    | bin/lint
+  new: project-defaults/project.yml commands.test
+    | bin/test
+Backed up the old settings to /Users/me/.config/workspace/projects/shop.yml.workspace-backup-…
 Warning: commands.test in the project shop stays "rake"; the bundle has "bin/test".
 ```
 
@@ -145,13 +151,13 @@ A setting is written when the project has no value for it. A value you have stay
 
 A later version changes a setting only while it still has the value the bundle wrote. A setting the new version dropped is taken out on the same condition. An update does this in every project the bundle was installed in. A project whose settings file is gone is left alone, and the output says so.
 
-The old settings file is copied aside before each write, and the output names the copy.
+The old settings file is copied aside before each write, and the output names the copy. A write drops the comments in the file, as `config set` does; the copy still has them.
 
 ### See what is installed
 
 ```
 $ workspace bundle
-ops 2.1 from acme/bundles/ops at main (commit 4f0c2a91d3be): installed
+ops 2.1 from https://github.com/acme/bundles/tree/main/ops at main (commit 4f0c2a91d3be): installed
   changed: library play/oncall
 team 1.2.0 from /src/team: incomplete
   missing: setting shop commands.lint
