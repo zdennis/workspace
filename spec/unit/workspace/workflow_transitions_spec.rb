@@ -1270,6 +1270,13 @@ RSpec.describe Workspace::WorkflowTransitions do
         expect(described_class.after_failure(capped, failure)).to eq(kind: :stop, limit: :step, step: "verify", repeated: repeated)
       end
 
+      it "says a code that always stops repeats only when it does" do
+        dialog = {"cause" => "permission_wait", "code" => "permission_wait_timeout"}
+
+        expect(described_class.after_failure(verify_run(*blanks(2)), dialog)).to eq(kind: :stop)
+        expect(described_class.after_failure(verify_run(*blanks(3)), dialog)).to eq(kind: :stop, repeated: [{"attempt" => 1}, {"attempt" => 2}, {"attempt" => 3}])
+      end
+
       it "loops on under on_repeat: continue" do
         expect(described_class.after_failure(verify_run(signed(1), signed(2), keys: {"on_repeat" => "continue"}), failure)).to include(kind: :loop, to: "implement")
       end

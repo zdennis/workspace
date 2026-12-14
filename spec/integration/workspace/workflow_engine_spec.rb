@@ -8022,6 +8022,20 @@ steps:
 
       expect(attempt).not_to have_key("status_report")
     end
+
+    it "replaces the words an earlier turn's explicit report left for the failure signature" do
+      start(plan_flow, inputs: {})
+      engine.report("wr_1", actor: "agent", status: "done", summary: "wrote half of it")
+      engine.turn_ended("wr_1", actor: "agent", pane: "%5")
+      expect(attempt).to include("report_summary" => "wrote half of it")
+
+      write_transcript("Plan written.\nWORKFLOW_STATUS: done — plan.md is ready")
+      artifact("plan.md")
+      engine.turn_ended("wr_1", actor: "agent", pane: "%5", transcript_path: transcript)
+
+      expect(attempt).to include("status_report" => a_hash_including("detail" => "plan.md is ready"))
+      expect(attempt).not_to have_key("report_summary")
+    end
   end
 
   describe "a failure that repeats" do
