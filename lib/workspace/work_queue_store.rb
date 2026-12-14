@@ -8,7 +8,7 @@ module Workspace
   # written whole through a temp file and rename, mode 0600, as
   # {PromptQueueStore} is. The file holds a `revision` (an integer bumped on
   # every write), `enabled` (absent until a person toggles the queue), `paused`
-  # (`{reason, at}` or nil) and `items`.
+  # (`{reason, at}`, with a `detail` when given, or nil), `items` and, once limits are set, `limits`.
   #
   # An item is `queued`, `starting` (claimed: it carries `claim`, `claimed_at`
   # and `claimed_by`), `active` (it carries `result.run_id`) or `held`. A held item may carry a `detail`. Items
@@ -34,6 +34,12 @@ module Workspace
 
     # Characters of {.summary} a `work_queue_item_started` event carries, so a long prompt stays out of the log.
     EVENT_WHAT_LENGTH = 80
+
+    # The `paused.reason` of a queue stopped at its run or token limit.
+    LIMIT_REASON = "queue_limit_reached"
+
+    # The store's own time strings, which compare as text.
+    TIME_PATTERN = /\A\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z\z/
 
     # One locked read-modify-write of the queue file. The advance pass, `skip`
     # and `cancel` change the queue through these methods, so each step of a
@@ -166,12 +172,62 @@ module Workspace
         [:moved, item, index + 1]
       end
 
-      # Sets the queue's own toggle.
+      # @return [Hash, nil] `{"max_runs", "max_tokens", "set_at", "runs"}` while limits are set; nil otherwise
+      def limits
+        @data["limits"]
+      end
+
+      # Replaces both limits, starts a new count and lifts a pause that the old limits caused.
+      # Any other pause stays.
+      #
+      # @param max_runs [Integer, nil]
+      # @param max_tokens [Integer, nil]
+      # @return [Hash] the new limits
+      def set_limits(max_runs:, max_tokens:)
+        resume if paused&.dig("reason") == LIMIT_REASON
+        @data["limits"] = {"max_runs" => max_runs, "max_tokens" => max_tokens, "set_at" => @store.now, "runs" => []}
+      end
+
+      # Counts a run against the limits. Nothing is counted without limits, for a nil or known id,
+      # or for a run started before the limits were set.
+      #
+      # @param run_id [String, nil]
+      # @param started_at [String, nil] the store's own time string of the start
+      # @return [Boolean] whether the run was added
+      def count_run(run_id, started_at:)
+        return false unless limits && run_id
+        return false if limits["runs"].any? { |r| r["run_id"] == run_id }
+        return false if started_at && started_at < limits["set_at"]
+        limits["runs"] << {"run_id" => run_id}
+        true
+      end
+
+      # Stores the token figures of a counted run that has ended. The same figures again change nothing.
+      #
+      # @param run_id [String]
+      # @param tokens [Integer]
+      # @param uncounted [Integer]
+      # @return [Boolean] whether the figures changed
+      def settle_run(run_id, tokens:, uncounted:)
+        entry = limits&.fetch("runs")&.find { |r| r["run_id"] == run_id }
+        return false unless entry
+        return false if entry["tokens"] == tokens && entry["uncounted"] == uncounted
+        entry["tokens"] = tokens
+        entry["uncounted"] = uncounted
+        true
+      end
+
+      # Sets the queue's own toggle. Turning a queue on that was not on removes its limits
+      # and lifts a pause they caused; one that is already on keeps both.
       #
       # @param value [Boolean]
       # @return [Boolean] whether it changed
       def set_enabled(value)
         changed = @data["enabled"] != value
+        if value && changed
+          @data.delete("limits")
+          resume if paused&.dig("reason") == LIMIT_REASON
+        end
         @data["enabled"] = value
         changed
       end
@@ -179,11 +235,13 @@ module Workspace
       # Pauses the queue. A queue that is paused keeps its first reason.
       #
       # @param reason [String]
+      # @param detail [Hash, nil] stored in `paused` and on the event; left out when nil
       # @return [Boolean] whether it was not paused before
-      def pause(reason)
+      def pause(reason, detail: nil)
         return false if paused
-        @data["paused"] = {"reason" => reason, "at" => @store.now}
-        @events << [EventLog::WORK_QUEUE_PAUSED, {"reason" => reason, "id" => current&.dig("id")}]
+        extra = detail ? {"detail" => detail} : {}
+        @data["paused"] = {"reason" => reason, "at" => @store.now}.merge(extra)
+        @events << [EventLog::WORK_QUEUE_PAUSED, {"reason" => reason, "id" => current&.dig("id")}.merge(extra)]
         true
       end
 
@@ -312,6 +370,7 @@ module Workspace
         CLAIM_KEYS.each { |key| item.delete(key) }
         item["state"] = "active"
         item["result"] = (item["result"] || {}).merge("run_id" => run_id)
+        count_run(run_id, started_at: item["started_at"])
         @events << [EventLog::WORK_QUEUE_ITEM_STARTED, {"id" => item["id"], "kind" => item["kind"], "what" => WorkQueueItem.summary(item)[0, EVENT_WHAT_LENGTH], "run_id" => run_id}]
       end
 
@@ -429,8 +488,8 @@ module Workspace
     end
 
     # @see Transaction#pause
-    def pause(reason)
-      transaction { |queue| queue.pause(reason) }
+    def pause(reason, detail: nil)
+      transaction { |queue| queue.pause(reason, detail: detail) }
     end
 
     # @see Transaction#resume
@@ -503,13 +562,28 @@ module Workspace
       parsed = JSON.parse(content)
       valid = parsed.is_a?(Hash) && parsed["items"].is_a?(Array) && parsed["items"].all?(Hash) &&
         parsed.fetch("revision", 0).is_a?(Integer) && [nil, true, false].include?(parsed["enabled"]) &&
-        (parsed["paused"].nil? || parsed["paused"].is_a?(Hash))
+        (parsed["paused"].nil? || parsed["paused"].is_a?(Hash)) && valid_limits?(parsed["limits"])
       unreadable("it is not a work queue document") unless valid
       data = {"revision" => parsed.fetch("revision", 0), "paused" => parsed["paused"], "items" => parsed["items"]}
       data["enabled"] = parsed["enabled"] if parsed.key?("enabled")
+      data["limits"] = parsed["limits"] if parsed["limits"]
       data
     rescue JSON::ParserError
       unreadable("it is not valid JSON")
+    end
+
+    def valid_limits?(limits)
+      return true if limits.nil?
+      return false unless limits.is_a?(Hash)
+      allowed = limits.values_at("max_runs", "max_tokens").compact
+      allowed.any? && allowed.all? { |max| max.is_a?(Integer) && max > 0 } &&
+        limits["set_at"].is_a?(String) && limits["set_at"].match?(TIME_PATTERN) && limits["runs"].is_a?(Array) &&
+        limits["runs"].all? { |run| valid_counted_run?(run) }
+    end
+
+    def valid_counted_run?(run)
+      run.is_a?(Hash) && run["run_id"].is_a?(String) &&
+        run.values_at("tokens", "uncounted").compact.all? { |figure| figure.is_a?(Integer) && figure >= 0 }
     end
 
     def empty

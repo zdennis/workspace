@@ -201,6 +201,31 @@ RSpec.describe Workspace::CLI::WorkQueue do
       expect(command).to have_received(:enable).with(name: nil, project: nil)
     end
 
+    it "passes enable only the limits given, as whole numbers" do
+      run("enable", "--max-runs", "2", "--name", "other")
+      run("enable", "--max-tokens", "900000", "--project", "api")
+      run("enable", "--max-runs", "1", "--max-tokens", "999999999999")
+
+      expect(command).to have_received(:enable).with(name: "other", project: nil, max_runs: 2)
+      expect(command).to have_received(:enable).with(name: nil, project: "api", max_tokens: 900_000)
+      expect(command).to have_received(:enable).with(name: nil, project: nil, max_runs: 1, max_tokens: 999_999_999_999)
+    end
+
+    %w[--max-runs --max-tokens].each do |flag|
+      ["0", "-1", "1.5", "two", "", "07", "1000000000000", "5\n6"].each do |value|
+        it "refuses #{flag} #{value.inspect}" do
+          expect(usage_error("enable", flag, value)).to eq("#{flag} must be a whole number from 1 up, at most 12 digits, got #{value.inspect}.")
+          expect(command).not_to have_received(:enable)
+        end
+      end
+
+      it "refuses #{flag} on another verb" do
+        %w[disable resume advance add status].each do |verb|
+          expect(usage_error(verb, flag, "2")).to include("#{flag} does not apply to 'work-queue #{verb}'")
+        end
+      end
+    end
+
     it "refuses a flag that does not belong to the verb" do
       expect(usage_error("enable", "--top")).to include("--top does not apply to 'work-queue enable'")
       expect(usage_error("cancel", "--and-continue", "--project")).to include("does not apply")
@@ -422,6 +447,14 @@ RSpec.describe Workspace::CLI::WorkQueue do
       run
 
       expect(out.string).to start_with("Usage: workspace work-queue add workflow")
+    end
+
+    it "says on the enable page what running it again does to the limits" do
+      run("enable", "--help")
+
+      expect(out.string).to include("--max-runs N").and include("--max-tokens N")
+      expect(out.string).to include("Running enable again on a queue that is already on, without limit flags, keeps its limits and its count.")
+      expect(out.string).to include("Turning an off queue on without limit flags means no limits: any it had are removed.")
     end
 
     it "prints a verb's page for --help" do

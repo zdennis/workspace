@@ -233,6 +233,7 @@ module Workspace
       "item_starting" => "work-queue rm, move, skip or cancel: the item is being started; retry once its start has landed. details.id.",
       "item_not_active" => "work-queue cancel: the item is only queued, or nothing is current, so there is no run to cancel; use work-queue rm for a queued item. details.id, details.state.",
       "item_not_held" => "work-queue skip: the item is not held, or no item is held; a failed run that ended has already moved to history. details.id, details.state, details.next_actions.",
+      "queue_limit_reached" => "work-queue resume: the queue is paused at its run or token limit, which resume does not lift, so nothing changed; set new limits with work-queue enable and --max-runs or --max-tokens. details.limits (used against allowed; absent when the queue file holds no figures), details.next_actions.",
       "run_going" => "work-queue advance: go took the task route because a run is going, so nothing was started and the item is launch_failed. details.workspace.",
       "unknown_queue_item" => "No work queue item (finished, for history show; pending, for the others) has an id starting with the given text. details.id.",
       "ambiguous_queue_item" => "The given text starts the id of more than one work queue item; give more of the id. details.id, details.matches.",

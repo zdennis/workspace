@@ -19,7 +19,7 @@ module Workspace
         "rm" => %i[name json],
         "move" => %i[name json before after top bottom if_revision],
         "cancel" => %i[name json and_continue],
-        "enable" => %i[name project json],
+        "enable" => %i[name project json max_runs max_tokens],
         "disable" => %i[name project json],
         "resume" => %i[name project json],
         "skip" => %i[name json],
@@ -148,6 +148,8 @@ module Workspace
           opts.on("--input K=V", "add: a workflow input (repeatable)") { |v| options[:inputs] << v && options[:given] << :input }
           opts.on("--text", "add go: ARG is free text, not a ticket, pull request or branch") { take(options, :text, true) }
           opts.on("--workflow ID", "add go: the workflow to run instead of the one config picks") { |v| take(options, :workflow, v) }
+          opts.on("--max-runs N", "enable: pause the queue after N runs; replaces both limits and starts a new count") { |v| take(options, :max_runs, v) }
+          opts.on("--max-tokens N", "enable: pause the queue once its runs have used N tokens (checked between runs); replaces both limits and starts a new count") { |v| take(options, :max_tokens, v) }
           opts.on("--and-continue", "cancel: go on to the next item instead of pausing the queue") { take(options, :and_continue, true) }
           opts.on("--since DATE", "history list: finished at or after this date (2026-01-31 or 2026-01-31T09:00:00Z)") { |v| take(options, :since, v) }
           opts.on("--state STATE", "history list: only this outcome (#{STATES.join(", ")})") { |v| take(options, :state, v) }
@@ -198,7 +200,11 @@ module Workspace
           action(invocation, label, options, judge_from: (label == "cancel") ? 1 : nil) do
             (label == "cancel") ? @command.cancel(id: id, name: name, and_continue: options[:and_continue] || false) : @command.skip(id: id, name: name)
           end
-        when "enable", "disable", "resume", "advance"
+        when "enable"
+          no_args(args, label)
+          limits = limits_of(options)
+          action(invocation, label, options) { @command.enable(name: name, project: options[:project], **limits) }
+        when "disable", "resume", "advance"
           no_args(args, label)
           action(invocation, label, options, judge_from: (label == "advance") ? 0 : nil) do
             if label == "advance"
@@ -291,6 +297,16 @@ module Workspace
 
       def no_args(args, label)
         raise UsageError, "Unexpected argument: #{args.first}. Run 'workspace work-queue #{label} --help'." if args.any?
+      end
+
+      # The limits given to `enable`, checked: each a whole number from 1 up, at most 12 digits.
+      def limits_of(options)
+        options.slice(:max_runs, :max_tokens).to_h do |key, text|
+          unless text.match?(/\A[1-9]\d{0,11}\z/)
+            raise UsageError, "--#{key.to_s.tr("_", "-")} must be a whole number from 1 up, at most 12 digits, got #{text[0, 20].inspect}."
+          end
+          [key, text.to_i]
+        end
       end
 
       def parse_inputs(list)

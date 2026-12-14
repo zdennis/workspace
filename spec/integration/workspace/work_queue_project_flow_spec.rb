@@ -1,6 +1,8 @@
 require "spec_helper"
 require "tmpdir"
 require "fileutils"
+require "json"
+require "stringio"
 
 # One pass of a project work queue over the real `WorkQueueStore`, `WorkQueueHistory`,
 # `WorkQueueReconcile` and `WorkflowRunStore` in a temporary directory, with starter fakes that
@@ -333,6 +335,114 @@ RSpec.describe Workspace::WorkQueueProjectAdvance do
         expect(pass.map { |row| row.values_at("outcome", "reason") }).to eq([%w[cancelled cancelled], %w[unchanged paused]])
         store.resume
         expect(pass.first).to include("outcome" => "started", "id" => "bbbb2222")
+      end
+    end
+  end
+
+  describe "with limits, through the CLI" do
+    let(:event_file) { File.join(state_dir, "events.jsonl") }
+    let(:event_log) { Workspace::EventLog.new(config: instance_double(Workspace::Config, event_log_file: event_file), clock: queue_clock, error_output: err) }
+    let(:store) do
+      Workspace::WorkQueueStore.new(path: File.join(state_dir, "app", "project-queue.json"), history: history, clock: queue_clock,
+        id_generator: -> { item_ids.next }, project: "app", event_log: event_log)
+    end
+    # The members' own queues, which `status --project` lists beside the project's.
+    let(:member_store) do
+      lambda do |name|
+        Workspace::WorkQueueStore.new(path: File.join(state_dir, name, "work-queue.json"), clock: queue_clock, workspace: name,
+          history: Workspace::WorkQueueHistory.new(path: File.join(state_dir, name, "member-history.jsonl"), clock: queue_clock))
+      end
+    end
+    let(:out) { StringIO.new }
+    let(:err) { StringIO.new }
+    let(:gate) { Workspace::OutputGate.new(out) }
+    let(:cli) do
+      command = Workspace::Commands::WorkQueue.new(store_factory: member_store, history_factory: ->(name) { member_store.call(name).history },
+        advance: instance_double(Workspace::WorkQueueAdvance), project_advance: advance, project_store_factory: ->(_name) { store }, decisions: engine, run_store: run_store,
+        checkout: instance_double(Workspace::WorkspaceCheckout), go: instance_double(Workspace::Commands::Go),
+        status_scope: Workspace::StatusScope.new(project_detector: instance_double(Workspace::ProjectDetector), catalog: catalog),
+        agent_ensurer: instance_double(Workspace::Commands::EnsureAgent), agent_running: ->(name) { daemons_up.include?(name) },
+        clock: queue_clock, working_dir: @dir, output: gate, error_output: err)
+      Workspace::CLI::WorkQueue.new(work_queue_command: command, common: Workspace::CLI::Common.new)
+    end
+
+    before do
+      allow(catalog).to receive(:find).with("app").and_return(project)
+      2.times { wq_json("add", "workflow", "gated") }
+    end
+
+    # One `wq` command line for the project's own queue with --json; its document.
+    def wq_json(*args)
+      out.truncate(0)
+      out.rewind
+      invocation = Workspace::CLI::Invocation.new(output: gate, error_output: err, exit_handler: FakeExitHandler, help_asked: false, quiet: true, env: {})
+      cli.call("wq", [*args, "--project", "app", "--json"], invocation)
+      JSON.parse(out.string)
+    end
+
+    def advance_rows = wq_json("advance")["results"]
+
+    def outcomes(rows) = rows.map { |row| row.values_at("outcome", "id", "reason") }
+
+    def finish(run_id)
+      now[0] += 60
+      edit_run(run_store, run_id) { |run| run.merge!("state" => "completed", "ended_at" => now.first.iso8601) }
+    end
+
+    def project_row = wq_json("status")["queues"].find { |row| row["scope"] == "project" }
+
+    def enables(actions) = actions.select { |action| action["action"] == "work-queue enable" }
+
+    it "pauses after one run with --max-runs 1, with the second item still queued" do
+      wq_json("enable", "--max-runs", "1")
+      expect(outcomes(advance_rows)).to eq([["started", "aaaa1111", nil]])
+      finish("wr_1")
+
+      rows = advance_rows
+      expect(outcomes(rows)).to eq([["succeeded", "aaaa1111", nil], ["unchanged", nil, "queue_limit_reached"]])
+      expect(rows.last["limits"]).to include("runs" => {"used" => 1, "allowed" => 1}, "reached" => true)
+      expect(project_row).to include("state" => "paused", "paused_reason" => "queue_limit_reached", "queued" => 1)
+      expect(item("bbbb2222")["state"]).to eq("queued")
+      expect(started.size).to eq(1)
+      expect { wq_json("resume") }.to raise_error(Workspace::Error) { |e| expect(e.code).to eq("queue_limit_reached") }
+    end
+
+    it "records a limit pause as the event a failure pause records, plus detail" do
+      wq_json("enable", "--max-runs", "1")
+      working = starters["workflow"]
+      starters["workflow"] = ->(*, **) { raise Workspace::Error.new("No such workflow.", code: "unknown_workflow") }
+      expect(pass.first).to include("outcome" => "launch_failed")
+      starters["workflow"] = working
+      wq_json("add", "workflow", "gated")
+      wq_json("resume")
+      advance_rows
+      finish("wr_1")
+      limited = advance_rows.last
+
+      events = File.readlines(event_file).map { |line| JSON.parse(line) }.select { |event| event["type"] == "work_queue_paused" }
+      expect(events.map { |event| event["data"]["reason"] }).to eq(%w[launch_failed queue_limit_reached])
+      failure, limit = events
+      expect(limit.keys).to eq(failure.keys)
+      expect(limit["project"]).to eq(failure["project"])
+      expect(limit["data"]).to eq(failure["data"].merge("reason" => "queue_limit_reached", "detail" => limited["limits"]))
+    end
+
+    it "asks for a number in every enable it offers while it has limits, on or off, at its limit or below it" do
+      offered = -> { [enables(project_row["next_actions"]), enables(advance_rows.flat_map { |row| row["next_actions"] })] }
+      wq_json("enable", "--max-runs", "1")
+      wq_json("disable")
+      off = offered.call
+      wq_json("enable", "--max-runs", "1")
+      on = offered.call
+      finish("wr_1")
+      advance_rows
+      at_limit = offered.call
+      wq_json("disable")
+      off_at_limit = offered.call
+
+      expect(on).to all(be_empty)
+      [*off, *at_limit, *off_at_limit].each do |actions|
+        expect(actions.map { |action| [action["args"], action["needs"].map { |need| need["flag"] }] }).to eq([[%w[--project app], %w[--max-runs]]])
       end
     end
   end

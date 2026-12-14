@@ -13,7 +13,7 @@ workspace work-queue active [--name WORKSPACE] [--watch [--interval SECONDS]] [-
 workspace work-queue rm ITEM... [--name WORKSPACE] [--json]
 workspace work-queue move ITEM (--before ID | --after ID | --top | --bottom) [--if-revision N] [--name WORKSPACE] [--json]
 workspace work-queue cancel [ITEM] [--and-continue] [--name WORKSPACE] [--json]
-workspace work-queue enable [--name WORKSPACE | --project [NAME]] [--json]
+workspace work-queue enable [--max-runs N] [--max-tokens N] [--name WORKSPACE | --project [NAME]] [--json]
 workspace work-queue disable [--name WORKSPACE | --project [NAME]] [--json]
 workspace work-queue resume [--name WORKSPACE | --project [NAME]] [--json]
 workspace work-queue skip [ITEM] [--name WORKSPACE] [--json]
@@ -51,6 +51,8 @@ A verb takes only the flags its own usage line and the table name; a flag it doe
 | `--workflow ID` | `add go`: the workflow to run instead of the one config picks |
 | `--watch` | `list` and `active`: redraw every `--interval` seconds until Ctrl-C (not with `--json`) |
 | `--interval SECONDS` | `list` and `active`, with `--watch`: seconds between redraws, above 0 (default 2) |
+| `--max-runs N` | `enable`: pause the queue after N runs (a whole number from 1 up, at most 12 digits); see [below](#limits-on-runs-and-tokens) |
+| `--max-tokens N` | `enable`: pause the queue once its runs have used N tokens, checked between runs (a whole number from 1 up, at most 12 digits); see [below](#limits-on-runs-and-tokens) |
 | `--and-continue` | `cancel`: go on to the next item instead of pausing the queue |
 | `--since DATE` | `history list`: finished at or after this date (`2026-01-31` or `2026-01-31T09:00:00Z`) |
 | `--state STATE` | `history list`: only this outcome (`succeeded`, `failed`, `cancelled`, `skipped`, `interrupted`, `launch_failed`) |
@@ -71,13 +73,37 @@ A pass reads the running item and finishes or holds it, or starts the next one w
 
 `work-queue advance` runs the same pass by hand, for when the daemon is down. `advance` works in the workspace's own checkout and needs a branch. Each thing the pass did prints as a sentence. The exit code is 1 when every row of the pass ended badly, 3 when only some did, and 0 otherwise. A row ends badly when a start failed (`launch_failed`), a claim was lost, an item was `interrupted`, or a run `failed` or was `cancelled` and the queue paused for it; a failed or cancelled run under `--on-fail continue` does not count, and neither does an item that is just held. For `cancel --and-continue` the `cancelled` row is not counted. The outcomes and reasons are in [README.json.md](README.json.md#work-queue).
 
+### Limits on runs and tokens
+
+`enable --max-runs N` and `enable --max-tokens N` limit what a queue spends before it waits for you. Give one or both; with both, the first one reached counts. Once the queue's runs have used that much, it pauses with the reason `queue_limit_reached` instead of starting the next item. This works the same for a project's own queue with `--project`.
+
+- Only runs the queue starts after the limits were set are counted. The count is kept in the queue file, so a restart of the daemon or `history clear` does not change it.
+- The check is between runs, so one run can go past `--max-tokens`.
+- Agents that record no tokens are held only by `--max-runs`. Their attempts show as "with no recorded tokens" next to the figures.
+
+What `enable` does to the limits:
+
+| Queue before | `enable` with a limit flag | Plain `enable` |
+|--------------|----------------------------|----------------|
+| On | Replaces both limits and starts a new count | Keeps its limits and its count |
+| On, paused at its limit | The same, and the queue goes on | Changes nothing: the queue stays paused, and the output gives the `enable` command to go on |
+| Off | Turns the queue on with the new limits and a new count | Turns the queue on without limits; the output names the ones it removed |
+
+Running `enable` again on a queue that is already on, without limit flags, keeps its limits and its count. Turning an off queue on without limit flags means no limits: any it had are removed. So after `disable`, give the limits again on `enable` to keep them.
+
+Giving either flag replaces both limits: `enable --max-runs 5` on a queue that also had a token limit leaves it with the run limit only. A pause with another cause, such as a failed item, stays whatever the flags; `enable` then says to run `work-queue resume`.
+
+`work-queue resume` does not lift a limit. On a queue paused at its limit it fails with `queue_limit_reached`, changes nothing, and gives the figures and the `enable` command to go on. `work-queue skip` with no held item names the same command there. While an off queue has limits, `add`, `advance` and, when the queue is not also paused, `list` give the `enable` command with its limit flags and say that without them the limits are removed.
+
+`work-queue status` shows when the count started and what is used, such as `limits since 2026-12-14T09:00:00.000Z: 2 of 5 runs, 300000 of 900000 tokens`. Its `--json` rows carry the same figures as `limits`. They are read from the runs each time. `list` does not show them.
+
 ### A project's own queue dispatches work across its workspaces
 
 `--project NAME` (or `--project` alone, for the project of the current workspace) reaches a queue that belongs to the whole project instead of one workspace: one document per project, kept next to the per-workspace ones in the state directory. `add --project` queues into it, `--target WS` pins the item to one member, and the default `target` is `any` — the pass picks. `enable`, `disable`, `resume` and `history show` take the project queue the same way; the action verbs still carry `--name WS` for the workspace whose queue they act on.
 
 `work-queue advance --project` reconciles its current item through the same rules a workspace pass uses, then claims the first queued item whose target is `any` (or a named member) and starts it in the first member, in project order, that exists, has no workflow run going, holds no lock the item's workflow needs, and whose agent daemon answers; none qualifies and the item stays queued, with the reason on the pass's row. A project row names the member an item landed in. Without `--project` nothing changes: a workspace's queue still runs its own items in its own checkout. Every member's daemon starts the project's pass the way it starts its own — after a turn ends, and on its scan when what a pass reads changed — and the queue file's lock lets exactly one pass claim at a time; a person's `advance --project` is one more runner over the same pass.
 
-A pass that cannot start anything says why: the queue is `disabled`, `paused`, `empty`, or a workflow run is going (`run_going`).
+A pass that cannot start anything says why: the queue is `disabled`, `paused`, `empty` or at its limit (`queue_limit_reached`), or a workflow run is going (`run_going`).
 
 ### Restarts and reboots
 
@@ -94,7 +120,7 @@ An item is `queued`, `starting`, `active` or `held`. At most one item is not `qu
 
 ### Failure pauses the queue and outlives the run
 
-When an item fails or is cancelled, the queue pauses with that reason, unless the item was added with `--on-fail continue`. The pause is kept in the queue file, not in the run: it stays until `work-queue resume`, even after the run has ended and its item is in history, and even after what caused it has cleared. `resume` clears only the pause. A held item stays held; use `skip` for that.
+When an item fails or is cancelled, the queue pauses with that reason, unless the item was added with `--on-fail continue`. The pause is kept in the queue file, not in the run: it stays until `work-queue resume` (a pause at a [limit](#limits-on-runs-and-tokens) stays until `work-queue enable`), even after the run has ended and its item is in history, and even after what caused it has cleared. `resume` clears only the pause. A held item stays held; use `skip` for that.
 
 #### `--on-fail continue`
 
@@ -175,6 +201,7 @@ See [README.json.md](README.json.md#work-queue). Action verbs (`add`, `rm`, `mov
 workspace work-queue add workflow rpiv --prompt "Add SSO login"
 workspace work-queue add workflow rpiv --prompt "Add audit log"
 workspace work-queue enable       # the agent daemon starts the first item
+                                  # or, to pause after five runs: enable --max-runs 5
 # ...once the run reaches its gate the daemon holds the item there:
 workspace work-queue active        # shows the run id and the next action, `workflow approve RUN`
 workspace workflow approve RUN     # RUN is the id `active` printed; see docs/README.workflow.md

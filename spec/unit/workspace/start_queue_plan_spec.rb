@@ -24,12 +24,16 @@ RSpec.describe Workspace::Commands::Start, "queue step" do
         calls << [:add, opts]
         add_result.call(opts)
       end
+      allow(q).to receive(:limits) { @limits_gone ? nil : stored_limits }
       allow(q).to receive(:set_enabled) do |value|
         calls << [:set_enabled, value]
+        @limits_gone = true if enable_drops_limits
         true
       end
     end
   end
+  let(:stored_limits) { nil }
+  let(:enable_drops_limits) { true }
   let(:add_result) { ->(opts) { [:added, {"id" => "item-#{opts[:spec]["workflow"]}"}, 1] } }
   let(:existing_items) { [] }
   let(:store) do
@@ -250,6 +254,52 @@ RSpec.describe Workspace::Commands::Start, "queue step" do
 
       expect(json["queue"]["enabled"]).to be(false)
       expect(json["warnings"]).to include(/Could not enable the queue.*unreadable/)
+    end
+  end
+
+  context "when the queue had limits that turning it on removes" do
+    let(:stored_limits) { {"max_runs" => 3, "max_tokens" => 90_000, "set_at" => "t", "runs" => []} }
+
+    it "warns in json with the old limits and the command, and still enables" do
+      json = start(enable_queue: true)
+
+      expect(json["queue"]["enabled"]).to be(true)
+      expect(json["warnings"].size).to eq(1)
+      expect(json["warnings"].first).to include("at most 3 runs", "at most 90000 tokens", "removed them")
+      expect(json["warnings"].first).to include("`workspace work-queue enable --max-runs N --max-tokens N --name #{name}`")
+      expect(json["queue"]["warnings"]).to eq(json["warnings"])
+    end
+
+    it "prints a Warning line without json" do
+      command.call("PROJ-123", no_launch: true, enable_queue: true)
+
+      expect(error_output.string).to match(/Warning: The queue of .* had limits/)
+    end
+
+    it "reads nothing with --dry-run" do
+      json = start(enable_queue: true, dry_run: true)
+
+      expect(json["warnings"]).to be_nil
+    end
+
+    it "adds the daemon warning to the limits warning" do
+      allow(ensurer).to receive(:call).and_return(Workspace::Commands::EnsureAgent::Result.new(:failed, "no socket"))
+
+      json = start(enable_queue: true)
+
+      expect(json["queue"]["warnings"].size).to eq(2)
+      expect(json["warnings"].size).to eq(2)
+    end
+  end
+
+  context "when the queue is already on and keeps its limits" do
+    let(:stored_limits) { {"max_runs" => 3, "max_tokens" => nil, "set_at" => "t", "runs" => []} }
+    let(:enable_drops_limits) { false }
+
+    it "does not warn" do
+      json = start(enable_queue: true)
+
+      expect(json["warnings"]).to be_nil
     end
   end
 

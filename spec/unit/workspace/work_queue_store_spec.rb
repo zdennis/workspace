@@ -603,4 +603,127 @@ RSpec.describe Workspace::WorkQueueStore do
       expect(store.snapshot["items"]).to eq([])
     end
   end
+
+  describe "limits" do
+    let(:later) { Time.utc(2026, 11, 20, 13, 0, 0) }
+
+    def start_run(run_id)
+      id = add[1]["id"]
+      claim = nil
+      store.transaction { |q| claim = q.claim_next(claimed_by: {"pid" => 1})["claim"] }
+      store.transaction { |q| q.record_run(id, claim: claim, run_id: run_id) }
+      id
+    end
+
+    def limits
+      store.snapshot["limits"]
+    end
+
+    it "leaves a fresh snapshot with no limits key" do
+      store.add(kind: "workflow", spec: {"workflow" => "rpiv"})
+      expect(store.snapshot.keys).to contain_exactly("revision", "paused", "items")
+    end
+
+    it "keeps limits through an unrelated write and a second store over the same file" do
+      store.transaction { |q| q.set_limits(max_runs: 2, max_tokens: nil) }
+      add
+      other = described_class.new(path: path, history: history, clock: clock)
+      other.pause("failed")
+      expect(described_class.new(path: path, history: history, clock: clock).snapshot["limits"])
+        .to eq("max_runs" => 2, "max_tokens" => nil, "set_at" => "2026-11-20T12:00:00.000Z", "runs" => [])
+    end
+
+    it "counts a run once whether it is recorded or adopted" do
+      store.transaction { |q| q.set_limits(max_runs: 5, max_tokens: nil) }
+      id = start_run("wr_1")
+      store.transaction { |q| q.count_run("wr_1", started_at: nil) }
+      expect(limits["runs"]).to eq([{"run_id" => "wr_1"}])
+      store.transaction { |q| q.finish(id, outcome: "succeeded") }
+
+      second = add[1]["id"]
+      store.transaction { |q| q.claim_next(claimed_by: {"pid" => 1}) }
+      store.transaction { |q| q.adopt(second, run_id: "wr_2") }
+      expect(limits["runs"].map { |r| r["run_id"] }).to eq(%w[wr_1 wr_2])
+    end
+
+    it "counts nothing without limits" do
+      start_run("wr_1")
+      expect(store.snapshot).not_to have_key("limits")
+    end
+
+    it "does not count a run started before the limits were set" do
+      id = add[1]["id"]
+      claim = nil
+      store.transaction { |q| claim = q.claim_next(claimed_by: {"pid" => 1})["claim"] }
+      allow(clock).to receive(:now).and_return(later)
+      store.transaction { |q| q.set_limits(max_runs: 2, max_tokens: nil) }
+      store.transaction { |q| q.record_run(id, claim: claim, run_id: "wr_old") }
+      expect(limits["runs"]).to eq([])
+    end
+
+    it "set_limits clears a limit pause with one resumed event and leaves another pause" do
+      store.transaction { |q| q.set_limits(max_runs: 1, max_tokens: nil) }
+      store.pause("queue_limit_reached", detail: {"reached" => true})
+      store.transaction { |q| q.set_limits(max_runs: 3, max_tokens: 100) }
+      expect(store.snapshot["paused"]).to be_nil
+      expect(limits).to include("max_runs" => 3, "max_tokens" => 100, "runs" => [])
+
+      store.pause("failed")
+      store.transaction { |q| q.set_limits(max_runs: 4, max_tokens: nil) }
+      expect(store.snapshot["paused"]).to include("reason" => "failed")
+    end
+
+    it "settles a run's figures and leaves the revision alone for the same figures" do
+      store.transaction { |q| q.set_limits(max_runs: 5, max_tokens: nil) }
+      start_run("wr_1")
+      store.transaction { |q| q.settle_run("wr_1", tokens: 10, uncounted: 1) }
+      revision = store.snapshot["revision"]
+      store.transaction { |q| q.settle_run("wr_1", tokens: 10, uncounted: 1) }
+      expect(store.snapshot["revision"]).to eq(revision)
+      expect(limits["runs"]).to eq([{"run_id" => "wr_1", "tokens" => 10, "uncounted" => 1}])
+    end
+
+    it "drops limits and a limit pause when a queue that was not on is turned on, and keeps them on to on" do
+      store.transaction { |q| q.set_limits(max_runs: 1, max_tokens: nil) }
+      store.set_enabled(false)
+      store.transaction { |q| q.set_limits(max_runs: 1, max_tokens: nil) }
+      store.pause("queue_limit_reached")
+      expect(store.set_enabled(true)).to be(true)
+      expect(store.snapshot).not_to have_key("limits")
+      expect(store.snapshot["paused"]).to be_nil
+
+      store.transaction { |q| q.set_limits(max_runs: 1, max_tokens: nil) }
+      store.pause("queue_limit_reached")
+      expect(store.set_enabled(true)).to be(false)
+      expect(limits).not_to be_nil
+      expect(store.snapshot["paused"]["reason"]).to eq("queue_limit_reached")
+    end
+
+    it "keeps the first reason and stores detail on a pause" do
+      store.pause("queue_limit_reached", detail: {"a" => 1})
+      store.pause("failed", detail: {"b" => 2})
+      expect(store.snapshot["paused"]).to include("reason" => "queue_limit_reached", "detail" => {"a" => 1})
+    end
+
+    it "reads a queue_limit_reached pause with no limits without failing" do
+      FileUtils.mkdir_p(File.dirname(path))
+      File.write(path, JSON.generate("revision" => 1, "paused" => {"reason" => "queue_limit_reached", "at" => "x"}, "items" => []))
+      expect(store.transaction { |q| [q.limits, q.pause("failed")] }).to eq([nil, false])
+    end
+
+    [
+      "nope", {"max_runs" => 0, "set_at" => "2026-11-20T12:00:00.000Z", "runs" => []}, {"max_runs" => 1.5, "set_at" => "2026-11-20T12:00:00.000Z", "runs" => []},
+      {"max_runs" => 1, "set_at" => 5, "runs" => []}, {"max_runs" => 1, "set_at" => "soon", "runs" => []}, {"max_runs" => 1, "set_at" => "2026-11-20T12:00:00.000Z", "runs" => "x"},
+      {"max_runs" => 1, "set_at" => "2026-11-20T12:00:00.000Z", "runs" => [{"run_id" => 3}]}, {"max_tokens" => -1, "set_at" => "2026-11-20T12:00:00.000Z", "runs" => []},
+      {"set_at" => "2026-11-20T12:00:00.000Z", "runs" => []}, {"max_runs" => 1, "set_at" => "2026-11-20T12:00:00.000Z", "runs" => [{"run_id" => "wr_1", "tokens" => "9"}]}
+    ].each do |bad|
+      it "raises and leaves the file alone for limits #{bad.inspect}" do
+        content = JSON.generate("revision" => 1, "paused" => nil, "items" => [], "limits" => bad)
+        FileUtils.mkdir_p(File.dirname(path))
+        File.write(path, content)
+        expect { store.set_enabled(true) }.to raise_error(Workspace::Error, /can't be read/)
+        expect(File.read(path)).to eq(content)
+      end
+    end
+  end
 end

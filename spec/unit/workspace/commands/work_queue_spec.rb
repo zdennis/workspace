@@ -262,6 +262,17 @@ RSpec.describe Workspace::Commands::WorkQueue do
       expect(store.snapshot["enabled"]).to eq(false)
     end
 
+    it "records no event when it refuses to resume a queue at its limit" do
+      events = []
+      event_log = double("event_log")
+      allow(event_log).to receive(:record) { |type:, **| events << type }
+      stores["api-w"] = Workspace::WorkQueueStore.new(path: File.join(dir, "events.json"), history: history, clock: clock, workspace: "api-w", event_log: event_log)
+      store.pause("queue_limit_reached")
+
+      expect { command.resume }.to raise_error(Workspace::Error) { |e| expect(e.code).to eq("queue_limit_reached") }
+      expect(events).to eq(["work_queue_paused"])
+    end
+
     it "makes sure the workspace's agent daemon runs on enable and add, and not on disable" do
       command.enable(name: "other")
       command.disable(name: "other")
@@ -357,6 +368,334 @@ RSpec.describe Workspace::Commands::WorkQueue do
     end
   end
 
+  {"a workspace's queue" => [{}, "'api-w'", ["--name", "api-w"]],
+   "a project's queue" => [{project: "api"}, "project 'api'", ["--project", "api"]]}.each do |title, (target, label, flags)|
+    describe "#enable and the limits of #{title}" do
+      let(:queue) { target.empty? ? store : project_stores["api"] }
+      let(:address) { flags.join(" ") }
+      let(:limits) { queue.snapshot["limits"] }
+
+      before do
+        daemons_up["api-w"] = true
+        allow(run_store).to receive(:run) do |id|
+          Workspace::WorkflowRun.from_h("id" => id, "state" => "completed", "definition" => {}, "current" => "a",
+            "steps" => {"a" => {"state" => "passed", "attempts" => [{"n" => 1, "outcome" => "passed", "usage" => {"input_tokens" => 600}}]}})
+        end
+      end
+
+      define_method(:enable) do |**options|
+        output.truncate(0)
+        output.rewind
+        command.enable(**target, **options).first
+      end
+
+      def limited(max_runs: nil, max_tokens: nil, runs: 0, on: true)
+        queue.transaction do |q|
+          q.set_enabled(true)
+          q.set_limits(max_runs: max_runs, max_tokens: max_tokens)
+          runs.times { |i| q.count_run("wr_#{i}", started_at: nil) }
+          q.set_enabled(on)
+        end
+      end
+
+      define_method(:pause_at_limit) do
+        queue.transaction { |q| Workspace::WorkQueueLimits.new(run_store: run_store).refuse(q, flags) }
+      end
+
+      def reading(max_runs, max_tokens, runs, reached:)
+        {"set_at" => "2026-11-20T12:00:00.000Z", "runs" => {"used" => runs, "allowed" => max_runs},
+         "tokens" => {"used" => runs * 600, "allowed" => max_tokens, "uncounted" => 0}, "reached" => reached}
+      end
+
+      it "sets limits on an off queue that had others" do
+        limited(max_runs: 9, runs: 1, on: false)
+
+        result = enable(max_runs: 2, max_tokens: 900_000)
+
+        expect(queue.snapshot["enabled"]).to eq(true)
+        expect(limits).to eq("max_runs" => 2, "max_tokens" => 900_000, "set_at" => "2026-11-20T12:00:00.000Z", "runs" => [])
+        expect(result).to include("outcome" => "enabled", "limits" => reading(2, 900_000, 0, reached: false))
+        expect(result).not_to include("limits_removed", "next_actions")
+        expect(output.string).to eq("The queue of #{label} is enabled.\nIt is limited to 2 runs and 900000 tokens, and a new count has started.\n")
+      end
+
+      it "replaces both limits and the count on a queue that is on, and says enabled" do
+        limited(max_runs: 9, max_tokens: 5000, runs: 2)
+
+        expect(enable(max_runs: 1)).to include("outcome" => "enabled", "limits" => reading(1, nil, 0, reached: false))
+        expect(limits).to include("max_runs" => 1, "max_tokens" => nil, "runs" => [])
+        expect(output.string).to end_with("It is limited to 1 run, and a new count has started.\n")
+      end
+
+      it "lifts a pause at the limit when given a limit" do
+        limited(max_runs: 1, runs: 1)
+        pause_at_limit
+
+        expect(enable(max_runs: 1)).to include("outcome" => "enabled")
+        expect(queue.snapshot["paused"]).to be_nil
+        expect(limits["runs"]).to eq([])
+      end
+
+      it "keeps a pause with another cause when given a limit, and says how to go on" do
+        queue.set_enabled(true)
+        queue.pause("failed")
+
+        result = enable(max_tokens: 700)
+
+        expect(queue.snapshot["paused"]).to include("reason" => "failed")
+        expect(result).to include("outcome" => "enabled", "next_actions" => [Workspace::NextAction.build("work-queue resume", *flags)])
+        expect(output.string).to eq("The queue of #{label} is enabled.\nIt is limited to 700 tokens, and a new count has started.\n" \
+          "It is still paused (failed); run `workspace work-queue resume #{address}` to go on.\n")
+      end
+
+      it "keeps the limits and the count of a queue that is on, writing nothing" do
+        limited(max_runs: 3, runs: 1)
+        before = queue.snapshot
+
+        result = enable
+
+        expect(queue.snapshot).to eq(before)
+        expect(result).to include("outcome" => "unchanged", "limits" => reading(3, nil, 1, reached: false))
+        expect(result).not_to have_key("next_actions")
+        expect(output.string).to eq("The queue of #{label} is already enabled.\nIt keeps its limits and its count: 1 of 3 runs, 600 tokens.\n")
+      end
+
+      it "says a limit is reached when nothing has paused the queue for it yet" do
+        limited(max_tokens: 600, runs: 1)
+
+        result = enable
+
+        expect(result).to include("outcome" => "unchanged", "limits" => reading(nil, 600, 1, reached: true))
+        expect(queue.snapshot["paused"]).to be_nil
+        expect(output.string).to eq("The queue of #{label} is already enabled.\nIt keeps its limits and its count: 1 run, 600 of 600 tokens. " \
+          "It has reached a limit, so it will pause instead of starting the next item.\n")
+      end
+
+      it "keeps the limits of a queue that is on and paused with another cause, and offers resume" do
+        limited(max_runs: 3, runs: 1)
+        queue.pause("failed")
+
+        result = enable
+
+        expect(result).to include("outcome" => "unchanged", "limits" => reading(3, nil, 1, reached: false),
+          "next_actions" => [Workspace::NextAction.build("work-queue resume", *flags)])
+        expect(queue.snapshot["paused"]).to include("reason" => "failed")
+        expect(output.string).to end_with("It is still paused (failed); run `workspace work-queue resume #{address}` to go on.\n")
+      end
+
+      it "leaves a queue paused at its limit paused, and says how to go on" do
+        limited(max_runs: 1, runs: 1)
+        pause_at_limit
+        before = queue.snapshot
+
+        result = enable
+
+        expect(queue.snapshot).to eq(before)
+        expect(result).to include("outcome" => "unchanged", "limits" => reading(1, nil, 1, reached: true),
+          "next_actions" => [Workspace::WorkQueueLimits.enable_action(before["limits"], flags, why: "queue_limit_reached")])
+        expect(result).not_to have_key("reason")
+        expect(output.string).to eq("The queue of #{label} is already enabled.\nIt is still paused at its limit: 1 of 1 runs, 600 tokens. " \
+          "To go on, run `workspace work-queue enable --max-runs N #{address}`.\n")
+      end
+
+      it "offers the enable action for a pause at a limit the file no longer holds" do
+        queue.set_enabled(true)
+        queue.pause("queue_limit_reached")
+
+        result = enable
+
+        expect(result["outcome"]).to eq("unchanged")
+        expect(result).not_to have_key("limits")
+        expect(result["next_actions"].first).to include("action" => "work-queue enable", "args" => flags, "needs" => [include("flag" => "--max-runs")])
+        expect(output.string).to end_with("It is still paused at its limit. To go on, run `workspace work-queue enable --max-runs N #{address}`.\n")
+      end
+
+      it "removes the limits of an off queue, lifts a pause they caused and names them" do
+        limited(max_runs: 1, max_tokens: 5000, runs: 1)
+        pause_at_limit
+        queue.set_enabled(false)
+
+        result = enable
+
+        expect(queue.snapshot).to include("enabled" => true, "paused" => nil)
+        expect(queue.snapshot).not_to have_key("limits")
+        expect(result).to include("outcome" => "enabled", "limits_removed" => {"max_runs" => 1, "max_tokens" => 5000})
+        expect(result).not_to include("limits", "next_actions")
+        expect(output.string).to eq("The queue of #{label} is enabled.\nIts earlier limits were removed: 1 run and 5000 tokens.\n")
+      end
+
+      it "adds nothing to the row or the text of a queue without limits" do
+        expect(enable.keys - ["project"]).to eq(%w[outcome id position kind])
+        expect(output.string).to eq("The queue of #{label} is enabled.\n")
+        expect(enable.keys - ["project"]).to eq(%w[outcome id position kind])
+        expect(output.string).to eq("The queue of #{label} is already enabled.\n")
+      end
+
+      define_method(:resume) { command.resume(**target).first }
+      define_method(:doc) { |verb| ((verb == :list) ? command.list(**target) : command.status(**target))["queues"].last }
+      define_method(:limit_action) { |limits, why| Workspace::WorkQueueLimits.enable_action(limits, flags, why: why) }
+
+      it "refuses to resume at the limit, writing nothing" do
+        limited(max_runs: 1, runs: 1)
+        pause_at_limit
+        before = queue.snapshot
+
+        expect { resume }.to raise_error(Workspace::Error) { |e|
+          expect(e.code).to eq("queue_limit_reached")
+          expect(e.message).to eq("The queue of #{label} is paused at its limit: 1 of 1 runs, 600 tokens. Resume does not lift a limit. " \
+            "To go on, run `workspace work-queue enable --max-runs N #{address}`.")
+          expect(e.details).to eq("limits" => reading(1, nil, 1, reached: true),
+            "next_actions" => [limit_action(before["limits"], "queue_limit_reached")])
+        }
+        expect(queue.snapshot).to eq(before)
+        expect(output.string).to eq("")
+      end
+
+      it "says an off queue loses its limits when it refuses to resume one" do
+        limited(max_runs: 1, runs: 1)
+        pause_at_limit
+        queue.set_enabled(false)
+
+        expect { resume }.to raise_error(Workspace::Error) { |e|
+          expect(e.message).to end_with("To go on, run `workspace work-queue enable --max-runs N #{address}`. Without the limit flags its limits are removed.")
+          expect(e.details["next_actions"]).to eq([limit_action(limits, "queue_off_with_limits")])
+        }
+      end
+
+      it "shows fresh limits in status, with an uncounted attempt, and not in list" do
+        limited(max_runs: 5, max_tokens: 900_000, runs: 1)
+        allow(run_store).to receive(:run) do |id|
+          Workspace::WorkflowRun.from_h("id" => id, "state" => "completed", "definition" => {}, "current" => "a",
+            "steps" => {"a" => {"state" => "passed", "attempts" => [{"n" => 1, "outcome" => "passed", "usage" => {"input_tokens" => 600}}, {"n" => 2, "outcome" => "passed"}]}})
+        end
+        output.truncate(0)
+        output.rewind
+        row = doc(:status)
+
+        expect(row["limits"]).to eq("set_at" => "2026-11-20T12:00:00.000Z", "runs" => {"used" => 1, "allowed" => 5},
+          "tokens" => {"used" => 600, "allowed" => 900_000, "uncounted" => 1}, "reached" => false)
+        expect(output.string).to include("  limits since 2026-11-20T12:00:00.000Z: 1 of 5 runs, at least 600 of 900000 tokens (1 attempt with no recorded tokens)\n")
+        expect(doc(:list)).not_to have_key("limits")
+      end
+
+      it "shows status for a queue whose run file is gone" do
+        limited(max_runs: 5, runs: 1)
+        allow(run_store).to receive(:run).and_raise(Errno::ENOENT)
+        expect(doc(:status)["limits"]["tokens"]).to include("used" => 0, "uncounted" => 1)
+      end
+
+      it "gives a queue without limits no limits key or line" do
+        queue.transaction { |q| q.set_enabled(true) }
+        expect(doc(:status)).not_to have_key("limits")
+        expect(output.string.lines.grep(/queued/).size).to eq(output.string.lines.size)
+      end
+
+      it "shows a token limit on its own in status" do
+        limited(max_tokens: 900_000, runs: 1)
+        output.truncate(0)
+        output.rewind
+
+        expect(doc(:status)["limits"]).to eq(reading(nil, 900_000, 1, reached: false))
+        expect(output.string).to include("  limits since 2026-11-20T12:00:00.000Z: 1 run, 600 of 900000 tokens\n")
+      end
+
+      it "marks a reached limit in status, and reads without writing the queue" do
+        limited(max_runs: 1, runs: 1)
+        revision = queue.snapshot["revision"]
+        output.truncate(0)
+        output.rewind
+
+        expect(doc(:status)["limits"]).to include("reached" => true)
+        expect(output.string).to match(/limits since \S+: 1 of 1 runs, .*\(reached\)$/)
+        expect(queue.snapshot["revision"]).to eq(revision)
+      end
+
+      it "refuses to resume a limit pause whose file holds no limits, from the figures of the pause" do
+        queue.set_enabled(true)
+        queue.pause("queue_limit_reached", detail: reading(nil, 600, 1, reached: true))
+
+        expect { resume }.to raise_error(Workspace::Error) { |e|
+          expect(e.message).to include("at its limit: 1 run, 600 of 600 tokens.")
+          expect(e.details["limits"]).to eq(reading(nil, 600, 1, reached: true))
+          expect(e.details["next_actions"].first["needs"]).to eq([{"name" => "max_tokens", "flag" => "--max-tokens", "min" => 1, "suggested" => 600}])
+        }
+      end
+
+      it "refuses to resume a limit pause with no figures at all, asking for max_runs" do
+        queue.set_enabled(true)
+        queue.pause("queue_limit_reached")
+
+        expect { resume }.to raise_error(Workspace::Error) { |e|
+          expect(e.message).to include("is paused at its limit. Resume")
+          expect(e.details).to eq("next_actions" => [limit_action(nil, "queue_limit_reached")])
+        }
+      end
+
+      it "resumes a queue with limits that is paused with another cause" do
+        limited(max_runs: 3, runs: 1)
+        queue.pause("failed")
+
+        expect(resume).to include("outcome" => "resumed")
+        expect(queue.snapshot["paused"]).to be_nil
+        expect(limits).to include("max_runs" => 3)
+        expect(output.string).to eq("Resumed the queue of #{label}.\n")
+        expect(resume).to include("outcome" => "unchanged")
+      end
+
+      %i[list status].each do |verb|
+        it "offers the enable action instead of resume in #{verb} for a queue paused at its limit" do
+          limited(max_runs: 1, runs: 1)
+          pause_at_limit
+
+          expect(doc(verb)).to include("state" => "paused", "next_actions" => [limit_action(limits, "queue_limit_reached")])
+        end
+
+        it "offers one enable action with needs in #{verb} for an off queue with limits, paused at them or not" do
+          limited(max_runs: 1, max_tokens: 5000, runs: 1, on: false)
+          expect(doc(verb)).to include("state" => "off", "next_actions" => [limit_action(limits, "queue_off_with_limits")])
+
+          pause_at_limit
+          expect(doc(verb)).to include("state" => "paused", "next_actions" => [limit_action(limits, "queue_off_with_limits")])
+        end
+
+        it "offers resume and the enable action with needs in #{verb} for an off queue with limits and another pause" do
+          limited(max_runs: 1, on: false)
+          queue.pause("failed")
+
+          expect(doc(verb)["next_actions"]).to eq([Workspace::NextAction.build("work-queue resume", *flags), limit_action(limits, "queue_off_with_limits")])
+        end
+
+        it "offers an enable action with needs in #{verb} for a limit pause whose file holds no limits, on or off" do
+          queue.set_enabled(true)
+          queue.pause("queue_limit_reached")
+          expect(doc(verb)["next_actions"]).to eq([limit_action(nil, "queue_limit_reached")])
+
+          queue.set_enabled(false)
+          expect(doc(verb)["next_actions"]).to eq([limit_action(nil, "queue_off_with_limits")])
+        end
+
+        it "offers the plain enable action in #{verb} for an off queue without limits" do
+          expect(doc(verb)["next_actions"]).to eq([Workspace::NextAction.build("work-queue enable", *flags)])
+        end
+      end
+
+      it "says in add and list that an off queue's limits go without the flags" do
+        limited(max_runs: 3, max_tokens: 5000, on: false)
+        advancer = target.empty? ? "the agent daemon" : "a member's agent daemon"
+        line = "queue is off; run `workspace work-queue enable --max-runs N --max-tokens N #{address}` and #{advancer} advances it. " \
+          "Without the limit flags its limits are removed.\n"
+
+        command.add(kind: "workflow", spec: {"workflow" => "rpiv"}, **target)
+        expect(output.string).to end_with(line)
+
+        output.truncate(0)
+        output.rewind
+        command.list(**target)
+        expect(output.string).to end_with(line)
+      end
+    end
+  end
+
   describe "#skip" do
     it "prints its warning to stderr once under the CLI's --json" do
       make_current("held", reason: "failed_check")
@@ -396,6 +735,22 @@ RSpec.describe Workspace::Commands::WorkQueue do
         expect(e.code).to eq("item_not_held")
         expect(e.details["next_actions"]).to eq([Workspace::NextAction.build("work-queue resume", "--name", "api-w")])
       }
+    end
+
+    it "names enable, not resume, when nothing is held and the queue is paused at its limit" do
+      queued = queue_item
+      store.set_enabled(true)
+      store.transaction { |q| q.set_limits(max_runs: 1, max_tokens: nil) }
+      store.pause("queue_limit_reached", detail: {"runs" => {"used" => 1, "allowed" => 1}, "tokens" => {"used" => 600, "allowed" => nil, "uncounted" => 0}})
+      action = Workspace::WorkQueueLimits.enable_action(store.snapshot["limits"], ["--name", "api-w"], why: "queue_limit_reached")
+
+      expect { command.skip }.to raise_error(Workspace::Error) { |e|
+        expect(e.code).to eq("item_not_held")
+        expect(e.message).to eq("No item is held in 'api-w'; its queue is paused at its limit: 1 of 1 runs, 600 tokens. " \
+          "To go on, run `workspace work-queue enable --max-runs N --name api-w`.")
+        expect(e.details["next_actions"]).to eq([action])
+      }
+      expect { command.skip(id: queued) }.to raise_error(Workspace::Error) { |e| expect(e.details["next_actions"]).to eq([action]) }
     end
 
     it "refuses a queued item" do
@@ -522,6 +877,23 @@ RSpec.describe Workspace::Commands::WorkQueue do
       expect(output.string).to include("Queue is paused (failed_check); run `workspace work-queue resume`.")
     end
 
+    it "says the figures and the enable command for a queue at its limit" do
+      limits = {"runs" => {"used" => 2, "allowed" => 2}, "tokens" => {"used" => 900, "allowed" => nil, "uncounted" => 0}}
+      action = Workspace::WorkQueueLimits.enable_action(limits, ["--name", "api-w"], why: "queue_limit_reached")
+      allow(advance).to receive(:call).and_return([row_of.call("unchanged", reason: "queue_limit_reached", id: nil, run_id: nil).merge("limits" => limits, "next_actions" => [action])])
+      command.advance
+      expect(output.string).to eq("Queue is paused at its limit: 2 of 2 runs, 900 tokens; nothing started. " \
+        "To go on, run `workspace work-queue enable --max-runs N --name api-w`.\n")
+    end
+
+    it "names the limit flags for an off queue with limits" do
+      action = Workspace::WorkQueueLimits.enable_action({"max_runs" => 2}, ["--name", "api-w"], why: "queue_off_with_limits")
+      allow(advance).to receive(:call).and_return([row_of.call("unchanged", reason: "disabled", id: nil, run_id: nil).merge("next_actions" => [action])])
+      command.advance
+      expect(output.string).to eq("Queue is off; nothing started. Run `workspace work-queue enable --max-runs N --name api-w`. " \
+        "Without the limit flags its limits are removed.\n")
+    end
+
     it "prints the pass rows of cancel --and-continue" do
       make_current("active")
       command.cancel(and_continue: true)
@@ -577,6 +949,23 @@ RSpec.describe Workspace::Commands::WorkQueue do
 
         expect(output.string).to include(sentence)
       end
+    end
+
+    it "says the limit and the limit flags of a project queue as sentences" do
+      limits = {"runs" => {"used" => 2, "allowed" => 2}, "tokens" => {"used" => 900, "allowed" => nil, "uncounted" => 0}}
+      at_limit = Workspace::WorkQueueLimits.enable_action(limits, ["--project", "api"], why: "queue_limit_reached")
+      off = Workspace::WorkQueueLimits.enable_action(limits, ["--project", "api"], why: "queue_off_with_limits")
+      allow(project_advance).to receive(:call).and_return([
+        project_row("unchanged", reason: "queue_limit_reached", id: nil).merge("limits" => limits, "next_actions" => [at_limit]),
+        project_row("unchanged", reason: "disabled", id: nil).merge("next_actions" => [off])
+      ])
+
+      project_command.advance(project: "api")
+
+      expect(output.string).to eq("The project queue is paused at its limit: 2 of 2 runs, 900 tokens; nothing started. " \
+        "To go on, run `workspace work-queue enable --max-runs N --project api`.\n" \
+        "The project queue is off; nothing started. Run `workspace work-queue enable --max-runs N --project api`. " \
+        "Without the limit flags its limits are removed.\n")
     end
 
     it "reads the project queue and its revision for the extra of an action document" do

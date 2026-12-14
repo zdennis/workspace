@@ -1,5 +1,6 @@
 require "json"
 require_relative "work_queue_reconcile"
+require_relative "work_queue_limits"
 
 module Workspace
   # One pass of a project's work queue: like {WorkQueueAdvance} over the project's own store
@@ -46,6 +47,7 @@ module Workspace
         queue_flags: @queue_flags,
         # `work-queue skip` takes no project's queue; a cancelled run ends its item on the next pass.
         give_up: ->(item, _name) { NextAction.build("workflow cancel", item.dig("result", "run_id")) })
+      @limits = WorkQueueLimits.new(run_store: run_store)
       @clock = clock
     end
 
@@ -66,6 +68,7 @@ module Workspace
       claimed = store.transaction do |queue|
         @reconcile.reconcile(queue, project.name, rows, seen: seen)
         next nil if queue.current
+        @limits.settle(queue)
         refusal = refusal(queue, project)
         if refusal
           rows << refusal
@@ -157,12 +160,22 @@ module Workspace
     end
 
     def refusal(queue, project)
+      flags = @queue_flags.call(project.name)
       unless queue.enabled == true
-        return row("unchanged", nil, reason: "disabled",
-          next_actions: [NextAction.build("work-queue enable", *@queue_flags.call(project.name))])
+        action = WorkQueueLimits.next_enable(flags, enabled: queue.enabled, limits: queue.limits, paused: queue.paused)
+        return row("unchanged", nil, reason: "disabled", next_actions: [action])
       end
-      return row("unchanged", nil, reason: "paused", next_actions: [resume_queue(project)]) if queue.paused
-      row("unchanged", nil, reason: "empty") if queue.items.empty?
+      if queue.paused
+        return row("unchanged", nil, reason: "paused", next_actions: [resume_queue(project)]) unless WorkQueueLimits.at_limit?(queue.paused)
+        return limit_row(queue, flags)
+      end
+      return row("unchanged", nil, reason: "empty") if queue.items.empty?
+      limit_row(queue, flags)
+    end
+
+    def limit_row(queue, flags)
+      refused = @limits.refuse(queue, flags)
+      refused && row("unchanged", nil).merge(refused)
     end
 
     def start(store, item, project, member)
@@ -209,6 +222,7 @@ module Workspace
     end
 
     def claim_lost(queue, item, project, member, run_id)
+      queue.count_run(run_id, started_at: item["started_at"])
       queue.pause("claim_lost")
       actions = run_id ? [NextAction.build("workflow status", run_id)] : []
       row("claim_lost", item, workspace: member&.workspace, reason: "claim_lost", run_id: run_id,
