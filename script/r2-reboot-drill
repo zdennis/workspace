@@ -40,7 +40,7 @@ module R2RebootDrill
   DOCTOR_WARN_BAD = %w[workflow-runs workflow-review-window-orphaned agentd-orphans].freeze
   LEAKED_ENV = /\A(ANTHROPIC_|OPENAI_API_KEY\z|CLAUDECODE\z|CLAUDE_CODE_|CLAUDE_PID\z|CLAUDE_EFFORT\z|AI_AGENT\z)/
   POINTS = %w[research plan verify].freeze
-  STEP_ORDER = %w[research plan implement verify acceptance].freeze
+  STEP_ORDER = %w[research plan implement verify code_review acceptance].freeze
   TERMINAL = %w[completed failed cancelled].freeze
   POLL_SECONDS = 5
   SETTLE_SECONDS = 30

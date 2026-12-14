@@ -26,7 +26,7 @@ RSpec.describe "the integrate-branch and deliver-goal-fast workflows" do
 
   def parse(id)
     path = File.join(demo, "workflows", "#{id}.yml")
-    Workspace::WorkflowDefinition.parse(File.read(path), id: id, source: "global", path: path, parent_lookup: lookup)
+    Workspace::WorkflowDefinition.parse(File.read(path), id: id, source: "global", path: path, parent_lookup: lookup, import_lookup: PresetSimulation.import_lookup)
   end
 
   let(:deliver_goal) { parse("deliver-goal").to_h }

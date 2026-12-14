@@ -1,7 +1,7 @@
 schema_version: 0.1
 id: rpiv-auto-approve-v2
-title: Research, Plan, Implement, Verify (auto-approve, built-in reviewers)
-description: One feature end to end with no person, three reviewers the engine runs on the plan in one review window, and a test-backed verify loop.
+title: Research, Plan, Implement, Verify, Code review (auto-approve, built-in reviewers)
+description: One feature end to end with no person, three reviewers the engine runs on the plan in one review window, a test-backed verify loop, and a code review of the built branch by three more reviewers the engine runs.
 extends: rpiv
 
 use_when: A feature or change to build end to end when no person will review the plan.
@@ -10,12 +10,15 @@ use_when: A feature or change to build end to end when no person will review the
 # (6 review rounds plus 2 spare for a failed status: or an undelivered line), and implement
 # and verify up to 4 each (verify's on_fail goes back to implement 3 times) make 17. A
 # research or implement failure now also loops the run back one step by default, so 21
-# leaves the headroom for one of those.
-max_attempts: 21
+# leaves the headroom for one of those. code_review adds its 3 review rounds (3) and 2 loops
+# back to implement of 3 steps each (implement, verify, code_review: 6), 9 more: 30.
+max_attempts: 30
 # Parallel reviewers make a round the slowest reviewer rather than the sum: 6 rounds of about
 # 15 minutes of planning and 15 of review, research, and implement plus verify come to about
-# 7.5 hours of machine time.
-timeout: 8h
+# 7.5 hours of machine time. code_review's 3 rounds of about 40 minutes (author, tests and review)
+# add 2 hours: 9.5, so 10h. Loops back to implement are not in that sum; a run that needs them all
+# can reach the limit, where it is held for a person (`resume --extra-time`), not failed.
+timeout: 10h
 # About 35M counted tokens at worst (plan and research turns, reviewer sub-agents, implement
 # and verify turns); 40M lets a worst-case run finish its rounds before the budget stops it.
 budget:
@@ -93,3 +96,27 @@ replace:
       max_rounds: 6
       timeout: 30m
       context: fresh
+
+# The engine, not the agent, runs the code review: three reviewers judge the built branch
+# once verify has passed. Keys the host adds to the library step:
+#   uses: the test command takes the test-db lock, as verify does.
+#   status: each attempt's tests must pass before a review round opens.
+#   require tracked_clean: the check tests the working tree, so a fix commit that breaks the
+#     tests must not pass on an uncommitted repair.
+#   on_fail: a failing check goes back through implement at most twice (not for a guard or a
+#     check error). With on_fail set, an unmet tracked_clean goes back through implement
+#     too and spends one of those 2 loops.
+steps:
+  code_review:
+    import: code_review
+    uses: [test-db]
+    status:
+      command: test
+      timeout: 40m
+    require:
+      - tracked_clean: true
+    on_fail:
+      goto: implement
+      max: 2
+      context: continue
+      except: [guard, check_error]

@@ -8,10 +8,10 @@
   "stopped": null,
   "capped": false,
   "max_actions": 200,
-  "actions": 10,
+  "actions": 12,
   "run": {
     "state": "completed",
-    "current": "verify",
+    "current": "code_review",
     "reason": null,
     "loops": {
       "verify->implement": 1
@@ -124,6 +124,40 @@
           "fresh": true
         }
       ]
+    },
+    {
+      "id": "code_review",
+      "state": "passed",
+      "attempts": [
+        {
+          "n": 1,
+          "outcome": "passed",
+          "fresh": true,
+          "reviews": [
+            {
+              "reviewer": "correctness",
+              "verdict": "approve",
+              "counted": true,
+              "problem": null,
+              "prompt": "You review {{review.subject}}. Read the workspace plan (`workspace plan path`..."
+            },
+            {
+              "reviewer": "tests",
+              "verdict": "approve",
+              "counted": true,
+              "problem": null,
+              "prompt": "You review {{review.subject}}. Read the workspace plan (`workspace plan path`..."
+            },
+            {
+              "reviewer": "maintainability",
+              "verdict": "approve",
+              "counted": true,
+              "problem": null,
+              "prompt": "You review {{review.subject}}. Read the workspace plan (`workspace plan path`..."
+            }
+          ]
+        }
+      ]
     }
   ],
   "budget": {
@@ -132,8 +166,8 @@
     "extra_tokens": 0,
     "allowance": 40000000,
     "used": 0,
-    "counted": 7,
-    "uncounted": 3,
+    "counted": 8,
+    "uncounted": 4,
     "estimated": 0,
     "measured": true,
     "spent": false,
@@ -721,7 +755,7 @@
       "attempt": 2,
       "exit_code": 0,
       "from_state": "running",
-      "to_state": "completed",
+      "to_state": "running",
       "actor": "daemon",
       "cause": "turn_ended"
     },
@@ -732,13 +766,133 @@
       "step": "verify",
       "attempt": 2,
       "from_state": "running",
-      "to_state": "completed",
+      "to_state": "running",
       "actor": "daemon",
       "cause": "turn_ended"
     },
     {
       "n": 50,
       "at": 10,
+      "type": "step_dispatching",
+      "step": "code_review",
+      "attempt": 1,
+      "pane": "%sim",
+      "cause": "next_step",
+      "retry_of": null,
+      "from_state": "running",
+      "to_state": "running",
+      "actor": "daemon"
+    },
+    {
+      "n": 51,
+      "at": 10,
+      "type": "step_dispatched",
+      "step": "code_review",
+      "attempt": 1,
+      "pane": "%sim",
+      "delivered": true,
+      "actor": "engine",
+      "cause": "next_step",
+      "from_state": null,
+      "to_state": null
+    },
+    {
+      "n": 52,
+      "at": 10,
+      "type": "simulated_agent",
+      "action": "turn",
+      "step": "code_review",
+      "attempt": 1,
+      "wrote": [
+        "review-response.md"
+      ]
+    },
+    {
+      "n": 53,
+      "at": 11,
+      "type": "check_finished",
+      "step": "code_review",
+      "attempt": 1,
+      "exit_code": 0,
+      "from_state": "running",
+      "to_state": "running",
+      "actor": "daemon",
+      "cause": "turn_ended"
+    },
+    {
+      "n": 54,
+      "at": 11,
+      "type": "step_checks_passed",
+      "step": "code_review",
+      "attempt": 1,
+      "from_state": "running",
+      "to_state": "running",
+      "actor": "daemon",
+      "cause": "turn_ended"
+    },
+    {
+      "n": 55,
+      "at": 11,
+      "type": "review_started",
+      "step": "code_review",
+      "attempt": 1,
+      "round": 1,
+      "from_state": "running",
+      "to_state": "running",
+      "actor": "daemon",
+      "cause": "turn_ended"
+    },
+    {
+      "n": 56,
+      "at": 11,
+      "type": "review_delivered",
+      "step": "code_review",
+      "attempt": 1,
+      "round": 1,
+      "pane": "%simreview",
+      "window": null,
+      "reused": false
+    },
+    {
+      "n": 57,
+      "at": 11,
+      "type": "simulated_reviewers",
+      "step": "code_review",
+      "attempt": 1,
+      "round": 1,
+      "reviews": {
+        "correctness": "approve",
+        "tests": "approve",
+        "maintainability": "approve"
+      }
+    },
+    {
+      "n": 58,
+      "at": 12,
+      "type": "review_ended",
+      "step": "code_review",
+      "attempt": 1,
+      "round": 1,
+      "outcome": "approved",
+      "from_state": "running",
+      "to_state": "completed",
+      "actor": "daemon",
+      "cause": "turn_ended"
+    },
+    {
+      "n": 59,
+      "at": 12,
+      "type": "step_passed",
+      "step": "code_review",
+      "attempt": 1,
+      "from_state": "running",
+      "to_state": "completed",
+      "actor": "daemon",
+      "cause": "turn_ended"
+    },
+    {
+      "n": 60,
+      "at": 12,
       "type": "run_completed",
       "from_state": "running",
       "to_state": "completed",

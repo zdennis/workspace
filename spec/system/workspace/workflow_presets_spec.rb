@@ -65,17 +65,23 @@ RSpec.describe "the shipped workflow presets" do
     it "guards research (and plan and the reviewer steps in rpiv-auto-approve) as unchanged, the step implement loops back into as config, and nothing else" do
       %w[rpiv rpiv-auto-approve rpiv-auto-approve-v2].each do |id|
         guards = catalog.find(id).to_h["steps"].to_h { |step| [step["id"], step["guard"]] }
-        expect(guards.select { |_, guard| guard }).to eq((id == "rpiv-auto-approve") ? {
-          "research" => "unchanged", "plan" => "unchanged", "review_supportive" => "unchanged", "review_skeptical" => "unchanged",
-          "review_implementer" => "unchanged", "plan_review" => "config", "code_review" => "config"
-        } : {"research" => "unchanged", "plan" => "config"}), id
+        expected = case id
+        when "rpiv-auto-approve"
+          {
+            "research" => "unchanged", "plan" => "unchanged", "review_supportive" => "unchanged", "review_skeptical" => "unchanged",
+            "review_implementer" => "unchanged", "plan_review" => "config", "code_review" => "config"
+          }
+        when "rpiv-auto-approve-v2" then {"research" => "unchanged", "plan" => "config", "code_review" => "config"}
+        else {"research" => "unchanged", "plan" => "config"}
+        end
+        expect(guards.select { |_, guard| guard }).to eq(expected), id
       end
     end
 
     it "pins on_fail and the run allowance the loop default was tuned against" do
       expect(catalog.find("rpiv").to_h["max_attempts"]).to eq(14)
       expect(catalog.find("rpiv-auto-approve").to_h["max_attempts"]).to eq(76)
-      expect(catalog.find("rpiv-auto-approve-v2").to_h["max_attempts"]).to eq(21)
+      expect(catalog.find("rpiv-auto-approve-v2").to_h["max_attempts"]).to eq(30)
 
       rpiv = catalog.find("rpiv").to_h["steps"].find { |step| step["id"] == "verify" }
       expect(rpiv["on_fail"]).to include("goto" => "implement", "max" => 3)
@@ -102,6 +108,12 @@ RSpec.describe "the shipped workflow presets" do
       expect(step["require"]).to eq([{"tracked_clean" => true}])
       expect(step["on_fail"]).to eq({"goto" => "implement", "max" => 2, "context" => "continue", "except" => %w[guard check_error]})
       expect(step["review"]["max_rounds"]).to eq(3)
+    end
+
+    it "gives rpiv-auto-approve-v2's code_review the same host keys as rpiv-auto-approve's" do
+      step = ->(id) { catalog.find(id).to_h["steps"].find { |each| each["id"] == "code_review" } }
+
+      expect(step.call("rpiv-auto-approve-v2")).to eq(step.call("rpiv-auto-approve"))
     end
 
     %w[rpiv rpiv-auto-approve rpiv-auto-approve-v2].each do |id|
@@ -165,9 +177,9 @@ RSpec.describe "the shipped workflow presets" do
       expect(plan["gate"]).to be_nil
       expect(Workspace::WorkflowDefinition.review(plan)).to include("from" => %w[supportive skeptical implementer], "need" => 2, "must" => ["skeptical"], "max_rounds" => 6)
       expect(Workspace::WorkflowDefinition.step_max_attempts(plan)).to eq(8)
-      expect(Workspace::WorkflowDefinition.reviewers(data).keys).to eq(%w[supportive skeptical implementer])
-      expect(data["max_attempts"]).to eq(21)
-      expect(Workspace::WorkflowDefinition.run_timeout(data)).to include("seconds" => 28_800.0, "action" => "hold")
+      expect(Workspace::WorkflowDefinition.reviewers(data).keys).to eq(%w[supportive skeptical implementer correctness tests maintainability])
+      expect(data["max_attempts"]).to eq(30)
+      expect(Workspace::WorkflowDefinition.run_timeout(data)).to include("seconds" => 36_000.0, "action" => "hold")
       expect(Workspace::WorkflowDefinition.budget(data)).to include("tokens" => 40_000_000)
     end
 
@@ -184,8 +196,8 @@ RSpec.describe "the shipped workflow presets" do
 
     it "titles its reviewers and has each prompt use the subject and the previous write-up" do
       reviewers = Workspace::WorkflowDefinition.reviewers(data)
-      expect(reviewers.transform_values { |reviewer| reviewer["title"] }).to eq("supportive" => "Supportive review", "skeptical" => "Skeptical review", "implementer" => "Implementer review")
-      reviewers.each_value do |reviewer|
+      expect(reviewers.slice("supportive", "skeptical", "implementer").transform_values { |reviewer| reviewer["title"] }).to eq("supportive" => "Supportive review", "skeptical" => "Skeptical review", "implementer" => "Implementer review")
+      reviewers.slice("supportive", "skeptical", "implementer").each_value do |reviewer|
         expect(reviewer["prompt"].gsub(/\s+/, " ")).to include("{{review.subject}}").and include("{{review.previous}}").and include("Do not edit the plan")
       end
     end

@@ -9,3 +9,5 @@ steps:
     - {require: {plan_status: fail}}
     - {require: {plan_status: fail}}
     - {}
+  code_review:
+    - reviews: {correctness: approve, tests: approve, maintainability: approve}

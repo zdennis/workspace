@@ -4,8 +4,9 @@ require "fileutils"
 require "json"
 
 # The rpiv-auto-approve-v2 preset played through the real engine by `workflow simulate`, one inline script per
-# scenario: the plan step's three reviewers (need 2, the skeptic a must), its 6 rounds and 8 attempts, the run's 17
-# attempts, and the holds a round start meets. A scenario that needs a person's resume plays it through
+# scenario: the plan step's three reviewers (need 2, the skeptic a must), its 6 rounds and 8 attempts, the run's 30
+# attempts, and the holds a round start meets. The code_review step is scripted to approve in every run that is
+# meant to get past verify. A scenario that needs a person's resume plays it through
 # {PersonAtTheRun} (spec/support/fakes/person_at_the_run.rb), which answers a stop the moment the simulated agent or reviewers bring the run to it.
 RSpec.describe "the rpiv-auto-approve-v2 preset in the simulator" do
   let(:base) { File.realpath(Dir.mktmpdir("wf-v2")) }
@@ -30,12 +31,13 @@ RSpec.describe "the rpiv-auto-approve-v2 preset in the simulator" do
   end
 
   let(:approve_all) { {"supportive" => "approve", "skeptical" => "approve", "implementer" => "approve"} }
+  let(:code_review_approves) { {"correctness" => "approve", "tests" => "approve", "maintainability" => "approve"} }
   let(:skeptic_blocks) { {"supportive" => "approve", "skeptical" => "comment", "implementer" => "approve"} }
 
   after { FileUtils.rm_rf(base) }
 
   def play(script)
-    text = JSON.generate("steps" => script)
+    text = JSON.generate("steps" => {"code_review" => [{"reviews" => code_review_approves}]}.merge(script))
     parsed = Workspace::WorkflowSimScript.parse(text, definition: definition.to_h, source: "v2.yml")
     simulator.call(definition: definition, script: parsed, inputs: {"task" => "X-1"})
   end
@@ -50,6 +52,9 @@ RSpec.describe "the rpiv-auto-approve-v2 preset in the simulator" do
 
   def events(result, type) = result["transitions"].select { |each| each["type"] == type }
 
+  # The plan step's review events, apart from the code_review step's, which every completing run also plays.
+  def plan_events(result, type) = events(result, type).select { |each| each["step"] == "plan" }
+
   def prompt(attempt)
     Dir.glob(File.join(base, "workspace-simulate*", "checkout", ".workflow", Workspace::WorkflowSimulator::RUN_ID, "steps", "plan.#{attempt}.prompt.md")).first.then { |file| File.read(file) }
   end
@@ -62,12 +67,12 @@ RSpec.describe "the rpiv-auto-approve-v2 preset in the simulator" do
     expect(step_row(result, "plan")["attempts"].first["reviews"].map { |each| each.slice("reviewer", "verdict") }).to eq(
       [{"reviewer" => "supportive", "verdict" => "comment"}, {"reviewer" => "skeptical", "verdict" => "approve"}, {"reviewer" => "implementer", "verdict" => "approve"}]
     )
-    ended = events(result, "review_ended")
+    ended = plan_events(result, "review_ended")
     expect(ended.map { |each| each.slice("round", "outcome") }).to eq([{"round" => 1, "outcome" => "approved"}])
     passed = result["transitions"].index { |each| each["type"] == "step_passed" && each["step"] == "plan" }
     expect(passed).to be > types(result).index("review_ended")
     expect(passed).to be < result["transitions"].index { |each| each["type"] == "step_dispatching" && each["step"] == "implement" }
-    expect(events(result, "step_dispatching").map { |each| each["step"] }).to eq(%w[research plan implement verify])
+    expect(events(result, "step_dispatching").map { |each| each["step"] }).to eq(%w[research plan implement verify code_review])
   end
 
   it "runs the plan again when the skeptic rejects, told the blocking reviewer's findings, and passes it on round 2" do
@@ -77,7 +82,7 @@ RSpec.describe "the rpiv-auto-approve-v2 preset in the simulator" do
     expect(outcomes(result, "plan")).to eq(%w[failed passed])
     expect(step_row(result, "plan")["attempts"].first["code"]).to eq("review_rejected")
     expect(events(result, "review_retry").map { |each| each.slice("round", "rounds", "max_rounds") }).to eq([{"round" => 1, "rounds" => 1, "max_rounds" => 6}])
-    expect(events(result, "review_started").map { |each| each.slice("attempt", "round") }).to eq([{"attempt" => 1, "round" => 1}, {"attempt" => 2, "round" => 2}])
+    expect(plan_events(result, "review_started").map { |each| each.slice("attempt", "round") }).to eq([{"attempt" => 1, "round" => 1}, {"attempt" => 2, "round" => 2}])
     retry_prompt = prompt(2)
     expect(retry_prompt.scan("The findings the gate kept from its write-up follow.").size).to eq(1)
     expect(retry_prompt).to include("Reviewer skeptical blocked the round (verdict: comment)", "plan.1.r1/skeptical.md")
@@ -98,7 +103,7 @@ RSpec.describe "the rpiv-auto-approve-v2 preset in the simulator" do
     result = play("plan" => [{"revision_changes" => true, "reviews" => approve_all}])
 
     expect(result["stopped"]).to eq("step" => "plan", "attempt" => 1, "reason" => "review_stale")
-    expect(events(result, "review_ended").map { |each| each["outcome"] }).to eq(["stale"])
+    expect(plan_events(result, "review_ended").map { |each| each["outcome"] }).to eq(["stale"])
     expect(types(result)).not_to include("review_retry")
   end
 
@@ -108,7 +113,7 @@ RSpec.describe "the rpiv-auto-approve-v2 preset in the simulator" do
     expect(result["outcome"]).to eq("completed")
     expect(outcomes(result, "plan")).to eq(["passed"])
     expect(events(result, "review_rerun").map { |each| each.slice("round", "reviewers", "rerun") }).to eq([{"round" => 1, "reviewers" => ["skeptical"], "rerun" => 1}])
-    expect(events(result, "review_started").size).to eq(1)
+    expect(plan_events(result, "review_started").size).to eq(1)
   end
 
   it "stops the plan after six rejected rounds as review_rejected, refuses a plain resume (review_rounds_spent) and goes on with --extra-rounds" do
@@ -119,7 +124,7 @@ RSpec.describe "the rpiv-auto-approve-v2 preset in the simulator" do
     expect(person.answered).to eq([["review_rejected", {extra_rounds: 1}]])
     expect(events(result, "review_rounds_extended").first).to include("step" => "plan", "extra" => 1)
     expect(outcomes(result, "plan")).to eq(Array.new(6, "failed") + ["passed"])
-    expect(events(result, "review_started").map { |each| each["round"] }).to eq((1..7).to_a)
+    expect(plan_events(result, "review_started").map { |each| each["round"] }).to eq((1..7).to_a)
     expect(result["outcome"]).to eq("completed")
   end
 
@@ -137,7 +142,7 @@ RSpec.describe "the rpiv-auto-approve-v2 preset in the simulator" do
     expect(events(result, "step_looped").map { |each| [each["from"], each["to"], each["count"]] }).to eq(
       [["plan", "research", 1], ["plan", "research", 2], ["verify", "implement", 1], ["verify", "implement", 2], ["verify", "implement", 3]]
     )
-    expect(events(result, "review_started").map { |each| each["round"] }).to eq((1..6).to_a)
+    expect(plan_events(result, "review_started").map { |each| each["round"] }).to eq((1..6).to_a)
     expect(person.answered).to be_empty
     expect(person.refused).to be_empty
   end
@@ -161,7 +166,7 @@ RSpec.describe "the rpiv-auto-approve-v2 preset in the simulator" do
     expect(person.refused).to eq([%w[review_rejected review_rounds_spent], %w[review_rejected step_attempts_spent]])
     expect(person.answered.last).to eq(["review_rejected", {extra_rounds: 1, extra_attempts: 1}])
     expect(outcomes(result, "plan")).to eq(Array.new(8, "failed") + ["passed"])
-    expect(events(result, "review_started").map { |each| each["round"] }).to eq((1..7).to_a)
+    expect(plan_events(result, "review_started").map { |each| each["round"] }).to eq((1..7).to_a)
     expect(result["outcome"]).to eq("completed")
   end
 
@@ -172,18 +177,18 @@ RSpec.describe "the rpiv-auto-approve-v2 preset in the simulator" do
     expect(person.answered.map(&:first)).to eq(["budget_spent"])
     held = types(result).index("budget_spent")
     expect(held).to be < types(result).index("review_started")
-    expect(events(result, "review_started").map { |each| each.slice("attempt", "round") }).to eq([{"attempt" => 1, "round" => 1}])
+    expect(plan_events(result, "review_started").map { |each| each.slice("attempt", "round") }).to eq([{"attempt" => 1, "round" => 1}])
     expect(outcomes(result, "plan")).to eq(["passed"])
     expect(result["outcome"]).to eq("completed")
   end
 
-  it "holds the round start when the run's 8 hour limit is used, and starts that same round on a resume with --extra-time" do
-    elapse[["plan", 1]] = 8 * 3600
+  it "holds the round start when the run's 10 hour limit is used, and starts that same round on a resume with --extra-time" do
+    elapse[["plan", 1]] = 10 * 3600
     answers.push({on: "run_timed_out", resume: {extra_seconds: 3600}})
     result = play("plan" => [{"reviews" => approve_all}])
 
     expect(person.answered.map(&:first)).to eq(["run_timed_out"])
-    expect(events(result, "review_started").map { |each| each.slice("attempt", "round") }).to eq([{"attempt" => 1, "round" => 1}])
+    expect(plan_events(result, "review_started").map { |each| each.slice("attempt", "round") }).to eq([{"attempt" => 1, "round" => 1}])
     expect(outcomes(result, "plan")).to eq(["passed"])
     expect(result["outcome"]).to eq("completed")
   end

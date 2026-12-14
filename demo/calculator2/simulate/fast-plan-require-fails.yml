@@ -8,5 +8,7 @@ steps:
   plan:
     - {require: {exec: fail}, log: "In no task of ## Task details: R2 R3 R4"}
     - reviews: {skeptical: approve}
+  code_review:
+    - reviews: {correctness: approve, tests: approve, maintainability: approve}
   acceptance:
     - {}

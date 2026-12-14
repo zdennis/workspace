@@ -364,11 +364,11 @@ RSpec.describe Workspace::WorkflowRunChange, "when the engine dies mid-change" d
 
     expect(final_state(parts[:store])).to eq(golden_state)
     expect(points.fired).to be_nil
-    expect(typed_lines.keys).to contain_exactly(*%w[research.1 plan.1 plan.2 implement.1 implement.2 verify.1 verify.2].map { |each| "#{each}.prompt.md" })
+    expect(typed_lines.keys).to contain_exactly(*%w[research.1 plan.1 plan.2 implement.1 implement.2 verify.1 verify.2 code_review.1].map { |each| "#{each}.prompt.md" })
     expect(typed_lines.values.uniq).to eq([1])
     expect(history(parts[:store])).to eq(golden_history)
-    expect(alerts_sent).to eq([%w[finished verify]])
-    expect(inbox.items.keys).to eq(["review:#{run_id}:plan"])
+    expect(alerts_sent).to eq([%w[finished code_review]])
+    expect(inbox.items.keys).to eq(["review:#{run_id}:plan", "review:#{run_id}:code_review"])
 
     fresh, passes = recover
     expect(passes).to eq(0)
@@ -540,7 +540,7 @@ RSpec.describe Workspace::WorkflowRunChange, "when the engine dies mid-change" d
     expect(lost_lines(result[:store])).to eq([["check_finished", "plan", 2], ["step_checks_passed", "plan", 2]])
     expect(extra_lines(result[:store])).to eq([])
     expect(history(result[:store]).map(&:first)).not_to include("events_lost")
-    expect(alerts_sent).to eq([%w[finished verify]])
+    expect(alerts_sent).to eq([%w[finished code_review]])
   end
 
   it "B2: an event log that raises on the run's last workflow_changed ends at the golden state, its history whole (0 passes)" do
@@ -569,7 +569,7 @@ RSpec.describe Workspace::WorkflowRunChange, "when the engine dies mid-change" d
     expect(alerts_sent).to eq([])
     pending "an alert is only the new episodes between the marks one change took, and the marks are never stored " \
       "(lib/workspace/workflow_alerts.rb:150-166), so the crash loses `finished` for good and recovery re-derives none"
-    expect(alerts_sent).to eq([%w[finished verify]])
+    expect(alerts_sent).to eq([%w[finished code_review]])
   end
 
   # Every decided round of the golden script is decided in the change that starts the next line (plan.2 after round
@@ -619,6 +619,6 @@ RSpec.describe Workspace::WorkflowRunChange, "when the engine dies mid-change" d
     # The redelivery starts the round again (lib/workspace/workflow_recovery.rb:829-893), writing a second review_started.
     expect(lost_lines(result[:store])).to eq([])
     expect(extra_lines(result[:store])).to eq([["review_started", "plan", 1]])
-    expect(alerts_sent).to eq([%w[finished verify]])
+    expect(alerts_sent).to eq([%w[finished code_review]])
   end
 end

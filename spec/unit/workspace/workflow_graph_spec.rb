@@ -67,8 +67,17 @@ RSpec.describe Workspace::WorkflowGraph do
       review = graph["nodes"].find { |node| node["id"] == "plan.review" }
       expect(review["kind"]).to eq("review")
       expect(review["annotations"]).to eq("from" => %w[supportive skeptical implementer], "need" => 2, "must" => ["skeptical"], "max_rounds" => 6)
-      expect(edges_of(graph, "review_rejected")).to eq([{"from" => "plan.review", "to" => "plan", "kind" => "review_rejected", "label" => "max_rounds 6"}])
+      expect(edges_of(graph, "review_rejected")).to eq([
+        {"from" => "plan.review", "to" => "plan", "kind" => "review_rejected", "label" => "max_rounds 6"},
+        {"from" => "code_review.review", "to" => "code_review", "kind" => "review_rejected", "label" => "max_rounds 3"}
+      ])
       expect(edge_pairs(graph)).to include(["plan", "plan.review", "next"], ["plan.review", "implement", "next"])
+    end
+
+    it "has a code_review node after verify, with its own review node and rejection edge" do
+      expect(graph["nodes"].map { |node| node["id"] }).to include("code_review", "code_review.review")
+      expect(edge_pairs(graph)).to include(["verify", "code_review", "next"], ["code_review", "code_review.review", "next"])
+      expect(edges_of(graph, "review_rejected").map { |edge| edge.values_at("from", "to") }).to include(["code_review.review", "code_review"])
     end
 
     it "puts budget, timeout and max_attempts in the legend" do

@@ -18,9 +18,12 @@ RSpec.describe "the code_review step of the rpiv auto presets in the simulator" 
 
   after { FileUtils.rm_rf(base) }
 
+  # rpiv-auto-approve-v2's plan review is a scripted round too; v1's plan_review needs no entry.
+  let(:plan_approvals) { {"rpiv-auto-approve-v2" => {"plan" => [{"reviews" => {"supportive" => "approve", "skeptical" => "approve", "implementer" => "approve"}}]}} }
+
   def play(preset, steps)
     definition = PresetSimulation.definition(preset)
-    script = Workspace::WorkflowSimScript.parse(JSON.generate("steps" => steps), definition: definition.to_h, source: "#{preset}.yml")
+    script = Workspace::WorkflowSimScript.parse(JSON.generate("steps" => plan_approvals.fetch(preset, {}).merge(steps)), definition: definition.to_h, source: "#{preset}.yml")
     simulator.call(definition: definition, script: script, inputs: PresetSimulation.inputs(definition))
   end
 
@@ -28,7 +31,7 @@ RSpec.describe "the code_review step of the rpiv auto presets in the simulator" 
 
   def dispatched(result, id) = result["transitions"].count { |each| each["type"] == "step_dispatching" && each["step"] == id }
 
-  %w[rpiv-auto-approve].each do |preset|
+  %w[rpiv-auto-approve rpiv-auto-approve-v2].each do |preset|
     describe preset do
       it "completes the run when the first round approves" do
         result = play(preset, "code_review" => [{"reviews" => approve}])
@@ -74,7 +77,7 @@ RSpec.describe "the code_review step of the rpiv auto presets in the simulator" 
 
         expect(result["outcome"]).not_to eq("completed")
         expect(attempts(result, "code_review").size).to eq(3)
-        expect(result["transitions"].map { |each| each["type"] }).not_to include("review_started")
+        expect(result["transitions"].select { |each| each["step"] == "code_review" }.map { |each| each["type"] }).not_to include("review_started")
       end
 
       it "does not complete the run while tracked_clean is never met" do
@@ -82,7 +85,7 @@ RSpec.describe "the code_review step of the rpiv auto presets in the simulator" 
 
         expect(result["outcome"]).not_to eq("completed")
         expect([dispatched(result, "implement"), attempts(result, "code_review").size]).to eq([3, 3])
-        expect(result["transitions"].map { |each| each["type"] }).not_to include("review_started")
+        expect(result["transitions"].select { |each| each["step"] == "code_review" }.map { |each| each["type"] }).not_to include("review_started")
       end
 
       it "parses with no warnings, so the review rounds fit inside the run's attempts" do

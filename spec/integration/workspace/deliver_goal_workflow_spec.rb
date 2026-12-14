@@ -42,12 +42,22 @@ RSpec.describe "the deliver-goal workflow in the simulator" do
 
   def outcomes(result, id) = result["steps"].find { |each| each["id"] == id }["attempts"].map { |each| each["outcome"] }
 
-  it "parses with no problems and puts acceptance last, with its exec proof" do
-    expect(definition.to_h["steps"].map { |each| each["id"] }).to eq(%w[research plan implement verify acceptance])
+  it "parses with no problems and puts acceptance last, right after the inherited code_review, with its exec proof" do
+    expect(definition.to_h["steps"].map { |each| each["id"] }).to eq(%w[research plan implement verify code_review acceptance])
     expect(definition.to_h["steps"].find { |each| each["id"] == "acceptance" }["require"].first).to include("exec" => ["/usr/bin/env", "git", "diff", "--quiet", "HEAD"])
     expect(definition.to_h["steps"].find { |each| each["id"] == "acceptance" }["require"].last).to include("exec" => ["/usr/bin/env", "{{inputs.acceptance}}", "{{inputs.goal}}"], "timeout" => 900)
     expect(definition.to_h["deny"]).to include("*calculator2/acceptance/*", "*calculator2/acceptance", "*refs/demo-calc2*")
-    expect(definition.to_h["max_attempts"]).to eq(25)
+    expect(definition.to_h["max_attempts"]).to eq(35)
+  end
+
+  it "keeps deliver-goal-fast's code_review equal to its parent's apart from the test-db lock" do
+    parent = Workspace::WorkflowDefinition.parse(File.read(File.join(PROJECT_ROOT, "lib", "workflows", "rpiv-auto-approve-v2.yml")), id: "rpiv-auto-approve-v2", source: "builtin", path: "p", parent_lookup: lookup, import_lookup: PresetSimulation.import_lookup).to_h
+    code_review = ->(d) { d["steps"].find { |each| each["id"] == "code_review" } }
+    expect(code_review.call(fast_definition.to_h).except("uses")).to eq(code_review.call(parent).except("uses"))
+    expect(code_review.call(parent)["uses"]).to eq(["test-db"])
+    expect(code_review.call(fast_definition.to_h)["uses"]).to be_nil.or be_empty
+    expect(code_review.call(definition.to_h)).to eq(code_review.call(parent))
+    expect(fast_definition.to_h["steps"].map { |each| each["id"] }.each_cons(2).to_a).to include(%w[code_review acceptance])
   end
 
   it "overrides only the prompt and include of verify, keeping the parent's check, proofs, lock and loop" do
