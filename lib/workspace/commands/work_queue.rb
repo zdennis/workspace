@@ -226,7 +226,7 @@ module Workspace
 
       # Runs one pass in the workspace's own checkout, or with `project`, one pass of the project's
       # own queue ({Workspace::WorkQueueProjectAdvance}), where a claimed item starts in the first
-      # member workspace that can take it. In this version only this verb moves a queue.
+      # member workspace that can take it. The agent daemon starts this same pass when one is due.
       #
       # @param project [nil, true, String] as {Workspace::StatusScope#resolve}
       # @return [Array<Hash>] the pass's rows; the project pass's name their member in `workspace`
@@ -307,7 +307,11 @@ module Workspace
           line = queue.slice("workspace", "state", "paused_reason", "daemon_running", "revision", "next_actions", "project", "scope")
           line.merge("active" => current, "queued" => queue["items"].count { |i| i["state"] == "queued" })
         end
-        rows.each { |r| @output.puts status_line(r) }
+        rows.each do |r|
+          @output.puts status_line(r)
+          note = r["active"] && WorkQueueItem.detail_text(r["active"], flags: queue_flags_of(r))
+          @output.puts "  #{note}" if note
+        end
         {"queues" => rows, "warnings" => warnings}
       end
 
@@ -402,7 +406,7 @@ module Workspace
         rows.each { |r| @output.puts pass_sentence(r, workspace) }
       end
 
-      def pass_sentence(r, workspace)
+      def pass_sentence(r, workspace, project: false)
         id = r["id"]
         run = r["run_id"] ? " (run #{r["run_id"]})" : ""
         case r["outcome"]
@@ -410,8 +414,10 @@ module Workspace
         when "active" then "#{id} is running#{run}."
         when "succeeded" then "#{id} finished#{run}."
         when "held"
-          approve = (r["reason"] == "gate" && r["run_id"]) ? " Approve it with `workspace workflow approve #{r["run_id"]}`." : ""
-          "#{id} is held (#{r["reason"]})#{run}; see `workspace work-queue active`.#{approve}"
+          note = WorkQueueItem.detail_text(r.merge("detail" => r["detail"] || held_detail(r, workspace, project)), flags: queue_flags(workspace, project))
+          look = project ? "`workspace work-queue status --project #{workspace}`" : "`workspace work-queue active`"
+          approve = (r["reason"] == "gate" && r["run_id"] && !note) ? " Approve it with `workspace workflow approve #{r["run_id"]}`." : ""
+          "#{id} is held (#{r["reason"]})#{run}; see #{look}.#{approve}#{" #{note}" if note}"
         when "failed", "cancelled" then "#{id} ended #{r["outcome"]}#{run}."
         when "launch_failed" then "#{id} could not start (#{r["reason"]}); see `workspace work-queue history show #{id}`."
         when "claim_lost" then "#{id} was taken by another pass#{run}; check `workspace work-queue status`."
@@ -419,6 +425,23 @@ module Workspace
         when "unchanged" then unchanged_sentence(r, workspace)
         else "#{r["outcome"]}#{" #{id}" if id}#{" (#{r["reason"]})" if r["reason"]}"
         end
+      end
+
+      # The flags that address a queue in a command: its project, or its workspace.
+      def queue_flags(name, project)
+        project ? ["--project", name] : ["--name", name]
+      end
+
+      # The same, from a queue document of `list` or a row of `status`.
+      def queue_flags_of(queue)
+        (queue["scope"] == "project") ? ["--project", queue["project"]] : ["--name", queue["workspace"]]
+      end
+
+      # The detail of the held item a pass row names, read from the queue's file; nil when it can't be found.
+      def held_detail(r, workspace, project)
+        factory = project ? @project_store_factory : @store_factory
+        return nil unless factory && r["id"]
+        factory.call(workspace).snapshot["items"].find { |i| i["id"] == r["id"] }&.dig("detail")
       end
 
       def unchanged_sentence(r, workspace)
@@ -463,7 +486,7 @@ module Workspace
         when "empty" then "The project queue is empty."
         when "no_destination" then "#{r["id"]} is queued, but no member of '#{project}' can take it yet; " \
           "`workspace work-queue status --project #{project}` shows where each member stands."
-        else pass_sentence(r, project)
+        else pass_sentence(r, project, project: true)
         end
       end
 
@@ -709,9 +732,11 @@ module Workspace
       end
 
       def item_row(item, position)
-        {"id" => item["id"], "position" => position, "state" => item["state"], "kind" => item["kind"], "what" => what(item),
-         "headless" => item["headless"], "on_fail" => item["on_fail"], "added_at" => item["added_at"], "started_at" => item["started_at"],
-         "reason" => item["reason"], "run_id" => item.dig("result", "run_id"), "dedupe_key" => item["dedupe_key"]}
+        row = {"id" => item["id"], "position" => position, "state" => item["state"], "kind" => item["kind"], "what" => what(item),
+               "headless" => item["headless"], "on_fail" => item["on_fail"], "added_at" => item["added_at"], "started_at" => item["started_at"],
+               "reason" => item["reason"], "run_id" => item.dig("result", "run_id"), "dedupe_key" => item["dedupe_key"]}
+        row["detail"] = item["detail"] if item["detail"]
+        row
       end
 
       def what(item)
@@ -738,6 +763,8 @@ module Workspace
         waiting = waiting_on(item)
         io.puts "#{item["id"]} #{item["state"]} #{item["kind"]} #{what(item)}"
         io.puts "  waiting on #{waiting["on"]}#{": #{waiting["reason"]}" if waiting["reason"]}"
+        note = WorkQueueItem.detail_text(item, flags: ["--name", workspace])
+        io.puts "  #{note}" if note
         {"workspace" => workspace, "item" => item_row(item, items.index(item) + 1), "waiting_on" => waiting, "next_actions" => item_actions(item, workspace), "warnings" => []}
       end
 
@@ -754,6 +781,10 @@ module Workspace
           queue["items"].each do |i|
             io.puts format("%-3d %-8s %-9s %-9s %-*s %-8s %s", i["position"], i["id"], i["state"], i["kind"], WHAT_LENGTH, i["what"], i["headless"] ? "yes" : "no", age(i["added_at"]))
           end
+        end
+        queue["items"].each do |i|
+          note = WorkQueueItem.detail_text(i, flags: queue_flags_of(queue))
+          io.puts "  #{i["id"]}: #{note}" if note
         end
         io.puts "#{queue_name(queue)}: #{queue["state"]}#{" (#{queue["paused_reason"]})" if queue["paused_reason"]}, daemon #{queue["daemon_running"] ? "up" : "down"}"
         if queue["state"] == "off"
@@ -778,6 +809,8 @@ module Workspace
         @output.puts "  position #{item["position"]}, headless #{item["headless"] ? "yes" : "no"}, on_fail #{item["on_fail"]}, added #{item["added_at"]}"
         @output.puts "  run #{item["run_id"]}" if item["run_id"]
         @output.puts "  reason #{item["reason"]}" if item["reason"]
+        note = WorkQueueItem.detail_text(item, flags: ["--name", workspace])
+        @output.puts "  #{note}" if note
         @output.puts "  log #{item.dig("result", "log_path")}" if item.dig("result", "log_path")
         @output.puts "  error #{TerminalText.escape(item.dig("result", "error"))}" if item.dig("result", "error")
       end

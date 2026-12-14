@@ -12,11 +12,12 @@ module Workspace
     # @!attribute defined [Array<String>] the IDs the defining file holds, in its order, as it spelled them first
     # @!attribute covered [Array<String>] the defined IDs that are covered
     # @!attribute missing [Array<String>] the defined IDs that are not
-    # @!attribute reason [String, nil] nil on a pass; `uncovered`, `no_plan`, `defined_absent` (also set on an allowed absence), `covered_absent` or `regex_timeout`
+    # @!attribute reason [String, nil] nil on a pass; `uncovered`, `no_plan`, `unreadable` (the plan exists but can't be read), `defined_absent` (also set on an allowed absence), `covered_absent` or `regex_timeout`
     # @!attribute message [String] one line, starting `check-ids:`
     # @!attribute defined_path [String, nil] the defining file's absolute path
     # @!attribute covered_path [String, nil] the covering file's absolute path, or the plan's with plan details
-    Result = Struct.new(:passed, :defined, :covered, :missing, :reason, :message, :defined_path, :covered_path, keyword_init: true)
+    # @!attribute undecided [Boolean] a file exists but could not be read, or a line regex ran out of time, so the check gave no verdict; the command exits 126, not 1
+    Result = Struct.new(:passed, :defined, :covered, :missing, :reason, :message, :defined_path, :covered_path, :undecided, keyword_init: true)
 
     # @param plans [Workspace::PlanAccess] answers `path_for(name)`, a workspace's plan file
     def initialize(plans:)
@@ -47,26 +48,27 @@ module Workspace
       if plan_details_for
         covered_path = @plans.path_for(plan_details_for)
         details = plan_details(covered_path)
+        return outcome(false, reason: "unreadable", message: "check-ids: the plan at #{covered_path} can't be read", defined_path: defined_path, covered_path: covered_path, undecided: true) if details == :unreadable
         return outcome(false, reason: "no_plan", message: "check-ids: no plan with tasks at #{covered_path}", defined_path: defined_path, covered_path: covered_path) unless details
       end
 
-      defined_text, why = read_text(defined_path)
+      defined_text, why, unreadable = read_text(defined_path)
       if why
         return outcome(allow_missing, reason: "defined_absent", message: "check-ids: #{defined_path} does not exist", defined_path: defined_path, covered_path: covered_path) if why == :absent
-        return outcome(false, reason: "defined_absent", message: "check-ids: #{why % defined_path}", defined_path: defined_path, covered_path: covered_path)
+        return outcome(false, reason: "defined_absent", message: "check-ids: #{why % defined_path}", defined_path: defined_path, covered_path: covered_path, undecided: unreadable)
       end
 
       ids = defined_ids(defined_text, alternation)
       if covered
-        covered_text, why = read_text(covered_path)
+        covered_text, why, unreadable = read_text(covered_path)
         if why
           message = (why == :absent) ? "#{covered_path} does not exist" : why % covered_path
-          return outcome(false, defined: ids.values, reason: "covered_absent", message: "check-ids: #{message}", defined_path: defined_path, covered_path: covered_path)
+          return outcome(false, defined: ids.values, reason: "covered_absent", message: "check-ids: #{message}", defined_path: defined_path, covered_path: covered_path, undecided: unreadable)
         end
         named = begin
           line_regex ? ids_on_matching_lines(covered_text, alternation, line_regex) : ids_in(covered_text, alternation)
         rescue Regexp::TimeoutError
-          return outcome(false, defined: ids.values, reason: "regex_timeout", message: "check-ids: --each-line-matches /#{line_regex.source[0, 80]}/ took too long on a line", defined_path: defined_path, covered_path: covered_path)
+          return outcome(false, defined: ids.values, reason: "regex_timeout", message: "check-ids: --each-line-matches /#{line_regex.source[0, 80]}/ took too long on a line", defined_path: defined_path, covered_path: covered_path, undecided: true)
         end
       else
         named = ids_in(details, alternation)
@@ -93,9 +95,9 @@ module Workspace
       outcome(false, defined: ids.values, covered: covered, missing: missing, reason: "uncovered", message: message, defined_path: defined_path, covered_path: covered_path)
     end
 
-    def outcome(passed, message:, defined_path:, covered_path:, defined: [], covered: [], missing: [], reason: nil)
+    def outcome(passed, message:, defined_path:, covered_path:, defined: [], covered: [], missing: [], reason: nil, undecided: false)
       Result.new(passed: passed, defined: defined, covered: covered, missing: missing, reason: reason, message: message,
-        defined_path: defined_path, covered_path: covered_path).freeze
+        defined_path: defined_path, covered_path: covered_path, undecided: undecided).freeze
     end
 
     # @return [Hash{String => String}] normalised ID to the spelling the file used first, in file order
@@ -117,9 +119,10 @@ module Workspace
       text.each_line.select { |line| line.chomp.match?(line_regex) }.flat_map { |line| ids_in(line, alternation) }
     end
 
-    # @return [String, nil] the plan's `## Task details` section, nil when the plan is missing or has no tasks
+    # @return [String, Symbol, nil] the plan's `## Task details` section, nil when the plan is missing or has no tasks, +:unreadable+ when it exists but can't be read
     def plan_details(path)
       plan = PlanFile.read(path)
+      return :unreadable if plan&.warnings&.any? { |w| w["code"] == "unreadable" }
       return nil if plan.nil? || plan.counts["total"].zero?
       text = File.open(path, "rb") { |file| file.read(PlanFile::MAX_BYTES) }.to_s.dup.force_encoding(Encoding::UTF_8).scrub
       text[/^## Task details\r?$(.*?)(?=^## |\z)/m, 1].to_s
@@ -129,7 +132,8 @@ module Workspace
 
     # A link is not followed, and a file over {MAX_BYTES} is refused rather than half read.
     #
-    # @return [Array(String, nil)] the text, or nil and why: +:absent+, or a format string taking the path
+    # @return [Array(String, nil, Boolean)] the text, or nil and why: +:absent+, or a format string taking the path;
+    #   the third is true when the file exists but could not be read
     def read_text(path)
       info = File.lstat(path)
       return [nil, "%s is a link; give the file itself"] if info.symlink?
@@ -141,7 +145,7 @@ module Workspace
     rescue Errno::ENOENT, Errno::ENOTDIR
       [nil, :absent]
     rescue SystemCallError => e
-      [nil, "%s can't be read (#{e.class})"]
+      [nil, "%s can't be read (#{e.class})", true]
     end
   end
 end

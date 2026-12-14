@@ -227,7 +227,7 @@ module Workspace
     # @param worktree [String] a checkout
     # @param base [String, nil] a full commit id (hex only, so it can't be read as an option)
     # @return [Integer, Symbol, nil] the count; `:history_rewritten` when `base` is not an ancestor of HEAD; nil when
-    #   `base` is not a commit id git knows here, or git can't answer in time
+    #   `base` is not a commit id git knows here, or git can't answer in time (the branch's upstream included)
     def commits_since(worktree, base)
       return nil unless base.is_a?(String) && base.match?(/\A\h{40}(\h{24})?\z/)
       _, ancestor, code = run_git(worktree, "merge-base", "--is-ancestor", base, "HEAD", timeout: HEAD_TIMEOUT)
@@ -259,7 +259,7 @@ module Workspace
 
     # The upstream of `ref` as a `rev-list --exclude` name, only when it is a remote-tracking branch that holds this
     # branch's work. A local upstream, or the remote's default branch under another name, is a shared base and is not
-    # exempt; neither is an upstream whose remote can't be read (that undercounts, which is the safe direction).
+    # exempt. An upstream whose remote or default branch git can't name is neither: the count is then unknown.
     #
     # @return [String, nil] the name, "" for none; nil when git can't answer
     def own_upstream_name(worktree, ref, name)
@@ -268,19 +268,22 @@ module Workspace
       return nil unless ok
       upstream, remote, remote_ref = out.split("\n", 3).map(&:strip)
       return "" unless upstream.to_s.start_with?("refs/remotes/")
-      return "" if remote.to_s.empty? || remote == "." || !remote_ref.to_s.start_with?("refs/heads/")
+      return nil if remote.to_s.empty?
+      return "" if remote == "." || !remote_ref.to_s.start_with?("refs/heads/")
       branch = remote_ref.delete_prefix("refs/heads/")
-      return "" if branch != name && default_branch?(worktree, remote, branch)
+      default = branch != name && default_branch?(worktree, remote, branch)
+      return nil if default.nil?
+      return "" if default
       upstream.delete_prefix("refs/remotes/")
     end
     private :own_upstream_name
 
-    # @return [Boolean] whether `branch` is `remote`'s default branch: what `refs/remotes/<remote>/HEAD` names, or
-    #   `main` or `master` when that is not set; true when git can't say (not exempt)
+    # @return [Boolean, nil] whether `branch` is `remote`'s default branch: what `refs/remotes/<remote>/HEAD` names, or
+    #   `main` or `master` when that is not set; nil when git can't say
     def default_branch?(worktree, remote, branch)
       out, ok, code = run_git(worktree, "symbolic-ref", "-q", "refs/remotes/#{remote}/HEAD", timeout: HEAD_TIMEOUT)
       return out.strip == "refs/remotes/#{remote}/#{branch}" if ok
-      (code == 1) ? %w[main master].include?(branch) : true
+      (code == 1) ? %w[main master].include?(branch) : nil
     end
     private :default_branch?
 
@@ -290,9 +293,11 @@ module Workspace
     #
     # @param worktree [String] a checkout
     # @param base [Hash{String=>Object}, nil] {#base}'s answer, or a run
+    # @param readable_only [Boolean] leave out an unstaged path whose file is there but can't be read: git lists it as
+    #   changed without having compared it
     # @return [Array<String>, nil] up to {MAX_PATHS} changed tracked paths (staged or not; untracked files,
     #   submodules and `assume-unchanged`/`skip-worktree` files are not seen); nil when git can't answer
-    def dirty_paths(worktree, base: nil)
+    def dirty_paths(worktree, base: nil, readable_only: false)
       options = base ? filter_options(worktree, base) : []
       return nil unless options
       out, ok = git(worktree, *options, "status", "--porcelain=v1", "-z", "--untracked-files=no", "--ignore-submodules=all")
@@ -301,7 +306,7 @@ module Workspace
       paths = []
       until fields.empty?
         entry = fields.shift
-        paths << entry[3..].to_s
+        paths << entry[3..].to_s unless readable_only && entry.start_with?(" ") && unreadable_file?(File.join(worktree, entry[3..].to_s))
         fields.shift if entry.start_with?("R", "C") || entry[1].to_s.match?(/[RC]/)
       end
       paths.first(MAX_PATHS)
@@ -407,17 +412,32 @@ module Workspace
     # @param worktree [String] a checkout
     # @return [Boolean] whether a rebase, merge, cherry-pick, revert or bisect is under way; true when git can't say
     def operation_in_progress?(worktree)
-      names = Workspace::Git::OPERATION_FILES.keys + REBASE_DIRS
-      names.any? do |name|
+      operation_state(worktree) != :none
+    end
+
+    # @param worktree [String] a checkout
+    # @return [Symbol] `:found` when a rebase, merge, cherry-pick, revert or bisect is under way, `:unknown` when git
+    #   can't say where its files are (and none was found), else `:none`
+    def operation_state(worktree)
+      state = :none
+      (Workspace::Git::OPERATION_FILES.keys + REBASE_DIRS).each do |name|
         path = git_path(worktree, name)
-        path.nil? || File.exist?(path)
+        return :found if path && File.exist?(path)
+        state = :unknown if path.nil?
       end
+      state
     end
 
     private
 
     def failure(code, extra = {})
       {"code" => code, "paths" => []}.merge(extra)
+    end
+
+    def unreadable_file?(path)
+      File.lstat(path).file? && !File.readable?(path)
+    rescue SystemCallError
+      false
     end
 
     def snapshot_part(worktree, part)
@@ -635,10 +655,11 @@ module Workspace
       remote.match?(%r{[/:]}) || run_git(worktree, "remote", timeout: HEAD_TIMEOUT).first.split("\n").include?(remote)
     end
 
-    # Only the success flag is known: a failure with no message is git's "not found" (exit 1).
+    # Only the success flag is known: a failure with no message is git's "not found" (exit 1). A git killed by a
+    # signal has no success flag (nil) and answered nothing.
     def exit_code(ok, err)
       return 0 if ok
-      err.to_s.strip.empty? ? 1 : 128
+      (ok == false && err.to_s.strip.empty?) ? 1 : 128
     end
   end
 end

@@ -1511,6 +1511,102 @@ RSpec.describe Workspace::WorkflowDecisions do
     end
   end
 
+  describe "#fail_run" do
+    def stopped(reason: failed_check, **fields)
+      hash = run_hash(state: "failed", reason: reason, extra: {"state" => "waiting"}.merge(fields.transform_keys(&:to_s)))
+      hash["steps"]["plan"]["attempts"][0].merge!("ended_at" => "2026-11-10T11:55:00Z", "outcome" => "failed", "code" => "check_failed")
+      stored(hash)
+    end
+
+    def fail_run(step: "plan", attempt: 1, since: "2026-11-10T11:55:00Z")
+      decisions.fail_run("wr_1", step: step, attempt: attempt, since: since, actor: "daemon")
+    end
+
+    def expect_untouched(before)
+      expect(yield).to be_nil
+      expect(store.runs["wr_1"]).to eq(before)
+      expect(change.events).to be_empty
+      expect(progress.calls).to be_empty
+      expect(evaluation.calls).to be_empty
+    end
+
+    it "ends the run as failed and keeps the failure on the run and on the run_failed event" do
+      stopped
+
+      run = fail_run
+
+      failure = {"step" => "plan", "attempt" => 1, "code" => "check_failed", "cause" => "check"}
+      expect(run).to be_a(Workspace::WorkflowRun)
+      expect(run.state).to eq("failed")
+      expect(run.failure).to eq(failure)
+      expect(progress.calls).to eq([[:finish, "wr_1", "failed"]])
+      expect(change.events).to eq([["wr_1", "run_failed", failure]])
+      expect(change.calls).to eq([[:call, "wr_1", {nonblocking: false, actor: "daemon", cause: "queue_continue"}]])
+    end
+
+    it "leaves the attempts as they were" do
+      before = deep_copy(stopped)["steps"]
+
+      expect(fail_run.to_h["steps"]).to eq(before)
+      expect(attempt_record.calls).to be_empty
+    end
+
+    it "runs what the change registered, so the run's review windows close" do
+      stopped["steps"]["plan"]["review_rounds"] = 1
+
+      fail_run
+
+      expect(evaluation.calls).to eq([[:close_review, "wr_1", {"workspace" => "app", "step" => nil, "round" => nil, "pane" => nil}]])
+    end
+
+    it "changes nothing when the step, attempt or reason is not the one the caller saw" do
+      before = deep_copy(stopped)
+
+      expect_untouched(before) { fail_run(step: "build") }
+      expect_untouched(before) { fail_run(attempt: 2) }
+      expect_untouched(before) { fail_run(since: "2026-11-10T11:40:00Z") }
+    end
+
+    it "changes nothing for a run a person resumed" do
+      expect_untouched(deep_copy(stored)) { fail_run }
+    end
+
+    it "changes nothing for a paused or parked run" do
+      [{paused: {"by" => "person"}}, {parked: {"id" => "p1"}}].each do |fields|
+        expect_untouched(deep_copy(stopped(**fields))) { fail_run }
+      end
+    end
+
+    it "changes nothing for a run at a gate" do
+      gate = {"code" => "waiting_you", "since" => "2026-11-10T11:55:00Z", "details" => {"kind" => "gate"}}
+      expect_untouched(deep_copy(stored(run_hash(state: "passed", gate: waiting_gate, reason: gate, extra: {"state" => "waiting"})))) { fail_run }
+    end
+
+    it "changes nothing for a failure a person has to look at" do
+      [{"cause" => "guard"}, {"cause" => "timeout"}, {"cause" => "permission_wait"}, {"cause" => "check", "code" => "check_error"},
+        {"cause" => "require", "unproven" => true}].each do |details|
+        expect_untouched(deep_copy(stopped(reason: failed_check.merge("details" => details)))) { fail_run }
+      end
+    end
+
+    it "changes nothing for a fan_out group with one sibling stopped on a guard" do
+      hash = stopped(reason: nil)
+      hash["definition"]["steps"].each { |each| each["group"] = "checks" }
+      hash["steps"]["plan"]["reason"] = failed_check
+      hash["steps"]["build"] = deep_copy(hash["steps"]["plan"]).merge("reason" => failed_check.merge("details" => {"cause" => "guard"}))
+
+      expect_untouched(deep_copy(hash)) { fail_run }
+    end
+
+    context "when the run has ended" do
+      let(:finished) { ["wr_1"] }
+
+      it "answers nil" do
+        expect_untouched(deep_copy(stopped)) { fail_run }
+      end
+    end
+  end
+
   describe "#workspace_killed" do
     it "cancels the killed workspace's runs, and no other's, as a kill" do
       stored(run_hash(id: "wr_1", extra: {"workspace" => "app.worktree-a"}))

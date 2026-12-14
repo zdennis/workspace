@@ -595,6 +595,13 @@ RSpec.describe Workspace::WorkflowTransitions do
       expect(described_class.redelivery(run, now + 15)).to include(state: :due)
     end
 
+    it "says when the retry is due, waiting or overdue, and gives no time once the retries are spent" do
+      expect(described_class.redelivery(run, now)).to include(state: :waiting, due: "2026-10-04T12:00:15Z")
+      expect(described_class.redelivery(run, now + 900)).to include(state: :due, due: "2026-10-04T12:00:15Z")
+      run["steps"]["a"]["attempts"].last["redelivery"] = 2
+      expect(described_class.redelivery(run, now)).to eq(state: :exhausted, retries: 2, limit: 2, wait: 0, code: "pane_busy")
+    end
+
     it "keeps the longer backoffs for a busy pane's later retries" do
       run["steps"]["a"]["attempts"].last["redelivery"] = 1
       expect(described_class.redelivery(run, now)).to include(state: :waiting, wait: 300, retries: 1)
@@ -1134,6 +1141,151 @@ RSpec.describe Workspace::WorkflowTransitions do
 
     it "ignores a target with no cap" do
       expect(described_class.after_failure(two_steps(nil, 4), failure)).to include(kind: :loop)
+    end
+  end
+
+  describe ".gave_up?" do
+    # A failed check's details carry what WorkflowEvaluation stores for one that ran: its exit code and `timed_out`.
+    def failure(cause, **details)
+      ran = (cause == "check") ? {"exit_code" => 1, "timed_out" => false, "code" => "check_failed"} : {}
+      {"code" => "failed_check", "details" => {"cause" => cause}.merge(ran, details.transform_keys(&:to_s)).compact}
+    end
+
+    def ended(n = 1, outcome = "failed") = {"n" => n, "ended_at" => "2026-10-04T11:00:00Z", "outcome" => outcome}
+
+    def stopped(reason = failure("check", code: "check_failed"), attempt: ended, step_state: "failed", **fields)
+      run_with(steps: {"plan" => step(step_state, attempt), "build" => step("pending")}, reason: reason, state: "waiting", **fields)
+        .transform_keys(&:to_s)
+    end
+
+    def group(siblings)
+      run = run_with(steps: siblings).merge("state" => "waiting")
+      run["definition"]["steps"].each { |each| each["group"] = "checks" }
+      run
+    end
+
+    it "is true for a run stopped on a failed check, an unmet proof or a failure the agent reported" do
+      expect(described_class.gave_up?(stopped)).to be(true)
+      expect(described_class.gave_up?(stopped(failure("require", code: "require_commits")))).to be(true)
+      expect(described_class.gave_up?(stopped(failure("reported", code: "flaky")))).to be(true)
+      expect(described_class.gave_up?(Workspace::WorkflowRun.from_h(stopped))).to be(true)
+    end
+
+    it "is false for every other cause, one this version does not know included" do
+      %w[guard timeout permission_wait something_new].each { |cause| expect(described_class.gave_up?(stopped(failure(cause)))).to be(false), cause }
+      expect(described_class.gave_up?(stopped({"code" => "failed_check"}))).to be(false)
+    end
+
+    it "is false when the check gave no verdict: killed by a signal, timed out, or a program that could not run" do
+      expect(described_class.gave_up?(stopped(failure("check", exit_code: nil)))).to be(false)
+      expect(described_class.gave_up?(stopped(failure("check", exit_code: nil, timed_out: true, code: "check_timed_out")))).to be(false)
+    end
+
+    it "takes only exit codes 1 to 125 as a verdict, of a check and of a require: command or exec alike" do
+      stops = {"check" => ->(code) { failure("check", exit_code: code) },
+               "command" => ->(code) { failure("require", require: "command", code: "require_command", exit_code: code) },
+               "exec" => ->(code) { failure("require", require: "exec", code: "require_exec", exit_code: code) }}
+      stops.each do |kind, stop|
+        [1, 125].each { |code| expect(described_class.gave_up?(stopped(stop.call(code)))).to be(true), "#{kind} #{code}" }
+        [0, 126, 127, 128, 137, nil].each { |code| expect(described_class.gave_up?(stopped(stop.call(code)))).to be(false), "#{kind} #{code.inspect}" }
+      end
+    end
+
+    it "is false when the check could not run or the proof could not be decided" do
+      expect(described_class.gave_up?(stopped(failure("check", code: "check_error", exit_code: nil)))).to be(false)
+      expect(described_class.gave_up?(stopped(failure("check", code: "check_failed", error: "no such file")))).to be(false)
+      expect(described_class.gave_up?(stopped(failure("require", code: "require_commits", unproven: true)))).to be(false)
+    end
+
+    it "is false for a run that goes on, ended, or waits on another reason" do
+      expect(described_class.gave_up?(stopped.merge("state" => "running"))).to be(false)
+      expect(described_class.gave_up?(stopped.merge("state" => "failed"))).to be(false)
+      expect(described_class.gave_up?(stopped(nil))).to be(false)
+      expect(described_class.gave_up?(stopped(failure("check").merge("code" => "retry_backoff")))).to be(false)
+    end
+
+    it "is false for a paused or parked run, an open attempt, and a waiting gate" do
+      expect(described_class.gave_up?(stopped.merge("paused" => {"by" => "person"}))).to be(false)
+      expect(described_class.gave_up?(stopped.merge("parked" => {"id" => "p1"}))).to be(false)
+      expect(described_class.gave_up?(stopped(attempt: {"n" => 1}))).to be(false)
+      gated = stopped
+      gated["steps"]["plan"]["gate"] = {"state" => "waiting"}
+      expect(described_class.gave_up?(gated)).to be(false)
+    end
+
+    context "when the definition leaves the failure to a person" do
+      def with_on_fail(on_fail, run = stopped(failure("reported", code: "note_changed")), id: "plan")
+        run["definition"]["steps"].find { |each| each["id"] == id }["on_fail"] = on_fail
+        run
+      end
+
+      it "is false for a step that says on_fail: stop, whatever the failure" do
+        %w[check require reported].each { |cause| expect(described_class.gave_up?(with_on_fail("stop", stopped(failure(cause))))).to be(false), cause }
+      end
+
+      it "is false for a code or cause the goto excepts, and true for any other" do
+        goto = {"goto" => "plan", "max" => 1}
+
+        expect(described_class.gave_up?(with_on_fail(goto.merge("except" => ["note_changed"])))).to be(false)
+        expect(described_class.gave_up?(with_on_fail(goto.merge("except" => ["reported"])))).to be(false)
+        expect(described_class.gave_up?(with_on_fail(goto.merge("except" => ["no_note"])))).to be(true)
+        expect(described_class.gave_up?(with_on_fail(goto))).to be(true)
+      end
+
+      it "is false for a group with one sibling that says stop, or whose group's goto excepts its failure" do
+        siblings = -> { group("lint" => step("failed", ended).merge("reason" => failure("check")), "test" => step("failed", ended).merge("reason" => failure("reported", code: "stale"))) }
+        excepting = siblings.call
+        excepting["definition"]["groups"] = {"checks" => {"on_fail" => {"goto" => "plan", "max" => 1, "except" => ["stale"]}, "steps" => %w[lint test]}}
+        own = with_on_fail({"goto" => "lint", "max" => 1}, Marshal.load(Marshal.dump(excepting)), id: "test")
+
+        expect(described_class.gave_up?(with_on_fail("stop", siblings.call, id: "test"))).to be(false)
+        expect(described_class.gave_up?(excepting)).to be(false)
+        expect(described_class.gave_up?(own)).to be(true)
+      end
+    end
+
+    it "is true for a fan_out group whose every failed sibling has an allowed cause" do
+      run = group("lint" => step("failed", ended).merge("reason" => failure("check")), "test" => step("passed", ended(1, "passed")),
+        "docs" => step("failed", ended).merge("reason" => failure("reported")), "skip" => step("skipped"))
+
+      expect(described_class.gave_up?(run)).to be(true)
+    end
+
+    context "with a fan_out sibling whose granted retry did not run" do
+      def moved(error, **move)
+        details = {to: "lint", error: error}.merge(move).transform_keys(&:to_s)
+        group("lint" => step("failed", ended).merge("reason" => failure("check")), "test" => step("failed", ended).merge("reason" => failure("reported", move: details)))
+      end
+
+      it "is true when the run or the step to run again had no attempt left" do
+        expect(described_class.gave_up?(moved("attempts_spent"))).to be(true)
+        expect(described_class.gave_up?(moved("attempts_spent", to: "plan", group: "checks"))).to be(true)
+      end
+
+      it "is true when another sibling stopped the group" do
+        expect(described_class.gave_up?(moved("sibling_stopped", to: "plan", group: "checks"))).to be(true)
+      end
+
+      it "is true when the sibling to run again had failed for good, and false for a step outside the group, whose own failure is not read" do
+        expect(described_class.gave_up?(moved("target_failed"))).to be(true)
+        expect(described_class.gave_up?(moved("target_failed", to: "plan", group: "checks"))).to be(false)
+      end
+
+      it "is false for any other error, so a retry that could not be started is still owed" do
+        ["pane_not_found", "wrong_session", "not_delivered", "error", "group_move", nil].each do |error|
+          expect(described_class.gave_up?(moved(error))).to be(false), error.inspect
+        end
+      end
+    end
+
+    it "is false for a group with one sibling stopped on a disallowed cause, at a gate, at work or still to start" do
+      others = [step("failed", ended).merge("reason" => failure("guard")), step("failed", ended), step("running", {"n" => 1}), step("pending"),
+        step("passed", ended(1, "passed")).merge("gate" => {"state" => "waiting"}), step("passed", ended(1, "passed")).merge("reason" => {"code" => "waiting_you"})]
+
+      others.each do |other|
+        run = group("lint" => step("failed", ended).merge("reason" => failure("check")), "test" => other)
+        expect(described_class.gave_up?(run)).to be(false), other.inspect
+      end
     end
   end
 

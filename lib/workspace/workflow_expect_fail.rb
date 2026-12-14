@@ -27,7 +27,8 @@ module Workspace
     # @!attribute message [String] one line, starting `expect-fail:`
     # @!attribute output [String, nil] the last {OUTPUT_KEEP} bytes of the tests' stdout and stderr, nil when they never ran
     # @!attribute cut [Boolean] whether earlier output was left out of +output+
-    Result = Struct.new(:passed, :message, :output, :cut, keyword_init: true)
+    # @!attribute undecided [Boolean] the tests gave no verdict (timed out, could not start, or `commands.test` is unset); the command exits 126, not 1
+    Result = Struct.new(:passed, :message, :output, :cut, :undecided, keyword_init: true)
 
     # @param lineage [Workspace::WorkspaceLineage] finds the workspace of the checkout
     # @param commands_config [Workspace::CommandsConfig] the workspace's `commands.test`, through every layer
@@ -57,7 +58,7 @@ module Workspace
       lineage = @lineage.resolve(cwd: cwd)
       workspace = lineage.worktree || lineage.name
       command = @commands_config.for_project(workspace)[:test]
-      return refused("commands.test is unset for #{workspace}; set it: workspace config set commands.test \"<test command>\" --name #{workspace}") unless command
+      return refused("commands.test is unset for #{workspace}; set it: workspace config set commands.test \"<test command>\" --name #{workspace}", undecided: true) unless command
       expected = nil
       if match_file
         expected, why = expected_text(File.expand_path(match_file, cwd))
@@ -104,9 +105,9 @@ module Workspace
     end
 
     def verdict(result, found, timeout, expected, match_file)
-      return {passed: false, message: "expect-fail: tests ran past #{timeout}s and were stopped"} if result[:timed_out]
+      return {passed: false, undecided: true, message: "expect-fail: tests ran past #{timeout}s and were stopped"} if result[:timed_out]
       code = result[:exit_code]
-      return {passed: false, message: "expect-fail: the tests could not run: #{result[:error] || "no exit status"}"} if code.nil?
+      return {passed: false, undecided: true, message: "expect-fail: the tests could not run: #{result[:error] || "no exit status"}"} if code.nil?
       return {passed: false, message: "expect-fail: the tests passed (exit 0); a fail-first test must fail before the fix"} if code.zero?
       if expected && !found
         return {passed: false, message: "expect-fail: the tests failed (exit #{code}) but their output does not hold the text of #{match_file} (trimmed, as one exact substring)"}
@@ -134,8 +135,8 @@ module Workspace
       [nil, "match file #{path} can't be read (#{e.class})"]
     end
 
-    def refused(why)
-      Result.new(passed: false, message: "expect-fail: #{why}", output: nil, cut: false)
+    def refused(why, undecided: false)
+      Result.new(passed: false, message: "expect-fail: #{why}", output: nil, cut: false, undecided: undecided)
     end
   end
 end

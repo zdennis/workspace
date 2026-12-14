@@ -45,6 +45,16 @@ RSpec.describe Workspace::WorkflowRequire do
 
   let(:stop_when) { -> { false } }
 
+  # Whether a run stopped on this unmet proof has given up, the proof as WorkflowRequire found it.
+  def gave_up_on?(unmet)
+    attempt = {"n" => 1, "ended_at" => "2026-10-04T11:00:00Z", "outcome" => "failed"}
+    step = {"state" => "failed", "attempts" => [attempt]}
+    reason = {"code" => "failed_check", "details" => Workspace::WorkflowTransitions.require_failure(unmet)}
+    stopped = {"state" => "waiting", "current" => "build", "steps" => {"build" => step}, "reason" => reason,
+               "definition" => {"steps" => [{"id" => "build"}]}}
+    Workspace::WorkflowTransitions.gave_up?(stopped)
+  end
+
   def commit
     git("commit", "-q", "--allow-empty", "-m", "more")
   end
@@ -124,6 +134,20 @@ RSpec.describe Workspace::WorkflowRequire do
       expect(check({"nonempty" => "implement.md"})).to include("unproven" => true)
     end
 
+    it "is unproven, so no give-up, when the file cannot be read, and decided when it is missing" do
+      File.write(File.join(artifacts, "implement.md"), "done\n")
+      File.chmod(0o000, artifacts)
+      begin
+        unmet = check({"nonempty" => "implement.md"})
+      ensure
+        File.chmod(0o755, artifacts)
+      end
+      expect(unmet).to include("unproven" => true, "detail" => /could not be read/)
+      expect(gave_up_on?(unmet)).to be(false)
+      File.delete(File.join(artifacts, "implement.md"))
+      expect(gave_up_on?(check({"nonempty" => "implement.md"}))).to be(true)
+    end
+
     it "fails a file reached through a linked parent directory, but passes a real subdirectory" do
       FileUtils.mkdir_p(File.join(@dir, "elsewhere"))
       File.write(File.join(@dir, "elsewhere", "x.md"), "x")
@@ -176,6 +200,12 @@ RSpec.describe Workspace::WorkflowRequire do
 
     it "fails when there is no plan" do
       expect(check({"plan_status" => "done"})).to include("detail" => /found no IMPLEMENTATION_PLAN.md/)
+    end
+
+    it "is unproven, not failed, when the recorded notes directory is missing" do
+      gone = File.join(@dir, "no-such-notes")
+      requirer = described_class.new(guard: guard, notes_dir_of: ->(_workspace) { gone })
+      expect(requirer.check(run: run, step: {"require" => [{"plan_status" => "done"}]}, attempt: {})).to include("unproven" => true)
     end
 
     it "fails as unproven when the notes directory can't be found or the plan can't be read" do
@@ -246,6 +276,45 @@ RSpec.describe Workspace::WorkflowRequire do
       expect(check({"tracked_clean" => true})).to include("detail" => /in progress/)
     end
 
+    it "leaves a run waiting for a person while an operation is in progress, and gives up on a changed file" do
+      File.write(File.join(repo, ".git", "MERGE_HEAD"), "x\n")
+      expect(gave_up_on?(check({"tracked_clean" => true}))).to be(false)
+      File.delete(File.join(repo, ".git", "MERGE_HEAD"))
+      File.write(File.join(repo, "a.txt"), "changed\n")
+      expect(gave_up_on?(check({"tracked_clean" => true}))).to be(true)
+    end
+
+    it "is unproven, and no give-up, when git can't say whether an operation is in progress" do
+      allow(guard).to receive(:operation_state).and_return(:unknown)
+      unmet = check({"tracked_clean" => true})
+      expect(unmet).to include("unproven" => true, "detail" => /could not say whether/)
+      expect(gave_up_on?(unmet)).to be(false)
+    end
+
+    it "is unproven, so no give-up, when git lists only files that can't be read, and decided with one real change" do
+      skip "root reads every file" if Process.uid.zero?
+      path = File.join(repo, "a.txt")
+      File.write(File.join(repo, "b.txt"), "two\n")
+      git("add", "b.txt")
+      git("commit", "-q", "-m", "b")
+      File.chmod(0o000, path)
+      unmet = check({"tracked_clean" => true})
+      expect(unmet).to include("unproven" => true, "detail" => /could not be read \(a\.txt\)/)
+      expect(gave_up_on?(unmet)).to be(false)
+      File.write(File.join(repo, "b.txt"), "changed\n")
+      mixed = check({"tracked_clean" => true})
+      expect(mixed).to include("paths" => ["a.txt", "b.txt"])
+      expect(gave_up_on?(mixed)).to be(true)
+    end
+
+    it "fails on a staged change whose file can't be read" do
+      skip "root reads every file" if Process.uid.zero?
+      File.write(File.join(repo, "a.txt"), "changed\n")
+      git("add", "a.txt")
+      File.chmod(0o000, File.join(repo, "a.txt"))
+      expect(gave_up_on?(check({"tracked_clean" => true}))).to be(true)
+    end
+
     it "does not see an assume-unchanged file" do
       git("update-index", "--assume-unchanged", "a.txt")
       File.write(File.join(repo, "a.txt"), "changed\n")
@@ -254,7 +323,9 @@ RSpec.describe Workspace::WorkflowRequire do
 
     it "fails as unproven when git can't answer" do
       run["worktree"] = File.join(@dir, "gone")
-      expect(check({"tracked_clean" => true})).to include("unproven" => true)
+      unmet = check({"tracked_clean" => true})
+      expect(unmet).to include("unproven" => true)
+      expect(gave_up_on?(unmet)).to be(false)
     end
   end
 
@@ -393,6 +464,22 @@ RSpec.describe Workspace::WorkflowRequire do
       expect(check({"inbox_item" => "verify:{{run}}"}, attempt: attempt)).to include("code" => "require_inbox_item")
     end
 
+    it "is unproven, so no give-up, when the item's update time or the attempt's start can't be read" do
+      items.first["updated_at"] = "yesterday"
+      unmet = check({"inbox_item" => "verify:{{run}}"}, attempt: attempt)
+      expect(unmet).to include("unproven" => true, "detail" => /"yesterday" could not be compared/)
+      expect(gave_up_on?(unmet)).to be(false)
+      items.first["updated_at"] = "2026-10-04T12:05:00Z"
+      expect(check({"inbox_item" => "verify:{{run}}"}, attempt: {"started_at" => nil})).to include("unproven" => true)
+    end
+
+    it "passes when another item with the key proves it, and is unproven when the other is only too old" do
+      items.unshift({"dedupe_key" => "verify:wr_1", "updated_at" => "yesterday"})
+      expect(check({"inbox_item" => "verify:{{run}}"}, attempt: attempt)).to be_nil
+      items.last["updated_at"] = "2026-10-04T11:00:00Z"
+      expect(check({"inbox_item" => "verify:{{run}}"}, attempt: attempt)).to include("unproven" => true)
+    end
+
     it "is unproven when the key renders to something that is not a dedupe key, or no inbox is wired" do
       run["inputs"] = {"task" => "has space"}
       expect(check({"inbox_item" => "k:{{inputs.task}}"}, attempt: attempt)).to include("unproven" => true, "detail" => /not a valid dedupe key/)
@@ -415,6 +502,19 @@ RSpec.describe Workspace::WorkflowRequire do
         clock[0] += 60
         store.upsert(record)
         expect(check({"inbox_item" => "verify:wr_1"}, attempt: {"started_at" => "2026-10-04T12:01:30.000Z"})).to be_nil
+      end
+
+      it "is unproven, so no give-up, when the inbox file is corrupt, and decided when there is no file" do
+        ["[{\"id\":", "{}"].each do |text|
+          File.write(File.join(@dir, "inbox.json"), text)
+          unmet = check({"inbox_item" => "verify:wr_1"}, attempt: {"started_at" => "2026-10-04T12:00:30.000Z"})
+          expect(unmet).to include("code" => "require_inbox_item", "unproven" => true, "detail" => /the inbox could not be read/)
+          expect(gave_up_on?(unmet)).to be(false)
+        end
+        File.delete(File.join(@dir, "inbox.json"))
+        missing = check({"inbox_item" => "verify:wr_1"}, attempt: {"started_at" => "2026-10-04T12:00:30.000Z"})
+        expect(missing).to include("detail" => /found none/)
+        expect(gave_up_on?(missing)).to be(true)
       end
 
       it "does not pass on a post to a closed item without --reopen, which changes nothing" do
@@ -633,6 +733,16 @@ RSpec.describe Workspace::WorkflowRequire do
       allow(guard).to receive(:changed_paths).and_return(nil)
       expect(proven(exec_entry("bin/check -- {{changed.files}}"), attempt: attempt)).to include("unproven" => true, "detail" => /git could not list the files for \{\{changed\.files\}\}/)
       expect(calls).to be_empty
+    end
+
+    it "is unproven, so no give-up, when the program fails and git could not list a file list it may have read" do
+      allow(guard).to receive(:changed_paths).and_return(nil)
+      answer.replace(exit_code: 1, timed_out: false)
+      unmet = proven(exec_entry("bin/check"), attempt: attempt)
+      expect(unmet).to include("unproven" => true, "exit_code" => 1, "program" => "bin/check", "detail" => /found exit 1 .*git could not list the files for \$WORKSPACE_CHANGED_FILES, \$WORKSPACE_RUN_CHANGED_FILES/)
+      expect(gave_up_on?(unmet)).to be(false)
+      answer.replace(exit_code: 0, timed_out: false)
+      expect(proven(exec_entry("bin/check"), attempt: attempt)).to be_nil
     end
 
     it "is unproven when the program's ~/ path can't be expanded" do

@@ -19,7 +19,7 @@ class FakeEscalationInbox
     @items.each { |i| i["state"] = to if i["dedupe_key"] == key }
   end
 
-  def list = @items.map(&:dup)
+  def list(strict: false) = @items.map(&:dup)
 end
 
 class FakeEscalationConfig

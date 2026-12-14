@@ -373,6 +373,39 @@ RSpec.describe Workspace::WorkflowEngine, "with a fan_out group's on_fail goto" 
       "details" => include("limit" => "step", "limit_step" => "r1", "group" => "reviews", "failed" => %w[r1]))
   end
 
+  def give_up
+    stopped = run
+    cursor = stopped["steps"][stopped["current"]]
+    engine.fail_run("wr_1", step: stopped["current"], attempt: cursor["attempts"].last["n"], since: cursor["reason"]["since"], actor: "daemon")
+  end
+
+  it "does not read a group move whose goto step could not be started as given up, since its retry is still owed" do
+    start
+    pass("plan")
+    panes.bind_error = Workspace::Error.new("Pane %5 was not found.", code: "pane_not_found")
+
+    round(failing: %w[r1])
+
+    expect(run).to include("state" => "waiting", "current" => "r1", "loops" => {})
+    expect(attempts("plan").last["outcome"]).to eq("not_delivered")
+    expect(run["steps"]["r1"]["reason"]).to include("code" => "failed_check",
+      "details" => include("cause" => "reported", "move" => {"to" => "plan", "error" => "pane_not_found", "group" => "reviews"}))
+    expect(described_class.gave_up?(run)).to be(false)
+    expect(give_up).to be_nil
+    expect(run["state"]).to eq("waiting")
+  end
+
+  it "ends the run as failed once the reviewers fail past the group's max" do
+    start(flow({}, on_fail: "{goto: plan, max: 1}"))
+    2.times do
+      pass("plan")
+      round(failing: %w[r1])
+    end
+
+    expect(run).to include("state" => "waiting", "loops" => {"reviews->plan" => 1})
+    expect(give_up).to include("state" => "failed", "failure" => include("step" => "r1", "attempt" => 2, "cause" => "reported"))
+  end
+
   it "drops the group move a resumed reviewer held, so its pass moves on to tally with no loop counted" do
     start(flow({}, on_fail: "{goto: plan, max: 2, backoff: 1m}"))
     pass("plan")

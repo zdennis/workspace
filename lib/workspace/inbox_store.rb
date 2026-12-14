@@ -66,9 +66,9 @@ module Workspace
       @error_output = error_output
       @live_limit = live_limit
       @warned = false
-      access_error = ->(e) { Workspace::Error.new("Could not access inbox store at #{@path} (#{e.class}: errno #{e.errno})") }
-      @writer = LockedJsonFile.new(path, parse: ->(text) { parse_list(text, false) }, access_error: access_error)
-      @reader = LockedJsonFile.new(path, parse: ->(text) { parse_list(text, true) }, access_error: access_error)
+      @access_error = ->(e) { Workspace::Error.new("Could not access inbox store at #{@path} (#{e.class}: errno #{e.errno})") }
+      @writer = LockedJsonFile.new(path, parse: ->(text) { parse_list(text, false) }, access_error: @access_error)
+      @reader = LockedJsonFile.new(path, parse: ->(text) { parse_list(text, true) }, access_error: @access_error)
     end
 
     # Appends a new open item. The store sets `id`, `state`, the timestamps
@@ -127,11 +127,14 @@ module Workspace
     # written back. A snooze whose time has passed reads `open`, an item
     # whose expiry has passed reads `dismissed`; neither is written.
     #
+    # @param strict [Boolean] raise for a file that can't be read, for a caller that must tell "nothing recorded"
+    #   from "can't say"; a missing or blank file is still empty
     # @return [Array<Hash>] items, oldest first
-    def list
-      return [] unless File.exist?(@path)
+    # @raise [Workspace::Error] with +strict+, `inbox_store_unreadable` for a corrupt file, or the access error
+    def list(strict: false)
+      return [] unless strict ? present? : File.exist?(@path)
       now = @clock.call
-      @reader.shared { |data| records_in(data).map { |r| settle(r, now) } }
+      (strict ? @writer : @reader).shared { |data| records_in(data).map { |r| settle(r, now) } }
     end
 
     # @param id [String]
@@ -224,6 +227,16 @@ module Workspace
     end
 
     private
+
+    # `File.exist?` answers false for a file in a directory that can't be read; this raises for it.
+    def present?
+      File.stat(@path)
+      true
+    rescue Errno::ENOENT, Errno::ENOTDIR
+      false
+    rescue SystemCallError => e
+      raise @access_error.call(e)
+    end
 
     def transition_where(to, by, snooze_until, done_reason)
       raise ArgumentError, "unknown inbox state #{to.inspect}" unless STATES.include?(to)

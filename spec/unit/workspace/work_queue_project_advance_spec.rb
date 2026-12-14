@@ -10,6 +10,18 @@ RSpec.describe Workspace::WorkQueueProjectAdvance do
   let(:run_store) { fake_runs.new }
   let(:lock_holder) { double("lock_holder", start_time: "Fri Nov 20 11:00:00 2026", holder_alive?: true, alive?: true) }
   let(:status) { double("status", run: {"runs" => [{"current" => {"reason" => {"actions" => [{"action" => "workflow resume", "args" => ["r1"], "needs" => []}]}}}]}) }
+  let(:decisions) { [Workspace::WorkQueueLook::Decision.new(outcome: :going)] }
+  # Answers the current item and run as they stand, with the first of +decisions+.
+  let(:look) do
+    double("look").tap do |look|
+      allow(look).to receive(:call) do |queue|
+        item = queue.snapshot["items"].find { |each| %w[active held].include?(each["state"]) }
+        run = item && run_store.run(item.dig("result", "run_id"))
+        run && Workspace::WorkQueueLook::Seen.new(item_id: item["id"], item_state: item["state"], item_reason: item["reason"], run_id: run.id,
+          fingerprint: Workspace::WorkQueueLook.fingerprint(run), decision: decisions.first)
+      end
+    end
+  end
   let(:started) { [] }
   let(:starter) do
     lambda do |item, workspace:, checkout:, note:|
@@ -30,7 +42,7 @@ RSpec.describe Workspace::WorkQueueProjectAdvance do
   let(:members) { [main, worktree] }
   let(:project) { Workspace::ProjectCatalog::Project.new(name: "app", id: "/repo/.git", path: "/repo/app", vcs: "git", members: members) }
   let(:advance) do
-    described_class.new(store_factory: ->(_name) { store }, run_store: run_store, starters: starters, lock_holder: lock_holder, status: status,
+    described_class.new(store_factory: ->(_name) { store }, run_store: run_store, starters: starters, lock_holder: lock_holder, status: status, look: look,
       catalog: catalog, lock_namespace: lock_namespace, workflow_catalog: workflow_catalog, agent_running: agent_running,
       here: ->(member) { Workspace::Commands::WorkflowStart::Here.new(workspace: member.workspace, path: member.path, caller_pane: nil) },
       lock_names: lock_names, clock: clock)
@@ -46,7 +58,7 @@ RSpec.describe Workspace::WorkQueueProjectAdvance do
       end
 
       def add(hash)
-        run = {"current" => "s1", "steps" => {"s1" => {"state" => "running"}}}.merge(hash)
+        run = {"current" => "s1", "steps" => {"s1" => {"state" => "running", "attempts" => [{"n" => 1}]}}, "definition" => {"steps" => [{"id" => "s1"}]}}.merge(hash)
         @runs[run["id"]] = Workspace::WorkflowRun.from_h(run)
       end
 
@@ -174,7 +186,7 @@ RSpec.describe Workspace::WorkQueueProjectAdvance do
       YAML
       allow(workflow_catalog).to receive(:find).with("rpiv", project: "app").and_return(definition)
       collectorless = described_class.new(store_factory: ->(_name) { store }, run_store: run_store, starters: starters, lock_holder: lock_holder,
-        status: status, catalog: catalog, lock_namespace: lock_namespace, workflow_catalog: workflow_catalog, agent_running: agent_running,
+        status: status, look: look, catalog: catalog, lock_namespace: lock_namespace, workflow_catalog: workflow_catalog, agent_running: agent_running,
         here: ->(member) { Workspace::Commands::WorkflowStart::Here.new(workspace: member.workspace, path: member.path, caller_pane: nil) },
         lock_names: nil, clock: clock)
       enabled_queue
@@ -240,6 +252,44 @@ RSpec.describe Workspace::WorkQueueProjectAdvance do
       expect(started).to be_empty
     end
 
+    def hold(reason, **fields)
+      decisions[0] = Workspace::WorkQueueLook::Decision.new(outcome: :hold, reason: reason, next_actions: [Workspace::NextAction.build("workflow resume", "run-1")], **fields)
+    end
+
+    it "holds and pauses for the look's stop, and not again once the queue is resumed" do
+      first = enabled_queue(2).first
+      pass
+      hold("waiting_agent_input", pause: true)
+      rows = pass
+      expect(rows.size).to eq(1)
+      expect(rows.first).to include("outcome" => "held", "id" => first, "reason" => "waiting_agent_input", "run_id" => "run-1", "workspace" => nil)
+      expect(actions(rows.first)).to eq([["workflow resume", "run-1"], ["workflow cancel", "run-1"]])
+      expect(store.snapshot["paused"]).to include("reason" => "waiting_agent_input")
+
+      store.resume
+      expect(pass.first).to include("outcome" => "held", "reason" => "waiting_agent_input")
+      expect(store.snapshot["paused"]).to be_nil
+      expect(look).to have_received(:call).with(store).exactly(3).times
+    end
+
+    it "holds at a gate without pausing, keeps the hold when the look is unknown, and goes on once it is going" do
+      first = enabled_queue.first
+      pass
+      hold("gate", detail: {"step" => "s2"})
+      expect(pass.first).to include("outcome" => "held", "reason" => "gate")
+      expect(item(first)).to include("state" => "held", "reason" => "gate", "detail" => {"step" => "s2"})
+      expect(store.snapshot["paused"]).to be_nil
+
+      decisions[0] = Workspace::WorkQueueLook::Decision.new(outcome: :unknown)
+      row = pass.first
+      expect(row).to include("outcome" => "held", "reason" => "gate")
+      expect(actions(row)).to eq([["workflow approve", "run-1", "--step", "s2"]])
+
+      decisions[0] = Workspace::WorkQueueLook::Decision.new(outcome: :going)
+      expect(pass.first).to include("outcome" => "active", "id" => first)
+      expect(item(first)["state"]).to eq("active")
+    end
+
     it "ends a parked run's held row with the run's own actions and the workspace key" do
       first = enabled_queue.first
       pass
@@ -264,6 +314,16 @@ RSpec.describe Workspace::WorkQueueProjectAdvance do
       expect(history.entries.first).to include("id" => first, "outcome" => "launch_failed", "reason" => "destination_gone")
       expect(store.snapshot["paused"]).to include("reason" => "launch_failed")
       expect(started).to be_empty
+    end
+
+    {Workspace::Error.new("no", code: "checkout_has_run") => "checkout_has_run", Workspace::Error.new("no") => "start_failed",
+     Workspace::UsageError.new("no") => "usage_error"}.each do |error, reason|
+      it "finishes the item launch_failed as #{reason} when its starter raises and made no run" do
+        first = enabled_queue.first
+        starters["workflow"] = ->(_item, **) { raise error }
+        expect(pass.first).to include("outcome" => "launch_failed", "id" => first, "reason" => reason, "workspace" => "app")
+        expect(store.snapshot["paused"]).to include("reason" => "launch_failed")
+      end
     end
 
     it "records launch_failed for a kind with no starter" do
@@ -292,13 +352,53 @@ RSpec.describe Workspace::WorkQueueProjectAdvance do
     end
   end
 
+  describe "the start branch" do
+    let(:reads) { [] }
+    let(:advance) do
+      described_class.new(store_factory: ->(_name) { store }, run_store: run_store, starters: starters, lock_holder: lock_holder, status: status, look: look,
+        catalog: catalog, lock_namespace: lock_namespace, workflow_catalog: workflow_catalog, agent_running: agent_running,
+        here: ->(member) { Workspace::Commands::WorkflowStart::Here.new(workspace: member.workspace, path: member.path, caller_pane: nil) },
+        lock_names: lock_names, branch_of: ->(path) { store.snapshot && reads << path && "topic" }, clock: clock)
+    end
+
+    it "reads the picked member's checkout before the starter runs, with the lock free, and records it" do
+      first = enabled_queue.first
+      starters["workflow"] = lambda do |_item, **|
+        expect(reads).to eq(["/repo/app"])
+        "run-1"
+      end
+      pass
+      expect(item(first)).to include("state" => "active", "start_branch" => "topic")
+    end
+
+    it "records the branch of a run a failed start still made" do
+      first = enabled_queue.first
+      starters["workflow"] = lambda do |item, workspace:, **|
+        run_store.add("id" => "made", "state" => "running", "workspace" => workspace, "note" => "Started by work-queue item #{item["id"]} (claim #{item["claim"]}) in #{workspace}")
+        raise Workspace::Error.new("typing failed", code: "error")
+      end
+      pass
+      expect(item(first)).to include("start_branch" => "topic")
+    end
+
+    it "gives no start_branch when no reader is injected" do
+      first = enabled_queue.first
+      advance_without = described_class.new(store_factory: ->(_name) { store }, run_store: run_store, starters: starters, lock_holder: lock_holder,
+        status: status, look: look, catalog: catalog, lock_namespace: lock_namespace, workflow_catalog: workflow_catalog, agent_running: agent_running,
+        here: ->(member) { Workspace::Commands::WorkflowStart::Here.new(workspace: member.workspace, path: member.path, caller_pane: nil) },
+        lock_names: lock_names, clock: clock)
+      advance_without.call(project: project, members: members)
+      expect(item(first).keys).not_to include("start_branch")
+    end
+  end
+
   it "leaves the per-workspace pass's rows without a workspace key" do
     ws_store = Workspace::WorkQueueStore.new(path: File.join(dir, "ws-queue.json"), history: history, clock: clock, id_generator: -> { ids.next })
     ws_store.set_enabled(true)
     ws_store.add(kind: "workflow", spec: {"workflow" => "rpiv"})
     checkout = Workspace::Commands::WorkflowStart::Here.new(workspace: "app", path: "/repo/app", caller_pane: nil)
     ws_advance = Workspace::WorkQueueAdvance.new(store_factory: ->(_name) { ws_store }, run_store: run_store, starters: starters,
-      lock_holder: lock_holder, status: status, clock: clock)
+      lock_holder: lock_holder, status: status, look: look, clock: clock)
     rows = ws_advance.call(workspace: "app", checkout: checkout)
     expect(rows.first).to include("outcome" => "started")
     expect(rows.first.keys).not_to include("workspace")

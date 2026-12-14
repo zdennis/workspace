@@ -6,25 +6,28 @@ module Workspace
   # and finishes, holds or resumes the item for what the run says. It also finds the run a claimed
   # start left behind and answers a claim holder's liveness, the two reads a pass's start half needs.
   #
-  # The queue-addressing actions its rows carry (resume, skip, status, history show) name the
+  # The queue-addressing actions its rows carry (resume, status, history show) name the
   # queue with the flags `queue_flags` builds from the name the pass passes: a workspace pass
   # passes the workspace and takes the default `--name NAME`, a project pass passes the project
   # and builds `--project NAME`.
   class WorkQueueReconcile
-    # The run reasons that mean a step failed: the item is held and the queue paused.
-    FAILURE_REASONS = %w[failed_check budget_spent run_timed_out].freeze
+    # The holds that never pause the queue; a pass's row for every other one offers a way to give up on the item.
+    UNPAUSED_HOLDS = %w[gate parked paused].freeze
 
     # @param run_store [WorkflowRunStore]
     # @param lock_holder [LockHolder] the claiming process's start time and a claim holder's liveness
     # @param status [WorkflowStatus] a parked run's actions
     # @param clock [#now]
     # @param queue_flags [#call] the queue's name to the flags that address it in a next action
-    def initialize(run_store:, lock_holder:, status:, clock: Time, queue_flags: ->(name) { ["--name", name] })
+    # @param give_up [#call] a held item and the queue's name to the next action that gives up on the item
+    def initialize(run_store:, lock_holder:, status:, clock: Time, queue_flags: ->(name) { ["--name", name] },
+      give_up: ->(item, name) { NextAction.build("work-queue skip", item["id"], "--name", name) })
       @run_store = run_store
       @lock_holder = lock_holder
       @status = status
       @clock = clock
       @queue_flags = queue_flags
+      @give_up = give_up
     end
 
     # The row a pass ends a held/parked run with: the run's own next actions from {WorkflowStatus},
@@ -45,7 +48,8 @@ module Workspace
     # @param queue [WorkQueueStore::Transaction]
     # @param name [String] the queue's name, for the rows' next actions
     # @param rows [Array<Hash>] appended to
-    def reconcile(queue, name, rows)
+    # @param seen [WorkQueueLook::Seen, nil] what the look saw before the transaction
+    def reconcile(queue, name, rows, seen: nil)
       item = queue.current
       return unless item
       if item["state"] == "starting"
@@ -54,16 +58,20 @@ module Workspace
         return rows << interrupted(queue, item, name, "interrupted") unless run
         item = queue.adopt(item["id"], run_id: run.id)
       end
-      rows << check_run(queue, item, name)
+      rows << check_run(queue, item, name, seen: seen)
     end
 
-    # Reads the current item's run and finishes, holds or resumes the item for what it says.
+    # Reads the current item's run and finishes, holds or resumes the item for what it says. A finished run, a live
+    # park and a person's pause are read from the run itself. Whether any other run waits for a person is the look's
+    # answer, used only while the item and run are still as the look saw them; without it an active item is held when
+    # its run's own step waits at a gate, and any other item keeps its state and reason until the next pass.
     #
     # @param queue [WorkQueueStore::Transaction]
     # @param item [Hash] the current item
     # @param name [String] the queue's name, for the row's next actions
+    # @param seen [WorkQueueLook::Seen, nil] what the look saw before the transaction
     # @return [Hash] the row
-    def check_run(queue, item, name)
+    def check_run(queue, item, name, seen: nil)
       run = read_run(item.dig("result", "run_id"))
       return interrupted(queue, item, name, "unknown_run") unless run
       id = run.id
@@ -72,7 +80,7 @@ module Workspace
         queue.finish(item["id"], outcome: "succeeded")
         return row("succeeded", item, run_id: id)
       when "failed", "cancelled"
-        queue.finish(item["id"], outcome: run.state, reason: run.state)
+        queue.finish(item["id"], outcome: run.state, reason: run.state, error: failure_text(run))
         return row(run.state, item, reason: run.state, run_id: id) if item["on_fail"] == "continue"
         queue.pause(run.state)
         return row(run.state, item, reason: run.state, run_id: id, next_actions: [resume(name)])
@@ -81,18 +89,15 @@ module Workspace
         hold(queue, item, "parked")
         return row("held", item, reason: "parked", run_id: id)
       end
-      if run.current_step&.gate_waiting?
-        hold(queue, item, "gate")
-        return row("held", item, reason: "gate", run_id: id, next_actions: [NextAction.build("workflow approve", id)])
+      if run.paused
+        hold(queue, item, "paused")
+        return row("held", item, reason: "paused", run_id: id, next_actions: [NextAction.build("workflow unpause", id), NextAction.build("workflow cancel", id)])
       end
-      code = run.reason_for(run.current)&.dig("code")
-      if FAILURE_REASONS.include?(code)
-        queue.pause(code) if hold(queue, item, code)
-        return row("held", item, reason: code, run_id: id,
-          next_actions: [NextAction.build("workflow status", id), NextAction.build("work-queue skip", item["id"], *@queue_flags.call(name))])
-      end
+      decision = seen.decision if seen&.current?(item, run)
+      return undecided(queue, item, run, name) if decision.nil? || decision.outcome == :unknown
+      return held_by(queue, item, id, decision, name) if decision.hold?
       queue.unhold(item["id"])
-      row("active", item, run_id: id, next_actions: [NextAction.build("workflow status", id)])
+      active_row(item, id)
     end
 
     # Finds the run a claimed start made, by the `(claim TOKEN)` mark in the run's note.
@@ -125,6 +130,16 @@ module Workspace
       nil
     end
 
+    # The reason a queue item records when its starter raised.
+    #
+    # @param error [Workspace::Error]
+    # @return [String] the error's code, `usage_error` for a code-less {UsageError}, `start_failed` for a code-less {Error}
+    def launch_reason(error)
+      return "usage_error" if error.is_a?(UsageError) && error.code == "usage"
+      return "start_failed" if error.code == "error"
+      error.code
+    end
+
     private
 
     def read_run(id)
@@ -135,16 +150,59 @@ module Workspace
       nil
     end
 
+    # What the engine recorded when it ended the run as failed, so every pass that finishes the item writes the same text.
+    def failure_text(run)
+      failure = run.to_h["failure"]
+      "#{failure["step"]} failed: #{failure["cause"]}" if failure.is_a?(Hash)
+    end
+
     def interrupted(queue, item, name, reason)
       queue.finish(item["id"], outcome: "interrupted", reason: reason)
       queue.pause(reason)
       row("interrupted", item, reason: reason, run_id: item.dig("result", "run_id"), next_actions: [history_show(item, name), resume(name)])
     end
 
-    def hold(queue, item, reason)
-      return false if item["state"] == "held" && item["reason"] == reason
+    # Holds the item for the look's decision. The queue pauses only when the hold is new, so a pass does not undo a
+    # person's `work-queue resume`.
+    def held_by(queue, item, run_id, decision, name)
+      held = hold(queue, item, decision.reason, detail: decision.detail)
+      queue.pause(decision.reason) if held && decision.pause
+      row("held", item, reason: decision.reason, run_id: run_id, next_actions: decision.pause ? stop_actions(decision.next_actions, item, name) : decision.next_actions)
+    end
+
+    # The item's row when no look can be used. A held item keeps its reason: renaming it for one pass would make the
+    # next one hold it anew and pause a queue the person resumed.
+    def undecided(queue, item, run, name)
+      if item["state"] == "held"
+        actions = [WorkQueueItem.run_action(item)]
+        actions = stop_actions(actions, item, name) unless UNPAUSED_HOLDS.include?(item["reason"])
+        return row("held", item, reason: item["reason"], run_id: run.id, next_actions: actions)
+      end
+      return active_row(item, run.id) unless run.current_step&.gate_waiting?
+      hold(queue, item, "gate")
+      row("held", item, reason: "gate", run_id: run.id, next_actions: [WorkQueueItem.run_action(item)])
+    end
+
+    # @return [Boolean] whether the hold is new; one under the same reason only has its detail brought up to date
+    def hold(queue, item, reason, detail: nil)
+      if item["state"] == "held" && item["reason"] == reason
+        queue.refresh_detail(item["id"], detail)
+        return false
+      end
       queue.unhold(item["id"])
-      !queue.hold(item["id"], reason: reason).nil?
+      !queue.hold(item["id"], reason: reason, detail: detail).nil?
+    end
+
+    def active_row(item, run_id)
+      row("active", item, run_id: run_id, next_actions: [NextAction.build("workflow status", run_id)])
+    end
+
+    # A hold that pauses the queue offers a way to give up on the item, which the run's own actions may already hold,
+    # and first the queue's resume once nothing is in the way any more.
+    def stop_actions(actions, item, name)
+      actions = [resume(name), *actions] if WorkQueueItem.cleared?(item)
+      give_up = @give_up.call(item, name)
+      actions.include?(give_up) ? actions : actions + [give_up]
     end
 
     def starting_row(item, name)

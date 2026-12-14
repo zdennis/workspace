@@ -52,6 +52,7 @@ module Workspace
     def self.parked(run, now) = WorkflowTransitions.parked(run, now)
     def self.park_timeout_message(pane, checking: false) = WorkflowTransitions.park_timeout_message(pane, checking: checking)
     def self.wakeable?(run, now, alive: nil, stops: []) = WorkflowTransitions.wakeable?(run, now, alive: alive, stops: stops)
+    def self.gave_up?(run) = WorkflowTransitions.gave_up?(run)
     def self.lost_check?(run, now) = WorkflowTransitions.lost_check?(run, now)
     def self.lost_round?(run, now, stops: []) = WorkflowTransitions.lost_round?(run, now, stops: stops)
     def self.sweep_marks(run) = WorkflowTransitions.sweep_marks(run)
@@ -186,6 +187,10 @@ module Workspace
     # Ends a run: gives up its resources and frees its pane. See {WorkflowDecisions#cancel}.
     # @return [Hash{String=>Object}] the run afterwards
     def cancel(run_id, actor:, cause: "cancel") = @decisions.cancel(run_id, actor: actor, cause: cause).to_h
+
+    # Ends a run that gave up as `failed`, when it still stands where the caller saw it. See {WorkflowDecisions#fail_run}.
+    # @return [Hash{String=>Object}, nil] the run afterwards; nil when nothing was done
+    def fail_run(run_id, step:, attempt:, since:, actor:) = @decisions.fail_run(run_id, step: step, attempt: attempt, since: since, actor: actor)&.to_h
 
     # Ends every run of a workspace that was killed. See {WorkflowDecisions#workspace_killed}.
     # @return [Hash{String=>Array<String>}] "cancelled" and "failed" run ids

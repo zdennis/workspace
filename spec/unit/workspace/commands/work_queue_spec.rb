@@ -65,13 +65,13 @@ RSpec.describe Workspace::Commands::WorkQueue do
     store.add(kind: "workflow", spec: {"workflow" => "rpiv"}, **options)[1]["id"]
   end
 
-  def make_current(state, run_id: "r1", reason: nil)
+  def make_current(state, run_id: "r1", reason: nil, detail: nil)
     store.set_enabled(true)
     queue_item
     store.transaction do |queue|
       item = queue.claim_next(claimed_by: {"pid" => 1, "started" => nil})
       queue.record_run(item["id"], claim: item["claim"], run_id: run_id)
-      queue.hold(item["id"], reason: reason) if state == "held"
+      queue.hold(item["id"], reason: reason, detail: detail) if state == "held"
       item["id"]
     end
   end
@@ -968,6 +968,146 @@ RSpec.describe Workspace::Commands::WorkQueue do
       expect(output.string).not_to include("Warning:")
       expect(error_output.string).to include("Warning: The agent daemon of 'api-w' is not answering")
       expect(output.string).to include("Nothing is active in 'api-w'.")
+    end
+  end
+  describe "a held item's detail" do
+    let(:commits_detail) do
+      {"start" => "aaa1111", "head" => "bbb2222", "start_branch" => "feature", "branch" => "feature", "problem" => "commits",
+       "commits" => [{"sha" => "bbb2222", "subject" => "Add the thing"}], "paths" => ["lib/a.rb"], "paths_total" => 1}
+    end
+
+    def hold_for_branch(detail)
+      make_current("held", reason: "failed_work_on_branch", detail: detail)
+    end
+
+    it "puts the detail on the rows of list, active and show, and leaves the key out without one" do
+      hold_for_branch(commits_detail)
+      expect(command.list["queues"].first["items"].first).to include("detail" => commits_detail)
+      expect(command.active["item"]).to include("detail" => commits_detail)
+      expect(command.show(id: "aaaa")["item"]).to include("detail" => commits_detail)
+    end
+
+    it "leaves the detail key out of a row with none" do
+      make_current("held", reason: "gate")
+      expect(command.list["queues"].first["items"].first).not_to have_key("detail")
+    end
+
+    it "names the commits and the changed paths in active, show and status" do
+      hold_for_branch(commits_detail)
+      command.active
+      command.show(id: "aaaa")
+      command.status
+      expect(output.string.scan("bbb2222 Add the thing").size).to eq(3)
+      expect(output.string).to include("lib/a.rb")
+    end
+
+    it "lists the held item's detail under list" do
+      hold_for_branch(commits_detail)
+      command.list
+      expect(output.string).to include("aaaa1111: 1 commit since the run began")
+    end
+
+    {
+      "unreadable" => ["Git could not be read in the checkout.", {}],
+      "unknown_start" => ["The start of the run was not recorded", {}],
+      "switched" => ["Branch other is checked out; the item started on feature.", {"branch" => "other"}],
+      "moved" => ["HEAD moved from aaa1111 to bbb2222.", {}],
+      "dirty" => ["The checkout has uncommitted changes.", {"paths" => ["x.rb"], "paths_total" => 1}],
+      "cleared" => ["The checkout is clear; `workspace work-queue resume --name api-w` goes on.", {}]
+    }.each do |problem, (sentence, extra)|
+      it "says #{problem} in the advance sentence" do
+        detail = commits_detail.merge("problem" => problem, "commits" => [], "paths" => [], "paths_total" => 0).merge(extra)
+        hold_for_branch(detail)
+        allow(advance).to receive(:call).and_return([{"outcome" => "held", "id" => "aaaa1111", "kind" => "workflow", "reason" => "failed_work_on_branch", "run_id" => "r1", "next_actions" => []}])
+        command.advance
+        expect(output.string).to include(sentence)
+      end
+    end
+
+    it "says a dirty tree only as uncommitted changes, without naming paths" do
+      hold_for_branch(commits_detail.merge("problem" => "dirty", "commits" => [], "paths" => ["secret.rb"], "paths_total" => 1))
+      command.active
+      expect(output.string).to include("The checkout has uncommitted changes.")
+      expect(output.string).not_to include("secret.rb")
+    end
+
+    it "names the step of a gate and gives workflow approve with --step" do
+      make_current("held", reason: "gate", detail: {"step" => "build"})
+      allow(advance).to receive(:call).and_return([{"outcome" => "held", "id" => "aaaa1111", "kind" => "workflow", "reason" => "gate", "run_id" => "r1", "next_actions" => []}])
+      command.advance
+      expect(output.string).to include("Step build waits at its gate; approve it with `workspace workflow approve r1 --step build`.")
+      expect(output.string).not_to include("Approve it with `workspace workflow approve r1`.")
+    end
+
+    it "strips control characters from a branch, a subject and a step" do
+      hold_for_branch(commits_detail.merge("problem" => "switched", "branch" => "bad\e[31mname", "commits" => [{"sha" => "x", "subject" => "a\e]0;t\a"}]))
+      command.active
+      expect(output.string).not_to include("\e")
+    end
+
+    describe "the queue's own flags and the project path" do
+      let(:cleared) { commits_detail.merge("problem" => "cleared", "commits" => [], "paths" => [], "paths_total" => 0) }
+      let(:project_advance) { double("project_advance") }
+      let(:project_command) do
+        described_class.new(store_factory: ->(name) { stores[name] }, history_factory: ->(name) { histories[name] },
+          advance: advance, project_advance: project_advance, project_store_factory: ->(name) { project_stores[name] },
+          decisions: decisions, run_store: run_store, checkout: checkout, go: go, status_scope: status_scope,
+          agent_ensurer: agent_ensurer, agent_running: agent_running, clock: clock, working_dir: "/repo/api-w",
+          output: output, error_output: error_output, input: input)
+      end
+
+      def hold_in_project(detail)
+        project_stores["api"].set_enabled(true)
+        project_stores["api"].add(kind: "workflow", spec: {"workflow" => "rpiv"})
+        project_stores["api"].transaction do |queue|
+          item = queue.claim_next(claimed_by: {"pid" => 1, "started" => nil})
+          queue.record_run(item["id"], claim: item["claim"], run_id: "r1")
+          queue.hold(item["id"], reason: "failed_work_on_branch", detail: detail)
+        end
+      end
+
+      it "names the workspace in the resume command of active, show, status and list" do
+        hold_for_branch(cleared)
+        command.active
+        command.show(id: "aaaa")
+        command.status
+        command.list
+        expect(output.string.scan("`workspace work-queue resume --name api-w`").size).to eq(4)
+      end
+
+      it "names the project in the resume command of a project list and status" do
+        hold_in_project(cleared)
+        project_command.list(project: "api")
+        project_command.status(project: "api")
+        expect(output.string.scan("`workspace work-queue resume --project api`").size).to eq(2)
+      end
+
+      it "reads a project pass's held detail from the project store and points at status --project" do
+        hold_in_project(cleared)
+        allow(project_advance).to receive(:call).and_return([{"outcome" => "held", "id" => "aaaa1111", "kind" => "workflow", "reason" => "failed_work_on_branch", "run_id" => "r1", "next_actions" => []}])
+        project_command.advance(project: "api")
+        expect(output.string).to include("see `workspace work-queue status --project api`")
+        expect(output.string).not_to include("work-queue active")
+        expect(output.string).to include("`workspace work-queue resume --project api` goes on.")
+      end
+
+      it "prefers the detail on the row to the stored one" do
+        hold_for_branch(commits_detail)
+        row = {"outcome" => "held", "id" => "aaaa1111", "kind" => "workflow", "reason" => "failed_work_on_branch", "run_id" => "r1",
+               "detail" => cleared, "next_actions" => []}
+        allow(advance).to receive(:call).and_return([row])
+        command.advance
+        expect(output.string).to include("The checkout is clear")
+        expect(output.string).not_to include("Add the thing")
+      end
+
+      it "strips control characters from a step id and a path" do
+        make_current("held", reason: "gate", detail: {"step" => "b\e[31m"})
+        command.active
+        hold = store.snapshot["items"].first
+        store.transaction { |q| q.refresh_detail(hold["id"], commits_detail.merge("paths" => ["a\e]0;x\a.rb"], "paths_total" => 1)) }
+        expect(output.string).not_to include("\e")
+      end
     end
   end
 end

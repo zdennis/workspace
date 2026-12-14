@@ -965,7 +965,7 @@ module Workspace
           "",
           "RUNS is every run in the group. PASS-1ST is the share of settled runs that were a first try: they completed and every",
           "step they reached had one delivered attempt, which passed (a rejected gate, a `resume --from` rerun or a loop is a miss;",
-          "an attempt that never reached the agent is not). Settled runs: every completed run, plus a cancelled run or a run waiting",
+          "an attempt that never reached the agent is not). Settled runs: every completed run, every run ended as failed, plus a cancelled run or a run waiting",
           "on failed_check, budget_spent or run_timed_out that missed. A clean cancelled run and a run still going are left out. A stuck run counts",
           "as a miss while it waits; resuming it can only make it a completed miss, never a first try.",
           "RESUMES/RUN is the group's `workflow resume` count (every run in it) divided by its runs. SHA is the first 8 characters; --json has all 64.",
@@ -1955,9 +1955,9 @@ module Workspace
           "FILEs appended (shell-escaped) through `sh -c` in its own process group, prints the tests' output, then one",
           "line starting `expect-fail:` (only the last 1 MB of output is printed, with a line saying when it was cut).",
           "Exits 0 only when the tests fail and, with --match-file, their stdout and stderr together hold the file's",
-          "text (trimmed) as one exact substring. Exits 1 when no FILE is given, commands.test is unset, the match file",
-          "is missing, a link, empty or over 4096 bytes, the tests pass, the text is missing, or the tests run past",
-          "--timeout.",
+          "text (trimmed) as one exact substring. Exits 1 when no FILE is given, the match file is missing, a link, empty",
+          "or over 4096 bytes, the tests pass, or the text is missing. Exits 126 (no verdict) when commands.test is",
+          "unset, the tests could not start, or they run past --timeout.",
           "commands.test must take test files as arguments. It does not prove the tests fail for the right reason."
         ],
         options: [["--match-file PATH", "A file (at most 4096 bytes, not a link) whose text, trimmed, the failing tests' output must hold as one exact substring; relative to the working directory"],
@@ -1980,7 +1980,7 @@ module Workspace
           "Prints one line (stdout when covered, stderr otherwise), or with --json one document on stdout; read --json's",
           "reason, not the line. The line starts `check-ids:`, except that uncovered IDs with --plan-details print",
           "`In no task of ## Task details: R2 R3`, as the rpiv presets always have. Exits 0 when every ID is covered, 1 when one is not or the check can't run (missing plan, missing",
-          "--defined without --allow-missing, missing or unreadable --covered, a line that matches too slowly). A usage",
+          "--defined without --allow-missing, missing --covered), 126 when it gave no answer (a file or the plan exists but can't be read, or a line matches too slowly). A usage",
           "error (a bad or missing flag, an invalid regex) exits 1 with code usage, as for any command."
         ],
         options: [["--prefix P", "Letters an ID starts with, such as R or AC; repeat the flag or separate with commas"],
@@ -1990,7 +1990,7 @@ module Workspace
           ["--each-line-matches REGEX", "With --covered: an ID counts as covered only on a line that names it and matches REGEX (1 second limit per line)"],
           ["--allow-missing", "Pass when the --defined file does not exist"],
           ["--name WORKSPACE", "With --plan-details: the workspace whose plan to read (default: the current one; not_in_workspace outside any)"],
-          ["--json", "Print {schema_version, ok, prefixes, defined, covered, missing, reason, defined_path, covered_path}; reason is null on a pass (defined_absent when --allow-missing passed an absent file), else uncovered, no_plan, defined_absent, covered_absent or regex_timeout"]],
+          ["--json", "Print {schema_version, ok, prefixes, defined, covered, missing, reason, undecided, defined_path, covered_path}; reason is null on a pass (defined_absent when --allow-missing passed an absent file), else uncovered, no_plan, unreadable, defined_absent, covered_absent or regex_timeout"]],
         examples: [
           ["workspace step check-ids --prefix R --defined requirements.md --plan-details --allow-missing", "the plan check: every R of requirements.md is in a task's details"],
           ["workspace step check-ids --prefix AC --defined spec.md --covered report.md --each-line-matches PASS", "every AC-n has a PASS line in the report"],
@@ -2191,7 +2191,7 @@ module Workspace
           ["--before ID", "Put the item before this item"],
           ["--after ID", "Put the item after this item"],
           ["--headless", "Run the item without a pane"],
-          ["--on-fail MODE", "stop (pause the queue when it fails, the default) or continue"],
+          ["--on-fail MODE", "stop (pause the queue when it fails, the default) or continue (go on to the next item once the run has failed with no retry left, if the checkout is as the item found it)"],
           ["--dedupe-key KEY", "Adding the same key again changes nothing"],
           ["--ref REF", "workflow: the ticket, pull request or branch to start from"],
           ["--prompt TEXT", "workflow: the task text"],
@@ -2203,7 +2203,7 @@ module Workspace
           ["workspace work-queue add workflow rpiv --prompt \"Add SSO login\"", "queue an rpiv run for that task"],
           ["workspace work-queue add workflow pr-feedback --ref 123", "queue a workflow for pull request 123"],
           ["workspace work-queue add go PROJ-42 --top", "queue `go` for a ticket and run it before the others"],
-          ["workspace work-queue add go --text \"Fix the flaky login spec\" --on-fail continue", "queue free text; a failure does not pause the queue"],
+          ["workspace work-queue add go --text \"Fix the flaky login spec\" --on-fail continue", "queue free text; go on past a failed run that left the checkout untouched"],
           ["workspace work-queue add go PROJ-43 --dedupe-key PROJ-43 --json", "for a script: adding it twice answers `unchanged`"],
           ["workspace work-queue add workflow rpiv --project api --target api.wt", "queue a run on the project queue, pinned to one member"]
         ]
@@ -2357,7 +2357,7 @@ module Workspace
           "on first with `workspace work-queue enable`; an off queue starts nothing. The agent daemon runs this same pass",
           "for an enabled queue; run it by hand when the daemon is down (`work-queue status` says). Each thing the pass did",
           "is printed as a sentence; the exit code is 1 when the pass hit a failure (a start that failed, a lost claim, an",
-          "interrupted, failed or cancelled run), 3 when only some rows did, and 0 when an item is just held at a gate.",
+          "interrupted, failed or cancelled run), 3 when only some rows did, and 0 when an item is just held.",
           "With --project the pass runs the project's own queue instead of a member's: a claimed item starts in the first",
           "member workspace that can take it — no going run, no lock its workflow needs, a daemon that answers."
         ],

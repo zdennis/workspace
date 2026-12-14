@@ -269,6 +269,8 @@ New per-file detail goes there, never here.
 - `lib/workspace/work_queue_starters.rb` — The `workflow` and `go` starters of a queue item, run in the queue workspace's checkout.
 - `lib/workspace/work_queue_advance.rb` — One advance pass of a work queue: reconciles the current item from its run, then claims, starts and records the next.
 - `lib/workspace/work_queue_reconcile.rb` — The reconcile and claim-liveness half of a work-queue pass, shared by the per-workspace and project passes.
+- `lib/workspace/work_queue_branch_check.rb` — Says whether a run's checkout is as its work queue item found it: branch, start commit and a clean tree.
+- `lib/workspace/work_queue_look.rb` — Says whether the run of a queue's current item is going or waits for a person, or that it could not tell, before a pass takes the queue's lock; ends a run that gave up under `--on-fail continue` when its checkout is untouched.
 - `lib/workspace/work_queue_project_advance.rb` — `WorkQueueProjectAdvance#call(project:, members:)`: one pass of a project's work queue, starting each item in the first member that can take it.
 - `lib/workspace/work_queue_desk.rb` — The agent daemon's part that starts `work-queue advance` after a turn ends and on its scan.
 - `lib/workspace/work_queue_project_desk.rb` — The agent daemon's sibling desk that starts `work-queue advance --project` for the workspace's project, triggered the same way.
@@ -667,6 +669,7 @@ Do not run the whole suite while working or before a commit. GitHub Actions runs
 4. Some files reach many commands:
    - `lib/workspace/cli.rb`, `help_pages.rb`, `json_envelope.rb`, `output_gate.rb`, `error_codes.rb`, or `build_cli` in `lib/workspace.rb`: add `spec/system/workspace/cli_spec.rb`, `spec/system/workspace_spec.rb`, and the specs that build the CLI (`grep -rlE 'build_cli|CLI\.new' spec/integration spec/system`).
    - A new, renamed or removed verb (a `SUBCOMMANDS` list in `cli.rb` or `cli/*.rb`): also `lib/workspace/shell_init.rb`'s completion word lists and `spec/system/workspace/shell_init_spec.rb`.
+   - A verb's changed exit code, output or flags: the specs that run it by name, not by class (`grep -rl 'expect-fail' spec` for `step expect-fail`).
    - A file in `spec/support/`: every spec that uses the helper (grep its name).
    - A changed public method signature: `spec/unit/fake_contract_spec.rb`, which holds the spec fakes to the real classes' parameters.
    - A new or changed spec file: add `spec/unit/no_peeking_spec.rb`, which reads every spec as text.

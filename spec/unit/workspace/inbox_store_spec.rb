@@ -169,6 +169,36 @@ RSpec.describe Workspace::InboxStore do
       expect(err.string).to include(path, "not valid JSON")
     end
 
+    describe "with strict: true" do
+      it "reads an absent store as empty, and a good one like a plain list" do
+        expect(store.list(strict: true)).to eq([])
+        store.add(fields)
+        expect(store.list(strict: true)).to eq(store.list)
+      end
+
+      it "raises inbox_store_unreadable for a corrupt file" do
+        FileUtils.mkdir_p(File.dirname(path))
+        ["{nope", "{}"].each do |text|
+          File.write(path, text)
+          expect { store.list(strict: true) }.to raise_error(Workspace::Error) { |e| expect(e.code).to eq("inbox_store_unreadable") }
+        end
+      end
+
+      it "raises when the file or its directory can't be read" do
+        skip "root reads every file" if Process.uid.zero?
+        store.add(fields)
+        File.chmod(0o000, path)
+        expect { store.list(strict: true) }.to raise_error(Workspace::Error, /Could not access inbox store/)
+        File.chmod(0o600, path)
+        File.chmod(0o000, File.dirname(path))
+        begin
+          expect { store.list(strict: true) }.to raise_error(Workspace::Error, /Could not access inbox store/)
+        ensure
+          File.chmod(0o700, File.dirname(path))
+        end
+      end
+    end
+
     it "reads a snooze whose time has passed as open, without writing" do
       item = store.add(fields)
       store.update(item["id"]) { |r| r.merge!("state" => "snoozed", "snooze_until" => "2026-10-16T13:00:00Z") }

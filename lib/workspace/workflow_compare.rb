@@ -28,12 +28,12 @@ module Workspace
   # delivered attempt still going (or ended `checks_passed`, waiting for its review round to rewrite it as `passed` or `failed`), is not a miss; an attempt that never reached the agent is not delivered
   # ({WorkflowStats.kind_of}), so a redelivery is not a miss. A run is a first try when it completed with no miss.
   #
-  # Settled runs are the denominator: every `completed` run; a `cancelled` run, and a run `waiting` on
+  # Settled runs are the denominator: every `completed` run; a `failed` run that has a `failure`, always a miss; a `cancelled` run, and a run `waiting` on
   # `failed_check`, `budget_spent` or `run_timed_out` (the reasons a run stops and needs a person, stored in its `reason` field
   # as `workflow status` reads it), that missed. A cancelled run with no miss, and any other run still going, is
   # in neither count, so an abandoned clean run or a run in progress is never a result. A stuck run counts as a
-  # miss while it waits; a later resume can only move it to a completed miss, never to a first try. No run is
-  # stored with state `failed` (the engine ends runs as `completed` or `cancelled`).
+  # miss while it waits; a later resume can only move it to a completed miss, never to a first try. A run
+  # stored as `failed` with no `failure` is from before the engine ended runs that way, and reads as still going.
   class WorkflowCompare
     # Settled runs a group needs before the warning stops saying the sample is too small.
     MIN_SETTLED = 20
@@ -155,6 +155,7 @@ module Workspace
       missed = steps_of(run).any? { |attempts| missed?(attempts, run.state == "completed") }
       state = case run.state
       when "completed" then :settled
+      when "failed" then run.failure ? :settled : :running
       when "cancelled" then missed ? :settled : :cancelled
       else (missed && STUCK.include?(run.reason_for(run.current)&.dig("code"))) ? :stuck : :running
       end

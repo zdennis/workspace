@@ -60,6 +60,16 @@ RSpec.describe "workspace step check-ids" do
     expect(JSON.parse(out)).to include("ok" => true, "reason" => "defined_absent")
   end
 
+  it "exits 126, not 1, when a file is there but can't be read, and says so in --json" do
+    skip "root reads every file" if Process.uid.zero?
+    File.chmod(0o000, File.join(@checkout, "plan.md"))
+
+    out, _err, status = run_verb("--prefix", "R", "--defined", "req.md", "--covered", "plan.md", "--json")
+
+    expect(status.exitstatus).to eq(126)
+    expect(JSON.parse(out)).to include("ok" => false, "reason" => "covered_absent", "undecided" => true)
+  end
+
   it "counts an ID only on a line that matches --each-line-matches" do
     File.write(File.join(@checkout, "plan.md"), "R1 PASS\nR2 mentioned in prose\n")
 

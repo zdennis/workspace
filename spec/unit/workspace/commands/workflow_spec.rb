@@ -186,6 +186,19 @@ RSpec.describe Workspace::Commands::Workflow do
     end
   end
 
+  describe "#step_expect_fail exit codes" do
+    def exit_for(**fields)
+      checker = double("expect fail", call: Workspace::WorkflowExpectFail::Result.new(passed: false, message: "expect-fail: x", **fields))
+      described_class.new(lint: nil, catalog: catalog, engine: engine, status: status, store: store, panes: panes, files: nil, run_files: nil, process_tree: process_tree,
+        lock_holder: lock_holder, expect_fail: checker, output: output, error_output: StringIO.new).step_expect_fail(cwd: "/src/app", files: ["a_spec.rb"])
+    end
+
+    it "exits 126 for an undecided result and 1 for a verdict of not failing" do
+      expect(exit_for(undecided: true)).to eq(exit_code: 126)
+      expect(exit_for(output: "1 example, 0 failures\n")).to eq(exit_code: 1)
+    end
+  end
+
   describe "#step_check_ids" do
     let(:check_err) { StringIO.new }
     let(:keywords) { {prefixes: ["R"], defined: "req.md", covered: "plan.md", base_dir: "/art"} }
@@ -225,30 +238,40 @@ RSpec.describe Workspace::Commands::Workflow do
       expect(check_err.string).to start_with("check-ids: not in")
     end
 
+    it "exits 126 when a file could not be read, and marks the document undecided" do
+      checker = double("check ids", call: result(passed: false, reason: "defined_absent", undecided: true, message: "check-ids: x can't be read (Errno::EACCES)"))
+
+      expect(wired(checker).step_check_ids(**keywords)).to eq(exit_code: 126)
+      output.truncate(0)
+      output.rewind
+      expect(wired(checker).step_check_ids(**keywords, json: true)).to eq(exit_code: 126)
+      expect(JSON.parse(output.string)).to include("reason" => "defined_absent", "undecided" => true)
+    end
+
     it "prints one document with --json, on stdout whatever the verdict" do
       checker = double("check ids", call: result(passed: false, missing: ["R2"], reason: "uncovered", message: "check-ids: not in /art/plan.md: R2"))
 
       expect(wired(checker).step_check_ids(**keywords, json: true)).to eq(exit_code: 1)
 
       expect(JSON.parse(output.string)).to eq("schema_version" => 1, "ok" => false, "prefixes" => ["R"], "defined" => ["R1"], "covered" => ["R1"], "missing" => ["R2"],
-        "reason" => "uncovered", "defined_path" => "/art/req.md", "covered_path" => "/art/plan.md")
+        "reason" => "uncovered", "undecided" => false, "defined_path" => "/art/req.md", "covered_path" => "/art/plan.md")
       expect(check_err.string).to eq("")
     end
 
-    it "turns a regex that runs out of time into one check-ids line and exit 1" do
-      checker = double("check ids", call: result(passed: false, reason: "regex_timeout", message: "check-ids: --each-line-matches /(a+)+$/ took too long on a line"))
+    it "turns a regex that runs out of time into one check-ids line and exit 126" do
+      checker = double("check ids", call: result(passed: false, reason: "regex_timeout", undecided: true, message: "check-ids: --each-line-matches /(a+)+$/ took too long on a line"))
 
-      expect(wired(checker).step_check_ids(**keywords, line_regex: /(a+)+$/)).to eq(exit_code: 1)
+      expect(wired(checker).step_check_ids(**keywords, line_regex: /(a+)+$/)).to eq(exit_code: 126)
 
       expect(check_err.string).to match(/\Acheck-ids: --each-line-matches .* took too long on a line\n\z/)
     end
 
     it "reports a regex that runs out of time as regex_timeout in --json" do
-      checker = double("check ids", call: result(passed: false, reason: "regex_timeout", message: "check-ids: --each-line-matches /(a+)+$/ took too long on a line"))
+      checker = double("check ids", call: result(passed: false, reason: "regex_timeout", undecided: true, message: "check-ids: --each-line-matches /(a+)+$/ took too long on a line"))
 
-      expect(wired(checker).step_check_ids(**keywords, line_regex: /(a+)+$/, json: true)).to eq(exit_code: 1)
+      expect(wired(checker).step_check_ids(**keywords, line_regex: /(a+)+$/, json: true)).to eq(exit_code: 126)
 
-      expect(JSON.parse(output.string)).to include("ok" => false, "reason" => "regex_timeout", "defined_path" => "/art/req.md")
+      expect(JSON.parse(output.string)).to include("ok" => false, "reason" => "regex_timeout", "undecided" => true, "defined_path" => "/art/req.md")
     end
   end
 

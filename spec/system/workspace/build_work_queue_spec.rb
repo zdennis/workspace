@@ -13,12 +13,23 @@ RSpec.describe "Workspace.build_cli work queue wiring" do
         go: an_instance_of(Workspace::Commands::Go), workflow_project: an_instance_of(Workspace::WorkflowProject),
         catalog: an_instance_of(Workspace::WorkflowCatalog)
       ).and_return(instance_double(Workspace::WorkQueueStarters, to_h: {}))
+      look = instance_double(Workspace::WorkQueueLook)
+      branch_check = instance_double(Workspace::WorkQueueBranchCheck)
+      expect(Workspace::WorkQueueBranchCheck).to receive(:new).with(git: an_instance_of(Workspace::Git), guard: an_instance_of(Workspace::WorkflowGuard)).once.and_return(branch_check)
+      expect(Workspace::WorkQueueLook).to receive(:new).with(
+        run_store: an_instance_of(Workspace::WorkflowRunStore), status: an_instance_of(Workspace::WorkflowStatus),
+        needs_me: an_instance_of(Workspace::WorkflowNeedsMe),
+        engine: an_instance_of(Workspace::WorkflowEngine), branch_check: branch_check, daemon_running: an_instance_of(Method), default_stall: instance_of(Proc),
+        downtime: an_instance_of(Workspace::WorkflowDowntime)
+      ).once.and_return(look)
+      expect(Workspace::WorkQueueAdvance).to receive(:new).with(hash_including(look: look)).and_return(instance_double(Workspace::WorkQueueAdvance))
       expect(Workspace::WorkQueueProjectAdvance).to receive(:new).with(
         store_factory: instance_of(Proc), run_store: an_instance_of(Workspace::WorkflowRunStore), starters: {},
         lock_holder: an_instance_of(Workspace::LockHolder), status: an_instance_of(Workspace::WorkflowStatus),
+        look: look,
         catalog: an_instance_of(Workspace::ProjectCatalog), lock_namespace: an_instance_of(Workspace::LockNamespace),
         workflow_catalog: an_instance_of(Workspace::WorkflowCatalog), agent_running: an_instance_of(Method),
-        here: instance_of(Proc)
+        here: instance_of(Proc), branch_of: an_instance_of(Method)
       ).and_return(instance_double(Workspace::WorkQueueProjectAdvance, call: []))
 
       cli = Workspace.build_cli(output: out, error_output: StringIO.new, input: StringIO.new, env: {"HOME" => home}, exit_handler: FakeExitHandler)

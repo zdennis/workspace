@@ -42,7 +42,7 @@ A verb takes only the flags its own usage line and the table name; a flag it doe
 | `--after ID` | `add` and `move`: place the item after this item id |
 | `--if-revision N` | `move`: refuse with `stale_revision` unless the queue's revision is N |
 | `--headless` | `add`: run the item without a pane |
-| `--on-fail MODE` | `add`: `stop` (pause the queue when the item fails, the default) or `continue` |
+| `--on-fail MODE` | `add`: `stop` (pause the queue when the item fails, the default) or `continue` (go on to the next item once the run has failed with no retry left, if the checkout is as the item found it; see [below](#failure-pauses-the-queue-and-outlives-the-run)) |
 | `--dedupe-key KEY` | `add`: adding the same key again changes nothing and says `unchanged` |
 | `--ref REF` | `add workflow`: the ticket, pull request or branch to start from |
 | `--prompt TEXT` | `add workflow`: the task text |
@@ -81,7 +81,7 @@ A pass that cannot start anything says why: the queue is `disabled`, `paused`, `
 
 ### Restarts and reboots
 
-A daemon that stops while an item is `starting` or `active` starts nothing twice and skips nothing. The next pass looks a `starting` item's run up by its claim before anything else starts: a run that was made is adopted and read, and none is `interrupted` (above). An `active` item is read again from its run, never started again. A run that is still going keeps the queue waiting even when its pane is gone (after a reboot, say): the queue does not start the next item, and [`workflow recover`](README.workflow.md) brings the run back.
+A daemon that stops while an item is `starting` or `active` starts nothing twice and skips nothing. The next pass looks a `starting` item's run up by its claim before anything else starts: a run that was made is adopted and read, and none is `interrupted` (above). An `active` item is read again from its run, never started again. A run that is still going keeps the queue waiting even when its pane is gone (after a reboot, say): the queue does not start the next item, and [`workflow recover`](README.workflow.md) brings the run back. A run that was ended as `failed` stays ended.
 
 ### Item states
 
@@ -90,11 +90,37 @@ An item is `queued`, `starting`, `active` or `held`. At most one item is not `qu
 - `starting`: a pass has claimed the item and is starting its run. The claim names the process that holds it. While that process is alive, another pass says the start is in progress and does nothing; run `advance` again once it lands. `rm`, `move`, `skip` and `cancel` refuse a starting item with `item_starting`.
 - `interrupted`: a pass found a `starting` item whose process had died and no run carrying its claim. The item goes to history as `interrupted` and the queue pauses with that reason, since it is not known whether the start did anything. If the run did get made, the pass adopts it and the item goes on as `active`.
 - `active`: the item's run is going. When the run completes the item finishes `succeeded`; when it fails or is cancelled the item finishes with that outcome.
-- `held`: the item waits on a person. It is held at a gate, when the run waits for `workflow approve` (`work-queue active` says how to approve), and at a park, when the run is parked until something outside it changes (the actions are the run's own). It is also held when the run is stuck on a failure that a person can still repair (a failed check, a spent token budget, a run that timed out); then the queue pauses too. A held item moves on when its run does: approve it, or `work-queue skip` to give up on it.
+- `held`: the item waits on a person, and `reason` says for what. A held item moves on when its run does, or when you `work-queue skip` it. Which holds pause the queue is under [Holds](#holds-and-pauses).
 
 ### Failure pauses the queue and outlives the run
 
-When an item fails or is cancelled, the queue pauses with that reason, unless the item was added with `--on-fail continue`. The pause is kept in the queue file, not in the run: it stays until `work-queue resume`, even after the run has ended and its item is in history. `resume` clears only the pause. A held item stays held; use `skip` for that.
+When an item fails or is cancelled, the queue pauses with that reason, unless the item was added with `--on-fail continue`. The pause is kept in the queue file, not in the run: it stays until `work-queue resume`, even after the run has ended and its item is in history, and even after what caused it has cleared. `resume` clears only the pause. A held item stays held; use `skip` for that.
+
+#### `--on-fail continue`
+
+A run that failed on a verdict and has no retry left (a check that ran and failed, an unmet `require:` proof, or a failure the agent reported; its retries are used up, or the failed step has no step to go back to, such as the first one) waits for a person, and under `stop` the item is held and the queue pauses. Under `continue` the pass ends the run as `failed` and goes on, but only when the checkout is as the item found it: the branch the item started on is checked out, HEAD is the commit the run began at, no merge, rebase or similar is unfinished, and nothing is changed or untracked. Then the item finishes `failed` (its `error` names the step and cause), the queue does not pause, and the same pass starts the next item. Items share one branch, so the next one would otherwise run on top of what the failed one left.
+
+An ended run can't be resumed. Read it with `workflow status RUN`, `workflow attempts RUN` and `workflow trace RUN`.
+
+A step the agent reported as failed counts even while its background tasks still run, so a late write from one may land in the checkout after the check passed, and the next item's run starts on top of it. A `skip` that lands in the moment a pass is ending the run still ends the run. Work that a failed task stashed does not hold the queue.
+
+#### `failed_work_on_branch`
+
+When the checkout is not as the item found it, the item is held as `failed_work_on_branch` and the queue pauses. The checkout is in the way when another branch is checked out, there are commits since the run began or HEAD moved, a merge, rebase, cherry-pick, revert or bisect is unfinished, or any file is changed or untracked (a submodule change counts as changed). Git that can't be read, or a start that was never recorded, hold too: an item that was already running when this was added has no recorded branch, so it holds here, and its ways out are to resume the run or skip it. A workflow that commits as it goes will usually hold here. The run stays `waiting`; nothing is reset, stashed or deleted. `show` and `active` say what is in the way.
+
+To go on:
+
+- Fix the work in the run: `workspace workflow resume RUN`. The queue stays paused until `work-queue resume`.
+- Put the checkout back (branch, commits, changes). The item's `detail` then says `cleared`. Run `workspace work-queue resume --name WORKSPACE` (or `--project NAME` for a project queue); the next pass ends the run and goes on. While the queue is paused over this item no pass ends the run, since you may be about to resume it.
+- Give up on the item. A workspace queue: `workspace work-queue skip --name WORKSPACE`, then `workspace workflow cancel RUN`. A project queue has no `skip`: `workspace workflow cancel RUN`, then `workspace work-queue resume --project NAME`.
+
+#### Holds and pauses
+
+These stops hold the item and pause the queue whatever `--on-fail` says, because a person can still act on them: a failure the workflow itself leaves to a person (the failed step says `on_fail: stop`, as the steps of `investigate` and the `fix` of `pr-feedback` do, or an `except:` names the failure), a check or proof that could not run or decide, a spent token budget, a timed-out run or step, a question to answer (`waiting_agent_input`), a permission prompt, spent review rounds, an unfinished turn, a gone pane, a stall or an idle step. Their codes are `held` in [README.json.md](README.json.md#work-queue).
+
+These hold without pausing the queue: a gate (on one step of a parallel group too), a parked run, and a person's `workflow pause`. A stop on another step of the same group pauses it.
+
+An open `workspace ask` neither holds the item nor hides a stop. Some holds wait for the sweep to decide: a gone pane holds once the sweep has recorded it with no restart to come, which can take about five minutes; an idle step holds after its stall limit plus 10 minutes; an automatic retry that is due but can't happen holds after 10 minutes. Time the machine was asleep or the run was paused does not count.
 
 `work-queue cancel` cancels the workflow run of the item given, or with no ITEM the one that is `starting`, `active` or `held`, records it as `cancelled` and pauses the queue. A run that has already ended is left alone and only the item is recorded. With `--and-continue` it does not pause and clears any pause already set, and one pass starts the next item (this needs a branch, as `advance` does). A queued item, or no current item, is `item_not_active`: remove a queued item with `work-queue rm`. A `starting` item is `item_starting`; retry once its start has landed.
 
@@ -120,7 +146,7 @@ A `go` item runs `workspace go --here` in the workspace's checkout. `add go` ref
 
 ### Reading the queue
 
-`list` prints one row per item (position, id, state, kind, what it runs, headless and age) and a footer: on, off or paused, and why. `show` prints one item: a line with its id, state, kind and what it runs, a line with its position, whether it is headless, its `on_fail` and when it was added, and, where set, one line each for its run id, reason, log path and error. A finished item is in `history show`. `active` prints the item that is starting, active or held and what it waits on, or `Nothing is active`. `status` prints one line per queue: on, off or paused, the active item and how many are queued. With `--project`, `status` reads every workspace's queue of the project plus the project's own, and `history show` finds the item in the project's history when no workspace's has it.
+`list` prints one row per item (position, id, state, kind, what it runs, headless and age) and a footer: on, off or paused, and why. `show` prints one item: a line with its id, state, kind and what it runs, a line with its position, whether it is headless, its `on_fail` and when it was added, and, where set, one line each for its run id, reason, what is in the way (read from the held item's detail: the commits, changed paths, branch or moved HEAD, or the step of a gate with its `workflow approve RUN --step STEP`), log path and error. `active`, `status`, `list` and the sentence `advance` prints say the same about a held item. A finished item is in `history show`. `active` prints the item that is starting, active or held and what it waits on, or `Nothing is active`. `status` prints one line per queue: on, off or paused, the active item and how many are queued. With `--project`, `status` reads every workspace's queue of the project plus the project's own, and `history show` finds the item in the project's history when no workspace's has it.
 
 `move` takes exactly one of `--before`, `--after`, `--top` and `--bottom`. The running item cannot move (`item_active`), and moving an item to where it is says `unchanged`. `--if-revision N` guards against someone else changing the queue: it fails with `stale_revision` unless the queue is at revision N. `list --json` gives the revision.
 

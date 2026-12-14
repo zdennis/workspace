@@ -4,7 +4,7 @@ require "time"
 module Workspace
   # A person's commands on a run: passing or turning down a gate ({#approve}, {#reject}), getting a run that is
   # not moving going again ({#resume}, refused first by {#refuse_resume}), and ending it ({#cancel},
-  # {#workspace_killed}). A resume that can't be typed yet is parked on the run ({#park}), then carried out
+  # {#workspace_killed}, and {#fail_run} for one that gave up). A resume that can't be typed yet is parked on the run ({#park}), then carried out
   # ({#release_park}) or ended ({#park_failed}). A person can stop a run from starting anything new ({#pause}) and
   # let it go on ({#unpause}), which does what the pause held. A command that starts an attempt is held to the run's attempt
   # allowance and token budget, which `--extra-attempts` and `--extra-tokens` raise. What follows goes through
@@ -403,6 +403,38 @@ module Workspace
       @evaluation.finish_follow_ups(run_id, follow, run)
     end
 
+    # Ends a run that gave up ({WorkflowTransitions.gave_up?}) as `failed`, in place of leaving it to wait for a person:
+    # its locks are given up, its pane is freed and its review windows are closed, while its attempts, logs and evidence
+    # stay. The failure is kept on the run (`failure`) and on its `run_failed` event, as ending a run clears its reason.
+    #
+    # It can't be undone, so it is done only to the stop the caller decided on: under the run's lock the run must still
+    # have given up, on the same step and attempt and since the same time. A run a person resumed, paused or ended
+    # meanwhile is left as it is.
+    #
+    # @param step [String] the run's current step, as the caller read it
+    # @param attempt [Integer] that step's last attempt, as the caller read it
+    # @param since [String] the `since` of the stop's reason, as the caller read it
+    # @param actor [String] who makes the change, one of {WorkflowRunChange::ACTORS}
+    # @return [WorkflowRun, nil] the run afterwards; nil when nothing was done
+    # @raise [Workspace::Error] code `unknown_run`
+    def fail_run(run_id, step:, attempt:, since:, actor:)
+      follow = nil
+      run = begin
+        @change.call(run_id, actor: actor, cause: "queue_continue") do |read, ctx|
+          next unless gave_up_at?(read, step, attempt, since)
+          follow = ctx
+          failure = {"step" => step, "attempt" => attempt}.merge(read.reason_for(step)["details"].slice("code", "cause"))
+          ended = @progress.finish(read, "failed", ctx: ctx).thawed
+          ended["failure"] = failure
+          event(ended, "run_failed", failure)
+          WorkflowRun.from_h(ended)
+        end
+      rescue Workspace::Error => e
+        raise unless e.code == "run_not_active"
+      end
+      follow && @evaluation.finish_follow_ups(run_id, follow, run)
+    end
+
     # Ends every run of a workspace that was killed, so none goes on holding a lock for a checkout that is gone.
     # Never raises: a run whose file is malformed is reported, and the others are still ended.
     #
@@ -513,6 +545,10 @@ module Workspace
     end
 
     private
+
+    def gave_up_at?(run, step, attempt, since)
+      WorkflowTransitions.gave_up?(run) && run.current == step && run.current_step.last_attempt&.n == attempt && run.reason_for(step)["since"] == since
+    end
 
     # The rest of {#unpause} while a fan_out group is under way: each other sibling still under way, read on its own
     # step, takes the branch that applies to it. What it held starts, or its held line is typed, as for the cursor's
