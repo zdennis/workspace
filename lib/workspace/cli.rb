@@ -4772,9 +4772,10 @@ module Workspace
         opts.separator ""
         opts.separator "With --leftovers it closes what workspaces that no longer exist left open instead:"
         opts.separator "it withdraws their questions, resolves their inbox items and cancels their queue"
-        opts.separator "items. A workspace that still exists, even a stopped one, is never touched, and"
-        opts.separator "one that can't be judged is skipped with the reason. No command undoes this, so"
-        opts.separator "look at --leftovers --dry-run first."
+        opts.separator "items. A workspace of which anything is found, even a stopped one, is kept, and one"
+        opts.separator "that can't be judged is skipped with the reason. One listed as '(path unknown)' may"
+        opts.separator "still have its directory: check that name yourself, since --force closes it too. No"
+        opts.separator "command undoes this, so look at --leftovers --dry-run first."
         opts.separator ""
         opts.separator "Options:"
         opts.on("-f", "--force", "Skip confirmation and remove zombies (or close leftovers) immediately") do
