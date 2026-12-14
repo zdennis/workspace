@@ -41,6 +41,19 @@ RSpec.describe "Workspace.build_cli work queue wiring" do
     end
   end
 
+  it "gives the work-queue command the source of its task lists" do
+    Dir.mktmpdir("workspace-wq-lists") do |home|
+      source = instance_double(Workspace::WorkQueueTaskListSource)
+      expect(Workspace::WorkQueueTaskListSource).to receive(:new).with(
+        catalog: an_instance_of(Workspace::WorkflowCatalog), workflow_project: an_instance_of(Workspace::WorkflowProject),
+        run_store: an_instance_of(Workspace::WorkflowRunStore), evidence: an_instance_of(Workspace::WorkflowEvidence)
+      ).once.and_return(source)
+      expect(Workspace::Commands::WorkQueue).to receive(:new).with(hash_including(task_lists: source)).and_return(instance_double(Workspace::Commands::WorkQueue))
+
+      Workspace.build_cli(output: StringIO.new, error_output: StringIO.new, input: StringIO.new, env: {"HOME" => home}, exit_handler: FakeExitHandler)
+    end
+  end
+
   it "answers a real work-queue list --json against a workspace in a throwaway home" do
     Dir.mktmpdir("workspace-wq-real") do |home|
       saved = ENV.to_h

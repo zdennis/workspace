@@ -52,8 +52,9 @@ RSpec.describe Workspace::Commands::WorkQueue do
     described_class.new(store_factory: ->(name) { stores[name] }, history_factory: ->(name) { histories[name] },
       advance: advance, decisions: decisions, run_store: run_store, checkout: checkout, go: go, status_scope: status_scope,
       agent_ensurer: agent_ensurer, agent_running: agent_running, clock: clock, working_dir: "/repo/api-w", output: output, error_output: error_output, input: input,
-      project_store_factory: ->(name) { project_stores[name] })
+      project_store_factory: ->(name) { project_stores[name] }, task_lists: task_lists)
   end
+  let(:task_lists) { nil }
 
   before do
     allow(run_store).to receive(:run) { |id| Workspace::WorkflowRun.from_h("id" => id, "state" => run_state, "workspace" => "api-w", "current" => "s1", "steps" => {"s1" => {"state" => "running"}}) }
@@ -226,6 +227,266 @@ RSpec.describe Workspace::Commands::WorkQueue do
       expect(status_scope).not_to have_received(:resolve)
       expect(stores).not_to have_key("api")
       expect(store.snapshot["items"].first).to include("kind" => "workflow", "target" => nil)
+    end
+  end
+
+  describe "#add_list" do
+    let(:list) { list_of(task("T1", title: "Add the writer", size: "S"), task("T2", needs: ["T1"])) }
+    let(:list_warnings) { [] }
+    let(:task_lists) { double("task_lists", from_file: [list, list_warnings], from_run: [list, list_warnings]) }
+
+    def list_of(*tasks) = Workspace::WorkQueueTaskList.new(id: "export-csv", tasks: tasks)
+
+    def source_of(id, **extra) = {"type" => "file", "path" => "/repo/api-w/tasks.json", "list" => "export-csv", "task" => id}.merge(extra.transform_keys(&:to_s))
+
+    def task(id, needs: [], **extra)
+      Workspace::WorkQueueTaskList::Task.new(id: id, needs: needs, spec: {"workflow" => "rpiv", "prompt" => "Do #{id}"},
+        dedupe_key: "task-list:export-csv/#{id}", source: source_of(id, **extra))
+    end
+
+    def finish(id, outcome, run_id: nil, queue: store)
+      queue.transaction do |open|
+        item = open.claim_next(claimed_by: {"pid" => 1, "started" => nil}, where: ->(each) { each["id"] == id }) if run_id
+        open.record_run(id, claim: item["claim"], run_id: run_id) if run_id
+        open.finish(id, outcome: outcome)
+      end
+    end
+
+    def clear_output = output.truncate(0) && output.rewind
+
+    it "queues every task and gives a row for each" do
+      rows = command.add_list(from: "tasks.json", headless: true, on_fail: "continue")
+
+      expect(rows).to eq([
+        {"outcome" => "added", "id" => "aaaa1111", "position" => 1, "kind" => "workflow", "source" => source_of("T1", title: "Add the writer", size: "S")},
+        {"outcome" => "added", "id" => "bbbb2222", "position" => 2, "kind" => "workflow", "source" => source_of("T2")}
+      ])
+      expect(store.snapshot["items"]).to all(include("headless" => true, "on_fail" => "continue", "added_by" => "person", "target" => nil))
+      expect(output.string).to eq(<<~TEXT)
+        Queued T1 (Add the writer) as aaaa1111 at position 1 in 'api-w'.
+        Queued T2 as bbbb2222 at position 2 in 'api-w'.
+        #{described_class::OFF_HINT}
+      TEXT
+    end
+
+    it "reads a relative path from the working directory and looks workflows up from the named workspace's checkout" do
+      command.add_list(from: "plans/tasks.json", name: "other")
+
+      expect(task_lists).to have_received(:from_file).with("/repo/api-w/plans/tasks.json", checkout: "/repo/other")
+      expect(stores["other"].snapshot["items"].size).to eq(2)
+      expect(store.snapshot["items"]).to be_empty
+    end
+
+    it "takes the list of a run" do
+      command.add_list(from_run: "wr_1")
+
+      expect(task_lists).to have_received(:from_run).with("wr_1", checkout: "/repo/api-w")
+      expect(store.snapshot["items"].size).to eq(2)
+    end
+
+    it "leaves queued tasks alone, whatever their state" do
+      command.add_list(from: "tasks.json")
+      store.transaction { |queue| queue.claim_next(claimed_by: {"pid" => 1, "started" => nil}) }
+      clear_output
+
+      rows = command.add_list(from: "tasks.json", retry_failed: true)
+
+      expect(rows.map { |r| r.slice("outcome", "id", "position") }).to eq([
+        {"outcome" => "unchanged", "id" => "aaaa1111", "position" => 1}, {"outcome" => "unchanged", "id" => "bbbb2222", "position" => 2}
+      ])
+      expect(rows.flat_map(&:keys)).not_to include("last_outcome", "next_actions")
+      expect(output.string).to start_with("T1 (Add the writer) is already starting as aaaa1111 at position 1.\nT2 is already queued as bbbb2222 at position 2.\n")
+    end
+
+    it "leaves a task that succeeded alone and says where the answer comes from" do
+      command.add_list(from: "tasks.json")
+      finish("aaaa1111", "succeeded", run_id: "wr_9")
+      clear_output
+
+      row = command.add_list(from: "tasks.json").first
+
+      expect(row).to eq("outcome" => "unchanged", "id" => "aaaa1111", "position" => nil, "kind" => "workflow",
+        "source" => source_of("T1", title: "Add the writer", size: "S"), "last_outcome" => "succeeded", "run_id" => "wr_9", "finished_at" => "2026-11-20T12:00:00.000Z")
+      expect(output.string).to start_with("T1 (Add the writer) already succeeded (run wr_9).\n")
+    end
+
+    it "names a task that ended badly, the tasks that need it, and how to queue it again" do
+      command.add_list(from: "tasks.json")
+      finish("aaaa1111", "failed", run_id: "wr_9")
+      clear_output
+
+      rows = command.add_list(from: "tasks.json", headless: true, on_fail: "continue")
+
+      expect(rows.first).to eq("outcome" => "not_queued", "id" => "aaaa1111", "position" => nil, "kind" => "workflow",
+        "source" => source_of("T1", title: "Add the writer", size: "S"), "last_outcome" => "failed", "run_id" => "wr_9", "finished_at" => "2026-11-20T12:00:00.000Z",
+        "next_actions" => [Workspace::NextAction.build("work-queue add", "--from", "/repo/api-w/tasks.json", "--retry-failed", "--name", "api-w", "--headless", "--on-fail", "continue")])
+      expect(rows.last).to include("outcome" => "unchanged", "position" => 1, "needs_unmet" => ["T1"])
+      expect(output.string).to start_with(<<~TEXT)
+        T1 (Add the writer) was not queued: it ended failed (run wr_9).
+        T2 is already queued as bbbb2222 at position 1.
+          T2 needs T1, which is not queued.
+        To queue T1 again, run `workspace work-queue add --from /repo/api-w/tasks.json --retry-failed --name api-w --headless --on-fail continue`.
+      TEXT
+    end
+
+    it "names no unmet need of a task that has started or ended" do
+      command.add_list(from: "tasks.json")
+      finish("aaaa1111", "skipped")
+      store.transaction { |queue| queue.claim_next(claimed_by: {"pid" => 1, "started" => nil}) }
+      clear_output
+
+      expect(command.add_list(from: "tasks.json").last).not_to have_key("needs_unmet")
+      finish("bbbb2222", "cancelled")
+      expect(command.add_list(from: "tasks.json").last).not_to have_key("needs_unmet")
+      expect(output.string).not_to include("needs")
+    end
+
+    it "queues a task that ended badly again with retry_failed" do
+      command.add_list(from: "tasks.json")
+      finish("aaaa1111", "failed")
+
+      rows = command.add_list(from: "tasks.json", retry_failed: true)
+
+      expect(rows.first).to include("outcome" => "added", "id" => "cccc3333", "position" => 1)
+      expect(rows.first.keys).not_to include("last_outcome", "next_actions")
+      expect(rows.last).to include("outcome" => "unchanged", "position" => 2)
+    end
+
+    it "offers the retry of a run's list with the run" do
+      command.add_list(from_run: "wr_1")
+      finish("aaaa1111", "cancelled")
+
+      expect(command.add_list(from_run: "wr_1").first["next_actions"])
+        .to eq([Workspace::NextAction.build("work-queue add", "--from-run", "wr_1", "--retry-failed", "--name", "api-w")])
+    end
+
+    it "quotes a path for the shell in the command it prints, and not in the action" do
+      command.add_list(from: "my tasks.json")
+      finish("aaaa1111", "failed")
+
+      rows = command.add_list(from: "my tasks.json")
+
+      expect(output.string).to include("--from /repo/api-w/my\\ tasks.json --retry-failed")
+      expect(rows.first["next_actions"].first["args"]).to include("/repo/api-w/my tasks.json")
+    end
+
+    it "shows an escape code in a title as text" do
+      allow(task_lists).to receive(:from_file).and_return([list_of(task("T1", title: "red \e[31m")), []])
+      command.add_list(from: "tasks.json")
+      expect(output.string).to include("Queued T1 (red \\e[31m) as")
+    end
+
+    it "starts the daemon once for the whole list" do
+      command.add_list(from: "tasks.json")
+      expect(ensured).to eq(["api-w"])
+    end
+
+    it "says nothing of how to start an enabled queue" do
+      store.set_enabled(true)
+      command.add_list(from: "tasks.json")
+      expect(output.string).not_to include("enable")
+    end
+
+    context "with a warning about the run and a daemon that can't be started" do
+      let(:list_warnings) { [{"code" => "run_not_completed", "run_id" => "wr_1", "message" => "Run wr_1 is not completed."}, {"code" => "failed_step_passed_over", "message" => "Run wr_1 went on."}] }
+      let(:ensure_result) { Workspace::Commands::EnsureAgent::Result.new(:failed, "no answer in 5s") }
+
+      it "puts all of them on the first row and the error stream" do
+        rows = command.add_list(from_run: "wr_1")
+
+        expect(rows.first["warnings"].map { |w| w["code"] }).to eq(%w[run_not_completed failed_step_passed_over daemon_not_started])
+        expect(rows.last).not_to have_key("warnings")
+        expect(error_output.string.lines).to match([
+          "Warning: Run wr_1 is not completed.\n", "Warning: Run wr_1 went on.\n", a_string_starting_with("Warning: Could not start the agent daemon of 'api-w'")
+        ])
+      end
+
+      it "keeps the run's warnings on a dry run" do
+        expect(command.add_list(from_run: "wr_1", dry_run: true).first["warnings"]).to eq(list_warnings)
+      end
+    end
+
+    it "only says what it would do on a dry run" do
+      rows = command.add_list(from: "tasks.json", dry_run: true)
+
+      expect(rows.first).to eq("outcome" => "would_add", "id" => nil, "position" => nil, "kind" => "workflow", "source" => source_of("T1", title: "Add the writer", size: "S"))
+      expect(output.string).to eq("Would queue T1 (Add the writer) in 'api-w'.\nWould queue T2 in 'api-w'.\nThis was a dry run: nothing was queued.\n")
+      expect(Dir.children(dir)).to be_empty
+      expect(ensured).to be_empty
+    end
+
+    it "names an unmet need of a task a dry run would add" do
+      allow(task_lists).to receive(:from_file).and_return([list_of(task("T1")), []])
+      command.add_list(from: "tasks.json")
+      finish("aaaa1111", "failed")
+      allow(task_lists).to receive(:from_file).and_return([list, []])
+
+      expect(command.add_list(from: "tasks.json", dry_run: true).last).to include("outcome" => "would_add", "needs_unmet" => ["T1"])
+    end
+
+    it "queues nothing and starts no daemon when the list is refused" do
+      allow(task_lists).to receive(:from_file).and_raise(Workspace::Error.new("bad", code: "invalid_task_list"))
+
+      expect { command.add_list(from: "tasks.json") }.to raise_error(Workspace::Error) { |e| expect(e.code).to eq("invalid_task_list") }
+      expect(Dir.children(dir)).to be_empty
+      expect(ensured).to be_empty
+    end
+
+    it "refuses both sources and none" do
+      expect { command.add_list }.to raise_error(Workspace::UsageError, /exactly one of --from/)
+      expect { command.add_list(from: "a", from_run: "b") }.to raise_error(Workspace::UsageError, /exactly one of --from/)
+    end
+
+    context "when no task list source was wired" do
+      let(:task_lists) { nil }
+
+      it "refuses" do
+        expect { command.add_list(from: "tasks.json") }.to raise_error(Workspace::Error, /no task list source was wired/)
+      end
+    end
+
+    describe "--project" do
+      let(:project_store) { project_stores["api"] }
+
+      it "queues in the project's own queue, looks workflows up from its first member and warns once" do
+        rows = command.add_list(from: "tasks.json", project: "api")
+
+        expect(task_lists).to have_received(:from_file).with("/repo/api-w/tasks.json", checkout: "/repo/api-w")
+        expect(project_store.snapshot["items"].map { |i| i["target"] }).to eq(%w[any any])
+        expect(rows.map { |r| r["target"] }).to eq(%w[any any])
+        expect(rows.first["warnings"].map { |w| w["code"] }).to eq(["daemon_not_running"])
+        expect(rows.last).not_to have_key("warnings")
+        expect(ensured).to be_empty
+        expect(output.string).to include("Queued T1 (Add the writer) as aaaa1111 at position 1 in project 'api'.")
+        expect(output.string).to include(format(described_class::PROJECT_OFF_HINT, "api"))
+      end
+
+      it "pins every task to a member and looks workflows up from its checkout" do
+        command.add_list(from: "tasks.json", project: true, target: "other")
+
+        expect(task_lists).to have_received(:from_file).with("/repo/api-w/tasks.json", checkout: "/repo/other")
+        expect(project_store.snapshot["items"].map { |i| i["target"] }).to eq(%w[other other])
+      end
+
+      it "keeps the target on every kind of row and in the retry" do
+        command.add_list(from: "tasks.json", project: "api", target: "other")
+        finish("aaaa1111", "failed", queue: project_store)
+
+        rows = command.add_list(from: "tasks.json", project: "api", target: "other")
+
+        expect(rows.map { |r| r.slice("outcome", "target") }).to eq([{"outcome" => "not_queued", "target" => "other"}, {"outcome" => "unchanged", "target" => "other"}])
+        expect(rows.first["next_actions"].first["args"]).to eq(["--from", "/repo/api-w/tasks.json", "--retry-failed", "--project", "api", "--target", "other"])
+        expect(command.add_list(from: "tasks.json", project: "api", target: "other", retry_failed: true, dry_run: true).first).to include("outcome" => "would_add", "target" => "other")
+      end
+
+      it "refuses a target that names no member before it reads the list, on a dry run too" do
+        [false, true].each do |dry_run|
+          expect { command.add_list(from: "tasks.json", project: "api", target: "elsewhere", dry_run: dry_run) }
+            .to raise_error(Workspace::UsageError, /--target names a member workspace of 'api' \(api-w, other\)/)
+        end
+        expect(task_lists).not_to have_received(:from_file)
+        expect(project_store.snapshot["items"]).to be_empty
+      end
     end
   end
 
@@ -1009,6 +1270,47 @@ RSpec.describe Workspace::Commands::WorkQueue do
       expect(queue["items"].map { |i| i["position"] }).to eq([1, 2])
       expect(queue["next_actions"]).to include(Workspace::NextAction.build("work-queue enable", "--name", "api-w"))
       expect(output.string).to include("aaaa1111").and include("api-w: off").and include(described_class::OFF_HINT)
+    end
+
+    it "prints the same table as ever for items from no task list" do
+      command.list
+      blank = " " * 56
+      expect(output.string.lines.first(2)).to eq([
+        "#   ID       STATE     KIND      WHAT#{blank} HEADLESS AGE\n",
+        "1   aaaa1111 queued    workflow  rpiv#{blank} no       0s\n"
+      ])
+    end
+
+    it "shows which task an item from a task list is, in the table and the item row" do
+      source = {"type" => "file", "path" => "/w/tasks.json", "list" => "export-csv", "task" => "T1"}
+      queue_item(source: source)
+      items = command.list["queues"].first["items"]
+
+      blank = " " * 56
+      expect(output.string.lines.first(4)).to eq([
+        "#   ID       STATE     KIND      TASK          WHAT#{blank} HEADLESS AGE\n",
+        "1   aaaa1111 queued    workflow  -             rpiv#{blank} no       0s\n",
+        "2   bbbb2222 queued    workflow  -             rpiv#{blank} no       0s\n",
+        "3   cccc3333 queued    workflow  export-csv/T1 rpiv#{blank} no       0s\n"
+      ])
+      expect(items.last["source"]).to eq(source)
+      expect(items.first).not_to have_key("source")
+    end
+
+    it "shows the task beside the target in a project's table" do
+      project_stores["api"].add(kind: "workflow", spec: {"workflow" => "rpiv"}, target: "any", source: {"list" => "l", "task" => "T1"})
+      command.list(project: "api")
+      expect(output.string).to match(/^#   ID       STATE     KIND      TARGET   TASK WHAT/)
+      expect(output.string).to match(/^1   cccc3333 queued    workflow  any      l\/T1 rpiv/)
+    end
+
+    it "shows an item's task, title, size and where its list came from" do
+      base = {"list" => "export-csv", "task" => "T1", "title" => "Add it", "size" => "S"}
+      command.show(id: queue_item(source: base.merge("type" => "file", "path" => "/w/tasks.json")))
+      command.show(id: queue_item(source: base.except("title", "size").merge("type" => "run", "run_id" => "wr_1", "step" => "split", "attempt" => 2)))
+
+      expect(output.string).to include("  task export-csv/T1 (Add it), size S, from /w/tasks.json\n")
+      expect(output.string).to include("  task export-csv/T1, from run wr_1, step split, attempt 2\n")
     end
 
     it "reports paused with its reason" do
