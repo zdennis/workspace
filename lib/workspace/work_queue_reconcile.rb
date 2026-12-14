@@ -19,15 +19,12 @@ module Workspace
     # @param status [WorkflowStatus] a parked run's actions
     # @param clock [#now]
     # @param queue_flags [#call] the queue's name to the flags that address it in a next action
-    # @param give_up [#call] a held item and the queue's name to the next action that gives up on the item
-    def initialize(run_store:, lock_holder:, status:, clock: Time, queue_flags: ->(name) { ["--name", name] },
-      give_up: ->(item, name) { NextAction.build("work-queue skip", item["id"], "--name", name) })
+    def initialize(run_store:, lock_holder:, status:, clock: Time, queue_flags: ->(name) { ["--name", name] })
       @run_store = run_store
       @lock_holder = lock_holder
       @status = status
       @clock = clock
       @queue_flags = queue_flags
-      @give_up = give_up
     end
 
     # The row a pass ends a held/parked run with: the run's own next actions from {WorkflowStatus},
@@ -228,7 +225,7 @@ module Workspace
     # and first the queue's resume once nothing is in the way any more.
     def stop_actions(actions, item, name)
       actions = [resume(name), *actions] if WorkQueueItem.cleared?(item)
-      give_up = @give_up.call(item, name)
+      give_up = NextAction.build("work-queue skip", item["id"], *@queue_flags.call(name))
       actions.include?(give_up) ? actions : actions + [give_up]
     end
 

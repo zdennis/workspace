@@ -18,12 +18,12 @@ module Workspace
         "active" => %i[name project json watch interval],
         "graph" => %i[name project json],
         "rm" => %i[name project json],
-        "move" => %i[name json before after top bottom if_revision],
-        "cancel" => %i[name json and_continue],
+        "move" => %i[name project json before after top bottom if_revision],
+        "cancel" => %i[name project json and_continue],
         "enable" => %i[name project json max_runs max_tokens],
         "disable" => %i[name project json],
         "resume" => %i[name project json],
-        "skip" => %i[name json],
+        "skip" => %i[name project json],
         "advance" => %i[name project json],
         "status" => %i[name project json],
         "history" => %i[name project json since before state all yes]
@@ -140,7 +140,7 @@ module Workspace
           opts.separator "Run `workspace work-queue VERB --help` for a verb's options."
           opts.separator ""
           opts.on("--name NAME", "Workspace whose queue to use (default: detected from the current directory)") { |v| take(options, :name, v) }
-          opts.on("--project [NAME]", "list, status and history list: every workspace of a project (read only); show, active, add, rm, advance, enable, disable and resume: the project's own queue") { |v| take(options, :project, v || true) }
+          opts.on("--project [NAME]", "list, status and history list: every workspace of a project (read only); show, active, add, rm, move, skip, cancel, advance, enable, disable and resume: the project's own queue") { |v| take(options, :project, v || true) }
           opts.on("--target WS", "add --project: the member workspace to run the item in, or any (the default)") { |v| take(options, :target, v) }
           opts.on("--top", "add: put the item first among the queued ones; move: move it there") { take(options, :top, true) }
           opts.on("--bottom", "move: move the item to the end") { take(options, :bottom, true) }
@@ -216,7 +216,7 @@ module Workspace
           raise UsageError, "Unexpected argument: #{args[1]}. Run 'workspace work-queue #{label} --help'." if args.size > 1
           id = args.first
           action(invocation, label, options, judge_from: (label == "cancel") ? 1 : nil) do
-            (label == "cancel") ? @command.cancel(id: id, name: name, and_continue: options[:and_continue] || false) : @command.skip(id: id, name: name)
+            (label == "cancel") ? @command.cancel(id: id, name: name, project: options[:project], and_continue: options[:and_continue] || false) : @command.skip(id: id, name: name, project: options[:project])
           end
         when "enable"
           no_args(args, label)
@@ -336,7 +336,7 @@ module Workspace
           revision = revision.to_i
         end
         action(invocation, "move", options) do
-          @command.move(id: id, name: options[:name], before: options[:before], after: options[:after], top: options[:top] || false,
+          @command.move(id: id, name: options[:name], project: options[:project], before: options[:before], after: options[:after], top: options[:top] || false,
             bottom: options[:bottom] || false, if_revision: revision)
         end
       end

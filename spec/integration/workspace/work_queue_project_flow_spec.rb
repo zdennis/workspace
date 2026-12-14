@@ -200,7 +200,7 @@ RSpec.describe Workspace::WorkQueueProjectAdvance do
 
       rows = pass
       expect(rows.map { |row| row.values_at("outcome", "id", "reason", "run_id") }).to eq([%w[held aaaa1111 failed_work_on_branch wr_1]])
-      expect(rows.first["next_actions"].map { |each| [each["action"], *each["args"]] }).to eq([["workflow status", "wr_1"], ["workflow cancel", "wr_1"]])
+      expect(rows.first["next_actions"].map { |each| [each["action"], *each["args"]] }).to eq([["workflow status", "wr_1"], ["work-queue skip", "aaaa1111", "--project", "app"]])
       expect(item("aaaa1111")["detail"]).to include("problem" => "dirty", "paths" => ["a.rb"], "branch" => "feature/x")
       expect(store.snapshot["paused"]).to include("reason" => "failed_work_on_branch")
       expect(engine).not_to have_received(:fail_run)
@@ -208,7 +208,7 @@ RSpec.describe Workspace::WorkQueueProjectAdvance do
 
       allow(checkout_git).to receive(:status_entries).with(worktree_path).and_return({})
       expect(pass.first["next_actions"].map { |each| [each["action"], *each["args"]] })
-        .to eq([["work-queue resume", "--project", "app"], ["workflow status", "wr_1"], ["workflow cancel", "wr_1"]])
+        .to eq([["work-queue resume", "--project", "app"], ["workflow status", "wr_1"], ["work-queue skip", "aaaa1111", "--project", "app"]])
     end
   end
 
@@ -244,7 +244,7 @@ RSpec.describe Workspace::WorkQueueProjectAdvance do
 
       rows = pass
       expect(rows.map { |row| row.values_at("outcome", "reason", "run_id", "workspace") }).to eq([["held", "waiting_agent_input", "wr_1", nil]])
-      expect(argv(rows.first).last).to eq(["workflow cancel", "wr_1"])
+      expect(argv(rows.first).last).to eq(["work-queue skip", "aaaa1111", "--project", "app"])
       expect(item("aaaa1111")).to include("state" => "held", "reason" => "waiting_agent_input")
       expect(store.snapshot["paused"]).to include("reason" => "waiting_agent_input")
       expect(started.size).to eq(1)
@@ -283,7 +283,7 @@ RSpec.describe Workspace::WorkQueueProjectAdvance do
     end
 
     describe "the actions a held row offers" do
-      let(:command) { instance_double(Workspace::Commands::WorkQueue) }
+      let(:command) { instance_double(Workspace::Commands::WorkQueue, skip: [{"outcome" => "skipped"}]) }
       let(:workflow) { instance_double(Workspace::Commands::Workflow, resume: {"outcome" => "resumed"}, cancel: {"outcome" => "cancelled"}, status: {}) }
       let(:focus) { instance_double(Workspace::Commands::Focus).as_null_object }
       # Only the commands a held row can name are wired; every other collaborator the CLI requires is nil.
@@ -324,7 +324,7 @@ RSpec.describe Workspace::WorkQueueProjectAdvance do
           row = pass.first
           expect(row).to include("outcome" => "held", "reason" => (name == "unread") ? "waiting_you" : name)
           row["next_actions"].each { |action| expect_accepted(action) }
-          expect(argv(row).count(["workflow cancel", "wr_1"])).to eq(1), "#{name}: #{argv(row)}"
+          expect(argv(row).count(["work-queue skip", "aaaa1111", "--project", "app"])).to eq(1), "#{name}: #{argv(row)}"
         end
       end
 
@@ -393,6 +393,27 @@ RSpec.describe Workspace::WorkQueueProjectAdvance do
     def project_row = wq_json("status")["queues"].find { |row| row["scope"] == "project" }
 
     def enables(actions) = actions.select { |action| action["action"] == "work-queue enable" }
+
+    it "skips a held item with the action its pass printed, and the next item starts" do
+      wq_json("enable")
+      expect(outcomes(advance_rows)).to eq([["started", "aaaa1111", nil]])
+      edit_run(run_store, "wr_1") do |run|
+        run["state"] = "waiting"
+        run["reason"] = {"code" => "waiting_agent_input", "since" => now.first.iso8601, "details" => {"step" => "build"}}
+      end
+      held = advance_rows.first
+      expect(held).to include("outcome" => "held", "id" => "aaaa1111")
+      action = held["next_actions"].find { |each| each["action"] == "work-queue skip" }
+      expect(action["args"]).to eq(["aaaa1111", "--project", "app"])
+
+      out.truncate(0)
+      out.rewind
+      invocation = Workspace::CLI::Invocation.new(output: gate, error_output: err, exit_handler: FakeExitHandler, help_asked: false, quiet: true, env: {})
+      cli.call("wq", [*action["action"].split.drop(1), *action["args"], "--json"], invocation)
+      expect(JSON.parse(out.string)["results"].first).to include("outcome" => "skipped", "id" => "aaaa1111", "project" => "app")
+
+      expect(outcomes(advance_rows)).to eq([["started", "bbbb2222", nil]])
+    end
 
     it "pauses after one run with --max-runs 1, with the second item still queued" do
       wq_json("enable", "--max-runs", "1")

@@ -2346,4 +2346,140 @@ RSpec.describe Workspace::Commands::WorkQueue do
       expect(output.string).to start_with("Nothing started: bbbb2222 needs aaaa1111 to succeed, but it ended as failed; ")
     end
   end
+  describe "move, skip and cancel with a project" do
+    let(:project_store) { project_stores["api"] }
+    let(:project_advance) { double("project_advance", call: [{"outcome" => "started", "id" => "bbbb2222", "kind" => "workflow", "reason" => nil, "run_id" => "r9", "next_actions" => []}]) }
+    let(:project_command) do
+      described_class.new(store_factory: ->(name) { stores[name] }, history_factory: ->(name) { histories[name] },
+        advance: advance, project_advance: project_advance, project_store_factory: ->(name) { project_stores[name] }, decisions: decisions,
+        run_store: run_store, checkout: checkout, go: go, status_scope: status_scope, agent_ensurer: agent_ensurer, agent_running: agent_running,
+        clock: clock, working_dir: "/repo/api-w", output: output, error_output: error_output, input: input)
+    end
+
+    def project_item(**options)
+      project_store.add(kind: "workflow", spec: {"workflow" => "rpiv"}, **options)[1]["id"]
+    end
+
+    def project_current(state, run_id: "r1", reason: nil)
+      project_store.set_enabled(true)
+      project_item
+      project_store.transaction do |queue|
+        item = queue.claim_next(claimed_by: {"pid" => 1, "started" => nil})
+        queue.record_run(item["id"], claim: item["claim"], run_id: run_id)
+        queue.hold(item["id"], reason: reason, detail: nil) if state == "held"
+        item["id"]
+      end
+    end
+
+    describe "#move" do
+      it "moves an item of the project's own queue and leaves the workspace's alone" do
+        own = queue_item
+        first = project_item
+        second = project_item
+
+        rows = command.move(id: second, project: "api", top: true)
+
+        expect(rows).to eq([{"outcome" => "moved", "id" => second, "position" => 1, "kind" => "workflow", "project" => "api"}])
+        expect(output.string).to eq("Moved #{second} to position 1 in project 'api'.\n")
+        expect(project_store.snapshot["items"].map { |i| i["id"] }).to eq([second, first])
+        expect(store.snapshot["items"].map { |i| i["id"] }).to eq([own])
+      end
+
+      it "refuses with stale_revision when the project's queue changed" do
+        item = project_item
+
+        expect { command.move(id: item, project: "api", top: true, if_revision: 99) }.to raise_error(Workspace::Error) { |e| expect(e.code).to eq("stale_revision") }
+      end
+
+      it "refuses the starting item" do
+        id = project_current("active")
+        project_store.transaction { |queue| queue.items.find { |i| i["id"] == id }["state"] = "starting" }
+        project_item
+
+        expect { command.move(id: id, project: "api", top: true) }.to raise_error(Workspace::Error) { |e| expect(e.code).to eq("item_starting") }
+      end
+    end
+
+    describe "#skip" do
+      it "skips the held item, resumes the project's queue and offers cancel with the run still going" do
+        id = project_current("held", reason: "failed_check")
+        project_store.pause("failed_check")
+
+        row = command.skip(project: "api").first
+
+        expect(row).to include("outcome" => "skipped", "id" => id, "run_id" => "r1", "project" => "api")
+        expect(row["warnings"]).to eq([{"code" => "run_still_going", "message" => "Run r1 is still going in 'api-w'; it keeps that workspace busy until it ends."}])
+        expect(row["next_actions"]).to eq([Workspace::NextAction.build("workflow cancel", "r1")])
+        expect(output.string).to eq("Skipped #{id} in project 'api'; the queue is resumed.\n")
+        expect(project_store.snapshot).to include("paused" => nil, "items" => [])
+        expect(project_store.history.entries.first).to include("id" => id, "outcome" => "skipped")
+        expect(decisions).not_to have_received(:cancel)
+      end
+
+      it "refuses an item that is not held, naming the project and its resume action" do
+        project_item
+
+        expect { command.skip(project: "api") }.to raise_error(Workspace::Error) { |e|
+          expect(e.code).to eq("item_not_held")
+          expect(e.message).to include("project 'api'").and include("Use `work-queue resume --project api`")
+          expect(e.details["next_actions"]).to eq([Workspace::NextAction.build("work-queue resume", "--project", "api")])
+        }
+      end
+
+      it "names the command for an item that is not held, with the project" do
+        active = project_current("active")
+        queued = project_item
+
+        expect { command.skip(id: queued, project: "api") }.to raise_error(Workspace::Error, /`work-queue rm #{queued} --project api`/)
+        expect { command.skip(id: active, project: "api") }.to raise_error(Workspace::Error, /`work-queue cancel #{active} --project api`/)
+      end
+
+      it "refuses a starting item" do
+        project_item
+        project_store.set_enabled(true)
+        project_store.transaction { |queue| queue.claim_next(claimed_by: {"pid" => 1, "started" => nil}) }
+
+        expect { command.skip(project: "api") }.to raise_error(Workspace::Error) { |e| expect(e.code).to eq("item_starting") }
+      end
+    end
+
+    describe "#cancel" do
+      it "cancels the project's current item without resolving a checkout, then pauses" do
+        id = project_current("active")
+
+        rows = command.cancel(project: "api")
+
+        expect(checkout).not_to have_received(:resolve)
+        expect(decisions).to have_received(:cancel).with("r1", actor: "person")
+        expect(rows).to eq([{"outcome" => "cancelled", "id" => id, "position" => nil, "kind" => "workflow", "run_id" => "r1", "project" => "api"}])
+        expect(output.string).to eq("Cancelled #{id} in project 'api'; the queue is paused.\n")
+        expect(project_store.snapshot["paused"]).to include("reason" => "cancelled")
+      end
+
+      it "runs the project's pass with and_continue and leaves no pause" do
+        project_current("held", reason: "failed_check")
+
+        rows = project_command.cancel(project: "api", and_continue: true)
+
+        expect(rows.map { |r| r["outcome"] }).to eq(%w[cancelled started])
+        expect(project_advance).to have_received(:call).with(project: project, members: project.members)
+        expect(project_store.snapshot["paused"]).to be_nil
+      end
+
+      it "refuses a queued item and nothing current, naming the project" do
+        id = project_item
+
+        expect { command.cancel(project: "api") }.to raise_error(Workspace::Error, /Nothing is active in project 'api'/) { |e| expect(e.code).to eq("item_not_active") }
+        expect { command.cancel(id: id, project: "api") }.to raise_error(Workspace::Error, /`work-queue rm #{id} --project api`/) { |e| expect(e.code).to eq("item_not_active") }
+      end
+
+      it "refuses a starting item" do
+        project_item
+        project_store.set_enabled(true)
+        project_store.transaction { |queue| queue.claim_next(claimed_by: {"pid" => 1, "started" => nil}) }
+
+        expect { command.cancel(project: "api") }.to raise_error(Workspace::Error) { |e| expect(e.code).to eq("item_starting") }
+      end
+    end
+  end
 end

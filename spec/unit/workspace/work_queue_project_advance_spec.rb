@@ -408,7 +408,7 @@ RSpec.describe Workspace::WorkQueueProjectAdvance do
       rows = pass
       expect(rows.size).to eq(1)
       expect(rows.first).to include("outcome" => "held", "id" => first, "reason" => "waiting_agent_input", "run_id" => "run-1", "workspace" => nil)
-      expect(actions(rows.first)).to eq([["workflow resume", "run-1"], ["workflow cancel", "run-1"]])
+      expect(actions(rows.first)).to eq([["workflow resume", "run-1"], ["work-queue skip", first, "--project", "app"]])
       expect(store.snapshot["paused"]).to include("reason" => "waiting_agent_input")
 
       store.resume

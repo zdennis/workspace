@@ -51,9 +51,7 @@ module Workspace
       @lock_names = lock_names
       @queue_flags = ->(name) { ["--project", name] }
       @reconcile = WorkQueueReconcile.new(run_store: run_store, lock_holder: lock_holder, status: status, clock: clock,
-        queue_flags: @queue_flags,
-        # `work-queue skip` takes no project's queue; a cancelled run ends its item on the next pass.
-        give_up: ->(item, _name) { NextAction.build("workflow cancel", item.dig("result", "run_id")) })
+        queue_flags: @queue_flags)
       @limits = WorkQueueLimits.new(run_store: run_store)
       @rounds = WorkQueueRounds.new(check: merged_check)
       @clock = clock

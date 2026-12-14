@@ -2340,10 +2340,10 @@ module Workspace
         ]
       },
       "move" => {
-        usage: ["work-queue move ITEM (--before ID | --after ID | --top | --bottom) [--if-revision N] [--name WORKSPACE] [--json]"],
+        usage: ["work-queue move ITEM (--before ID | --after ID | --top | --bottom) [--if-revision N] [--name WORKSPACE | --project [NAME]] [--json]"],
         summary: "Move a queued item",
         about: [WQ_ID, "Give exactly one of --before, --after, --top and --bottom. The running item can't move. Moving an item to where it is says `unchanged`."],
-        options: [NAME_OPT,
+        options: [NAME_OPT, WQ_PROJECT_OPT_ACTION,
           ["--before ID", "Put the item before this item"],
           ["--after ID", "Put the item after this item"],
           ["--top", "Put the item first among the queued ones"],
@@ -2353,21 +2353,23 @@ module Workspace
         examples: [
           ["workspace work-queue move 3fa9 --top", "run this one next"],
           ["workspace work-queue move 3fa9 --after b71c", "place it behind another item"],
+          ["workspace work-queue move 3fa9 --top --project api", "run this one next from the project's own queue"],
           ["workspace work-queue move 3fa9 --bottom --if-revision 12", "only if nobody changed the queue since you read revision 12"]
         ]
       },
       "cancel" => {
-        usage: ["work-queue cancel [ITEM] [--and-continue] [--name WORKSPACE] [--json]"],
+        usage: ["work-queue cancel [ITEM] [--and-continue] [--name WORKSPACE | --project [NAME]] [--json]"],
         summary: "Cancel the running item and pause the queue",
         about: [
           "With no ITEM it is the item that is starting, active or held. Its workflow run is cancelled and the item",
           "goes to history as `cancelled`; the queue pauses until `work-queue resume`. With --and-continue it does not",
           "pause, and one pass starts the next item. A queued item is removed with `work-queue rm`."
         ],
-        options: [NAME_OPT, ["--and-continue", "Go on to the next item instead of pausing the queue"], JSON_OPT],
+        options: [NAME_OPT, WQ_PROJECT_OPT_ACTION, ["--and-continue", "Go on to the next item instead of pausing the queue"], JSON_OPT],
         examples: [
           ["workspace work-queue cancel", "stop the running item and hold the queue"],
           ["workspace work-queue cancel --and-continue", "stop it and start the next one"],
+          ["workspace work-queue cancel --project api --and-continue", "the same for the project's own queue; one project pass starts the next item"],
           ["workspace work-queue cancel 3fa9 --json", "for a script: the cancelled item's row"]
         ]
       },
@@ -2436,17 +2438,20 @@ module Workspace
         ]
       },
       "skip" => {
-        usage: ["work-queue skip [ITEM] [--name WORKSPACE] [--json]"],
+        usage: ["work-queue skip [ITEM] [--name WORKSPACE | --project [NAME]] [--json]"],
         summary: "Skip the held item and clear the pause",
         about: [
           "The held item goes to history as `skipped` and the queue resumes; its workflow run is left alone, and a warning",
           "says so when it still goes (`workspace workflow cancel RUN` ends it). A run in the queue's own workspace blocks",
-          "the next start until it ends; one in the item's own worktree (`work-queue add --worktree`) does not."
+          "the next start until it ends; one in the item's own worktree (`work-queue add --worktree`) does not. On a",
+          "project's own queue (--project) a run that still goes keeps its workspace busy until it ends; another",
+          "member may take the next item."
         ],
-        options: [NAME_OPT, JSON_OPT],
+        options: [NAME_OPT, WQ_PROJECT_OPT_ACTION, JSON_OPT],
         examples: [
           ["workspace work-queue skip", "give up on the held item and move on"],
           ["workspace work-queue skip 3fa9", "name the item"],
+          ["workspace work-queue skip 3fa9 --project api", "the same for an item of the project's own queue"],
           ["workspace work-queue skip --json", "for a script: the row has the run id and a next action"]
         ]
       },

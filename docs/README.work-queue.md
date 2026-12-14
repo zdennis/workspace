@@ -13,12 +13,12 @@ workspace work-queue show ITEM [--name WORKSPACE | --project [NAME]] [--json]
 workspace work-queue active [--name WORKSPACE | --project [NAME]] [--watch [--interval SECONDS]] [--json]
 workspace work-queue graph [--name WORKSPACE | --project [NAME]] [--json]
 workspace work-queue rm ITEM... [--name WORKSPACE | --project [NAME]] [--json]
-workspace work-queue move ITEM (--before ID | --after ID | --top | --bottom) [--if-revision N] [--name WORKSPACE] [--json]
-workspace work-queue cancel [ITEM] [--and-continue] [--name WORKSPACE] [--json]
+workspace work-queue move ITEM (--before ID | --after ID | --top | --bottom) [--if-revision N] [--name WORKSPACE | --project [NAME]] [--json]
+workspace work-queue cancel [ITEM] [--and-continue] [--name WORKSPACE | --project [NAME]] [--json]
 workspace work-queue enable [--max-runs N] [--max-tokens N] [--name WORKSPACE | --project [NAME]] [--json]
 workspace work-queue disable [--name WORKSPACE | --project [NAME]] [--json]
 workspace work-queue resume [--name WORKSPACE | --project [NAME]] [--json]
-workspace work-queue skip [ITEM] [--name WORKSPACE] [--json]
+workspace work-queue skip [ITEM] [--name WORKSPACE | --project [NAME]] [--json]
 workspace work-queue advance [--name WORKSPACE | --project [NAME]] [--json]
 workspace work-queue status [--name WORKSPACE | --project [NAME]] [--json]
 workspace work-queue history list [--since DATE] [--before DATE] [--state STATE] [--name WORKSPACE | --project [NAME]] [--json]
@@ -35,7 +35,7 @@ A verb takes only the flags its own usage line and the table name; a flag it doe
 | Option | Description |
 |--------|-------------|
 | `--name NAME` | Workspace whose queue to use (default: detected from the current directory) |
-| `--project [NAME]` | `list`, `status` and `history list`: every workspace of a project (NAME, or the project of the current workspace), read only. `add`, `rm`, `enable`, `disable`, `resume`, `advance` and `history show`: the project's own queue. Excludes `--name` |
+| `--project [NAME]` | `list`, `status` and `history list`: every workspace of a project (NAME, or the project of the current workspace), read only. `add`, `rm`, `move`, `skip`, `cancel`, `enable`, `disable`, `resume`, `advance` and `history show`: the project's own queue. Excludes `--name` |
 | `--target WS` | `add --project`: the member workspace the item runs in, or `any` (the default) to let the pass pick one |
 | `--top` | `add`: put the item first among the queued ones. `move`: move it there |
 | `--bottom` | `move`: move the item to the end |
@@ -149,7 +149,7 @@ To go on:
 
 - Fix the work in the run: `workspace workflow resume RUN`. The queue stays paused until `work-queue resume`.
 - Put the checkout back (branch, commits, changes). The item's `detail` then says `cleared`. Run `workspace work-queue resume --name WORKSPACE` (or `--project NAME` for a project queue); the next pass ends the run and goes on. While the queue is paused over this item no pass ends the run, since you may be about to resume it.
-- Give up on the item. A workspace queue: `workspace work-queue skip --name WORKSPACE`, then `workspace workflow cancel RUN`. A project queue has no `skip`: `workspace workflow cancel RUN`, then `workspace work-queue resume --project NAME`.
+- Give up on the item. A workspace queue: `workspace work-queue skip --name WORKSPACE`, then `workspace workflow cancel RUN`. A project queue: `workspace work-queue skip --project NAME`, then `workspace workflow cancel RUN`.
 
 #### Holds and pauses
 
@@ -169,7 +169,7 @@ An open `workspace ask` neither holds the item nor hides a stop. Some holds wait
 
 ### What `skip` does to a run that is still going
 
-`skip` finishes the held item as `skipped`, clears the pause and never touches its run. A run still going in the queue's workspace blocks the next start (a pass refuses with `run_going`); one in an item's own worktree does not. While the run goes, the `skip` row carries a warning and a `workflow cancel RUN` next action; run that to end the run. `skip` without a held item fails with `item_not_held`.
+`skip` finishes the held item as `skipped`, clears the pause and never touches its run. A run still going in the queue's workspace blocks the next start (a pass refuses with `run_going`); one in an item's own worktree does not. On a project's own queue (`--project`) a run that still goes keeps its workspace busy until it ends; another member may take the next item. While the run goes, the `skip` row carries a warning and a `workflow cancel RUN` next action; run that to end the run. `skip` without a held item fails with `item_not_held`.
 
 ### `go` items need a linked worktree workspace
 
@@ -249,7 +249,7 @@ What to do depends on where the needed item came from:
 - **Added by hand.** Queueing it again gives it a new id, and the waiting item still names the old one. Remove the waiting item and add it again with `--needs` and the new id.
 - **No longer needed**, say because you did the work yourself. Remove the waiting item and add it again without the need. For a task, `rm` its item, take the need out of the list's file and add the file with `--from`.
 
-To remove an item from a project's queue, give `rm` the queue: `work-queue rm ITEM --project NAME`. `show` and `active` read a project's queue the same way, and the actions they print then name `--project NAME`.
+To remove an item from a project's queue, give `rm` the queue: `work-queue rm ITEM --project NAME`. `move`, `skip`, `cancel`, `show` and `active` take the project's queue the same way, and the actions they print then name `--project NAME`. `cancel --project` resolves no checkout; with `--and-continue` it runs one project pass.
 
 `rm` warns when it removes an item that others need and names them (`needed_item_removed`). `add --needs` warns when a need has already failed (`need_failed`). Both still do what you asked.
 

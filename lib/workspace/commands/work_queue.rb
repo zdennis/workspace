@@ -221,11 +221,11 @@ module Workspace
       # @param if_revision [Integer, nil] refuse unless the queue is at this revision
       # @return [Array<Hash>] one row: `moved` or `unchanged`
       # @raise [Workspace::Error] `stale_revision`, `item_starting`, `item_active`, `unknown_queue_item` or `ambiguous_queue_item`
-      def move(id:, name: nil, before: nil, after: nil, top: false, bottom: false, if_revision: nil)
-        workspace = workspace_of(name)
-        outcome, item, place = @store_factory.call(workspace).move(id, before: before, after: after, top: top, bottom: bottom, if_revision: if_revision)
-        @output.puts((outcome == :moved) ? "Moved #{item["id"]} to position #{place} in '#{workspace}'." : "Item #{item["id"]} is already there.")
-        [row(outcome.to_s, item, place)]
+      def move(id:, name: nil, project: nil, before: nil, after: nil, top: false, bottom: false, if_revision: nil)
+        owner, label, store, = queue_of(name, project, "move")
+        outcome, item, place = store.move(id, before: before, after: after, top: top, bottom: bottom, if_revision: if_revision)
+        @output.puts((outcome == :moved) ? "Moved #{item["id"]} to position #{place} in #{label}." : "Item #{item["id"]} is already there.")
+        [row(outcome.to_s, item, place).merge(owner.slice("project"))]
       end
 
       # Turns the queue on for a workspace and makes sure its agent daemon runs, which then advances the queue;
@@ -280,19 +280,21 @@ module Workspace
       #   `checkout` and `worktree_kept` as {#advance} gives them
       # @raise [Workspace::Error] `item_not_held` for none held (or a given item that is not held), `item_starting`,
       #   `unknown_queue_item` or `ambiguous_queue_item`
-      def skip(id: nil, name: nil)
-        workspace = workspace_of(name)
-        item = @store_factory.call(workspace).transaction do |queue|
-          held = skippable(queue, id, workspace)
+      def skip(id: nil, name: nil, project: nil)
+        owner, label, store, _history, flags = queue_of(name, project, "skip")
+        item = store.transaction do |queue|
+          held = skippable(queue, id, label, flags)
           queue.finish(held["id"], outcome: "skipped", reason: held["reason"])
           queue.resume
           JSON.parse(JSON.generate(held))
         end
         run_id = item.dig("result", "run_id")
-        @output.puts "Skipped #{item["id"]} in '#{workspace}'; the queue is resumed."
-        result = with_kept_worktree(row("skipped", item, nil).merge("run_id" => run_id), item)
+        @output.puts "Skipped #{item["id"]} in #{label}; the queue is resumed."
+        result = with_kept_worktree(row("skipped", item, nil).merge("run_id" => run_id).merge(owner.slice("project")), item)
         if (run = going_run(run_id))
-          message = if run.workspace == workspace
+          message = if project
+            "Run #{run_id} is still going in '#{run.workspace}'; it keeps that workspace busy until it ends."
+          elsif run.workspace == owner["workspace"]
             "Run #{run_id} is still going and blocks the next start until it ends."
           else
             "Run #{run_id} is still going in '#{run.workspace}'; it does not block the next start."
@@ -312,20 +314,19 @@ module Workspace
       #   pass's rows with `and_continue`
       # @raise [Workspace::Error] `item_not_active` for a queued item or none current, `item_starting`,
       #   `unknown_queue_item` or `ambiguous_queue_item`
-      def cancel(id: nil, name: nil, and_continue: false)
-        found = checkout_of(name, allow_detached: and_continue)
-        workspace = found["workspace"]
-        store = @store_factory.call(workspace)
-        item = store.transaction { |queue| JSON.parse(JSON.generate(cancellable(queue, id, workspace))) }
+      def cancel(id: nil, name: nil, project: nil, and_continue: false)
+        found = project ? nil : checkout_of(name, allow_detached: and_continue)
+        owner, label, store, _history, flags = queue_of(found&.dig("workspace"), project, "cancel")
+        item = store.transaction { |queue| JSON.parse(JSON.generate(cancellable(queue, id, label, flags))) }
         run_id = item.dig("result", "run_id")
         @decisions.cancel(run_id, actor: "person") if going_run(run_id)
         store.transaction do |queue|
           queue.finish(item["id"], outcome: "cancelled", reason: "cancelled") if queue.items.any? { |i| i["id"] == item["id"] }
           and_continue ? queue.resume : queue.pause("cancelled")
         end
-        @output.puts "Cancelled #{item["id"]} in '#{workspace}'#{and_continue ? "." : "; the queue is paused."}"
-        rows = [with_kept_worktree(row("cancelled", item, nil).merge("run_id" => run_id), item)]
-        rows.concat(run_pass(found)) if and_continue
+        @output.puts "Cancelled #{item["id"]} in #{label}#{and_continue ? "." : "; the queue is paused."}"
+        rows = [with_kept_worktree(row("cancelled", item, nil).merge("run_id" => run_id).merge(owner.slice("project")), item)]
+        rows.concat(project ? project_pass(project) : run_pass(found)) if and_continue
         rows
       end
 
@@ -1035,8 +1036,7 @@ module Workspace
         {"outcome" => outcome, "id" => item&.dig("id"), "position" => position, "kind" => item&.dig("kind")}
       end
 
-      def skippable(queue, id, workspace)
-        flags = queue_flags(workspace, false)
+      def skippable(queue, id, label, flags)
         at_limit = WorkQueueLimits.at_limit?(queue.paused)
         action = at_limit ? enable_action_of(queue, flags) : NextAction.build("work-queue resume", *flags)
         item = id ? queue.find(id) : queue.items.find { |i| i["state"] == "held" }
@@ -1044,20 +1044,21 @@ module Workspace
         raise starting(item) if item&.dig("state") == "starting"
         return item if item&.dig("state") == "held"
         message = if item
-          "Item #{item["id"]} is #{item["state"]}, not held; skip takes the held item. Use rm for a queued one."
+          instead = (item["state"] == "queued") ? "rm" : "cancel"
+          "Item #{item["id"]} is #{item["state"]}, not held; skip takes the held item. Use `work-queue #{instead} #{item["id"]} #{flags.join(" ")}`."
         elsif at_limit
-          "No item is held in '#{workspace}'; its queue is paused at its limit#{limit_figures(@limits.paused_reading(queue.paused, queue.limits))}. #{go_on(action)}"
+          "No item is held in #{label}; its queue is paused at its limit#{limit_figures(@limits.paused_reading(queue.paused, queue.limits))}. #{go_on(action)}"
         else
-          "No item is held in '#{workspace}'; a failed run that ended has already gone to history. Use work-queue resume to clear a pause."
+          "No item is held in #{label}; a failed run that ended has already gone to history. Use `work-queue resume #{flags.join(" ")}` to clear a pause."
         end
         raise Workspace::Error.new(message, code: "item_not_held", details: {"id" => item&.dig("id"), "state" => item&.dig("state"), "next_actions" => [action]})
       end
 
-      def cancellable(queue, id, workspace)
+      def cancellable(queue, id, label, flags)
         item = id ? queue.find(id) : queue.current
         raise starting(item) if item&.dig("state") == "starting"
         return item if item && item["state"] != "queued"
-        message = item ? "Item #{item["id"]} is only queued; use rm to remove it." : "Nothing is active in '#{workspace}' to cancel."
+        message = item ? "Item #{item["id"]} is only queued; use `work-queue rm #{item["id"]} #{flags.join(" ")}` to remove it." : "Nothing is active in #{label} to cancel."
         raise Workspace::Error.new(message, code: "item_not_active", details: {"id" => item&.dig("id"), "state" => item&.dig("state")})
       end
 

@@ -331,7 +331,7 @@ RSpec.describe Workspace::CLI::WorkQueue do
       it "moves for #{flags.join(" ")}" do
         run("move", "3fa9", *flags)
 
-        expect(command).to have_received(:move).with(id: "3fa9", name: nil, if_revision: nil, **expected)
+        expect(command).to have_received(:move).with(id: "3fa9", name: nil, project: nil, if_revision: nil, **expected)
       end
     end
 
@@ -339,6 +339,13 @@ RSpec.describe Workspace::CLI::WorkQueue do
       run("move", "3fa9", "--top", "--if-revision", "7")
 
       expect(command).to have_received(:move).with(hash_including(if_revision: 7))
+    end
+
+    it "moves in a project's own queue with --project" do
+      run("move", "3fa9", "--top", "--project", "api")
+
+      expect(command).to have_received(:move).with(hash_including(id: "3fa9", name: nil, project: "api", top: true))
+      expect(usage_error("move", "3fa9", "--top", "--name", "a", "--project", "api")).to include("Give only one of --name and --project")
     end
 
     it "refuses no position, two positions, no id and a bad revision" do
@@ -354,16 +361,24 @@ RSpec.describe Workspace::CLI::WorkQueue do
       run("cancel")
       run("cancel", "3fa9", "--and-continue")
 
-      expect(command).to have_received(:cancel).with(id: nil, name: nil, and_continue: false)
-      expect(command).to have_received(:cancel).with(id: "3fa9", name: nil, and_continue: true)
+      expect(command).to have_received(:cancel).with(id: nil, name: nil, project: nil, and_continue: false)
+      expect(command).to have_received(:cancel).with(id: "3fa9", name: nil, project: nil, and_continue: true)
     end
 
     it "skips the held item or one by id" do
       run("skip")
       run("skip", "3fa9")
 
-      expect(command).to have_received(:skip).with(id: nil, name: nil)
-      expect(command).to have_received(:skip).with(id: "3fa9", name: nil)
+      expect(command).to have_received(:skip).with(id: nil, name: nil, project: nil)
+      expect(command).to have_received(:skip).with(id: "3fa9", name: nil, project: nil)
+    end
+
+    it "skips and cancels in a project's own queue with --project" do
+      run("skip", "3fa9", "--project", "api")
+      run("cancel", "--project", "api", "--and-continue")
+
+      expect(command).to have_received(:skip).with(id: "3fa9", name: nil, project: "api")
+      expect(command).to have_received(:cancel).with(id: nil, name: nil, project: "api", and_continue: true)
     end
 
     it "removes every id given" do
@@ -432,7 +447,7 @@ RSpec.describe Workspace::CLI::WorkQueue do
 
     it "refuses a flag that does not belong to the verb" do
       expect(usage_error("enable", "--top")).to include("--top does not apply to 'work-queue enable'")
-      expect(usage_error("cancel", "--and-continue", "--project")).to include("does not apply")
+      expect(usage_error("history", "clear", "--all", "--project")).to include("does not apply")
       expect(usage_error("bogus")).to include("Unknown work-queue subcommand")
     end
   end

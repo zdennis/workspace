@@ -21,12 +21,12 @@ Usage: workspace work-queue add workflow ID [--ref REF] [--prompt TEXT] [--input
        workspace work-queue active [--name WORKSPACE | --project [NAME]] [--watch [--interval SECONDS]] [--json]
        workspace work-queue graph [--name WORKSPACE | --project [NAME]] [--json]
        workspace work-queue rm ITEM... [--name WORKSPACE | --project [NAME]] [--json]
-       workspace work-queue move ITEM (--before ID | --after ID | --top | --bottom) [--if-revision N] [--name WORKSPACE] [--json]
-       workspace work-queue cancel [ITEM] [--and-continue] [--name WORKSPACE] [--json]
+       workspace work-queue move ITEM (--before ID | --after ID | --top | --bottom) [--if-revision N] [--name WORKSPACE | --project [NAME]] [--json]
+       workspace work-queue cancel [ITEM] [--and-continue] [--name WORKSPACE | --project [NAME]] [--json]
        workspace work-queue enable [--max-runs N] [--max-tokens N] [--name WORKSPACE | --project [NAME]] [--json]
        workspace work-queue disable [--name WORKSPACE | --project [NAME]] [--json]
        workspace work-queue resume [--name WORKSPACE | --project [NAME]] [--json]
-       workspace work-queue skip [ITEM] [--name WORKSPACE] [--json]
+       workspace work-queue skip [ITEM] [--name WORKSPACE | --project [NAME]] [--json]
        workspace work-queue advance [--name WORKSPACE | --project [NAME]] [--json]
        workspace work-queue status [--name WORKSPACE | --project [NAME]] [--json]
        workspace work-queue history list [--since DATE] [--before DATE] [--state STATE] [--name WORKSPACE | --project [NAME]] [--json]
@@ -58,7 +58,7 @@ Subcommands:
 Run `workspace work-queue VERB --help` for a verb's options.
 
         --name NAME                  Workspace whose queue to use (default: detected from the current directory)
-        --project [NAME]             list, status and history list: every workspace of a project (read only); show, active, add, rm, advance, enable, disable and resume: the project's own queue
+        --project [NAME]             list, status and history list: every workspace of a project (read only); show, active, add, rm, move, skip, cancel, advance, enable, disable and resume: the project's own queue
         --target WS                  add --project: the member workspace to run the item in, or any (the default)
         --top                        add: put the item first among the queued ones; move: move it there
         --bottom                     move: move the item to the end

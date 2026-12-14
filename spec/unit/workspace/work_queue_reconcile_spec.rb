@@ -282,6 +282,15 @@ RSpec.describe Workspace::WorkQueueReconcile do
       end
     end
 
+    it "builds the skip action with the queue's own flags" do
+      project_reconcile = described_class.new(run_store: run_store, lock_holder: lock_holder, status: status, clock: clock, queue_flags: ->(name) { ["--project", name] })
+      a_run(step: gate)
+      held("stalled")
+      row = store.transaction { |queue| project_reconcile.check_run(queue, queue.current, "app", seen: nil) }
+
+      expect(argv(row)).to eq([["workflow status", "r1"], ["work-queue skip", "aaaa1111", "--project", "app"]])
+    end
+
     it "keeps an item held for another stop under its reason when the look can't be used, though its step waits at a gate" do
       a_run(step: gate)
       held("stalled")
