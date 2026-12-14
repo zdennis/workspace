@@ -4874,10 +4874,16 @@ module Workspace
         opts.separator "(and reported) rather than removed; the rest are still pruned. --force"
         opts.separator "removes those anyway, along with skipping the confirmation prompt."
         opts.separator ""
+        opts.separator "A candidate with work queue items that would never start, or whose run is"
+        opts.separator "going, is skipped too, and the items are named. --force ends the items, and"
+        opts.separator "queued ones are cancelled. prune ends no workflow run, so a run that is"
+        opts.separator "going is not ended, and the output names it. A candidate with an item that"
+        opts.separator "is being started right now is skipped with --force too."
+        opts.separator ""
         opts.separator "--json removes every selected worktree without asking; narrow it with"
-        opts.separator "--name or preview it with --dry-run (which runs the same unsaved-work check)."
-        opts.separator "With --json the confirmation is skipped but the unsaved-work check still"
-        opts.separator "runs. Output is one action document (see docs/README.prune.md); the scan"
+        opts.separator "--name or preview it with --dry-run (which runs the same checks). With"
+        opts.separator "--json the confirmation is skipped but the unsaved-work and work queue checks"
+        opts.separator "still run. Output is one action document (see docs/README.prune.md); the scan"
         opts.separator "text goes to stderr. Exit 0 when every selected candidate was removed (or"
         opts.separator "on a dry run), 3 when some were skipped or failed, 1 when none were removed."
         opts.separator ""
@@ -4887,7 +4893,7 @@ module Workspace
         opts.on("--dry-run", "Show what would be removed without making changes") do
           dry_run = true
         end
-        opts.on("-f", "--force", "Skip confirmation, and skip the uncommitted/unpushed-work check") do
+        opts.on("-f", "--force", "Skip confirmation and the uncommitted/unpushed-work check, and end work queue items") do
           force = true
         end
         opts.on("--name NAME", "Prune only this workspace (repeatable; others are not_selected)") { |v| names << v }
@@ -4897,8 +4903,8 @@ module Workspace
         opts.separator "  workspace prune    # remove the worktree workspaces whose pull request is closed or merged, or whose directory is gone, after a confirmation"
         opts.separator "  workspace prune --dry-run    # see what would be pruned without changing anything"
         opts.separator "  workspace prune --dry-run --json    # the candidates as rows, outcome would_remove"
-        opts.separator "  workspace prune --json --name=feat-a --name=feat-b    # prune two without asking; one with unsaved work is skipped"
-        opts.separator "  workspace prune --force    # prune without asking, removing candidates with unsaved work too"
+        opts.separator "  workspace prune --json --name=feat-a --name=feat-b    # prune two without asking; one with unsaved work or work queue items is skipped"
+        opts.separator "  workspace prune --force    # prune without asking, removing candidates with unsaved work too and ending their work queue items"
       end
       parser.parse!(args)
 
@@ -4908,7 +4914,8 @@ module Workspace
       end
 
       run_action("prune", json: true) do
-        rows = @prune_command.call_structured(dry_run: dry_run, force: force, names: names)
+        warnings = []
+        rows = @prune_command.call_structured(dry_run: dry_run, force: force, names: names) { |warning| warnings << warning }
         chosen = rows.reject { |r| r["outcome"] == "not_selected" }
         removed = chosen.count { |r| %w[removed would_remove].include?(r["outcome"]) }
         status = if dry_run && chosen.none? { |r| r["outcome"] == "failed" }
@@ -4918,7 +4925,7 @@ module Workspace
         else
           removed.zero? ? "failed" : "partial"
         end
-        {results: rows, status: status}
+        {results: rows, status: status, warnings: warnings}
       end
     end
 

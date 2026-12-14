@@ -369,16 +369,17 @@ module Workspace
           end
           found = @kill_command.queued_work(m.workspace)
           # After the others: what `overridden_reason` answers decides how the member is killed.
-          blockers = blockers_for(m, check, lock_error) + queue_blockers(m, found)
+          blockers = blockers_for(m, check, lock_error) + queue_blockers(m, check, found)
           [m, check.merge(queue: found, blockers: blockers)]
         end
       end
 
       # A start under way hides the other items from {Kill.queued_work_error}, so it is asked again without.
-      def queue_blockers(member, found)
+      def queue_blockers(member, check, found)
+        pass = check[:unsaved] == "unknown" || !check[:branch].nil?
         [found, found.merge(starting: [])].uniq.filter_map do |each|
-          next unless (error = Kill.queued_work_error(member.workspace, each))
-          first, *lines = Kill.queued_work_lines(member.workspace, each)
+          next unless (error = Kill.queued_work_error(member.workspace, each, pass: pass))
+          first, *lines = Kill.queued_work_lines(member.workspace, each, pass: pass)
           {reason: error.code, override: (error.code == "queued_work") ? :force : nil, message: first.chomp("."), lines: lines,
            details: error.details.slice("items", "unreadable", "next_actions")}
         end

@@ -74,7 +74,7 @@ An item in the workspace's [work queue](README.work-queue.md), or one in a proje
 |------|-------------------|------------------------------|
 | queued, also on hold | refuses (`queued_work`) | `cancelled`, reason `workspace_gone` |
 | being started right now | refuses (`item_starting`), also with `--force` | |
-| marked as starting, but the process that was starting it is gone | refuses; judged by its run if it made one | `cancelled`, reason `workspace_gone`; `skipped` with a warning while some run file can't be read, as its run may be in that file |
+| marked as starting, but the process that was starting it is gone | refuses; judged by its run if it made one. `work-queue advance` settles it, but only in a checkout that is on a branch; elsewhere only `--force` takes it out | `cancelled`, reason `workspace_gone`; `skipped` with a warning while some run file can't be read, as its run may be in that file |
 | its run is going in this workspace | goes ahead | `cancelled`, reason `workspace_gone`; the run is cancelled too |
 | its run is going in another workspace, as with `--worktree` | refuses, naming the run and its workspace | `skipped`, reason `workspace_gone`; the run goes on |
 | its run has ended | goes ahead | as the run ended |

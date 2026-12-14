@@ -1442,7 +1442,7 @@ RSpec.describe Workspace::Commands::Kill, "work queue items" do
   let(:name) { "app.worktree-x" }
   let(:config_path) { File.join(tmpdir, "workspace.#{name}.yml") }
   let(:project_config) { double("project_config", remove: nil, config_path_for: config_path) }
-  let(:git) { double("git", worktree_exists?: true, unsaved_work: nil, remove_worktree: nil) }
+  let(:git) { double("git", worktree_exists?: true, unsaved_work: nil, remove_worktree: nil, worktree_branch: "fix") }
   let(:dev) { double("dev", down_when_held: {stopped: false, exit_code: 0}) }
   let(:stop_command) { double("stop_command", call: []) }
   let(:runs) { double("workflow_runs", workspace_killed: {"cancelled" => [], "failed" => []}) }
@@ -1527,6 +1527,17 @@ RSpec.describe Workspace::Commands::Kill, "work queue items" do
     why = "It settles the item whose start died, and may start the next item of the queue."
     expect(error.details["next_actions"]).to eq([Workspace::NextAction.build("work-queue advance", "--name", name, why: why)])
     expect(error.message).to include("aaaa1111 (rpiv fix login) is marked as starting, but the process that was starting it is gone (advance settles it, and may start the next item of the queue)\n")
+  end
+
+  it "offers no pass of its own queue when its checkout is on no branch, where a pass refuses, but one of a project's" do
+    allow(git).to receive(:worktree_branch).with("/path/to/worktree").and_return(nil)
+    found[:items] = [queued("aaaa1111", state: "starting"), queued("bbbb2222", state: "starting", queue: app)]
+
+    error = refusal(confirm: false)
+
+    expect(error.details["next_actions"].map { |action| action["args"] }).to eq([["--project", "app"]])
+    expect(error.message).to include("aaaa1111 (rpiv fix login) is marked as starting, but the process that was starting it is gone (only --force takes it out of the queue, as no pass can run in this checkout)\n",
+      "bbbb2222 (rpiv fix login) is marked as starting, but the process that was starting it is gone in the queue of project app (advance settles it, and may start the next item of the queue)\n")
   end
 
   [false, true].each do |force|
@@ -1741,6 +1752,17 @@ RSpec.describe Workspace::Commands::Kill, "work queue items" do
         "skips work queue item eeee5555 (rpiv fix login); its run wr_3 can't be read, so it may still be going"
       ])
     end
+  end
+
+  it "does not say that a run in the removed workspace ends, or still goes there, for a command that ends no run" do
+    items = [queued("aaaa1111", state: "active", run_id: "wr_1", run_workspace: name)]
+    expect(described_class.queue_plan_lines(items, removed: [name], ends_runs: false)).to eq(["skips work queue item aaaa1111 (rpiv fix login); its run wr_1 is not ended, though '#{name}' is removed"])
+
+    ended[:items] = [{"id" => "aaaa1111", "what" => "rpiv", "outcome" => "skipped", "reason" => "workspace_gone", "run_id" => "wr_1", "queue" => own}]
+    ended[:runs_going] = [{"run_id" => "wr_1", "workspace" => name, "id" => "aaaa1111", "queue" => own}]
+    sentence = "Run wr_1 of work queue item aaaa1111 was going in '#{name}', which is now removed; the run was not ended."
+    expect(described_class.queue_lines(ended, gone: [name])).to include("Warning: #{sentence} End it with: workspace workflow cancel wr_1")
+    expect(described_class.queue_row(ended, gone: [name])[:warnings]).to eq([{"code" => "run_still_going", "message" => sentence}])
   end
 
   it "names in .queue_lines a run that could not be ended, for a caller whose kill was quiet" do

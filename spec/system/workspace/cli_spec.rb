@@ -10687,6 +10687,27 @@ RSpec.describe Workspace::CLI do
         expect(parse_one(raw)).to include("status" => "failed")
       end
 
+      it "counts skipped_queued as it does skipped_unsaved, and exits 0 for it on a dry run" do
+        rows = [prune_row("a", "removed"), prune_row("b", "skipped_queued", error: "queued_work")]
+        [[rows, [], 3, "partial"], [rows.drop(1), [], 1, "failed"], [rows.drop(1), ["--dry-run"], 0, "dry_run"]].each do |given, flags, exit_code, status|
+          cli, raw, = action_cli(prune_command: double("prune", call_structured: given))
+
+          expect(exit_status { cli.run(["prune", "--json", *flags]) }).to eq(exit_code)
+
+          expect(parse_one(raw)).to include("status" => status, "summary" => include("skipped_queued" => 1))
+        end
+      end
+
+      it "puts what prune yields about a queue in warnings" do
+        prune = double("prune")
+        allow(prune).to receive(:call_structured).and_yield("the queue of app can't be read").and_return([prune_row("a", "removed")])
+        cli, raw, = action_cli(prune_command: prune)
+
+        expect(exit_status { cli.run(["prune", "--json"]) }).to eq(0)
+
+        expect(parse_one(raw)["warnings"]).to eq(["the queue of app can't be read"])
+      end
+
       it "with --dry-run reports status dry_run and exit 0, and passes --force through" do
         prune = double("prune", call_structured: [prune_row("a", "would_remove")])
         cli, raw, = action_cli(prune_command: prune)

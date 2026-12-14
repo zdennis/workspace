@@ -308,13 +308,13 @@ RSpec.describe "the next actions of the work queue" do
     (out.string.lines + err.string.lines).filter_map { |line| parsed(line) } + [refusal].compact
   end
 
-  # The actions of every verb, and of `kill`, in every state, for a workspace's queue and a project's:
+  # The actions of every verb, and of `kill` and `prune`, in every state, for a workspace's queue and a project's:
   # `[state, scope, action]`.
   def gathered
     WorkQueueNextActionsSpec::STATES.flat_map do |state|
       WorkQueueNextActionsSpec::SCOPES.keys.flat_map do |scope|
         documents = in_state(state, scope) { WorkQueueNextActionsSpec::VERBS.flat_map { |words| documents_of(words) } }
-        documents += ["api-w", "api-w-own"].flat_map { |run_workspace| kill_documents(state, scope, run_workspace) }
+        documents += ["api-w", "api-w-own"].flat_map { |run_workspace| kill_documents(state, scope, run_workspace) + prune_documents(state, scope, run_workspace) }
         documents.flat_map { |doc| actions_in(doc) }.map { |action| [state, scope, action] }
       end
     end
@@ -329,20 +329,38 @@ RSpec.describe "the next actions of the work queue" do
   # What a kill of api-w answers about the queue in +state+, its items pinned there and its run going in
   # +run_workspace+: the details of its refusal, and the row of a forced one.
   def kill_documents(state, scope, run_workspace)
-    in_state(state, scope) do
-      @store.transaction { |queue| queue.items.each { |item| item["target"] = "api-w" } } if scope == "project"
-      @run_store.going.each { |run| edit_run(@run_store, run.id) { |hash| hash["workspace"] = run_workspace } }
+    for_removal(state, scope, run_workspace) do
       kill = killer
       [kill_details(kill, force: false), kill_details(kill, force: true), Workspace::Commands::Kill.queue_row(kill.leftovers_result&.dig(:queue)).transform_keys(&:to_s)]
     end
   end
 
+  # The row of api-w that a prune gives, and the one of a forced prune.
+  def prune_documents(state, scope, run_workspace)
+    for_removal(state, scope, run_workspace) do
+      prune = Workspace::Commands::Prune.new(state: double("state", :load => nil, :keys => [], :save => nil, :[] => nil), project_config: double("config", available_projects: ["api-w"], project_root_for: File.join(@root, "gone"), remove: nil),
+        project_settings: double("settings", remove: nil), git: double("git", worktree_exists?: false), stop_command: double("stop"), leftovers: leftovers, output: StringIO.new)
+      [false, true].flat_map { |force| prune.call_structured(force: force) }
+    end
+  end
+
+  def for_removal(state, scope, run_workspace)
+    in_state(state, scope) do
+      @store.transaction { |queue| queue.items.each { |item| item["target"] = "api-w" } } if scope == "project"
+      @run_store.going.each { |run| edit_run(@run_store, run.id) { |hash| hash["workspace"] = run_workspace } }
+      yield
+    end
+  end
+
+  def leftovers
+    Workspace::WorkspaceLeftovers.new(inbox_for: ->(_) { double("inbox", resolve_all: []) }, ask_store_for: ->(_) { double("asks", withdraw_all: []) },
+      queue_store_for: ->(name) { @stores[name] }, project_queues: -> { @project_stores }, reconcile: @reconcile, run_store: @run_store)
+  end
+
   def killer
     config_path = File.join(@root, "api-w.yml")
     File.write(config_path, "root: #{@work_path}\n")
-    leftovers = Workspace::WorkspaceLeftovers.new(inbox_for: ->(_) { double("inbox", resolve_all: []) }, ask_store_for: ->(_) { double("asks", withdraw_all: []) },
-      queue_store_for: ->(name) { @stores[name] }, project_queues: -> { @project_stores }, reconcile: @reconcile, run_store: @run_store)
-    Workspace::Commands::Kill.new(git: double("git", worktree_exists?: true, unsaved_work: nil, remove_worktree: nil), project_config: double("config", config_path_for: config_path, remove: nil),
+    Workspace::Commands::Kill.new(git: double("git", worktree_exists?: true, unsaved_work: nil, remove_worktree: nil, worktree_branch: "feature/x"), project_config: double("config", config_path_for: config_path, remove: nil),
       project_settings: double("settings", remove: nil), stop_command: double("stop", call: []), project_detector: double("detector"), leftovers: leftovers, output: StringIO.new, input: StringIO.new)
   end
 
@@ -419,6 +437,15 @@ RSpec.describe "the next actions of the work queue" do
       expect(offered.call("claimant gone", scope)).to eq([["work-queue advance #{queue}"], [], []])
       expect(offered.call("active", scope)).to eq([[], [], []])
       expect(offered.call("active", scope, "api-w-own")).to eq([["work-queue cancel aaaa1111 #{queue}"], [], ["workflow cancel wr_1"]])
+    end
+  end
+
+  it "gets from prune the same, but also over a run going in the workspace itself, which prune does not end" do
+    WorkQueueNextActionsSpec::SCOPES.each do |scope, flags|
+      %w[api-w api-w-own].each do |run_workspace|
+        offered = prune_documents("active", scope, run_workspace).map { |doc| actions_in(doc).map { |action| [action["action"], *action["args"]].join(" ") } }
+        expect(offered).to eq([["work-queue cancel aaaa1111 #{flags.join(" ")}"], ["workflow cancel wr_1"]])
+      end
     end
   end
 

@@ -1113,6 +1113,23 @@ RSpec.describe Workspace::Commands::ProjectActions do
         expect(row(payload, "app.worktree-login")).to include("overridden_reason" => "unsaved")
       end
 
+      it "offers a pass for an item whose start died only where the checkout is on a branch" do
+        dead = waiting.merge("state" => "starting")
+        queued["app.worktree-login"] = {items: [dead]}
+        git_answers[login] = {unsaved: nil, branch: "login"}
+        _, payload = kill_json
+        expect(row(payload, "app.worktree-login")["blockers"].first["next_actions"].map { |action| action["action"] }).to eq(["work-queue advance"])
+
+        output.truncate(0)
+        output.rewind
+        git_answers[login] = {unsaved: nil, branch: nil}
+        _, payload = kill_json
+        expect(row(payload, "app.worktree-login")["blockers"].first["next_actions"]).to eq([])
+        output.truncate(0)
+        command.kill(name: "app", yes: true)
+        expect(output.string).to include("only --force takes it out of the queue, as no pass can run in this checkout")
+      end
+
       it "never overrides a start under way, and lists the other items beside it" do
         queued["app.worktree-login"] = {items: [waiting], starting: [running.slice("id", "what", "queue").merge("state" => "starting")]}
 

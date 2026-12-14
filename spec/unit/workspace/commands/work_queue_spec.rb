@@ -1654,6 +1654,16 @@ RSpec.describe Workspace::Commands::WorkQueue do
       expect(decisions).to have_received(:cancel).with("r1", actor: "person")
     end
 
+    it "needs a branch only for the pass of and_continue" do
+      make_current("active")
+      command.cancel
+      expect(checkout).to have_received(:resolve).with(nil, working_dir: anything, allow_detached: true)
+
+      make_current("active")
+      command.cancel(and_continue: true)
+      expect(checkout).to have_received(:resolve).with(nil, working_dir: anything, allow_detached: false)
+    end
+
     it "goes on with and_continue: no pause and a pass" do
       make_current("active")
       rows = command.cancel(and_continue: true)

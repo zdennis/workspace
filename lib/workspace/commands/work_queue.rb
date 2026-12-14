@@ -370,7 +370,8 @@ module Workspace
         [result]
       end
 
-      # Cancels the current item: cancels its run, records it `cancelled` and pauses the queue.
+      # Cancels the current item: cancels its run, records it `cancelled` and pauses the queue. Only `and_continue`
+      # needs the checkout to be there and on a branch, for its pass.
       #
       # @param id [String, nil] the item; nil means the starting, active or held one
       # @param and_continue [Boolean] clear any pause instead of pausing and run a pass, which starts the next item
@@ -379,7 +380,7 @@ module Workspace
       # @raise [Workspace::Error] `item_not_active` for a queued item or none current, `item_starting`,
       #   `unknown_queue_item` or `ambiguous_queue_item`
       def cancel(id: nil, name: nil, project: nil, and_continue: false)
-        found = project ? nil : checkout_of(name, allow_detached: and_continue)
+        found = project ? nil : checkout_of(name, allow_detached: !and_continue)
         owner, label, store, _history, flags = queue_of(found&.dig("workspace"), project, "cancel")
         item = store.transaction { |queue| JSON.parse(JSON.generate(cancellable(queue, id, label, flags))) }
         run_id = item.dig("result", "run_id")
