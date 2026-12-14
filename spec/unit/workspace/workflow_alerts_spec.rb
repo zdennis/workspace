@@ -417,6 +417,93 @@ RSpec.describe Workspace::WorkflowAlerts do
       end
     end
 
+    describe "a step whose line nothing will type again" do
+      def undelivered(error = "not_delivered", since: first)
+        {"code" => "waiting_you", "since" => since, "details" => {"kind" => "dispatch", "step" => "plan", "error" => error}}
+      end
+
+      def attempted(reason, count, **extra)
+        plain("state" => "waiting", "steps" => {"plan" => {"state" => "waiting", "attempts" => Array.new(count) { |i| {"n" => i + 1} }, "reason" => reason}.compact}, **extra)
+      end
+
+      def both(a, b, **extra)
+        run = at_sibling(b, **extra.slice(:current))
+        run["steps"]["a"]["reason"] = a if a
+        run.merge(extra.except(:current).transform_keys(&:to_s))
+      end
+
+      it "sends one stalled alert with the delivery's error code, and writes one line" do
+        pass_through(attempted(nil, 1), attempted(undelivered, 1), attempted(undelivered, 1))
+
+        expect(sent.size).to eq(1)
+        expect(sent.first).to include("WORKSPACE_ALERT_EVENT" => "stalled", "WORKSPACE_ALERT_STEP" => "plan", "WORKSPACE_ALERT_REASON" => "not_delivered",
+          "WORKSPACE_ALERT_CAUSE" => "not_delivered", "WORKSPACE_ALERT_TEXT" => "app: workflow run wr_1 could not be given its next instructions (not_delivered) at plan")
+        expect(lines.map { |line| line[:data].slice("kind", "step", "reason", "attempt", "since", "dedupe_key") }).to eq([
+          {"kind" => "stalled", "step" => "plan", "reason" => "not_delivered", "attempt" => 1, "since" => first, "dedupe_key" => "wr_1/plan/stalled:not_delivered"}
+        ])
+      end
+
+      it "is silent when the code changes on the same attempt, and sends a new attempt's" do
+        pass_through(attempted(undelivered, 1), attempted(undelivered("no_such_pane", since: later), 1))
+        expect(sent).to be_empty
+
+        pass_through(attempted(undelivered, 1), attempted(undelivered, 2))
+        expect(sent.size).to eq(1)
+      end
+
+      it "stays one alert when a person's parked resume of the line fails too" do
+        parked = {"id" => "p1", "expires_at" => "2026-12-05T11:00:00Z", "retries" => 0}
+        pass_through(attempted(nil, 1), attempted(undelivered, 1), attempted(undelivered, 1, "parked" => parked), attempted(undelivered("parked_timeout", since: later), 1))
+
+        expect(sent.map { |env| env["WORKSPACE_ALERT_REASON"] }).to eq(%w[not_delivered])
+      end
+
+      it "sends one for a step with no attempt" do
+        pass_through(attempted(nil, 0), attempted(undelivered, 0), attempted(undelivered, 0))
+
+        expect(sent.size).to eq(1)
+        expect(lines.first[:data]["attempt"]).to be_nil
+      end
+
+      it "sends one for each of two siblings, and none again as the cursor moves" do
+        pass_through(both(nil, nil), both(undelivered, undelivered("no_such_pane")), both(undelivered, undelivered("no_such_pane"), current: "b"))
+
+        expect(sent.map { |env| env.values_at("WORKSPACE_ALERT_STEP", "WORKSPACE_ALERT_CAUSE") }).to contain_exactly(%w[a not_delivered], %w[b no_such_pane])
+        expect(lines.size).to eq(2)
+      end
+
+      it "sends a sibling's line once while the cursor's own is parked to be typed again and then is not" do
+        again = {"id" => "p1", "expires_at" => "2026-12-05T11:00:00Z", "retries" => 1}
+        pass_through(both(nil, nil), both(nil, undelivered), both(undelivered("no_such_pane"), undelivered, parked: again), both(nil, undelivered))
+
+        expect(sent.map { |env| env["WORKSPACE_ALERT_STEP"] }).to eq(%w[b])
+      end
+
+      it "leaves out the sweep's own mark for a line it begins to type again" do
+        waiting = {"code" => "waiting_lock", "since" => first, "details" => {"step" => "plan"}}
+        pass_through(attempted(nil, 1), attempted(waiting, 1, "sweep" => {"step" => "plan", "attempt" => 1, "stalled" => {"undelivered" => first}}))
+
+        expect(sent).to be_empty
+        expect(lines).to be_empty
+      end
+
+      it "keeps the causes of a sweep stall and an undelivered line apart" do
+        stalled = attempted(undelivered, 1, "sweep" => {"step" => "plan", "attempt" => 1, "stalled" => {"pane_gone" => later, "agent_gone" => later}})
+        pass_through(attempted(nil, 1), stalled)
+
+        expect(sent.map { |env| env["WORKSPACE_ALERT_CAUSE"] }).to eq(["pane_gone,agent_gone", "not_delivered"])
+        expect(lines.map { |line| line[:data].values_at("since", "dedupe_key") }).to eq([
+          [later, "wr_1/plan/stalled:pane_gone"], [later, "wr_1/plan/stalled:agent_gone"], [first, "wr_1/plan/stalled:not_delivered"]
+        ])
+      end
+
+      it "sends it when the marks before the change could not be read" do
+        alerts.fire({gate: nil, failed: nil, stalled: [], finished: false}, attempted(undelivered, 1))
+
+        expect(sent.size).to eq(1)
+      end
+    end
+
     it "leaves max nil when nothing caps attempts" do
       alerts.fire(alerts.marks(plain), plain("state" => "completed"))
 

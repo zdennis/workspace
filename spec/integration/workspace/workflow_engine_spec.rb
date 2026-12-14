@@ -1847,6 +1847,54 @@ RSpec.describe Workspace::WorkflowEngine do
       expect(history.last(2)).to eq(%w[step_dispatching step_dispatched])
     end
 
+    describe "alerts" do
+      let(:sent) { [] }
+      subject(:engine) do
+        config = instance_double(Workspace::AlertConfig, for_workspace: {notify: "notify-me", workflow: %w[gate failed stalled finished]})
+        build_engine(alerts: Workspace::WorkflowAlerts.new(alert_config: config, spawner: ->(_argv, env, _log) { sent << env }, clock: -> { now.first }))
+      end
+
+      it "sends one for a line nothing will type again, and none for a later tick" do
+        panes.kick_result = {ok: false, code: "not_delivered", message: "the agent did not take it"}
+        start
+        alerted = -> { sent.map { |env| env.values_at("WORKSPACE_ALERT_EVENT", "WORKSPACE_ALERT_STEP", "WORKSPACE_ALERT_REASON") } }
+        expect(alerted.call).to eq([%w[stalled plan not_delivered]])
+
+        2.times do
+          now[0] += 3600
+          engine.tick("wr_1", actor: "daemon")
+        end
+
+        expect(alerted.call).to eq([%w[stalled plan not_delivered]])
+      end
+
+      # The second follows a person's own resume, so it is news: the first said only that the retries ran out.
+      it "sends a second for a parked resume that times out after the retries ran out" do
+        panes.kick_result = {ok: false, code: "pane_busy", message: "busy"}
+        start(definition("redeliver: 1\nsteps:\n  plan:\n    prompt: Plan.\n"), inputs: {})
+        now[0] += 3600
+        engine.redeliver("wr_1", actor: "sweep", step: "plan", attempt: 1)
+        engine.note_stall("wr_1", actor: "sweep", step: "plan", attempt: 2, cause: "redelivery_exhausted")
+        expect(sent.map { |env| env["WORKSPACE_ALERT_CAUSE"] }).to eq(%w[redelivery_exhausted])
+
+        parked = engine.park("wr_1", actor: "person")["parked"]
+        engine.park_failed("wr_1", parked["id"], code: "parked_timeout", message: "the turn did not end", actor: "daemon")
+
+        expect(sent.map { |env| env["WORKSPACE_ALERT_CAUSE"] }).to eq(%w[redelivery_exhausted parked_timeout])
+      end
+
+      it "sends none for a busy pane's line, nor when the sweep types it again" do
+        panes.kick_result = {ok: false, code: "pane_busy", message: "busy"}
+        start
+        panes.kick_result = {ok: true}
+        now[0] += 3600
+        expect(engine.redeliver("wr_1", actor: "sweep", step: "plan", attempt: 1)).to eq(:redelivered)
+
+        expect(stored_run(store, "wr_1")["steps"]["plan"]["attempts"].size).to eq(2)
+        expect(sent).to be_empty
+      end
+    end
+
     it "records the daemon's answer once, with whether the line landed" do
       panes.kick_result = {ok: false, code: "pane_busy", message: "busy"}
       start

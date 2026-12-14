@@ -637,6 +637,78 @@ RSpec.describe Workspace::WorkflowTransitions do
     end
   end
 
+  describe ".undelivered" do
+    def line(error, code: "waiting_you", **details)
+      {"code" => code, "details" => {"kind" => "dispatch", "error" => error}.merge(details.transform_keys(&:to_s))}
+    end
+
+    def failed(reason, redeliver: 2, **fields)
+      run_with(:steps => {"a" => step("waiting", {"n" => 1, "outcome" => "not_delivered", "ended_at" => now.iso8601})}, "state" => "waiting", "reason" => reason)
+        .merge(fields.transform_keys(&:to_s)).tap { |run| run["definition"]["redeliver"] = redeliver }
+    end
+
+    def park(retries) = {"id" => "p1", "expires_at" => (now + 3600).iso8601, "retries" => retries}
+
+    it "is the code of a failure no retry is for" do
+      expect(described_class.undelivered(failed(line("not_delivered")), now)).to eq("not_delivered")
+      expect(described_class.undelivered(failed(line("no_such_pane")), now)).to eq("no_such_pane")
+    end
+
+    it "is the code of a line whose pane is gone" do
+      expect(described_class.undelivered(failed(line("pane_gone", code: "pane_gone")), now)).to eq("pane_gone")
+    end
+
+    it "is the code of a listed failure the definition or its reason keeps from being retried" do
+      expect(described_class.undelivered(failed(line("pane_busy"), redeliver: 0), now)).to eq("pane_busy")
+      expect(described_class.undelivered(failed(line("pane_busy", reason: "prompt_unconfirmed")), now)).to eq("pane_busy")
+    end
+
+    it "is nil while a retry waits, is due, or is used up" do
+      run = failed(line("pane_busy"))
+      expect(described_class.undelivered(run, now)).to be_nil
+      expect(described_class.undelivered(run, now + 3600)).to be_nil
+
+      run["steps"]["a"]["attempts"].last["redelivery"] = 2
+      expect(described_class.redelivery(run, now)).to include(state: :exhausted)
+      expect(described_class.undelivered(run, now)).to be_nil
+    end
+
+    it "is nil for a run only created, another kind of wait, another reason and none" do
+      [line("not_started"), {"code" => "waiting_you", "details" => {"kind" => "gate"}}, line("not_delivered", code: "failed_check"), nil].each do |reason|
+        expect(described_class.undelivered(failed(reason), now)).to be_nil
+      end
+    end
+
+    it "keeps its answer under a person's parked resume" do
+      expect(described_class.undelivered(failed(line("not_delivered"), parked: park(0)), now)).to eq("not_delivered")
+      expect(described_class.undelivered(failed(line("pane_busy"), parked: park(0)), now)).to be_nil
+    end
+
+    it "is nil under a park made to type the line again" do
+      expect(described_class.undelivered(failed(line("no_such_pane"), parked: park(1)), now)).to be_nil
+    end
+
+    it "reads a sibling's own line, which a park for the cursor's step does not cover" do
+      run = run_with(:steps => {"a" => step("waiting", {"n" => 1}).merge("reason" => line("no_such_pane")), "b" => step("waiting", {"n" => 1}).merge("reason" => line("not_delivered"))},
+        "parked" => park(1))
+      run["definition"]["steps"].each { |each| each["group"] = "checks" }
+
+      expect(described_class.undelivered(run, now)).to be_nil
+      expect(described_class.undelivered(run, now, step: "b")).to eq("not_delivered")
+    end
+
+    it "gives the reason's code for a failure stored with no error" do
+      expect(described_class.undelivered(failed(line("")), now)).to eq("waiting_you")
+    end
+
+    it "is nil for a run that can't be read, and reads a malformed attempt as no retry" do
+      [{}, {"current" => "a"}, {"reason" => "x"}, failed("x"), failed({"code" => "waiting_you", "details" => "x"})].each do |run|
+        expect(described_class.undelivered(run, now)).to be_nil
+      end
+      expect(described_class.undelivered(failed(line("pane_busy"), steps: "x"), now)).to eq("pane_busy")
+    end
+  end
+
   describe ".sweep_marks" do
     let(:run) do
       run_with(:steps => {"a" => step("running", {"n" => 2})}, "sweep" => {"step" => "a", "attempt" => 2, "stalled" => {}})
