@@ -149,6 +149,30 @@ RSpec.describe Workspace::WorkQueueLook do
     end
   end
 
+  describe "a step whose line was not typed" do
+    before { create(reason: stop("waiting_you", since: ago(3600), kind: "dispatch", error: "not_delivered", pane: "%5"), step_state: "waiting") }
+
+    it "holds as before when the daemon is silent: its unread pane makes nothing unknown" do
+      unread!
+
+      expect(decision).to have_attributes(outcome: :hold, reason: "waiting_you", pause: true)
+    end
+
+    it "holds with the hung pane to focus first when its agent looks hung" do
+      pane.merge!("state" => "working", "turn_stuck" => true, "turn_stuck_since" => ago(60))
+
+      expect(decision).to have_attributes(outcome: :hold, reason: "waiting_you", pause: true)
+      expect(decision.next_actions.first).to include("action" => "focus", "args" => ["app", "--pane", "%5"])
+    end
+  end
+
+  it "holds a running step whose agent looks hung" do
+    create
+    pane.merge!("state" => "working", "turn_stuck" => true, "turn_stuck_since" => ago(3000))
+
+    expect(decision).to have_attributes(outcome: :hold, reason: "stalled", pause: true)
+  end
+
   it "is unknown when the pane was not read, though another stop still holds" do
     create
     unread!

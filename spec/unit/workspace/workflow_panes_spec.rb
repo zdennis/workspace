@@ -740,7 +740,7 @@ RSpec.describe Workspace::WorkflowPanes do
     describe "a pane whose turn is marked as hung" do
       let(:message) do
         "the agent in pane %5 looks hung: its screen shows a running turn, but it has sent no events for 45m; " \
-          "the step's line was not typed. Press Escape in pane %5 or stop its agent, then resume the run"
+          "the step's line was not typed. Try Escape in pane %5; if its agent doesn't answer, stop it. Only then resume the run"
       end
 
       before do

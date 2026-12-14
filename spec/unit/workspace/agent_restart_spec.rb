@@ -961,7 +961,7 @@ RSpec.describe Workspace::AgentRestart do
 
         expect(result).to include("ok" => false, "error" => "pane_busy", "reason" => "turn_stuck", "details" => {"proof_missing" => "not_claude"})
         expect(result["message"]).to eq("the agent in pane %18 looks hung: its screen shows a running turn, but it has sent no events for 40m; " \
-          "/clear was not typed. Press Escape in pane %18 or stop its agent, then resume the run")
+          "/clear was not typed. Try Escape in pane %18; if its agent doesn't answer, stop it. Only then resume the run")
         expect(tmux.delivered).to be_empty
       end
     end
@@ -971,7 +971,7 @@ RSpec.describe Workspace::AgentRestart do
       pane_states["%18"] = "idle"
       screen_refusal[0] = {reason: "turn_started", message: "a spinner"}
 
-      expect(hung).to include("error" => "pane_busy", "reason" => "turn_stuck", "message" => a_string_ending_with("stop its agent, then try again"))
+      expect(hung).to include("error" => "pane_busy", "reason" => "turn_stuck", "message" => a_string_ending_with("if its agent doesn't answer, stop it. Only then try again"))
       expect(tmux.delivered).to be_empty
     end
 

@@ -296,7 +296,15 @@ module Workspace
         return "none" unless step
         return "plan task #{step.dig("task", "id") || "?"} #{step.dig("task", "title")} (#{step.dig("task", "state")})" if step["source"] == "plan"
         reason = step["reason"] ? ", #{step["reason"]["code"]}" : ""
+        reason += hung_part(WorkflowStatus.hung_turn(step))
         "run #{step["run"]} #{step["workflow"]}/#{step["step"]} attempt #{step["attempt"]} (#{step["state"]}#{reason})"
+      end
+
+      # A hang the daemon sees now, or one only the run remembers.
+      def hung_part(hang)
+        return "" unless hang
+        return ", agent in pane #{hang["pane"]} looks hung#{" since #{hang["since"]}" if hang["since"]}" unless hang["state"] == "standing"
+        ", agent in pane #{hang["pane"]} was recorded as hung#{" at #{hang["since"]}" if hang["since"]}, no current reading"
       end
 
       def turn_line(turn)

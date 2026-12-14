@@ -1552,6 +1552,88 @@ RSpec.describe Workspace::Commands::Workflow do
       end
     end
 
+    describe "a hung agent turn" do
+      let(:fix) { "Try Escape in that pane; if the agent doesn't answer, stop it. Resume only after that: while the hung agent holds the pane, it takes no new line." }
+      let(:actions) { [{"action" => "focus", "args" => %w[app --pane %5], "needs" => []}, {"action" => "workflow resume", "args" => ["wr_1"], "needs" => []}, {"action" => "workflow cancel", "args" => ["wr_1"], "needs" => []}] }
+      let(:commands) { "    workspace focus app --pane %5\n    workspace workflow resume wr_1\n    workspace workflow cancel wr_1\n" }
+      let(:since) { "2026-10-04T12:30:00Z" }
+
+      def printed(current, **rest)
+        row = shown({"current" => {"step" => "plan", "attempt" => 1, "state" => "running", "flags" => [], "reason" => nil}.merge(current)}.merge(rest.transform_keys(&:to_s)))
+        allow(status).to receive(:runs).with(workspace: "app", all: false, going: false, since: nil).and_return("runs" => [row], "warnings" => [])
+        command.status(scope: workspace_scope("app"))
+        output.string
+      end
+
+      def stuck(state, cause: "turn_stuck")
+        {"code" => "stalled", "cause" => cause, "since" => since, "pane" => "%5", "turn_stuck_state" => state, "actions" => actions}
+      end
+
+      def refused(state, kind: "dispatch")
+        reason("waiting_you", {"kind" => kind, "step" => "plan", "pane" => "%5", "error" => "clear_not_confirmed", "message" => "the /clear did not land",
+                               "turn_stuck" => true, "turn_stuck_since" => since, "turn_stuck_state" => state}, actions)
+      end
+
+      it "names the hang of a running step and the commands that help" do
+        expect(printed({"stuck" => stuck("hung")})).to include(
+          "  turn hung: pane %5's agent looks hung since #{since}. #{fix}\n#{commands}"
+        )
+      end
+
+      it "says of a hang a resume is parked on that the park is carried out by itself, and prints no resume" do
+        parked = stuck("hung").merge("actions" => [actions.first, actions.last])
+        text = printed({"stuck" => parked, "parked" => {"pane" => "%5", "from" => "plan", "expires_at" => "2026-10-04T14:00:00Z"}})
+
+        expect(text).to include("looks hung since #{since}. Try Escape in that pane. Once the agent's turn is over and its input box is empty, the agent daemon carries out the parked resume by itself. If the agent doesn't answer, stop it: with only a shell left in the pane, the parked resume ends without being carried out, and you have to give it again.\n    workspace focus app --pane %5\n    workspace workflow cancel wr_1\n")
+        expect(text).not_to include("workflow resume")
+      end
+
+      it "says of a hang only on the run's record that the daemon has no current reading of the pane" do
+        expect(printed({"stuck" => stuck("standing")})).to include(
+          "  turn hung: pane %5's agent was recorded as hung at #{since}. The agent daemon has no current reading of the pane and may have restarted. #{fix}\n"
+        )
+      end
+
+      it "leads with the hang for a line that can't be typed, then gives the stored error" do
+        expect(printed({"reason" => refused("hung"), "state" => "waiting"})).to include(
+          "  waiting_you: pane %5's agent looks hung since #{since}, so the step's line was not typed. #{fix} " \
+          "Step plan could not be started (clear_not_confirmed): the /clear did not land\n#{commands}"
+        )
+      end
+
+      it "leads with the hang for a line that may have been lost, without saying it was not typed" do
+        text = printed({"reason" => refused("standing", kind: "delivery")})
+
+        expect(text).to include("was recorded as hung at #{since}, so the step's line may not have arrived. The agent daemon", "Step plan's line was on its way to pane %5")
+        expect(text).not_to include("not typed")
+      end
+
+      it "says the hang once when the stored refusal says it too" do
+        told = refused("hung")
+        told["details"].merge!("error" => "pane_busy", "reason" => "turn_stuck", "message" => "the agent in pane %5 looks hung: it has sent no events; try Escape",
+          "seen" => {"state" => "working", "turn_stuck" => true, "turn_stuck_since" => since})
+
+        expect(printed({"reason" => told, "state" => "waiting"})).to include("#{fix} Step plan could not be started (pane_busy)\n#{commands}")
+        expect(output.string.scan("hung since").size + output.string.scan("marked as hung").size).to eq(1)
+      end
+
+      it "says the hang once beside a refused continue line" do
+        refusal = {"error" => "pane_busy", "reason" => "turn_stuck", "seen" => {"state" => "working", "turn_stuck" => true}}
+
+        expect(printed({"stuck" => stuck("hung"), "refusal" => refusal})).to include("  refused: the next line was not typed\n")
+      end
+
+      it "prints nothing more for a step stuck in another way" do
+        expect(printed({"stuck" => stuck(nil, cause: "agent_gone")})).not_to include("turn hung", "workspace focus")
+      end
+
+      it "names the hang of a fan_out sibling under its line" do
+        sibling = {"id" => "lint", "state" => "running", "group" => "checks", "attempt" => 1, "reason" => nil, "flags" => [], "stuck" => stuck("hung")}
+
+        expect(printed({}, steps: [sibling])).to include("  sibling lint (attempt 1), running\n    turn hung: pane %5's agent looks hung since #{since}.", commands)
+      end
+    end
+
     describe "header line" do
       let(:waiting_run) do
         shown("state" => "waiting", "current" => {"step" => "plan", "attempt" => 1, "state" => "passed", "flags" => [], "reason" => reason("waiting_you", {"kind" => "gate", "step" => "plan", "artifacts" => []}, [])})

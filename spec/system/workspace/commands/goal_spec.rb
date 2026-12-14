@@ -184,6 +184,26 @@ RSpec.describe Workspace::Commands::Goal do
       end
     end
 
+    context "with an agent whose turn looks hung" do
+      let(:member) { member_row(panes: [pane("%5", "working")]) }
+      let(:focus) { {"action" => "focus", "args" => ["lab-wc-lab-1", "--pane", "%5"], "needs" => []} }
+
+      it "names the hang and its time, the pane to focus and the person, and tells one seen now from one only recorded" do
+        stuck = run_row(state: "running", step_state: "running")
+        stuck["current"]["stuck"] = {"code" => "stalled", "cause" => "turn_stuck", "pane" => "%5", "since" => "2026-10-24T14:00:00Z", "turn_stuck_state" => "hung", "actions" => [focus]}
+        refused = run_row(reason: {"code" => "waiting_you", "details" => {"kind" => "dispatch", "pane" => "%5", "turn_stuck" => true, "turn_stuck_since" => "2026-10-24T14:00:00Z", "turn_stuck_state" => "standing"}, "actions" => [focus]})
+
+        {stuck => "(running, agent in pane %5 looks hung since 2026-10-24T14:00:00Z)", refused => "(waiting, waiting_you, agent in pane %5 was recorded as hung at 2026-10-24T14:00:00Z, no current reading)"}.each do |row, step|
+          runs.replace([row])
+          output.truncate(0)
+          output.rewind
+          command.show("lab-wc-lab-1")
+
+          expect(output.string).to include("State:  stuck (on person)\n", "Step:   run r_91c rpiv/plan attempt 1 #{step}\n", "Next:   workflow_resumed  ->  workspace focus lab-wc-lab-1 --pane %5\n")
+        end
+      end
+    end
+
     context "with a review window's pane beside the main agent pane" do
       let(:member) do
         member_row(panes: [pane("%9", "idle", index: 0).merge("window" => 1, "review" => "r:plan:1"), pane("%4", "idle", index: 1).merge("window" => 0)],

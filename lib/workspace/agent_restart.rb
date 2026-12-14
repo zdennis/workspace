@@ -292,7 +292,7 @@ module Workspace
         nil
       end
       "the agent in pane #{pane_id} looks hung: its screen shows a running turn, but it has sent no events#{silent}; #{untouched}. " \
-        "Press Escape in pane #{pane_id} or stop its agent, then #{after}"
+        "Try Escape in pane #{pane_id}; if its agent doesn't answer, stop it. Only then #{after}"
     end
 
     private

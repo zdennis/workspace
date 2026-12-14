@@ -124,7 +124,7 @@ RSpec.describe Workspace::WorkflowPanes, "#restart_target" do
       expect(error.code).to eq("pane_busy")
       expect(error.details).to include("pane" => "%7", "reason" => "turn_stuck")
       expect(error.message).to eq("The agent in pane %7 looks hung: its screen shows a running turn, but it has sent no events for 1h 0m; " \
-        "nothing was changed. Press Escape in pane %7 or stop its agent, then run the command again.")
+        "nothing was changed. Try Escape in pane %7; if its agent doesn't answer, stop it. Only then run the command again.")
     end
 
     it "is busy for a done row still inside the grace period" do

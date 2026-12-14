@@ -20,6 +20,12 @@ module Workspace
   # reason is `waiting_you`, `kind: dispatch`, `error: parked_timeout`, worked
   # out here, so it shows with no daemon to record it.
   #
+  # A step whose pane has a hung agent turn ({WorkflowTurnStuck}: the daemon marks the pane now, or the run recorded a hang
+  # there that nothing has proven over) says so: a step with no reason as `current.stuck` with the cause `turn_stuck`, and
+  # one whose line was not typed, or may have been lost, in its reason's details. A hang the daemon has proof against is not
+  # shown, whether or not a sweep has taken it off the run. Neither is one in a pane that waits on a person, where Escape
+  # would answer the question, nor one in a pane tmux no longer has.
+  #
   # Every reason carries `actions`, the commands that would resolve it, as
   # `{action, args, needs}` entries. With `needs` empty, `workspace <action>
   # <args...>` runs as written. Otherwise the caller supplies one value per
@@ -172,9 +178,11 @@ module Workspace
     def run(id, asks: true)
       return dup.tap { |copy| copy.ask_store_for = ->(_workspace) { NoAsks.new } }.run(id) unless asks
       warnings = []
+      @snapshots = {}
       @stops = downtime_stops
       {"runs" => [present(@store.run(id), warnings)], "warnings" => warnings.uniq}
     ensure
+      @snapshots = nil
       @stops = nil
     end
 
@@ -246,6 +254,54 @@ module Workspace
       INFRA_REASON_WORDS.fetch(reason.to_s) { TerminalText.escape(reason.to_s) }
     end
 
+    # What to do about a hung turn. Escape may not free the agent, and no resume helps before it is free: a running
+    # step's types nothing (when the pane reads `done` or `idle` it takes the turn as finished and decides the step, so
+    # one with no `produces` can pass unfinished), and any other line is refused.
+    HUNG_FIX = "Try Escape in that pane; if the agent doesn't answer, stop it. Resume only after that: while the hung agent holds the pane, it takes no new line."
+
+    # The same while a resume is parked on the pane: no resume is named, since a plain one takes the park's place and
+    # drops its `--from` and note. The daemon carries the park out once the turn is proven over, and ends it when the
+    # agent has exited.
+    PARKED_HUNG_FIX = "Try Escape in that pane. Once the agent's turn is over and its input box is empty, the agent daemon carries out the parked resume by itself. " \
+      "If the agent doesn't answer, stop it: with only a shell left in the pane, the parked resume ends without being carried out, and you have to give it again."
+
+    # What a hang means for a line that should have reached the pane, by the kind of the reason that holds the step.
+    HUNG_EFFECTS = {"dispatch" => "the step's line was not typed", "delivery" => "the step's line may not have arrived"}.freeze
+
+    # The hung turn a row names, from the `stuck` or the reason of +current+ (a row's `current` or a sibling's `steps` entry).
+    #
+    # @param current [Hash, nil]
+    # @return [Hash, nil] `pane`, `since`, `state` (`hung` or `standing`), `effect` (one of {HUNG_EFFECTS}, or nil for a step with
+    #   no line to type), `said` (the reason's own message says the pane looks hung), `parked` (a live park waits on the pane) and
+    #   `actions`; nil with no hang
+    def self.hung_turn(current)
+      stuck = current&.dig("stuck")
+      if stuck && stuck["cause"] == WorkflowTurnStuck::CAUSE
+        return {"pane" => stuck["pane"], "since" => stuck["since"], "state" => stuck["turn_stuck_state"], "effect" => nil, "said" => false, "parked" => !current["parked"].nil?, "actions" => Array(stuck["actions"])}
+      end
+      reason = current&.dig("reason")
+      details = reason&.dig("details")
+      return nil unless details.is_a?(Hash) && details["turn_stuck"]
+      {"pane" => details["pane"], "since" => details["turn_stuck_since"], "state" => details["turn_stuck_state"], "effect" => HUNG_EFFECTS[details["kind"]],
+       "said" => details["reason"] == WorkflowTurnStuck::CAUSE, "parked" => false, "actions" => Array(reason["actions"])}
+    end
+
+    # @param hang [Hash] from {.hung_turn}
+    # @return [String] the hang in whole sentences, not escaped: seen by the daemon now, or only on the run's record
+    def self.hung_words(hang)
+      effect = ", so #{hang["effect"]}" if hang["effect"]
+      return "pane #{hang["pane"]}'s agent looks hung#{" since #{hang["since"]}" if hang["since"]}#{effect}." unless hang["state"] == "standing"
+      "pane #{hang["pane"]}'s agent was recorded as hung#{" at #{hang["since"]}" if hang["since"]}#{effect}. The agent daemon has no current reading of the pane and may have restarted."
+    end
+
+    # @param parked [Boolean] whether a live park waits on the hung pane
+    # @return [String] what a person can do about a hang, the one text for status, the inbox and the sweep
+    def self.hung_fix(parked:) = parked ? PARKED_HUNG_FIX : HUNG_FIX
+
+    # @param hang [Hash] from {.hung_turn}
+    # @return [String] the hang and what to do about it, not escaped
+    def self.hung_advice(hang) = "#{hung_words(hang)} #{hung_fix(parked: hang["parked"])}"
+
     protected
 
     attr_writer :ask_store_for
@@ -307,7 +363,7 @@ module Workspace
     def prefetch_snapshots(stored)
       names = stored.filter_map do |run|
         next if WorkflowRunStore::TERMINAL_STATES.include?(run.state)
-        run.workspace if run.parked || %w[running checking].include?(run.step(run.current)&.state) || review_pane_of(run) || sibling_working?(run)
+        run.workspace if run.parked || %w[running checking].include?(run.step(run.current)&.state) || review_pane_of(run) || sibling_working?(run) || undelivered_pane?(run)
       end.uniq
       clock = -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) }
       deadline = clock.call + @snapshot_timeout + @list_grace
@@ -332,6 +388,14 @@ module Workspace
     # Whether a step of a fan_out group other than the cursor's is at work, so its pane is read too.
     def sibling_working?(run)
       WorkflowDefinition.group_steps(run.definition).values.flatten.any? { |id| %w[running checking].include?(run.step(id)&.state) }
+    end
+
+    # Whether a step under way waits on a pane its line could not be typed into, so that pane is read for a hung turn.
+    # A run too malformed to tell is left for {#present} to warn of.
+    def undelivered_pane?(run)
+      WorkflowTransitions.step_views(run.to_h).any? { |view| WorkflowTurnStuck.waiting_pane(view) }
+    rescue KeyError, NoMethodError, TypeError, ArgumentError
+      false
     end
 
     def present(run, warnings)
@@ -379,12 +443,14 @@ module Workspace
       end
       reason = finished ? nil : reason_for(run, working, pane, shown, warnings, review_pane: review_pane)
       reason = with_gate_file(run, reason, warnings) if reason
+      hang = finished ? nil : hang_of(run, state, pane, shown)
+      reason = with_hang(reason, hang)
       # A sibling at work with no pane bound for it: no pane says how it does.
       read ||= working && reason.nil? && !pane_alive?(run, scoped)
       current = {"step" => run.current, "attempt" => state.last_attempt&.n, "state" => state.state,
-                 "reason" => shown_reason(run, reason, review_pane || pane),
-                 "flags" => finished ? [] : flags(run, state, reason, shown)}.merge(parked_row(run, pane)).merge(proofs_row(state)).merge(status_report_row(state)).merge((read && shown.nil?) ? {"pane_unread" => true} : {})
-        .merge(infra_retry_row(run, state, finished)).merge(finished ? {} : stuck_row(run, state, reason, shown, pane)).merge(finished ? {} : turn_failed_row(run, state, reason, shown, pane)).merge(finished ? {} : review_row(run, state)).merge(finished ? {} : refusal_row(run, state))
+                 "reason" => shown_reason(run, reason, hung_details?(reason) ? hang["pane"] : review_pane || pane),
+                 "flags" => finished ? [] : flags(run, state, reason, shown, hang)}.merge(parked_row(run, pane)).merge(proofs_row(state)).merge(status_report_row(state)).merge((read && shown.nil?) ? {"pane_unread" => true} : {})
+        .merge(infra_retry_row(run, state, finished)).merge(finished ? {} : stuck_row(run, state, reason, shown, pane, hang)).merge(finished ? {} : turn_failed_row(run, state, reason, shown, pane)).merge(finished ? {} : review_row(run, state)).merge(finished ? {} : refusal_row(run, state))
       {reason: reason, shown: shown, pane: pane, current: current, active: working && reason.nil?, state: state.state}
     end
 
@@ -508,22 +574,70 @@ module Workspace
         .merge("clock" => @downtime ? @downtime.clock_kind : "wall")}
     end
 
+    # The hung turn in the pane the step waits on ({WorkflowTurnStuck.waiting_pane}), read the way {WorkflowSweep} reads it,
+    # or nil: `state` (`hung` while the daemon marks the pane, `standing` while only the run's record says so), `pane` and
+    # `since`. Nil too for a pane that waits on a person, one tmux no longer has, and a running step whose line is still on
+    # its way or whose turn failed. +shown+ is the row of +pane+, read already for a running step and a parked resume; the
+    # row of a line that was not typed is read here, and a daemon that does not answer costs no warning.
+    def hang_of(run, state, pane, shown)
+      waited = WorkflowTurnStuck.waiting_pane(run)
+      return nil unless waited
+      turn = run.parked.nil? && run.reason_for(run.current).nil?
+      if turn || run.parked
+        return nil if turn && (shown&.dig("turn_failed") || WorkflowEngine.delivery(state.last_attempt&.to_h, @clock.call) == :delivering)
+        waited_row = shown
+        at = pane || waited
+      else
+        at = waited
+        waited_row = pane_row(run.workspace, waited)
+      end
+      record = WorkflowTurnStuck.record(run, waited)
+      return nil if !WorkflowTurnStuck.hung?(record, waited_row) || waited_row&.dig("state") == "waiting"
+      return nil if @panes.pane_gone?(at, workspace: run.workspace)
+      {"state" => WorkflowTurnStuck.state(record, waited_row).to_s, "pane" => at, "since" => WorkflowTurnStuck.since(record, waited_row)}
+    end
+
+    # The reason of a line that was not typed (kind `dispatch`) or may have been lost (`delivery`), with the hung turn in
+    # its pane added to its details: `turn_stuck` (true), `turn_stuck_since` and `turn_stuck_state`. Its code, kind and
+    # error stay. Any other reason comes first and is left as it is.
+    def with_hang(reason, hang)
+      return reason unless hang && %w[dispatch delivery].include?(reason&.dig("details", "kind"))
+      details = reason["details"]
+      reason.merge("details" => details.merge("pane" => details["pane"] || hang["pane"],
+        "turn_stuck" => true, "turn_stuck_since" => hang["since"], "turn_stuck_state" => hang["state"]))
+    end
+
+    def hung_details?(reason) = reason&.dig("details", "turn_stuck") == true
+
+    # `current.stuck` of a step with no reason. A hang the daemon marks now comes first, as it is read live, then a stall
+    # the sweep noted ({#stalled_row}), so a gone agent is named before an older hang, then a hang only the run's record
+    # still holds, whatever the pane reads: a restarted daemon has no proof either way. An idle turn is read only with no
+    # hang, since the row of a pane that hung after a turn's end reads idle too.
+    def stuck_row(run, state, reason, shown, pane, hang)
+      return {} if reason
+      other = (hang && hang["state"] == "hung") ? {} : stalled_row(run, state, reason, shown, pane, hang)
+      return other if hang.nil? || !other.empty?
+      {"stuck" => {"code" => "stalled", "cause" => WorkflowTurnStuck::CAUSE, "since" => hang["since"], "pane" => hang["pane"], "turn_stuck_state" => hang["state"],
+                   "actions" => actions(run, {"code" => "stalled", "details" => {"turn_stuck" => true}}, hang["pane"])}}
+    end
+
     # A step that reads running with no reason but is not moving: the sweep noted a stall on this attempt and
     # nothing has put it right (`code` `stalled`, `cause` the first cause, `since` its time), or its turn ended
     # unseen (`code` `idle`, `since` the turn's end, which the daemon must have given). Only for a running step
     # with no reason, no live park, no line still on its way and no hidden hold; a stall also only while the
     # pane is not working (a pane that can't be read leaves the stall standing). `actions` are a resume or a
-    # cancel. Absent otherwise, and in runs stored before the sweep existed.
-    def stuck_row(run, state, reason, shown, pane)
+    # cancel. Absent otherwise, and in runs stored before the sweep existed. A hung turn's mark is left out: it says what
+    # the sweep saw, and {#hang_of} what stands now.
+    def stalled_row(run, state, reason, shown, pane, hang)
       return {} if reason || live_park?(run) || run.parked || state.state != "running"
       return {} if hidden_reason?(run.reason_for(run.current), shown) || WorkflowEngine.delivery(state.last_attempt&.to_h, @clock.call) == :delivering
       marks = WorkflowEngine.sweep_marks(run.to_h)
       recovered = marks["recovered"].is_a?(Hash) ? marks["recovered"] : {}
-      open = marks["stalled"].is_a?(Hash) ? marks["stalled"].reject { |cause, _| recovered.key?(cause) } : {}
+      open = marks["stalled"].is_a?(Hash) ? marks["stalled"].reject { |cause, _| recovered.key?(cause) || cause == WorkflowTurnStuck::CAUSE } : {}
       cause, since = open.min_by { |_, time| time.to_s }
       if cause && !(shown && shown["state"] == "working")
         code = "stalled"
-      elsif !cause && flags(run, state, reason, shown).include?("idle") && shown["main_turn_over_since"].is_a?(String)
+      elsif !cause && flags(run, state, reason, shown, hang).include?("idle") && shown["main_turn_over_since"].is_a?(String)
         code = "idle"
         since = shown["main_turn_over_since"]
       else
@@ -850,12 +964,22 @@ module Workspace
       nil
     end
 
-    # The daemon's snapshot of a workspace; while a list is built, the one read ahead (an error raised again).
+    # {#pane_state} for a step with no agent at work in the pane: an answer that does not come is no news, so nothing is
+    # warned of.
+    def pane_row(workspace, pane) = pane_state(workspace, pane, [])
+
+    # The daemon's snapshot of a workspace, read once for a document: the one read ahead for a list, else the first one
+    # asked for. A daemon that did not answer is not asked again (its error is raised again).
     def snapshot_for(workspace)
-      cached = @snapshots && @snapshots[workspace]
-      return @snapshot_client.fetch(workspace, timeout: @snapshot_timeout) unless cached
-      raise cached.last if cached.first == :error
-      cached.last
+      state, answer = (@snapshots || {})[workspace] ||= read_snapshot(workspace)
+      raise answer if state == :error
+      answer
+    end
+
+    def read_snapshot(workspace)
+      [:ok, @snapshot_client.fetch(workspace, timeout: @snapshot_timeout)]
+    rescue Workspace::Error => e
+      [:error, e]
     end
 
     # A question store that can't be read costs the `ask` reason, never the document.
@@ -868,7 +992,8 @@ module Workspace
       []
     end
 
-    def flags(run, state, reason, shown)
+    # +hang+ ({#hang_of}) keeps `idle` away: the row of a pane that hung after a turn's end reads `done` or `idle`.
+    def flags(run, state, reason, shown, hang = nil)
       flags = []
       timeout = run.definition["steps"].find { |step| step["id"] == run.current }["timeout"]
       started = state.last_attempt&.started_at
@@ -886,7 +1011,7 @@ module Workspace
       flags << "parked" if live_park?(run)
       flags << "paused" if run.paused
       # The agent is idle on a step that still reads as being worked on: its turn ended unseen.
-      if state.state == "running" && reason.nil? && !delivering && !hidden_reason?(run.reason_for(run.current), shown) && WorkflowPanes.turn_over?(shown, @clock.call) && !within_idle_grace?(started)
+      if state.state == "running" && reason.nil? && hang.nil? && !delivering && !hidden_reason?(run.reason_for(run.current), shown) && WorkflowPanes.turn_over?(shown, @clock.call) && !within_idle_grace?(started)
         flags << "idle"
       end
       flags << "background_work" if reason.nil? && run.reason_for(run.current)&.dig("code") == "turn_ended_background"
@@ -944,6 +1069,9 @@ module Workspace
       return [NextAction.build("workflow unpause", id), cancel] if reason["code"] == "paused"
       # A held retry would block again on the same pane: the resume has to name another one.
       return [NextAction.build("workflow resume", id, needs: [NextAction.need("pane", "--pane")] + extra.call(here)), cancel] if run.backoff_for(run.current)&.dig("blocked") && run.state == "waiting"
+      # Focus first: a resume is refused while the hung agent holds the pane. A live park is the resume, and a plain one
+      # would take its place.
+      return (live_park?(run) ? [focus, cancel] : [focus, resume, cancel]) if hung_details?(reason)
       case reason["code"]
       when "waiting_lock"
         holder = reason.dig("details", "holder") || {}
