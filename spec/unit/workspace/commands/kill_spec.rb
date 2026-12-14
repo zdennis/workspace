@@ -1382,6 +1382,18 @@ RSpec.describe Workspace::Commands::Kill, "clearing leftovers" do
 
   after { FileUtils.remove_entry(tmpdir) }
 
+  it "hands the resolved agent caller to the items it ends and the records it clears" do
+    by_agent = described_class.new(git: git, project_config: project_config, project_settings: double("settings", remove: nil),
+      stop_command: stop_command, project_detector: double("detector"), workflow_runs: runs, leftovers: leftovers,
+      caller_identity: FixedCaller.agent(pane: "%7"), output: out, input: StringIO.new)
+
+    by_agent.call(name, confirm: false)
+
+    via = {"kind" => "claude", "pane" => "%7", "session" => nil}
+    expect(leftovers).to have_received(:cancel_queued).with(name, ends_runs: true, actor: "agent", via: via)
+    expect(leftovers).to have_received(:clear).with(name, reason: "workspace_killed", actor: "agent", via: via)
+  end
+
   it "clears the project's leftovers with the workspace_killed reason, after its runs end" do
     order = []
     allow(runs).to receive(:workspace_killed) {
@@ -1396,7 +1408,7 @@ RSpec.describe Workspace::Commands::Kill, "clearing leftovers" do
     command = build
     command.call(name, confirm: false)
 
-    expect(order).to eq([:runs, [:clear, [name], {reason: "workspace_killed"}]])
+    expect(order).to eq([:runs, [:clear, [name], {actor: "person", reason: "workspace_killed", via: nil}]])
     expect(command.leftovers_result).to eq(inbox: 0, asks: 0, warnings: [], queue: no_queue)
   end
 
@@ -1621,7 +1633,7 @@ RSpec.describe Workspace::Commands::Kill, "work queue items" do
 
     command.call(name, force: true, delete_branch: true, delete_remote: true)
 
-    expect(order).to eq([:remove, [:cancel_queued, [name], {ends_runs: true}], :runs, :branch, :remote_branch, :clear, :stop])
+    expect(order).to eq([:remove, [:cancel_queued, [name], {actor: "person", ends_runs: true, via: nil}], :runs, :branch, :remote_branch, :clear, :stop])
   end
 
   # A pushed branch that `start` made, so that both branch deletions are due.
@@ -1645,7 +1657,7 @@ RSpec.describe Workspace::Commands::Kill, "work queue items" do
     command.call(name, force: true, missing_ok: true)
 
     expect(git).not_to have_received(:remove_worktree)
-    expect(leftovers).to have_received(:cancel_queued).with(name, ends_runs: true)
+    expect(leftovers).to have_received(:cancel_queued).with(name, ends_runs: true, actor: "person", via: nil)
   end
 
   it "leaves the queue as it was when the worktree can't be removed" do

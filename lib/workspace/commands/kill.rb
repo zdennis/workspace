@@ -655,7 +655,7 @@ module Workspace
       # Also without `cancel_queued`: the item of a run that ends here, and one added while git removed the worktree.
       def end_queue_items(project, also_removed, out)
         return unless @leftovers
-        @queue_result = @leftovers.cancel_queued(project, ends_runs: true)
+        @queue_result = @leftovers.cancel_queued(project, ends_runs: true, **acting)
         self.class.queue_lines(@queue_result, also_removed: also_removed).each { |line| out.puts line }
       end
 
@@ -703,7 +703,7 @@ module Workspace
       # After the runs end, so a cancelled run's items keep their `run_ended` reason. The collaborator never raises.
       def clear_leftovers(project, out)
         return unless @leftovers
-        result = @leftovers.clear(project, reason: "workspace_killed")
+        result = @leftovers.clear(project, reason: "workspace_killed", **acting)
         @leftovers_result = result.merge(queue: @queue_result)
         inbox = result[:inbox].to_i
         asks = result[:asks].to_i

@@ -445,16 +445,22 @@ module Workspace
       # Also without `force`: an item whose run has ended, and one added while git removed the worktree.
       def end_queue_items(project, going)
         return unless @leftovers
-        ended = @leftovers.cancel_queued(project, ends_runs: false)
+        ended = @leftovers.cancel_queued(project, ends_runs: false, **acting)
         going[project] = ended[:runs_going]
         print_for(project, Kill.queue_lines(ended.merge(runs_going: [])))
         ended
       end
 
+      # The resolved caller, as the leftovers record it on the items they end.
+      def acting
+        caller = @caller_identity.current
+        {actor: caller.actor, via: caller.via}
+      end
+
       # The collaborator never raises. Lines go through the output, which `--json` diverts to stderr.
       def clear_leftovers(project)
         return unless @leftovers
-        result = @leftovers.clear(project, reason: "workspace_pruned")
+        result = @leftovers.clear(project, reason: "workspace_pruned", **acting)
         inbox = result[:inbox].to_i
         asks = result[:asks].to_i
         item_word = (inbox == 1) ? "item" : "items"

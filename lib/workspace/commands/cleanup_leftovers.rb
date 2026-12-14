@@ -99,7 +99,8 @@ module Workspace
           next row(verdict, "closed", reason: "nothing_open", message: "Nothing of it was open any more.") unless now
           next skip(now) unless now.status == "gone"
 
-          cleared = @leftovers.clear(verdict.name, reason: "workspace_gone", queue: true)
+          caller = @caller_identity.current
+          cleared = @leftovers.clear(verdict.name, reason: "workspace_gone", queue: true, actor: caller.actor, via: caller.via)
           next row(now, "closed", counts: cleared) if cleared[:warnings].empty?
           row(now, "failed", reason: "store_failed", message: cleared[:warnings].join(" "), counts: cleared)
         end

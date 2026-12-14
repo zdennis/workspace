@@ -51,14 +51,16 @@ module Workspace
     # @param name [String] the workspace that is gone
     # @param reason [String] the `resolved_by` kind and `done_reason` the inbox items carry
     # @param queue [Boolean] also cancel the workspace's work queue items, with `reason`
+    # @param actor [String, nil] who ended the queue items, recorded on their history entries; nil records none
+    # @param via [String, nil] how the actor reached the command
     # @return [Hash] `:inbox` and `:asks`, the counts closed, `:queue` (only when `queue` is true) the items cancelled,
     #   and `:warnings`, one sentence per store that failed
-    def clear(name, reason:, queue: false)
+    def clear(name, reason:, queue: false, actor: nil, via: nil)
       warnings = []
       inbox = guarded(warnings, "Could not resolve the inbox items of #{name}") { clear_inbox(name, reason) }
       asks = guarded(warnings, "Could not withdraw questions for #{name}") { clear_asks(name) }
       return {inbox: inbox, asks: asks, warnings: warnings} unless queue
-      cancelled = guarded(warnings, "Could not cancel the queue items of #{name}") { clear_queue(name, reason) }
+      cancelled = guarded(warnings, "Could not cancel the queue items of #{name}") { clear_queue(name, reason, actor, via) }
       {inbox: inbox, asks: asks, queue: cancelled, warnings: warnings}
     end
 
@@ -93,18 +95,21 @@ module Workspace
     #
     # @param name [String] the workspace that is gone
     # @param ends_runs [Boolean] whether the command cancels the runs that are going in the workspace, right after this
+    # @param actor [String, nil] who ends the items, recorded on their history entries; nil records none
+    # @param via [String, nil] how the actor reached the command
     # @return [Hash] `:items`, a `{"id", "what", "outcome", "reason", "run_id", "queue"}` for each item ended;
     #   `:runs_going`, a `{"run_id", "workspace", "id", "queue"}` for each run left going, `"id"` being its item's;
     #   `:warnings`, sentences. Items that left a queue but could not be written to its history are only in `:warnings`,
     #   with their ids and the runs left going.
-    def cancel_queued(name, ends_runs:)
+    def cancel_queued(name, ends_runs:, actor: nil, via: nil)
       result = {items: [], runs_going: [], warnings: []}
+      who = {actor: actor, via: via}
       queues_of(name).each do |queue, store|
         ended = []
         # A look with no lock first, so that no project's queue is locked for nothing.
         next if queue["project"] && items_for(store.peek["items"], queue, name).empty?
         store.transaction do |transaction|
-          items_for(transaction.items, queue, name).each { |item| ended << end_item(transaction, item, fate(item, name, ends_runs), queue) }
+          items_for(transaction.items, queue, name).each { |item| ended << end_item(transaction, item, fate(item, name, ends_runs), queue, who) }
           transaction.resume if queue["workspace"]
         end
         ended.each { |entry, fate| tell_ended(result, entry, fate, queue) }
@@ -172,15 +177,16 @@ module Workspace
     def what(item) = WorkQueueItem.summary(item)[0, WorkQueueStore::EVENT_WHAT_LENGTH]
 
     # @return [Array(Hash, Fate)] the history entry, or the item itself when it stays
-    def end_item(transaction, item, fate, queue)
+    def end_item(transaction, item, fate, queue, who)
       return [item, fate] if fate.kind == :starting
       transaction.adopt(item["id"], run_id: fate.run_id) if item["state"] == "starting" && fate.run
       own_pause = item["state"] == "held" && transaction.paused&.dig("reason") == item["reason"]
       entry = case fate.kind
+      # The run itself ended the item, so its entry names no caller.
       when :ended then @reconcile.finish_ended(transaction, item, fate.run)
-      when :missing then transaction.finish(item["id"], outcome: "interrupted", reason: "unknown_run")
-      when :going, :unreadable then transaction.finish(item["id"], outcome: "skipped", reason: GONE)
-      else transaction.finish(item["id"], outcome: "cancelled", reason: GONE)
+      when :missing then transaction.finish(item["id"], outcome: "interrupted", reason: "unknown_run", **who)
+      when :going, :unreadable then transaction.finish(item["id"], outcome: "skipped", reason: GONE, **who)
+      else transaction.finish(item["id"], outcome: "cancelled", reason: GONE, **who)
       end
       if queue["project"]
         transaction.resume if own_pause
@@ -276,10 +282,10 @@ module Workspace
       changed.size
     end
 
-    def clear_queue(name, reason)
+    def clear_queue(name, reason, actor, via)
       store = @queue_store_for&.call(name)
       return 0 unless store && File.exist?(store.path)
-      store.transaction { |q| q.finish_all(outcome: "cancelled", reason: reason) }.size
+      store.transaction { |q| q.finish_all(outcome: "cancelled", reason: reason, actor: actor, via: via) }.size
     end
 
     def clear_asks(name)

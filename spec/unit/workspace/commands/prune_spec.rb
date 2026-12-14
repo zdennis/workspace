@@ -839,14 +839,14 @@ RSpec.describe Workspace::Commands::Prune do
     let(:result) { {inbox: 2, asks: 1, warnings: []} }
     let(:fake_leftovers_class) do
       Struct.new(:calls, :answer) do
-        def clear(name, reason:)
+        def clear(name, reason:, actor: nil, via: nil)
           calls << [name, reason]
           answer.call
         end
 
         def queued_work(_name, ends_runs:) = {items: [], starting: [], unreadable: []}
 
-        def cancel_queued(_name, ends_runs:) = {items: [], runs_going: [], warnings: []}
+        def cancel_queued(_name, ends_runs:, actor: nil, via: nil) = {items: [], runs_going: [], warnings: []}
       end
     end
     let(:leftovers) { fake_leftovers_class.new(calls, -> { result }) }
@@ -957,11 +957,24 @@ RSpec.describe Workspace::Commands::Prune do
       e
     end
 
+    it "hands the resolved agent caller to the items it ends and the records it clears" do
+      agent = FixedCaller.agent(pane: "%7")
+      by_agent = described_class.new(state: state, project_config: project_config, project_settings: project_settings, git: git, stop_command: stop_command,
+        event_log: state.event_log, pull_requests: fake_pull_requests_class.new(-> { gh_usable }, pr_table), leftovers: leftovers,
+        caller_identity: agent, output: output, input: input)
+
+      by_agent.call_structured
+
+      via = {"kind" => "claude", "pane" => "%7", "session" => nil}
+      expect(leftovers).to have_received(:cancel_queued).with("wt-a", ends_runs: false, actor: "agent", via: via)
+      expect(leftovers).to have_received(:clear).with("wt-a", reason: "workspace_pruned", actor: "agent", via: via)
+    end
+
     it "asks as a command that ends no run" do
       command.call_structured
 
       expect(leftovers).to have_received(:queued_work).with("wt-a", ends_runs: false)
-      expect(leftovers).to have_received(:cancel_queued).with("wt-a", ends_runs: false)
+      expect(leftovers).to have_received(:cancel_queued).with("wt-a", ends_runs: false, actor: "person", via: nil)
     end
 
     it "skips the candidate, names the items and the ways out, and removes the others" do
@@ -1065,7 +1078,7 @@ RSpec.describe Workspace::Commands::Prune do
         "warnings" => [{"code" => "run_still_going", "message" => sentence}], "next_actions" => [Workspace::NextAction.build("workflow cancel", "wr_1")])
       expect(output.string).to include("  wt-a: Ended work queue item aaaa1111 (rpiv) as skipped.\n", "  wt-a: Warning: #{sentence} End it with: workspace workflow cancel wr_1\n")
       expect(git).to have_received(:remove_worktree).with(root_a, force: true).ordered
-      expect(leftovers).to have_received(:cancel_queued).with("wt-a", ends_runs: false).ordered
+      expect(leftovers).to have_received(:cancel_queued).with("wt-a", ends_runs: false, actor: "person", via: nil).ordered
       expect(project_config).to have_received(:remove).with("wt-a").ordered
     end
 

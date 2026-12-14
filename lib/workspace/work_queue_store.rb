@@ -499,9 +499,11 @@ module Workspace
       #
       # @param outcome [String] as {#finish}
       # @param reason [String, nil]
+      # @param actor [String, nil] as {#finish}
+      # @param via [String, nil] as {#finish}
       # @return [Array<Hash>] the history entries, in queue order
-      def finish_all(outcome:, reason:)
-        entries = items.map { |i| i["id"] }.filter_map { |id| finish(id, outcome: outcome, reason: reason) }
+      def finish_all(outcome:, reason:, actor: nil, via: nil)
+        entries = items.map { |i| i["id"] }.filter_map { |id| finish(id, outcome: outcome, reason: reason, actor: actor, via: via) }
         resume
         entries
       end

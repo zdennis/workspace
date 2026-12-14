@@ -314,6 +314,29 @@ RSpec.describe Workspace::WorkspaceLeftovers do
       end
     end
 
+    describe "who ended the items" do
+      let!(:ids) { [add(own)] }
+      let(:agent) { {actor: "agent", via: {"kind" => "claude", "pane" => "%7", "session" => nil}} }
+
+      it "writes the actor and via on the history entries it ends" do
+        leftovers.cancel_queued("gone", ends_runs: true, **agent)
+
+        expect(own.history.entries.map { |e| e.slice("actor", "via") }).to eq([{"actor" => "agent", "via" => agent[:via]}])
+      end
+
+      it "writes none when no caller is given" do
+        leftovers.cancel_queued("gone", ends_runs: true)
+
+        expect(own.history.entries.first.keys).not_to include("actor", "via")
+      end
+
+      it "writes them on the entries clear cancels" do
+        leftovers.clear("gone", reason: "workspace_killed", queue: true, **agent)
+
+        expect(own.history.entries.map { |e| [e["reason"], e["actor"], e["via"]] }).to eq([["workspace_killed", "agent", agent[:via]]])
+      end
+    end
+
     describe "a queued item of a project's queue" do
       let!(:pinned) { add(app, target: "gone") }
       let!(:others) { [add(app), add(app, target: "any"), add(app, target: "gone-too")] }
