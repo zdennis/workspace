@@ -48,12 +48,12 @@ RSpec.describe "workspace step expect-fail" do
     expect(err).to eq("expect-fail: the tests failed (exit 1) but their output does not hold the text of failure.txt (trimmed, as one exact substring)\n")
   end
 
-  it "stops tests that run past --timeout" do
+  it "stops tests that run past --timeout and exits 126, as they gave no verdict" do
     File.write(File.join(@checkout, "slow.sh"), "sleep 30\n")
 
     _out, err, status = run_verb("--timeout", "1", "slow.sh")
 
-    expect(status.exitstatus).to eq(1)
+    expect(status.exitstatus).to eq(126)
     expect(err).to eq("expect-fail: tests ran past 1s and were stopped\n")
   end
 
