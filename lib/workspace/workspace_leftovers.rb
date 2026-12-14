@@ -1,9 +1,9 @@
 module Workspace
   # Closes what a gone workspace left behind for a person: its open and snoozed
-  # inbox items (resolved with the caller's reason) and its open questions
-  # (withdrawn). Each half is logged as one event per record, ids only for
-  # questions, never their text. A broken store is a warning sentence, never an
-  # error, and does not stop the other half.
+  # inbox items (resolved with the caller's reason), its open questions
+  # (withdrawn) and, when asked, its work queue items (cancelled). Each store is
+  # logged as one event per record, ids only for questions, never their text. A
+  # broken store is a warning sentence, never an error, and does not stop the others.
   class WorkspaceLeftovers
     # @param inbox_for [#call] given a workspace name, returns its {InboxStore}
     # @param ask_store_for [#call] given a workspace name, returns its {AskStore}

@@ -50,7 +50,7 @@ A workspace is **kept** when anything of it is left: a tmuxinator config, an ent
 
 A workspace is **skipped**, with the reason, when that can't be told. Examples: a read fails, a rename of it isn't finished, a process is starting one of its queue items, or the place that held its directory is missing or empty, as with a volume that isn't mounted. Some reads decide for every workspace, such as tmux or the run files. When one of those fails, all are skipped. When the records themselves can't be listed, the command fails. A skipped workspace does not change the exit status, nor does one skipped later because its lock can't be taken, so a script reads the rows.
 
-A worktree that was the only thing in its folder leaves that folder empty, which looks the same as a volume that isn't mounted, so its workspace is skipped each time. If you know the worktree was deleted, put any file in the folder (make the folder again if it is gone too) and run the command again.
+A worktree outside a `.worktrees/` directory that was the only thing in its folder leaves that folder empty, which looks the same as a volume that isn't mounted, so its workspace is skipped each time. If you know the worktree was deleted, put any file in the folder (make the folder again if it is gone too) and run the command again.
 
 All others are **gone**, even one whose agent daemon still runs, since a daemon can outlive its workspace. `cleanup` leaves that daemon running. `path unknown` marks one for which no question and no known project says where it was. Check that you know the name before you close its records.
 
@@ -131,7 +131,7 @@ With `--dry-run` the status is `dry_run` and the rows' outcome is `would_remove`
 
 ### With `--leftovers`
 
-One row per gone or skipped workspace. `kept` counts the workspaces with open records that aren't gone; the text output, on stderr here, names them with the reason:
+One row per gone or skipped workspace. `kept` counts the workspaces with open records that still exist (a skipped one isn't in it); the text output, on stderr here, names them with the reason:
 
 ```json
 {"schema_version":1,"ok":true,"action":"cleanup","status":"ok","kept":1,"results":[
