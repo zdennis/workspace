@@ -554,14 +554,17 @@ module Workspace
       # One finished item with its spec, so it can be added again, from a workspace's or a project's own history.
       #
       # @param id [String] an id or unique prefix
-      # @return [Hash] `"workspace"` or `"project"`, `"entry"` and `"next_actions"` (the command that adds it again)
+      # @return [Hash] `"workspace"` or `"project"`, `"entry"` and `"next_actions"` (the command that adds it again, with a
+      #   `why` when it had to differ from the entry; none when `add` would refuse the item)
       # @raise [Workspace::Error] `unknown_queue_item` or `ambiguous_queue_item`
       def history_show(id:, name: nil, project: nil)
         return project_history_show(id, project) if project
-        workspace = workspace_of(name)
+        found = checkout_of(name, allow_detached: true)
+        workspace = found["workspace"]
         entry = @history_factory.call(workspace).find(id)
         @output.puts JSON.pretty_generate(entry)
-        {"workspace" => workspace, "entry" => entry, "next_actions" => [add_again(entry, workspace)], "warnings" => []}
+        again = add_again(entry, workspace, @store_factory.call(workspace), path: found["path"])
+        {"workspace" => workspace, "entry" => entry, "next_actions" => [again].compact, "warnings" => []}
       end
 
       # Removes history.
@@ -1286,9 +1289,10 @@ module Workspace
       def project_history_show(id, project)
         raise Workspace::Error, "work-queue history show --project is not available: no project queue was wired" unless @project_store_factory
         proj = resolve_project(project)
-        entry = @project_store_factory.call(proj.name).history.find(id)
+        store = @project_store_factory.call(proj.name)
+        entry = store.history.find(id)
         @output.puts JSON.pretty_generate(entry)
-        {"project" => proj.name, "entry" => entry, "next_actions" => [add_again(entry, nil, project: proj)], "warnings" => []}
+        {"project" => proj.name, "entry" => entry, "next_actions" => [add_again(entry, proj.name, store, project: proj)].compact, "warnings" => []}
       end
 
       def read_queues(name, project)
@@ -1560,29 +1564,67 @@ module Workspace
           retry_with: {"flags" => ["--yes"], "destructive" => true})
       end
 
-      def add_again(entry, workspace, project: nil)
+      # The `work-queue add` that queues a finished item again, as `add` takes it now, or nil when it would take it
+      # nowhere. `why` says what had to differ from the entry. An argument that starts with a dash comes last, after `--`.
+      #
+      # @param workspace [String] the workspace or, with `project`, the project's name
+      # @param path [String, nil] the workspace's checkout
+      def add_again(entry, workspace, store, path: nil, project: nil)
+        target, worktree, why = project ? again_in_project(entry, store, project) : again_in_workspace(entry, workspace, path)
+        return if worktree.nil?
         spec = entry["spec"] || {}
         flags = []
-        words = case entry["kind"]
+        word = case entry["kind"]
         when "workflow"
           flags += ["--ref", spec["ref"]] if spec["ref"]
           flags += ["--prompt", spec["prompt"]] if spec["prompt"]
-          [spec["workflow"]]
+          spec["workflow"]
         else
           flags += ["--text"] if spec["text"]
           flags += ["--workflow", spec["workflow"]] if spec["workflow"]
-          [spec["argument"] || spec["text"]]
+          spec["argument"] || spec["text"]
         end
         (spec["inputs"] || {}).each { |k, v| flags += ["--input", "#{k}=#{v}"] }
         flags << "--headless" if entry["headless"]
         flags += ["--on-fail", entry["on_fail"]] if entry["on_fail"]
-        flags += worktree_flags(entry["worktree"], entry["base"])
-        # An item that started had its needs met; one that ended before it ever started (as `cleanup --leftovers` does) did not.
-        (entry["needs"] || []).each { |need| flags += ["--needs", "#{need["item"]}:#{need["until"]}"] } unless entry["started_at"]
-        # `add` refuses a target that is no member any more, as when its workspace was killed.
-        flags += ["--target", entry["target"]] if project&.members&.any? { |member| member.workspace && member.workspace == entry["target"] }
-        tail = project ? ["--project", project.name] : ["--name", workspace]
-        NextAction.build("work-queue add", entry["kind"], *words.compact, *flags, *tail)
+        flags += worktree_flags(worktree, entry["base"])
+        needs, lost = needs_again(entry, store)
+        needs.each { |need| flags += ["--needs", "#{need["item"]}:#{need["until"]}"] }
+        why << "without --needs #{lost.map { |need| need["item"] }.join(", ")}: no longer in the queue or its history" if lost.any?
+        flags += ["--target", target] if target
+        flags += queue_flags(workspace, !!project)
+        args = word.to_s.start_with?("-") ? [*flags, "--", word] : [*word, *flags]
+        NextAction.build("work-queue add", entry["kind"], *args, why: (why.join("; ") if why.any?))
+      end
+
+      # The needs of a finished item that `add` finds, and those it does not, as when `rm` took the item out. An item
+      # that started had its needs met; one that ended before it ever started (as `cleanup --leftovers` does) did not.
+      def needs_again(entry, store)
+        needs = entry["started_at"] ? [] : entry["needs"].to_a
+        return [[], []] if needs.empty?
+        known = (store.snapshot["items"] + store.history.entries(prune: false)).map { |each| each["id"] }
+        needs.partition { |need| known.include?(need["item"]) }
+      end
+
+      # The target, whether the item gets a worktree, and why either differs from the entry: a `go` item that can't run
+      # in place any more gets one.
+      def again_in_workspace(entry, workspace, path)
+        in_place = entry["kind"] != "go" || entry["worktree"] || @go.in_place_checkout(path, workspace: workspace)
+        in_place ? [nil, !!entry["worktree"], []] : [nil, true, ["with --worktree: go can't run in place in '#{workspace}'"]]
+      end
+
+      # The same for a project's queue. A target that is no member any more, or whose directory is gone, is dropped, and
+      # an item that {#member_refusal} refuses gets a worktree. Nil when no worktree could be made for it.
+      def again_in_project(entry, store, project)
+        there = project.members.select(&:exists)
+        pinned = entry["target"] unless [nil, "", "any"].include?(entry["target"])
+        target = pinned if there.any? { |member| member.workspace == pinned }
+        why = (pinned == target) ? [] : ["without --target #{TerminalText.escape(pinned)}: not a member any more, or its directory is gone"]
+        return [target, true, why] if entry["worktree"]
+        refusal = member_refusal(project, store, entry["kind"], target || "any") or return [target, false, why]
+        return if project.vcs != "git" || there.empty?
+        reasons = refusal.details["members"].map { |row| "#{TerminalText.escape(row["workspace"])} (#{MEMBER_REASONS.fetch(row["reason"])})" }
+        [target, true, [*why, "with --worktree: it can't run in the checkout of #{reasons.join(", ")}"]]
       end
 
       def tty?

@@ -101,7 +101,7 @@ RSpec.describe "the next actions of the work queue" do
     @root = Dir.mktmpdir("case", @dir)
     @work_path = File.join(@root, "api-w")
     FileUtils.mkdir_p(@work_path)
-    @ids = %w[aaaa1111 bbbb2222 cccc3333].each
+    @ids = %w[aaaa1111 bbbb2222 cccc3333 dddd4444].each
     @run_ids = %w[wr_1 wr_2 wr_3].each
     @starter_error = nil
     @steal = false
@@ -165,7 +165,7 @@ RSpec.describe "the next actions of the work queue" do
       advance: @advance, project_advance: @project_advance, project_store_factory: ->(name) { @project_stores[name] }, member_rule: member_rule,
       decisions: double("decisions", cancel: nil), run_store: @run_store,
       checkout: double("checkout", resolve: {"workspace" => "api-w", "path" => @work_path, "branch" => "feature/x"}),
-      go: double("go"), task_lists: task_lists, status_scope: double("status_scope", resolve: Workspace::StatusScope::Scope.new(kind: :project, project: @project)),
+      go: double("go", in_place_checkout: true), task_lists: task_lists, status_scope: double("status_scope", resolve: Workspace::StatusScope::Scope.new(kind: :project, project: @project)),
       agent_ensurer: ->(name:) { Workspace::Commands::EnsureAgent::Result.new(:running) }, agent_running: ->(_name) { false },
       clock: @queue_clock, working_dir: @work_path, output: out, error_output: err, input: Workspace::PromptInput.new(StringIO.new("y\n")))
   end
@@ -504,6 +504,67 @@ RSpec.describe "the next actions of the work queue" do
         offered = prune_documents("active", scope, run_workspace).map { |doc| actions_in(doc).map { |action| [action["action"], *action["args"]].join(" ") } }
         expect(offered).to eq([["work-queue cancel aaaa1111 #{flags.join(" ")}"], ["workflow cancel wr_1"]])
       end
+    end
+  end
+
+  # An action run through the real parser and the real command, as a person who pastes it would; the item it queued.
+  # A refusal raises.
+  def queue_by(action)
+    words = words_of(action)
+    reset_streams
+    Workspace::CLI::WorkQueue.new(work_queue_command: @command, common: Workspace::CLI::Common.new).call(words.first, words.drop(1), invocation(json: false))
+    @store.snapshot["items"].last
+  end
+
+  # The action `history show` offers for a finished item, or nil for none.
+  def add_again(id)
+    actions = documents_of(["history", "show", id]).flat_map { |doc| actions_in(doc) }
+    expect(actions.size).to be <= 1
+    actions.first
+  end
+
+  def end_item(id) = @store.transaction { |queue| queue.finish(id, outcome: "cancelled") }
+
+  WorkQueueNextActionsSpec::SCOPES.each_key do |scope|
+    it "has the add-again of an item whose need was removed taken by add, with the needs that are left and the lost one named (#{scope})" do
+      build_world(scope)
+      removed, kept = add_item, add_item
+      id = add_item(needs: [{"item" => removed, "until" => "completed"}, {"item" => kept, "until" => "merged"}])
+      @store.remove([removed])
+      end_item(kept)
+      end_item(id)
+
+      action = add_again(id)
+      expect(queue_by(action)).to include("id" => "dddd4444", "needs" => [{"item" => kept, "until" => "merged"}])
+      expect(action["why"]).to include(removed)
+      expect(action["why"]).not_to include(kept)
+    end
+
+    it "has the add-again of a text that starts with a dash taken by add, with the same text (#{scope})" do
+      ["-x is ignored by the parser", "--json output is wrong\non two lines"].each do |text|
+        build_world(scope)
+        target = {target: "any"} if scope == "project"
+        specs = {"go" => {"argument" => text, "text" => true, "inputs" => {"depth" => "-1"}}, "workflow" => {"workflow" => "rpiv", "prompt" => text}}
+        specs.each do |kind, spec|
+          id = @store.add(kind: kind, spec: spec, **target.to_h)[1]["id"]
+          end_item(id)
+          expect(queue_by(add_again(id))).to include("kind" => kind, "spec" => spec)
+        end
+      end
+    end
+  end
+
+  it "has the add-again of a project item whose one fitting member was killed taken by add, in a worktree of its own" do
+    {"workflow" => {"workflow" => "rpiv"}, "go" => {"argument" => "fix the login", "text" => true}}.each do |kind, spec|
+      build_world("project")
+      id = @store.add(kind: kind, spec: spec, target: "api-w")[1]["id"]
+      end_item(id)
+      main = Workspace::ProjectCatalog::Member.new(workspace: "api", path: @root, kind: "main", configured: true, exists: true)
+      @project.members.replace([main])
+
+      action = add_again(id)
+      expect(queue_by(action)).to include("kind" => kind, "spec" => spec, "target" => "any", "worktree" => true)
+      expect(action["why"]).to include("api-w").and include("--worktree").and include("api (the main checkout)")
     end
   end
 

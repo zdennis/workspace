@@ -2276,6 +2276,47 @@ RSpec.describe Workspace::Commands::WorkQueue do
       expect(args).not_to include("--target")
     end
 
+    describe "of a project item that add would refuse in a member's checkout" do
+      def offered(kind: "workflow", **fields)
+        histories["api"].append({"id" => "hp3", "kind" => kind, "spec" => {"workflow" => "rpiv", "argument" => "fix it"}, "outcome" => "failed",
+                                 "started_at" => now.iso8601(3), "finished_at" => now.iso8601(3)}.merge(fields.transform_keys(&:to_s)))
+        command.history_show(id: "hp3", project: "api")["next_actions"]
+      end
+
+      it "keeps the target and asks for a worktree when the target is on the default branch" do
+        branches["/repo/other"] = "main"
+        action = offered(target: "other").first
+
+        expect(action["args"]).to eq(%w[workflow rpiv --worktree --target other --project api])
+        expect(action["why"]).to include("--worktree").and include("other (on the default branch or the main checkout's)")
+      end
+
+      it "drops a target whose directory is gone, which no worktree could start from either" do
+        project.members.last.exists = false
+        action = offered(target: "other").first
+
+        expect(action["args"]).to eq(%w[workflow rpiv --project api])
+        expect(action["why"]).to include("--target other")
+      end
+
+      it "offers nothing when a worktree can't help: no repository, or no member whose directory is there" do
+        project.vcs = "none"
+        expect(offered(kind: "go")).to eq([])
+        project.vcs = "git"
+        project.members.each { |each| each.exists = false }
+        histories["api"].clear(all: true)
+        expect(offered).to eq([])
+      end
+    end
+
+    it "asks for a worktree for a go item of a workspace where go can't run in place any more" do
+      allow(go).to receive(:in_place_checkout).and_return(nil)
+      action = command.history_show(id: "h2")["next_actions"].first
+
+      expect(action["args"]).to eq(%w[go x --text --worktree --name api-w])
+      expect(action["why"]).to include("--worktree")
+    end
+
     it "clears before a date" do
       expect(command.history_clear(before: Time.utc(2026, 6, 1), yes: true).first).to include("outcome" => "cleared", "count" => 1)
       expect(history.entries.map { |e| e["id"] }).to eq(["h2"])
