@@ -81,6 +81,7 @@ New per-file detail goes there, never here.
 - `lib/workspace/workflow_attempt_record.rb` — What an attempt records about itself: hashes, head, outputs, session and usage.
 - `lib/workspace/workflow_evidence.rb` — Copies prompts, check logs, outputs and verdicts into a run's evidence directory.
 - `lib/workspace/workflow_log_tail.rb` — Formats a failed check's log tail and a reviewer's write-up as safe data blocks.
+- `lib/workspace/workflow_failure_signature.rb` — Digests a failed attempt's failure and whole log, run-specific noise masked, so two alike failures compare equal.
 - `lib/workspace/workflow_attempts.rb` — The rows `workflow attempts` shows.
 - `lib/workspace/workflow_reflection.rb` — Composes the instructions for a pane that looks back at a finished run and writes its `reflection.md`.
 - `lib/workspace/commands/workflow_reflect.rb` — `workflow learn reflect`: starts a bound reflection pane for one finished run, or prints its existing `reflection.md`.

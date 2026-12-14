@@ -45,6 +45,19 @@ module Workspace
       [kept, kept.size < rows.size]
     end
 
+    # Opens a regular file to read, without following a link at its last component or waiting on a FIFO.
+    #
+    # @param path [String]
+    # @yieldparam file [File]
+    # @return [Object, nil] what the block returns; nil for a file that is missing, a link, not a regular file or unreadable
+    def self.open_regular(path)
+      File.open(path, File::RDONLY | File::NOFOLLOW | File::NONBLOCK) do |file|
+        file.stat.file? ? yield(file) : nil
+      end
+    rescue SystemCallError, IOError, ArgumentError # a path with a NUL byte
+      nil
+    end
+
     # @param path [String, nil] the check log
     # @param lines [Integer] how many lines from the end to keep (1 to {MAX_LINES})
     # @return [String, nil] the labelled, fenced block; nil when there is nothing to show
@@ -108,7 +121,7 @@ module Workspace
     private
 
     def first_lines(path)
-      open_regular(path) do |file|
+      self.class.open_regular(path) do |file|
         text = String.new(file.read(READ_BYTES).to_s, encoding: Encoding::UTF_8).scrub
         rows = text.split("\n", -1)
         rows.pop if rows.last == ""
@@ -117,7 +130,7 @@ module Workspace
     end
 
     def last_lines(path, count)
-      open_regular(path) do |file|
+      self.class.open_regular(path) do |file|
         stat = file.stat
         start = [stat.size - READ_BYTES, 0].max
         file.seek(start)
@@ -127,15 +140,6 @@ module Workspace
         rows.pop if rows.last == ""
         rows.last(count).map { |row| clip(TerminalText.escape(row)) }
       end
-    end
-
-    # Opens a regular file without following a link or waiting on a FIFO; nil for anything else or an error.
-    def open_regular(path)
-      File.open(path, File::RDONLY | File::NOFOLLOW | File::NONBLOCK) do |file|
-        file.stat.file? ? yield(file) : nil
-      end
-    rescue SystemCallError, IOError
-      nil
     end
 
     def clip(row)
