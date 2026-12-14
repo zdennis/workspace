@@ -99,8 +99,10 @@ module Workspace
     def shape_run(run)
       reason = run.reason_for(run.current)
       code = reason.is_a?(Hash) ? reason["code"] : reason
+      details = reason.is_a?(Hash) ? reason["details"] : nil
       {"id" => run.id, "workspace" => run.workspace, "state" => run.state, "step" => run.current,
-       "reason" => code, "gate_waiting" => run.current_step&.gate_waiting? || false,
+       "reason" => code, "reason_kind" => details.is_a?(Hash) ? details["kind"] : nil,
+       "reason_since" => reason.is_a?(Hash) ? reason["since"] : nil, "paused" => run.paused, "gate_waiting" => run.current_step&.gate_waiting? || false,
        "terminal" => TERMINAL_STATES.include?(run.state)}
     end
 

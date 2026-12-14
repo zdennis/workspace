@@ -25,7 +25,8 @@ module Workspace
   #
   # - `perm:<pane>:<seq>` (need): `permission_requested`; resolved by `permission_resolved` for the same
   #   pane and agent, `agent_state` that is not waiting, `session_ended`, or a request from a new `boot_id`.
-  # - `run-stuck:<run>:<reason>` (stuck): a run whose reason is one of {STUCK_REASONS}; resolved when the
+  # - `run-stuck:<run>:<reason>` (stuck): a run whose stored reason {WorkflowNeedsMe.stopped?} counts, except
+  #   `waiting_lock` (`lock-wait:` covers it) and a `waiting_you` gate (`gate:` covers it); resolved when the
   #   reason differs or the run ends.
   # - `gate:<run>:<step>` (need): a run whose re-read shows a gate waiting.
   # - `ask:<ws>:<id>` (default), `waiting:<pane>` (need), `queue-held:<ws>:<item or "paused">` (stuck).
@@ -43,7 +44,8 @@ module Workspace
   # that is absent means "not read": the fold then trusts the event, or does nothing when the event alone
   # says too little. The hash {#fold} takes holds the re-read of the one thing a line names:
   #
-  #   run:   {"id", "workspace", "state", "step", "reason" (a code or nil), "gate_waiting" (true or false),
+  #   run:   {"id", "workspace", "state", "step", "reason" (a code or nil), "reason_kind", "reason_since" (ISO 8601),
+  #           "paused" (a hash or nil), "gate_waiting" (true or false),
   #           "terminal" (true for a run that ended, is unknown or was pruned)}
   #   asks:  [{"id", "question", "pane_id"}]       # that workspace's open asks
   #   inbox: {"scope", "workspace", "items" => [{"id", "type", "title", "dedupe_key", "state", "run_id",
@@ -70,9 +72,6 @@ module Workspace
     # Notification types that mean the agent waits on a person. With no pane fact to say so, any other type
     # (`idle_prompt`, `auth_success`) opens no wait.
     WAITING_NOTIFICATIONS = %w[permission_prompt permission_request elicitation_dialog].freeze
-
-    # Run reasons that make a run stuck.
-    STUCK_REASONS = %w[failed_check run_timed_out budget_spent pane_gone agent_gone step_timed_out].freeze
 
     # Seconds a lock wait stays fyi before it counts as stuck, as {WorkflowNeedsMe} does.
     LOCK_WAIT_LIMIT = 30 * 60
@@ -284,11 +283,17 @@ module Workspace
         upsert(pass, "done:#{run_id}", "done", workspace, reason: "completed", refs: refs, bump: false) if view["state"] == "completed"
         return
       end
-      stuck = STUCK_REASONS.include?(view["reason"]) ? "run-stuck:#{run_id}:#{view["reason"]}" : nil
+      stuck = stuck_run?(view, pass) ? "run-stuck:#{run_id}:#{view["reason"]}" : nil
       resolve_prefix(pass, "run-stuck:#{run_id}:", except: stuck)
       upsert(pass, stuck, "stuck", workspace, reason: view["reason"], refs: refs, bump: bump) if stuck
       gate(pass, run_id, workspace, view, bump: bump)
       run_progress(pass, run_id, workspace, view) if progress
+    end
+
+    def stuck_run?(view, pass)
+      code = view["reason"]
+      return false if code.nil? || code == "waiting_lock" || (code == "waiting_you" && view["reason_kind"] == "gate")
+      WorkflowNeedsMe.stopped?(code, since: parse_time(view["reason_since"]), now: parse_time(pass.at) || Time.now)
     end
 
     def gate(pass, run_id, workspace, view, bump: true)

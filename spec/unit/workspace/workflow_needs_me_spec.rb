@@ -102,6 +102,24 @@ RSpec.describe Workspace::WorkflowNeedsMe do
     expect(needs_me.rows([run("wr_1", reason: reason("something_new"))]).map { |row| row["code"] }).to eq(["something_new"])
   end
 
+  describe ".stopped?" do
+    def stopped?(code, since: nil) = described_class.stopped?(code, since: since, now: now)
+
+    it "is false for a reason that clears by itself" do
+      expect(%w[turn_ended_background retry_backoff].map { |code| stopped?(code) }).to eq([false, false])
+    end
+
+    it "judges a lock wait by its age, and false with no since" do
+      expect(stopped?("waiting_lock")).to be(false)
+      expect(stopped?("waiting_lock", since: now - 60)).to be(false)
+      expect(stopped?("waiting_lock", since: now - 31 * 60)).to be(true)
+    end
+
+    it "is true for every other code" do
+      expect(%w[failed_check waiting_you pane_gone something_new].map { |code| stopped?(code) }).to all(be(true))
+    end
+  end
+
   describe "a lock wait" do
     def lock(since) = run("wr_1", reason: reason("waiting_lock", since: since))
 

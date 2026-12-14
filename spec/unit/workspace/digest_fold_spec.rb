@@ -216,6 +216,36 @@ RSpec.describe Workspace::DigestFold do
       expect(kinds(fold.fold(state, exited, facts: facts, now: now))).to eq([[:opened, "run-stuck:r1:agent_gone"]])
     end
 
+    describe "every stored stop reason" do
+      def going(code, kind: nil, since: "2026-12-05T11:00:00Z", gate: false)
+        {"id" => "r1", "workspace" => "ws", "state" => "waiting", "step" => "plan", "reason" => code,
+         "reason_kind" => kind, "reason_since" => since, "paused" => nil, "gate_waiting" => gate, "terminal" => false}
+      end
+
+      stuck = [["waiting_you", "dispatch"], ["waiting_you", "review"], ["waiting_you", "delivery"], ["failed_check", nil],
+        ["budget_spent", nil], ["run_timed_out", nil], ["turn_ended_incomplete", nil], ["pane_gone", nil], ["agent_gone", nil],
+        ["step_timed_out", nil]]
+      stuck.each do |code, kind|
+        it "opens one run-stuck situation for #{code} #{kind}".strip do
+          fold.reconcile(state, {"runs" => [going(code, kind: kind)]}, now: now)
+          expect(keys).to eq(["run-stuck:r1:#{code}"])
+          expect(keys("stuck")).to eq(["run-stuck:r1:#{code}"])
+        end
+      end
+
+      it "opens only the gate for a waiting_you gate" do
+        fold.reconcile(state, {"runs" => [going("waiting_you", kind: "gate", gate: true)]}, now: now)
+        expect(keys).to eq(["gate:r1:plan"])
+      end
+
+      [["turn_ended_background", nil], ["retry_backoff", nil], ["waiting_lock", nil]].each do |code, _|
+        it "opens nothing for #{code}" do
+          fold.reconcile(state, {"runs" => [going(code, since: "2026-12-05T08:00:00Z")]}, now: now)
+          expect(keys).to be_empty
+        end
+      end
+    end
+
     it "treats an unknown run as ended" do
       fold.fold(state, changed(reason: "failed_check"), now: now)
       fold.fold(state, changed, facts: {"run" => {"terminal" => true}}, now: now)

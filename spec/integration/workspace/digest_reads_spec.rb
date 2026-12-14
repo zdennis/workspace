@@ -37,12 +37,13 @@ RSpec.describe Workspace::DigestReads do
 
   after { FileUtils.remove_entry(dir) }
 
-  def make_run(workspace: "api", state: "running", step: "fix", gate: nil, reason: nil)
+  def make_run(workspace: "api", state: "running", step: "fix", gate: nil, reason: nil, paused: nil)
     steps = {step => {"attempts" => []}}
     steps[step]["gate"] = {"state" => gate} if gate
     run = {"workspace" => workspace, "workflow" => "w", "state" => state, "current" => step, "steps" => steps,
            "definition" => {"steps" => [{"id" => step}]}}
-    run["steps"][step]["reason"] = {"code" => reason} if reason
+    run["steps"][step]["reason"] = reason.is_a?(Hash) ? reason : {"code" => reason} if reason
+    run["paused"] = paused if paused
     run_store.create(run)["id"]
   end
 
@@ -61,6 +62,19 @@ RSpec.describe Workspace::DigestReads do
       fact = reads.for_line({"type" => "workflow_changed", "data" => {"run_id" => id}})["run"]
       expect(fact).to include("id" => id, "workspace" => "api", "state" => "running", "step" => "fix", "reason" => "failed_check",
         "gate_waiting" => true, "terminal" => false)
+    end
+
+    it "shapes the reason's kind and since, and the pause" do
+      id = make_run(reason: {"code" => "waiting_you", "since" => "2026-12-05T11:00:00Z", "details" => {"kind" => "review"}},
+        paused: {"since" => "2026-12-05T11:30:00Z", "by" => "me"})
+      fact = reads.for_line({"type" => "workflow_changed", "data" => {"run_id" => id}})["run"]
+      expect(fact).to include("reason_kind" => "review", "reason_since" => "2026-12-05T11:00:00Z", "paused" => {"since" => "2026-12-05T11:30:00Z", "by" => "me"})
+    end
+
+    it "shapes no kind, since or pause for a run without them" do
+      id = make_run(reason: "failed_check")
+      fact = reads.for_line({"type" => "workflow_changed", "data" => {"run_id" => id}})["run"]
+      expect(fact).to include("reason_kind" => nil, "reason_since" => nil, "paused" => nil)
     end
 
     it "marks a finished run terminal" do
