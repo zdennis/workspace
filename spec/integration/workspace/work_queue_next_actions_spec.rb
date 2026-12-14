@@ -66,6 +66,16 @@ module WorkQueueNextActionsSpec
   # refuses still answers a document, which may carry next actions of its own.
   VERBS = [%w[list], %w[show aaaa1111], %w[active], %w[status], %w[history list], %w[history show aaaa1111], %w[advance], %w[skip], %w[cancel],
     %w[hold aaaa1111], %w[release aaaa1111]].freeze
+
+  # The verbs that change the queue, each asked in the one state where it has not used the item up, in a fresh world:
+  # `[state, words]`. `add` of a task list is asked apart (see `add_documents`).
+  CONTROLS = [["off", %w[enable]], ["off", %w[enable --max-runs 1]], ["queued", %w[disable]], ["paused", %w[resume]], ["queued", %w[move aaaa1111 --top]],
+    ["queued", %w[edit aaaa1111 --on-fail continue]], ["queued", %w[rm aaaa1111]], ["active", %w[cancel --and-continue]],
+    ["queued", %w[add workflow rpiv --prompt Task]]].freeze
+
+  # The `add --from` and `--from-run` lines asked after the list's first task has ended failed.
+  ADDS = [%w[--from tasks.json], %w[--from tasks.json --headless --on-fail continue], %w[--from tasks.json --worktree --base main], %w[--from-run wr_9],
+    %w[--from-run wr_9 --worktree --base main]].freeze
 end
 
 RSpec.describe "the next actions of the work queue" do
@@ -111,6 +121,14 @@ RSpec.describe "the next actions of the work queue" do
     wire_passes(clock)
   end
 
+  def list_of(*tasks) = Workspace::WorkQueueTaskList.new(id: "export-csv", tasks: tasks)
+
+  def task_of(id, needs: [])
+    source = {"type" => "file", "path" => File.join(@work_path, "tasks.json"), "list" => "export-csv", "task" => id}
+    Workspace::WorkQueueTaskList::Task.new(id: id, needs: needs, needs_until: needs.to_h { |need| [need, "completed"] }, spec: {"workflow" => "rpiv", "prompt" => "Do #{id}"},
+      dedupe_key: "task-list:export-csv/#{id}", source: source, worktree: false)
+  end
+
   def wire_passes(clock)
     snapshot_client = instance_double(Workspace::AgentSnapshotClient)
     allow(snapshot_client).to receive(:fetch) { {"panes" => [@pane]} }
@@ -147,7 +165,7 @@ RSpec.describe "the next actions of the work queue" do
       advance: @advance, project_advance: @project_advance, project_store_factory: ->(name) { @project_stores[name] }, member_rule: member_rule,
       decisions: double("decisions", cancel: nil), run_store: @run_store,
       checkout: double("checkout", resolve: {"workspace" => "api-w", "path" => @work_path, "branch" => "feature/x"}),
-      go: double("go"), status_scope: double("status_scope", resolve: Workspace::StatusScope::Scope.new(kind: :project, project: @project)),
+      go: double("go"), task_lists: task_lists, status_scope: double("status_scope", resolve: Workspace::StatusScope::Scope.new(kind: :project, project: @project)),
       agent_ensurer: ->(name:) { Workspace::Commands::EnsureAgent::Result.new(:running) }, agent_running: ->(_name) { false },
       clock: @queue_clock, working_dir: @work_path, output: out, error_output: err, input: Workspace::PromptInput.new(StringIO.new("y\n")))
   end
@@ -195,6 +213,12 @@ RSpec.describe "the next actions of the work queue" do
       run["reason"] = {"code" => code, "since" => WorkQueueNextActionsSpec::NOW.iso8601, "details" => {"step" => "build"}.merge(details.transform_keys(&:to_s))}
       run["steps"]["build"].merge!({"state" => state, "gate" => gate}.compact)
     end
+  end
+
+  # The task lists the command reads: real task and list classes, handed over without a file or a run.
+  def task_lists
+    list = list_of(task_of("T1"), task_of("T2", needs: ["T1"]))
+    double("task_lists", from_file: [list, []], from_run: [list, []])
   end
 
   # Puts the queue in +state+ by passes, as a queue gets there.
@@ -320,6 +344,29 @@ RSpec.describe "the next actions of the work queue" do
     end
   end
 
+  # The actions of the verbs that change the queue, each in a fresh world: `[state, scope, action]`.
+  def gathered_controls
+    WorkQueueNextActionsSpec::SCOPES.keys.flat_map do |scope|
+      documents = WorkQueueNextActionsSpec::CONTROLS.flat_map do |state, words|
+        in_state(state, scope) { documents_of(words) }
+      end
+      documents += add_documents(scope)
+      documents.flat_map { |doc| actions_in(doc) }.map { |action| ["controls", scope, action] }
+    end
+  end
+
+  # `add` of a task list whose first task has ended failed: each line is answered with the action that queues it again.
+  def add_documents(scope)
+    WorkQueueNextActionsSpec::ADDS.flat_map do |words|
+      build_world(scope)
+      @store.set_enabled(true)
+      queue_flags = (scope == "project") ? {project: "api"} : {name: "api-w"}
+      @command.add_list(from: "tasks.json", **queue_flags)
+      @store.transaction { |queue| queue.finish("aaaa1111", outcome: "failed") }
+      documents_of(["add", *words])
+    end
+  end
+
   def in_state(state, scope)
     build_world(scope)
     put_in_state(state)
@@ -407,7 +454,7 @@ RSpec.describe "the next actions of the work queue" do
   end
 
   it "has every action it prints accepted by the parser of its own family, in every state, for a workspace and a project" do
-    actions = gathered
+    actions = gathered + gathered_controls
     expect(actions).not_to be_empty
 
     actions.each do |state, scope, action|
@@ -422,6 +469,17 @@ RSpec.describe "the next actions of the work queue" do
       when "workflow", "step" then expect { parse_workflow(words) }.not_to raise_error, "#{context} is refused by the parser"
       else raise "#{context}: no parser is known for #{words.first}"
       end
+    end
+  end
+
+  it "has the retry of a task list that ended badly in each form of the add, for each scope" do
+    retries = gathered_controls.map { |_state, scope, action| [scope, [action["action"], *action["args"]].join(" ")] }.select { |_scope, line| line.include?("--retry-failed") }
+
+    expect(retries.map(&:last).grep(/--from-run wr_9/)).not_to be_empty
+    %w[workspace project].each do |scope|
+      lines = retries.select { |each_scope, _| each_scope == scope }.map(&:last)
+      expect(lines.grep(/--worktree --base main/)).not_to be_empty, "no retry with --worktree --base for #{scope}"
+      expect(lines.grep(/--from tasks.json|--from \S+tasks.json/).size).to be >= 3
     end
   end
 
@@ -450,7 +508,7 @@ RSpec.describe "the next actions of the work queue" do
   end
 
   it "has seen, in the first example's states, every verb that lib/ gives to NextAction.build" do
-    seen = gathered.map { |_state, _scope, action| action["action"] }.uniq
+    seen = (gathered + gathered_controls).map { |_state, _scope, action| action["action"] }.uniq
     named = Dir.glob(File.join(PROJECT_ROOT, "lib", "**", "*.rb")).flat_map do |path|
       File.read(path).scan(/NextAction\.build\(\s*"(work-queue [a-z-]+(?: [a-z]+)?)"/).flatten
     end.uniq
