@@ -603,6 +603,111 @@ RSpec.describe Workspace::WorkflowEngine do
       expect(free).to eq(true)
     end
 
+    describe "a turn that ends asking for a person" do
+      let(:ask_path) { File.join(@dir, "asks.json") }
+      let(:ask_store) { Workspace::AskStore.new(path: ask_path, error_output: StringIO.new) }
+      let(:ask_notices) { [] }
+      let(:ask_command) do
+        notices = ask_notices
+        notifier = Class.new do
+          define_method(:notify) { |env| notices << env }
+          define_method(:wait) {}
+        end
+        Workspace::Commands::Ask.new(config: instance_double(Workspace::Config, ask_state_path: ask_path),
+          project_detector: instance_double(Workspace::ProjectDetector, detect: "app.worktree-x"), alert_config: alert_config,
+          notifier_factory: ->(_command) { notifier.new }, env: {"TMUX_PANE" => "%5"}, output: StringIO.new, error_output: StringIO.new)
+      end
+      let(:alerts) { Workspace::WorkflowAlerts.new(alert_config: alert_config, spawner: spawner, error_output: error_stream, event_log: event_log, clock: -> { now.first }) }
+      let(:plan_flow) { definition("steps:\n  plan:\n    prompt: Plan.\n    produces: [plan.md]\n    on_fail: stop\n") }
+      subject(:engine) { build_engine(alerts: alerts, ask_for: ->(_workspace) { ask_store }) }
+
+      # AskStore stamps asks with Time.now, which has to agree with the engine's clock.
+      before do
+        allow(Time).to receive(:now) { now.first }
+        start(plan_flow, inputs: {})
+      end
+
+      # A turn that begins a minute on and ends a minute after that, with +line+ as its status line; the block runs in the turn.
+      def turn(line = nil)
+        now[0] += 60
+        started = now.first
+        yield if block_given?
+        now[0] += 60
+        transcript = File.join(@dir, "session.jsonl")
+        File.write(transcript, JSON.generate(type: "assistant", message: {role: "assistant", content: [{type: "text", text: "Turn over.\n#{line}"}]}) + "\n")
+        engine.turn_ended("wr_1", actor: "agent", pane: "%5", turn_started: started, transcript_path: transcript)
+      end
+
+      def agent_asks = ask_command.call(question: "which database?", default: "postgres", working_dir: worktree)
+
+      def notices = ask_notices.size + sent.size
+
+      def attempt = stored_run(store, "wr_1")["steps"]["plan"]["attempts"].last
+
+      def alert_lines = events.filter_map { |type, _project, data| data.values_at("kind", "reason") if type == "workflow_alert" }
+
+      it "tells the person once when the agent is stuck, with no ask recorded" do
+        turn("WORKFLOW_STATUS: stuck — no access")
+
+        expect(notices).to eq(1)
+        expect(ask_store.list).to be_empty
+        expect(alert_lines).to eq([%w[failed waiting_agent_input]])
+      end
+
+      it "tells the person once, through the alert, when the engine recorded the question" do
+        turn("WORKFLOW_STATUS: needs_input — which database?")
+
+        expect(attempt["asked_input"]).to be(true)
+        expect(ask_store.list.size).to eq(1)
+        expect(sent.map { |env| env["WORKSPACE_ALERT_REASON"] }).to eq(%w[waiting_agent_input])
+        expect(notices).to eq(1)
+      end
+
+      it "tells the person once, through the ask, when the agent ran workspace ask itself" do
+        turn("WORKFLOW_STATUS: needs_input — which database?") { agent_asks }
+
+        expect(ask_notices.size).to eq(1)
+        expect(notices).to eq(1)
+        expect(alert_lines).to eq([%w[failed waiting_agent_input]])
+      end
+
+      it "tells of a second question in the same attempt, though the first was the agent's own ask" do
+        turn("WORKFLOW_STATUS: needs_input — which database?") { agent_asks }
+        turn("WORKFLOW_STATUS: needs_input — which schema?")
+
+        expect(stored_run(store, "wr_1")["steps"]["plan"]["attempts"].size).to eq(1)
+        expect(sent.size).to eq(1)
+        expect(alert_lines.size).to eq(2)
+      end
+
+      it "tells of a turn that then ends with the step's file missing, in the same attempt" do
+        turn("WORKFLOW_STATUS: needs_input — which database?")
+        turn
+
+        expect(attempt["n"]).to eq(1)
+        expect(sent.map { |env| env["WORKSPACE_ALERT_REASON"] }).to eq(%w[waiting_agent_input turn_ended_incomplete])
+        expect(alert_lines).to eq([%w[failed waiting_agent_input], %w[failed turn_ended_incomplete]])
+      end
+
+      it "tells of that missing file through the alert when the question was the agent's own ask" do
+        turn("WORKFLOW_STATUS: needs_input — which database?") { agent_asks }
+        turn
+
+        expect(ask_notices.size).to eq(1)
+        expect(sent.map { |env| env["WORKSPACE_ALERT_REASON"] }).to eq(%w[turn_ended_incomplete])
+        expect(alert_lines).to eq([%w[failed waiting_agent_input], %w[failed turn_ended_incomplete]])
+      end
+
+      it "tells of a failure the agent then reports under on_fail: stop, in the same attempt" do
+        turn("WORKFLOW_STATUS: needs_input — which database?")
+        turn { engine.report("wr_1", actor: "agent", status: "fail", summary: "cannot plan") }
+
+        expect(attempt["n"]).to eq(1)
+        expect(sent.map { |env| env["WORKSPACE_ALERT_REASON"] }).to eq(%w[waiting_agent_input failed_check])
+        expect(alert_lines).to eq([%w[failed waiting_agent_input], %w[failed failed_check]])
+      end
+    end
+
     it "keeps working for a run stored before the setting, with no sweep marks" do
       start
       edit_run(store, "wr_1") { |run| run.delete("sweep") }

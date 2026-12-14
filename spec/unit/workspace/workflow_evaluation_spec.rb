@@ -790,6 +790,92 @@ RSpec.describe Workspace::WorkflowEvaluation do
         end
       end
 
+      describe "agent_asked" do
+        let(:turn_started) { Time.utc(2026, 11, 10, 11, 30, 0, 600_000) }
+        let(:asks) { RecordingAskStore.new(records: records) }
+        let(:records) { [agent_ask] }
+
+        def agent_ask(**overrides)
+          {"id" => "a1", "question" => "which database?", "default" => "postgres", "pane" => "%3", "asked_at" => "2026-11-10T11:45:00Z", "status" => "open"}
+            .merge(overrides.transform_keys(&:to_s))
+        end
+
+        def details(turn_started: self.turn_started, **args)
+          stored
+          run = end_turn(turn_started: turn_started, **args)
+          expect(run.reason).to include("code" => "waiting_agent_input")
+          run.reason["details"]
+        end
+
+        it "is set when the agent ran workspace ask in the turn" do
+          expect(details).to include("agent_asked" => true)
+        end
+
+        it "is set for an ask in the turn's first second, whose asked_at has no fraction" do
+          records.replace([agent_ask(asked_at: "2026-11-10T11:30:00Z")])
+
+          expect(details).to include("agent_asked" => true)
+        end
+
+        %w[answered withdrawn].each do |status|
+          it "is set for an ask #{status} since" do
+            records.replace([agent_ask(status: status)])
+
+            expect(details).to include("agent_asked" => true)
+          end
+        end
+
+        it "is set when a record with no readable time comes before the agent's ask" do
+          records.unshift(agent_ask(asked_at: nil))
+
+          expect(details).to include("agent_asked" => true)
+        end
+
+        {
+          "from another pane" => {pane: "%9"},
+          "from an earlier turn" => {asked_at: "2026-11-10T11:29:59Z"},
+          "the engine recorded" => {default: described_class::ASK_DEFAULT},
+          "with a time that can't be parsed" => {asked_at: "yesterday"}
+        }.each do |which, overrides|
+          it "is left out for an ask #{which}" do
+            records.replace([agent_ask(**overrides)])
+
+            expect(details).not_to have_key("agent_asked")
+          end
+        end
+
+        it "is left out when the turn's start is not known" do
+          expect(details(turn_started: nil)).not_to have_key("agent_asked")
+        end
+
+        [Workspace::Error.new("ask store unreadable"), Errno::EACCES.new("asks.json"), IOError.new("closed")].each do |error|
+          it "is left out, and the run still held, when reading the store raises #{error.class}" do
+            allow(asks).to receive(:list).and_raise(error)
+
+            expect(details).not_to have_key("agent_asked")
+          end
+        end
+
+        it "is left out when no ask store is given" do
+          expect(details(overrides: {ask_for: nil})).not_to have_key("agent_asked")
+        end
+
+        it "looks for an ask from a sibling's own pane, not the run's" do
+          panes = RecordingWorkflowPanes.new(bound: {"wr_1" => {"lint" => "%3", "test" => "%4"}}, runs_on: {"%3" => "wr_1", "%4" => "wr_1"})
+          hash = run_hash("current" => "test")
+          hash["definition"]["steps"] = %w[lint test].map { |id| step("id" => id, "group" => "checks") }
+          hash["steps"] = {"lint" => "%3", "test" => "%4"}.transform_values { |pane| {"state" => "running", "attempts" => [{"n" => 1, "started_at" => "2026-11-10T11:00:00.000Z"}], "pane" => pane} }
+          records.replace([agent_ask(pane: "%4")])
+          held = lambda do |pane|
+            stored(Marshal.load(Marshal.dump(hash)))
+            evaluation(transcript: reader, panes: panes).turn_ended("wr_1", actor: "agent", pane: pane, transcript_path: "/t/s.jsonl", turn_started: turn_started)
+          end
+
+          expect(held.call("%4").reason_for("test")["details"]).to include("agent_asked" => true)
+          expect(held.call("%3").reason_for("lint")["details"]).not_to have_key("agent_asked")
+        end
+      end
+
       it "does not hold when the agent reported its outcome out of band" do
         produce
         stored(run_hash.tap { |run| run["steps"]["plan"]["attempts"].last["reported"] = {"status" => "pass"} })

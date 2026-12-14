@@ -18,6 +18,10 @@ module Workspace
   # Each episode also writes one `workflow_alert` line to the lifecycle event log when one is given (one per new stall
   # cause), whether or not a notify command is set, so a reader sees the alert without the command.
   #
+  # An agent that stopped for input (`waiting_agent_input`) is a `failed` event too, once for each question. When the
+  # agent ran `workspace ask` itself in that turn (`details.agent_asked`), the ask already ran the notify command, so
+  # only the line is written.
+  #
   # The command gets the alert only as `WORKSPACE_ALERT_*` environment
   # variables. Their values come from the run file, so they are escaped for a
   # terminal and cut short. The run's suggested next action is never passed on.
@@ -40,8 +44,11 @@ module Workspace
     # The {WorkflowTransitions.infra_retry} states in which a stall's `stalled` alert is held back.
     HELD_STATES = %i[waiting due claimed stale_claim].freeze
 
-    # The step reason codes that count as a `failed` alert.
+    # The step reason codes that count as a `failed` alert and share one mark, so a step that goes from one to another is told of once.
     FAILED_CODES = %w[failed_check budget_spent run_timed_out turn_ended_incomplete].freeze
+
+    # The reason code of a step whose agent stopped for input. Also a `failed` alert, with a mark of its own for each question.
+    AGENT_INPUT_CODE = "waiting_agent_input"
 
     # The longest an environment value is, in characters.
     MAX_VALUE = 200
@@ -90,7 +97,7 @@ module Workspace
       stalled = swept["stalled"]
       marked = {
         gate: (step if run.step(step)&.gate_waiting?),
-        failed: (step if run.state == "failed" || FAILED_CODES.include?(run.reason_for(run.current)&.dig("code"))),
+        failed: cursor_mark(run, step),
         stalled: stalled.is_a?(Hash) ? (stalled.keys.map(&:to_s) - held_causes(run)).map { |cause| ["#{swept["step"]}:#{swept["attempt"]}", cause] } : [],
         finished: run.state == "completed"
       }
@@ -120,7 +127,7 @@ module Workspace
       command = alerts[:notify]
       return unless command
       named = Array(alerts[:workflow])
-      wanted = episodes.select { |pair| named.include?(pair.first) }
+      wanted = episodes.select { |event, step| named.include?(event) && !agent_asked?(event, run, step || run.current) }
       return if wanted.empty?
       wanted.each { |event, step| deliver(command, env(event, run, before, after, step)) }
     rescue => e
@@ -209,8 +216,31 @@ module Workspace
 
     # What one fan_out sibling stands in, so two siblings that gate or fail at once each alert once.
     def sibling_mark(run, id)
-      {gate: run.step(id)&.gate_waiting? || nil,
-       failed: FAILED_CODES.include?(run.reason_for(id)&.dig("code")) || nil}
+      {gate: run.step(id)&.gate_waiting? || nil, failed: stop_mark(run, id)}
+    end
+
+    # The `failed` mark of the cursor's step: its id for a failed run or any of {FAILED_CODES}, `[step, code, since]` for
+    # a stop that is told of each time it begins, nil when it is not stopped.
+    def cursor_mark(run, step)
+      stopped = stop_mark(run, step)
+      return step if run.state == "failed" || stopped == true
+      [step, *stopped] if stopped
+    end
+
+    # What a step is stopped for, compared by value: true for any of {FAILED_CODES}, `[code, since]` for a stop that
+    # is told of each time it begins, nil for a step that is not stopped.
+    def stop_mark(run, id)
+      reason = run.reason_for(id) || {}
+      code = reason["code"]
+      return true if FAILED_CODES.include?(code)
+      [code, reason["since"]] if code == AGENT_INPUT_CODE
+    end
+
+    # Whether the `workspace ask` the agent ran itself already told the person of this stop.
+    def agent_asked?(event, run, step)
+      return false unless event == "failed"
+      reason = run.reason_for(step) || {}
+      reason["code"] == AGENT_INPUT_CODE && reason.dig("details", "agent_asked") == true
     end
 
     # The events a change started, as `[event, step]` pairs; a step is nil for an event of the run (and for every
@@ -220,8 +250,8 @@ module Workspace
       episodes = new_events(before, after).map { |event| [event, nil] }
       Array(after[:siblings]).each do |id, mark|
         {"gate" => :gate, "failed" => :failed}.each do |event, key|
-          started = mark[key] && !(before[:siblings] || {}).dig(id, key)
-          episodes << [event, id] if started && after[key] != id
+          started = mark[key] && mark[key] != (before[:siblings] || {}).dig(id, key)
+          episodes << [event, id] if started && Array(after[key]).first != id
         end
       end
       episodes
@@ -254,10 +284,18 @@ module Workspace
     def new_events(before, after)
       events = []
       events << "gate" if after[:gate] && after[:gate] != before[:gate]
-      events << "failed" if after[:failed] && after[:failed] != before[:failed]
+      events << "failed" if after[:failed] && after[:failed] != before[:failed] && !told_as_sibling?(before, after[:failed])
       events << "stalled" if (after[:stalled] - Array(before[:stalled])).any?
       events << "finished" if after[:finished] && !before[:finished]
       events
+    end
+
+    # Whether the cursor only moved onto a sibling whose question was told of before. A mark that is a plain step id
+    # is never held back.
+    def told_as_sibling?(before, mark)
+      return false unless mark.is_a?(Array)
+      step, *stopped = mark
+      (before[:siblings] || {}).dig(step, :failed) == stopped
     end
 
     def env(event, run, before, after, sibling = nil)
@@ -270,11 +308,23 @@ module Workspace
         "WORKSPACE_ALERT_RUN_ID" => id,
         "WORKSPACE_ALERT_WORKSPACE" => workspace,
         "WORKSPACE_ALERT_STEP" => step,
-        "WORKSPACE_ALERT_TEXT" => "#{workspace}: workflow run #{id} #{reason_phrase(reason) || phrase(event)}#{" at #{step}" unless event == "finished"}"
+        "WORKSPACE_ALERT_TEXT" => text_for(event, run, at)
       }
       env["WORKSPACE_ALERT_REASON"] = reason unless reason.empty?
       env["WORKSPACE_ALERT_CAUSE"] = (after[:stalled] - Array(before[:stalled])).map { |_episode, cause| clean(cause) }.join(",") if event == "stalled"
       env
+    end
+
+    def text_for(event, run, step)
+      words = input_phrase(run, step) if event == "failed"
+      words ||= reason_phrase(run.reason_for(step)&.dig("code")) || phrase(event)
+      "#{clean(run.workspace)}: workflow run #{clean(run.id)} #{words}#{" at #{clean(step)}" unless event == "finished"}"
+    end
+
+    def input_phrase(run, step)
+      reason = run.reason_for(step) || {}
+      return unless reason["code"] == AGENT_INPUT_CODE
+      (reason.dig("details", "state") == "stuck") ? "is stuck" : "needs an answer from you"
     end
 
     def reason_phrase(reason)

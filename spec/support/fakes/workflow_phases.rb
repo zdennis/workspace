@@ -952,8 +952,14 @@ class RecordingAskStore
 
   attr_reader :calls
 
-  def initialize
+  # +records+ are the asks {#list} answers, as an agent's own `workspace ask` leaves them.
+  def initialize(records: [])
     @calls = []
+    @records = records
+  end
+
+  def list(open_only: false)
+    open_only ? @records.select { |record| record["status"] == "open" } : @records
   end
 
   def add(question:, default:, context: nil, pane: nil, worktree: nil, tmux_server: nil)
