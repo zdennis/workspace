@@ -1044,10 +1044,15 @@ module Workspace
       end
 
       # @param run [String] a run id
+      # @param reason [String, nil] why the run is cancelled; an agent caller must give one
       # @return [Hash{String=>Object}] the action row
+      # @raise [Workspace::UsageError] an agent caller gave no reason
       # @raise [Workspace::Error] code `unknown_run` or `run_not_active`
-      def cancel(run:)
-        row(@engine.cancel(run, **acting), "cancelled")
+      def cancel(run:, reason: nil)
+        if reason.nil? && acting[:actor] == "agent"
+          raise Workspace::UsageError, "workflow cancel from an agent needs --reason TEXT: say why the run is cancelled, e.g. workspace workflow cancel #{run} --reason \"the plan changed\""
+        end
+        row(@engine.cancel(run, **acting, reason: reason), "cancelled")
       end
 
       # Stops a run from starting anything new until {#unpause}.
@@ -2647,6 +2652,7 @@ module Workspace
         reason = current["reason"]
         @output.puts "  #{reason["code"]}: #{reason_text(reason)}" if reason && !(reason["code"] == "retry_backoff" && wait_kind == "backoff")
         current["flags"].each { |flag| @output.puts "  flag: #{flag}" }
+        @output.puts "  cancel reason: #{TerminalText.escape(run["cancel_reason"])}" if run["state"] == "cancelled" && run["cancel_reason"]
         # A hold for the agent's input already says what it reported; any other reason gets the report on its own line.
         reported = WorkflowReportedStatus.words(current["status_report"])
         @output.puts "  reported: #{TerminalText.escape(reported)}" if reported && !(reason && reason["code"] == "waiting_agent_input")

@@ -414,7 +414,7 @@ module Workspace
         "base_sha" => run.base_sha, "pane" => view[:pane], "task" => run.task, "inputs" => run.inputs, "loops" => run.loops,
         "artifacts_dir" => run.artifacts_dir, "events_path" => @store.events_path(run.id),
         "guard_warnings" => guard_warnings(run)
-      }.merge(run.failure ? {"failure" => run.failure} : {}).merge(budget_row(run)).merge(deadline_row(run)).merge(definition_row(run)).merge(groups_row(groups, group_states))
+      }.merge(run.failure ? {"failure" => run.failure} : {}).merge(run.cancel_reason ? {"cancel_reason" => run.cancel_reason} : {}).merge(budget_row(run)).merge(deadline_row(run)).merge(definition_row(run)).merge(groups_row(groups, group_states))
     end
 
     # The step the run's cursor is on, read as `workflow status` has always shown it: its pane, reason and `current`

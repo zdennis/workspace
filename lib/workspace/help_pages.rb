@@ -1326,14 +1326,16 @@ module Workspace
         ]
       },
       "cancel" => {
-        usage: ["workflow cancel [RUN] [--json]"],
+        usage: ["workflow cancel [RUN] [--reason TEXT] [--json]"],
         summary: "End a run and release the locks it holds",
         about: [RUN_ID, DEFAULT_RUN, "", "It does not type into the pane: the agent there is left as it is. A run that has ended is refused.",
-          "A step being reviewed has its round ended (the round's usage recorded) and its review window closed."],
-        options: [JSON_OPT],
+          "A step being reviewed has its round ended (the round's usage recorded) and its review window closed.",
+          "An agent must give --reason; a person may. The reason is kept on the run and its run_cancelled event and shown in status."],
+        options: [["--reason TEXT", "Why (1 to 4000 characters); required from an agent"], JSON_OPT],
         examples: [
           ["workspace workflow cancel RUN", "give up on a run that is going wrong; its locks are released"],
           ["workspace workflow cancel RUN", "end a run that waits at a gate you will not pass or for a lock you no longer need"],
+          ["workspace workflow cancel RUN --reason \"The plan changed.\"", "say why; an agent must"],
           ["workspace workflow cancel RUN --json", "for a script: one action document"]
         ]
       },

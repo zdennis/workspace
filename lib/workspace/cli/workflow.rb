@@ -134,7 +134,7 @@ module Workspace
           opts.on("--extra-time DURATION", "resume, reject: add DURATION (30m, 2h) to the run's timeout when it has used its timeout: (active time; ignored by a resume that starts no attempt)") { |v| options[:extra_time] = v }
           opts.on("--extra-rounds N", "resume: add N to the review rounds the step may spend (its review.max_rounds) when it has spent them all") { |v| options[:extra_rounds] = v }
           opts.on("--interrupt", "pause: also press the agent's interrupt keys in the run's pane while it works") { options[:interrupt] = true }
-          opts.on("--reason TEXT", "pause: why (shown with the pause, at most 4000 characters)") { |v| options[:reason] = v }
+          opts.on("--reason TEXT", "pause, cancel: why (shown with the pause or cancel, at most 4000 characters)") { |v| options[:reason] = v }
           opts.on("--to STEP", "reject: the step to run again (the gated step, or one before it)") { |v| options[:to] = v }
           opts.on("--step STEP", "approve, reject: the gated step you saw (current.step in status --json); refused unless the run waits there") { |v| options[:step] = v }
           opts.on("--attempt N", "approve, reject: that step's attempt you saw (current.attempt); needs --step") { |v| options[:attempt] = v }
@@ -463,7 +463,7 @@ module Workspace
           end
         when "resume"
           workflow_action(invocation, "workflow resume", options) { @workflow_command.resume(run: subject, from: options[:from], note: options[:note], pane: options[:pane], extra_attempts: extra_attempts, extra_tokens: extra_tokens, extra_seconds: extra_seconds, extra_rounds: extra_rounds, caller_pane: ENV["TMUX_PANE"], accept_guard: options[:accept_guard] || false, guard_retry: options[:guard_retry] || false, restart_step: options[:restart_step] || false) }
-        when "cancel" then workflow_action(invocation, "workflow cancel", options) { @workflow_command.cancel(run: subject) }
+        when "cancel" then workflow_action(invocation, "workflow cancel", options) { @workflow_command.cancel(run: subject, reason: options[:reason]) }
         when "pause" then workflow_action(invocation, "workflow pause", options) { @workflow_command.pause(run: subject, interrupt: options[:interrupt] || false, reason: options[:reason], caller_pane: ENV["TMUX_PANE"]) }
         when "unpause" then workflow_action(invocation, "workflow unpause", options) { @workflow_command.unpause(run: subject, caller_pane: ENV["TMUX_PANE"]) }
         when "approve"
@@ -588,10 +588,10 @@ module Workspace
         seconds.ceil
       end
 
-      # `--interrupt` and `--reason` belong to pause alone; a reason is 1 to 4000 characters.
+      # `--interrupt` belongs to pause alone and `--reason` to pause and cancel; a reason is 1 to 4000 characters.
       def workflow_pause_options(subcommand, options)
         raise UsageError, "--interrupt is for `workflow pause RUN`." if options[:interrupt] && subcommand != "pause"
-        raise UsageError, "--reason is for `workflow pause RUN`." if options[:reason] && subcommand != "pause"
+        raise UsageError, "--reason is for `workflow pause RUN` and `workflow cancel RUN`." if options[:reason] && !%w[pause cancel].include?(subcommand)
         reason = options[:reason]
         raise UsageError, "--reason must not be empty." if reason && reason.strip.empty?
         raise UsageError, "--reason is at most 4000 characters, got #{reason.length}." if reason && reason.length > 4000

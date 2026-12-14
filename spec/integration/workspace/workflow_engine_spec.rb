@@ -8327,7 +8327,7 @@ steps:
       start
       command.pause(run: "wr_1")
       command.unpause(run: "wr_1")
-      command.cancel(run: "wr_1")
+      command.cancel(run: "wr_1", reason: "plan changed")
 
       expect(recorded("run_paused") + recorded("run_unpaused") + recorded("run_cancelled")).to all(eq("actor" => "agent", "via" => via))
       expect(recorded("run_cancelled").size).to eq(1)

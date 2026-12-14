@@ -1486,6 +1486,15 @@ RSpec.describe Workspace::WorkflowDecisions do
       expect(change.events).to eq([["wr_1", "run_cancelled", {"cause" => "cancel"}]])
     end
 
+    it "keeps a given reason on the run and its run_cancelled event" do
+      stored
+
+      run = decisions.cancel("wr_1", actor: "agent", reason: "plan changed")
+
+      expect(run.cancel_reason).to eq("plan changed")
+      expect(change.events).to eq([["wr_1", "run_cancelled", {"cause" => "cancel", "reason" => "plan changed"}]])
+    end
+
     it "ends the run that the attempt record closed, not the one it was given" do
       stored
 

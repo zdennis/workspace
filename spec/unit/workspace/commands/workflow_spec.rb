@@ -96,6 +96,43 @@ RSpec.describe Workspace::Commands::Workflow do
     end
   end
 
+  describe "#cancel's reason" do
+    let(:agent_command) do
+      described_class.new(lint: nil, catalog: catalog, engine: engine, status: status, store: store, panes: panes, files: nil, run_files: nil,
+        process_tree: process_tree, lock_holder: lock_holder, caller_identity: FixedCaller.agent(pane: "%3"), output: output)
+    end
+
+    before do
+      allow(engine).to receive(:cancel).and_return("id" => "wr_1", "workspace" => "app")
+      allow(status).to receive(:run).and_return("runs" => [{"id" => "wr_1", "state" => "cancelled", "current" => {"flags" => []}, "steps" => []}], "warnings" => [])
+    end
+
+    it "refuses an agent that gives no reason, naming --reason TEXT with an example, and cancels nothing" do
+      expect { agent_command.cancel(run: "wr_1") }.to raise_error(Workspace::UsageError, /needs --reason TEXT.*e\.g\. workspace workflow cancel wr_1 --reason "/)
+      expect(engine).not_to have_received(:cancel)
+    end
+
+    it "lets an agent cancel with a reason, handing it and the caller to the engine" do
+      agent_command.cancel(run: "wr_1", reason: "plan changed")
+
+      expect(engine).to have_received(:cancel).with("wr_1", actor: "agent", via: hash_including("pane" => "%3"), reason: "plan changed")
+    end
+
+    it "prints the reason with the cancel's own output, escaped" do
+      allow(status).to receive(:run).and_return("runs" => [{"id" => "wr_1", "state" => "cancelled", "cancel_reason" => "gone \e[31mred", "current" => {"flags" => []}, "steps" => []}], "warnings" => [])
+
+      agent_command.cancel(run: "wr_1", reason: "gone \e[31mred")
+
+      expect(output.string).to include("  cancel reason: ")
+      expect(output.string).not_to include("\e")
+    end
+
+    it "lets a person cancel with no reason" do
+      expect(command.cancel(run: "wr_1")).to include("outcome" => "cancelled")
+      expect(engine).to have_received(:cancel).with("wr_1", actor: "person", via: nil, reason: nil)
+    end
+  end
+
   describe "#recover" do
     it "says it is not available when no recover was wired" do
       expect { command.recover }.to raise_error(Workspace::Error, /workflow recover is not available/)
@@ -1299,6 +1336,16 @@ RSpec.describe Workspace::Commands::Workflow do
 
       expect(output.string).to include("  step test (attempt 1), running\n  sibling lint (attempt 1), passed: waiting_you: step lint passed and waits for approval\n    flag: idle\n")
       expect(output.string).not_to include("sibling test", "sibling docs", "sibling report")
+    end
+
+    it "prints a cancelled run's reason in the human status, escaped" do
+      row = shown("state" => "cancelled", "cancel_reason" => "gone \e[31mred")
+      allow(status).to receive(:runs).with(workspace: "app", all: false, going: false, since: nil).and_return("runs" => [row], "warnings" => [])
+
+      command.status(scope: workspace_scope("app"))
+
+      expect(output.string).to include("  cancel reason: gone ")
+      expect(output.string).not_to include("\e")
     end
 
     describe "an automatic restart" do
@@ -2638,7 +2685,7 @@ RSpec.describe Workspace::Commands::Workflow do
     end
 
     it "cancels and rejects, handing the engine the step and attempt the caller saw" do
-      allow(engine).to receive(:cancel).with("wr_1", actor: "person", via: nil).and_return("id" => "wr_1", "workspace" => "app")
+      allow(engine).to receive(:cancel).with("wr_1", actor: "person", via: nil, reason: nil).and_return("id" => "wr_1", "workspace" => "app")
       allow(engine).to receive(:reject).with("wr_1", actor: "person", via: nil, note: "Too big.", to: "plan", step: "plan", attempt: 2, guard: kind_of(Proc), extra_attempts: 3, extra_tokens: nil, extra_seconds: nil)
         .and_return("id" => "wr_1", "workspace" => "app")
 

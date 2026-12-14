@@ -185,8 +185,9 @@ module Workspace
     end
 
     # Ends a run: gives up its resources and frees its pane. See {WorkflowDecisions#cancel}.
+    # @param reason [String, nil] why it was cancelled
     # @return [Hash{String=>Object}] the run afterwards
-    def cancel(run_id, actor:, via: WorkflowRunChange::UNSET, cause: "cancel") = @decisions.cancel(run_id, actor: actor, via: via, cause: cause).to_h
+    def cancel(run_id, actor:, via: WorkflowRunChange::UNSET, cause: "cancel", reason: nil) = @decisions.cancel(run_id, actor: actor, via: via, cause: cause, reason: reason).to_h
 
     # Ends a run that gave up as `failed`, when it still stands where the caller saw it. See {WorkflowDecisions#fail_run}.
     # @return [Hash{String=>Object}, nil] the run afterwards; nil when nothing was done

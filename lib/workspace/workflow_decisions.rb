@@ -388,16 +388,18 @@ module Workspace
     #
     # @param cause [String] who ended it: "cancel", or "kill" when its workspace was killed
     # @param actor [String] who makes the change, one of {WorkflowRunChange::ACTORS}
+    # @param reason [String, nil] why it was cancelled, kept on the run and its `run_cancelled` event when given
     # @return [WorkflowRun] the run afterwards
     # @raise [Workspace::Error] code `unknown_run` or `run_not_active`
-    def cancel(run_id, actor:, via: WorkflowRunChange::UNSET, cause: "cancel")
+    def cancel(run_id, actor:, via: WorkflowRunChange::UNSET, cause: "cancel", reason: nil)
       follow = nil
       run = @change.call(run_id, actor: actor, cause: cause, via: via) do |read, ctx|
         follow = ctx
         read = @progress.end_round(read, how: "cancelled", ctx: ctx) if read.current_step&.state == "reviewing"
         ended = @progress.finish(@attempt_record.abandon(read), "cancelled", ctx: ctx).thawed
         ended["cancelled_by"] = cause
-        event(ended, "run_cancelled", "cause" => cause)
+        ended["cancel_reason"] = reason if reason
+        event(ended, "run_cancelled", {"cause" => cause}.merge(reason ? {"reason" => reason} : {}))
         WorkflowRun.from_h(ended)
       end
       @evaluation.finish_follow_ups(run_id, follow, run)
