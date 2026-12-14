@@ -38,7 +38,30 @@ RSpec.describe Workspace::CLI::WorkQueue do
       run("add", "workflow", "rpiv", "--ref", "PROJ-1", "--prompt", "Do it", "--input", "a=1", "--input", "b=x=y")
 
       expect(command).to have_received(:add).with(kind: "workflow", spec: {"workflow" => "rpiv", "ref" => "PROJ-1", "prompt" => "Do it", "inputs" => {"a" => "1", "b" => "x=y"}},
-        name: nil, position: :bottom, headless: false, on_fail: "stop", dedupe_key: nil, project: nil, target: nil)
+        name: nil, position: :bottom, headless: false, on_fail: "stop", dedupe_key: nil, project: nil, target: nil, worktree: false, base: nil)
+    end
+
+    it "passes --worktree and --base for both kinds" do
+      run("add", "workflow", "rpiv", "--worktree", "--base", "origin/next")
+      run("add", "go", "PROJ-1", "--worktree")
+
+      expect(command).to have_received(:add).with(hash_including(kind: "workflow", worktree: true, base: "origin/next"))
+      expect(command).to have_received(:add).with(hash_including(kind: "go", worktree: true, base: nil))
+    end
+
+    [["workflow", "rpiv"], ["--from", "t.json"]].each do |words|
+      it "refuses a --base without --worktree, and one that is blank or starts with -, for add #{words.first}" do
+        expect(usage_error("add", *words, "--base", "main")).to include("--base needs --worktree")
+        expect(usage_error("add", *words, "--worktree", "--base", "-x")).to eq("--base needs a branch, tag or commit, not \"-x\".")
+        expect(usage_error("add", *words, "--worktree", "--base", " ")).to include("--base needs a branch, tag or commit")
+        expect(command).not_to have_received(:add)
+        expect(command).not_to have_received(:add_list)
+      end
+    end
+
+    it "refuses --worktree and --base on another verb" do
+      expect(usage_error("list", "--worktree")).to include("--worktree does not apply to 'work-queue list'")
+      expect(usage_error("move", "3fa9", "--base", "main")).to include("--base does not apply to 'work-queue move'")
     end
 
     it "passes --project and --target to add" do
@@ -121,7 +144,7 @@ RSpec.describe Workspace::CLI::WorkQueue do
   end
 
   describe "add with a task list" do
-    let(:defaults) { {from: nil, from_run: nil, name: nil, project: nil, target: nil, headless: false, on_fail: "stop", retry_failed: false, dry_run: false} }
+    let(:defaults) { {from: nil, from_run: nil, name: nil, project: nil, target: nil, headless: false, on_fail: "stop", retry_failed: false, dry_run: false, worktree: false, base: nil} }
 
     def doc = JSON.parse(out.string)
 
@@ -132,6 +155,7 @@ RSpec.describe Workspace::CLI::WorkQueue do
       ["--from-run", "wr_1", "--dry-run"] => {from_run: "wr_1", dry_run: true},
       ["--from", "t.json", "--name", "other", "--headless", "--on-fail", "continue"] => {from: "t.json", name: "other", headless: true, on_fail: "continue"},
       ["--from", "t.json", "--project", "api", "--target", "api.wt"] => {from: "t.json", project: "api", target: "api.wt"},
+      ["--from", "t.json", "--worktree", "--base", "main"] => {from: "t.json", worktree: true, base: "main"},
       ["--from", "t.json", "--project"] => {from: "t.json", project: true}
     }.each do |flags, expected|
       it "passes #{flags.join(" ")} to add_list" do

@@ -27,10 +27,12 @@ module Workspace
     # @param on_fail [String] `stop` or `continue`, for every task
     # @param added_by [String, nil]
     # @param target [String, nil] `"any"` or the workspace to run every task in; nil for a workspace's own queue
-    def initialize(store:, list:, headless:, on_fail:, added_by:, target:)
+    # @param worktree [Boolean] run every task in a worktree of its own
+    # @param base [String, nil] the ref each of those worktrees starts from
+    def initialize(store:, list:, headless:, on_fail:, added_by:, target:, worktree: false, base: nil)
       @store = store
       @list = list
-      @options = {headless: headless, on_fail: on_fail, added_by: added_by, target: target}
+      @options = {headless: headless, on_fail: on_fail, added_by: added_by, target: target, worktree: worktree, base: base}
     end
 
     # Adds the tasks in one transaction. New tasks go to the end of the queue, except that a task goes before the

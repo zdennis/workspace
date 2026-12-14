@@ -2171,7 +2171,7 @@ module Workspace
         usage: [
           "work-queue add workflow ID [--ref REF] [--prompt TEXT] [--input K=V]... [OPTIONS]",
           "work-queue add go ARG [--text] [--workflow ID] [--input K=V]... [OPTIONS]",
-          "work-queue add (--from PATH | --from-run RUN) [--retry-failed] [--dry-run] [--headless] [--on-fail MODE] [--name WORKSPACE | --project [NAME] [--target WS]] [--json]"
+          "work-queue add (--from PATH | --from-run RUN) [--retry-failed] [--dry-run] [--headless] [--on-fail MODE] [--worktree [--base REF]] [--name WORKSPACE | --project [NAME] [--target WS]] [--json]"
         ],
         summary: "Add an item, or the tasks of a task list, to a workspace's or project's queue",
         about: [
@@ -2183,12 +2183,17 @@ module Workspace
           "With --project the item goes to the project's own queue, which `work-queue advance --project` and a",
           "member's agent daemon deliver: a member workspace picks the item when it can take it. --target pins it",
           "to one member; no daemon is started, and a warning says when none of the member daemons answers.",
+          "With --worktree the item runs in a new worktree workspace instead, made when the item starts, on a branch of its",
+          "own (a --ref or go ARG that names a ticket, pull request or branch keeps that one's branch). A new branch starts",
+          "from origin's default branch as it is then, or from --base. The worktree stays when the item ends, until",
+          "`workspace finish`, `prune` or `kill` removes it.",
           "With --from or --from-run it queues the tasks of a task list (a JSON file), each after the tasks it needs.",
           "The whole list is checked first: any problem queues nothing, prints every problem and exits 1, with",
           "--dry-run too. --from-run reads the `tasks.json` a step of the run wrote, also after its worktree is gone,",
           "and refuses one the run does not stand by. A task already queued or done is left alone, so the same add can",
           "be repeated; one that ended without succeeding is named, and queued again only with --retry-failed.",
-          "--headless, --on-fail and --target apply to every task; the other item flags can't be used with a list.",
+          "--headless, --on-fail, --worktree, --base and --target apply to every task; the other item flags can't be used",
+          "with a list.",
           "The format and the refusals are under \"Task lists\" in docs/README.work-queue.md."
         ],
         options: [NAME_OPT,
@@ -2199,7 +2204,9 @@ module Workspace
           ["--before ID", "Put the item before this item"],
           ["--after ID", "Put the item after this item"],
           ["--headless", "Run the item without a pane"],
-          ["--on-fail MODE", "stop (pause the queue when it fails, the default) or continue (go on to the next item once the run has failed with no retry left, if the checkout is as the item found it)"],
+          ["--on-fail MODE", "stop (pause the queue when it fails, the default) or continue (go on to the next item once the run has failed with no retry left, if the item has --worktree or the checkout is as the item found it)"],
+          ["--worktree", "Run the item in a new worktree workspace, made when the item starts and kept afterwards"],
+          ["--base REF", "With --worktree: the branch, tag or commit a new branch starts from (default: origin's default branch)"],
           ["--dedupe-key KEY", "Adding the same key again changes nothing"],
           ["--ref REF", "workflow: the ticket, pull request or branch to start from"],
           ["--prompt TEXT", "workflow: the task text"],
@@ -2216,6 +2223,7 @@ module Workspace
           ["workspace work-queue add workflow pr-feedback --ref 123", "queue a workflow for pull request 123"],
           ["workspace work-queue add go PROJ-42 --top", "queue `go` for a ticket and run it before the others"],
           ["workspace work-queue add go --text \"Fix the flaky login spec\" --on-fail continue", "queue free text; go on past a failed run that left the checkout untouched"],
+          ["workspace work-queue add workflow rpiv --prompt \"Add SSO login\" --worktree --on-fail continue", "run it in its own worktree, and go on past a failure whatever it left there"],
           ["workspace work-queue add go PROJ-43 --dedupe-key PROJ-43 --json", "for a script: adding it twice answers `unchanged`"],
           ["workspace work-queue add workflow rpiv --project api --target api.wt", "queue a run on the project queue, pinned to one member"],
           ["workspace work-queue add --from tasks.json --dry-run", "check a task list and see what it would queue"],
@@ -2376,7 +2384,8 @@ module Workspace
         summary: "Skip the held item and clear the pause",
         about: [
           "The held item goes to history as `skipped` and the queue resumes; its workflow run is left alone, and a warning",
-          "says so when it still goes and so blocks the next start (`workspace workflow cancel RUN` ends it)."
+          "says so when it still goes (`workspace workflow cancel RUN` ends it). A run in the queue's own workspace blocks",
+          "the next start until it ends; one in the item's own worktree (`work-queue add --worktree`) does not."
         ],
         options: [NAME_OPT, JSON_OPT],
         examples: [
@@ -2390,8 +2399,9 @@ module Workspace
         summary: "Run one pass of the queue by hand",
         about: [
           "The pass reads the running item and finishes or holds it, or starts the next item when the queue is on, not",
-          "paused and no workflow run is going in the workspace. It works in the workspace's own checkout. Turn the queue",
-          "on first with `workspace work-queue enable`; an off queue starts nothing. The agent daemon runs this same pass",
+          "paused and no workflow run is going in the workspace. It works in the workspace's own checkout, except for an",
+          "item added with --worktree, which gets a new worktree workspace. Turn the queue on first with",
+          "`workspace work-queue enable`; an off queue starts nothing. The agent daemon runs this same pass",
           "for an enabled queue; run it by hand when the daemon is down (`work-queue status` says). Each thing the pass did",
           "is printed as a sentence; the exit code is 1 when the pass hit a failure (a start that failed, a lost claim, an",
           "interrupted, failed or cancelled run), 3 when only some rows did, and 0 when an item is just held.",

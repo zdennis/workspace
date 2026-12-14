@@ -83,7 +83,7 @@ module Workspace
         "goal" => 3,
         "work" => 1,
         "next" => 1,
-        "work_queue" => 6,
+        "work_queue" => 7,
         "spine" => 3,
         "spine_eval" => 3,
         "spine_set" => 3,

@@ -101,6 +101,16 @@ RSpec.describe Workspace::WorkQueueTaskAdds do
         "source" => {"type" => "file", "path" => "/w/tasks.json", "list" => "csv", "task" => "T1", "title" => "Do T1"})
     end
 
+    it "asks for a worktree of its own, from the base given, for every task, and for none without" do
+      described_class.new(store: store, list: list("T1" => [], "T2" => ["T1"]), headless: false, on_fail: "stop", added_by: nil, target: nil,
+        worktree: true, base: "origin/next").call(retry_failed: false)
+      add({"T3" => []})
+
+      first, second, plain = store.snapshot["items"]
+      expect([first, second]).to all(include("worktree" => true, "base" => "origin/next"))
+      expect(plain.keys).not_to include("worktree", "base")
+    end
+
     it "leaves finished tasks out, and queues only those that ended badly with retry_failed" do
       bad = {"T2" => "failed", "T3" => "cancelled", "T4" => "skipped", "T5" => "interrupted", "T6" => "launch_failed"}
       past("T1", "succeeded")

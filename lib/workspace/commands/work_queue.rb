@@ -28,6 +28,9 @@ module Workspace
       PROJECT_DAEMON_HINT = "No agent daemon of the members of '%s' is answering, so its queue moves only on " \
         "`workspace work-queue advance --project %s`; `workspace agentd --ensure` in a member starts one."
 
+      # The outcomes of a pass's row that take the item out of the queue.
+      ENDED_OUTCOMES = %w[succeeded failed cancelled interrupted launch_failed].freeze
+
       # Characters of an item's summary a list row shows.
       WHAT_LENGTH = 60
 
@@ -99,24 +102,27 @@ module Workspace
       # @param position [Symbol, Hash] `:bottom`, `:top`, `:after_current`, `{before: ID}` or `{after: ID}`
       # @param project [nil, true, String] as {Workspace::StatusScope#resolve}
       # @param target [String, nil] `"any"` or the member workspace to run the item in; nil means `"any"`
+      # @param worktree [Boolean] run the item in a worktree of its own, made when it starts; a `go` item then needs no
+      #   checkout it can run in place in
+      # @param base [String, nil] the ref that worktree starts from; nil means origin's default branch
       # @return [Array<Hash>] one row: `added`, or `unchanged` for a repeated `dedupe_key`; with `warnings` when
       #   the daemon could not be started (or, for a project add, none of the member daemons answers)
       # @raise [Workspace::Error] `go_here_unavailable` for a `go` item on a checkout that can't run in place,
       #   and the store's `queue_full`, `unknown_queue_item`, `ambiguous_queue_item` and `item_active`
       def add(kind:, spec:, name: nil, position: :bottom, headless: false, on_fail: "stop", dedupe_key: nil, added_by: "person",
-        project: nil, target: nil)
+        project: nil, target: nil, worktree: false, base: nil)
         if project
           return project_add(kind: kind, spec: spec, position: position, headless: headless, on_fail: on_fail,
-            dedupe_key: dedupe_key, added_by: added_by, project: project, target: target)
+            dedupe_key: dedupe_key, added_by: added_by, project: project, target: target, worktree: worktree, base: base)
         end
         found = @checkout.resolve(name, working_dir: @working_dir, allow_detached: true)
         workspace = found["workspace"]
-        if kind == "go" && @go.in_place_checkout(found["path"], workspace: workspace).nil?
+        if kind == "go" && !worktree && @go.in_place_checkout(found["path"], workspace: workspace).nil?
           raise Workspace::Error.new("go can't run in place in '#{workspace}' (#{found["path"]}): it works only in a linked worktree workspace off the default branch, so this item could only fail. Nothing was queued.",
             code: "go_here_unavailable", details: {"path" => found["path"]})
         end
         outcome, item, place = @store_factory.call(workspace).add(kind: kind, spec: spec, position: position, headless: headless,
-          on_fail: on_fail, dedupe_key: dedupe_key, added_by: added_by)
+          on_fail: on_fail, dedupe_key: dedupe_key, added_by: added_by, worktree: worktree, base: base)
         @output.puts((outcome == :added) ? "Queued #{item["id"]} (#{kind}) at position #{place} in '#{workspace}'." : "Item #{item["id"]} is already queued for that key.")
         print_off_hint(@store_factory.call(workspace).snapshot, queue_flags(workspace, false))
         [with_daemon(row(outcome.to_s, item, place), workspace)]
@@ -131,6 +137,8 @@ module Workspace
       # @param from_run [String, nil] the run whose step wrote the list
       # @param headless [Boolean] for every task
       # @param on_fail [String] `stop` or `continue`, for every task
+      # @param worktree [Boolean] as in {#add}, for every task
+      # @param base [String, nil] as in {#add}, for every task
       # @param target [String, nil] with `project`, `"any"` (the default) or the member workspace to run every task in
       # @param retry_failed [Boolean] queue the tasks that ended badly again
       # @param dry_run [Boolean] check the list and say what would happen; write nothing and start no daemon
@@ -144,7 +152,7 @@ module Workspace
       # @raise [Workspace::Error] `invalid_task_list`, `unknown_run`, `task_list_unavailable` or `queue_full`; nothing
       #   is queued then
       def add_list(from: nil, from_run: nil, name: nil, project: nil, target: nil, headless: false, on_fail: "stop",
-        retry_failed: false, dry_run: false, added_by: "person")
+        retry_failed: false, dry_run: false, added_by: "person", worktree: false, base: nil)
         raise UsageError, "Give exactly one of --from PATH and --from-run RUN." unless [from, from_run].compact.size == 1
         raise Workspace::Error, "work-queue add of a task list is not available: no task list source was wired" unless @task_lists
         # Absolute, so the action that repeats this call runs from any directory.
@@ -160,9 +168,10 @@ module Workspace
           store = @store_factory.call(queue)
         end
         list, warnings = from ? @task_lists.from_file(from, checkout: dir) : @task_lists.from_run(from_run, checkout: dir)
-        adds = WorkQueueTaskAdds.new(store: store, list: list, headless: headless, on_fail: on_fail, added_by: added_by, target: target)
+        adds = WorkQueueTaskAdds.new(store: store, list: list, headless: headless, on_fail: on_fail, added_by: added_by, target: target,
+          worktree: worktree, base: base)
         entries = dry_run ? adds.preview(retry_failed: retry_failed) : adds.call(retry_failed: retry_failed)
-        again = retry_action(from, from_run, queue_flags(queue, !!project), target: target, headless: headless, on_fail: on_fail)
+        again = retry_action(from, from_run, queue_flags(queue, !!project), target: target, headless: headless, on_fail: on_fail, worktree: worktree, base: base)
         print_tasks(entries, label, again)
         warnings.each { |warning| @error_output.puts "Warning: #{warning["message"]}" }
         first, *rest = entries.map { |entry| task_row(entry, again, target) }
@@ -180,13 +189,15 @@ module Workspace
       # Removes queued items, all or none.
       #
       # @param ids [Array<String>] ids or unique prefixes
-      # @return [Array<Hash>] a `removed` row per item
+      # @return [Array<Hash>] a `removed` row per item, with `checkout` and `worktree_kept` as {#advance} gives them
       # @raise [Workspace::Error] `item_starting`, `item_active`, `unknown_queue_item` or `ambiguous_queue_item`
       def rm(ids:, name: nil)
         workspace = workspace_of(name)
         removed = @store_factory.call(workspace).remove(ids)
-        removed.each { |item| @output.puts "Removed #{item["id"]} from '#{workspace}'." }
-        removed.map { |item| row("removed", item, nil) }
+        removed.map do |item|
+          @output.puts "Removed #{item["id"]} from '#{workspace}'."
+          with_kept_worktree(row("removed", item, nil), item)
+        end
       end
 
       # Moves a queued item.
@@ -254,7 +265,8 @@ module Workspace
       # Records the held item as `skipped`, clears the pause and leaves its run alone.
       #
       # @param id [String, nil] the item; nil means the held one
-      # @return [Array<Hash>] one row: `skipped`, with `run_id`, and a `workflow cancel` next action when the run still goes
+      # @return [Array<Hash>] one row: `skipped`, with `run_id`, a `workflow cancel` next action when the run still goes, and
+      #   `checkout` and `worktree_kept` as {#advance} gives them
       # @raise [Workspace::Error] `item_not_held` for none held (or a given item that is not held), `item_starting`,
       #   `unknown_queue_item` or `ambiguous_queue_item`
       def skip(id: nil, name: nil)
@@ -266,10 +278,14 @@ module Workspace
           JSON.parse(JSON.generate(held))
         end
         run_id = item.dig("result", "run_id")
-        result = row("skipped", item, nil).merge("run_id" => run_id)
         @output.puts "Skipped #{item["id"]} in '#{workspace}'; the queue is resumed."
-        if run_id && run_going?(run_id)
-          message = "Run #{run_id} is still going and blocks the next start until it ends."
+        result = with_kept_worktree(row("skipped", item, nil).merge("run_id" => run_id), item)
+        if (run = going_run(run_id))
+          message = if run.workspace == workspace
+            "Run #{run_id} is still going and blocks the next start until it ends."
+          else
+            "Run #{run_id} is still going in '#{run.workspace}'; it does not block the next start."
+          end
           result["warnings"] = [{"code" => "run_still_going", "message" => message}]
           result["next_actions"] = [NextAction.build("workflow cancel", run_id)]
           @error_output.puts "warning: #{message}"
@@ -281,7 +297,8 @@ module Workspace
       #
       # @param id [String, nil] the item; nil means the starting, active or held one
       # @param and_continue [Boolean] clear any pause instead of pausing and run a pass, which starts the next item
-      # @return [Array<Hash>] the `cancelled` row, then the pass's rows with `and_continue`
+      # @return [Array<Hash>] the `cancelled` row, with `checkout` and `worktree_kept` as {#advance} gives them, then the
+      #   pass's rows with `and_continue`
       # @raise [Workspace::Error] `item_not_active` for a queued item or none current, `item_starting`,
       #   `unknown_queue_item` or `ambiguous_queue_item`
       def cancel(id: nil, name: nil, and_continue: false)
@@ -290,14 +307,14 @@ module Workspace
         store = @store_factory.call(workspace)
         item = store.transaction { |queue| JSON.parse(JSON.generate(cancellable(queue, id, workspace))) }
         run_id = item.dig("result", "run_id")
-        @decisions.cancel(run_id, actor: "person") if run_id && run_going?(run_id)
+        @decisions.cancel(run_id, actor: "person") if going_run(run_id)
         store.transaction do |queue|
           queue.finish(item["id"], outcome: "cancelled", reason: "cancelled") if queue.items.any? { |i| i["id"] == item["id"] }
           and_continue ? queue.resume : queue.pause("cancelled")
         end
         @output.puts "Cancelled #{item["id"]} in '#{workspace}'#{and_continue ? "." : "; the queue is paused."}"
-        rows = [row("cancelled", item, nil).merge("run_id" => run_id)]
-        rows.concat(pass_rows(found).tap { |pass| print_pass(pass, workspace) }) if and_continue
+        rows = [with_kept_worktree(row("cancelled", item, nil).merge("run_id" => run_id), item)]
+        rows.concat(run_pass(found)) if and_continue
         rows
       end
 
@@ -306,11 +323,12 @@ module Workspace
       # member workspace that can take it. The agent daemon starts this same pass when one is due.
       #
       # @param project [nil, true, String] as {Workspace::StatusScope#resolve}
-      # @return [Array<Hash>] the pass's rows; the project pass's name their member in `workspace`
+      # @return [Array<Hash>] the pass's rows; the project pass's name their member in `workspace`. A row of an item with
+      #   a worktree of its own has `checkout`, and `worktree_kept` (true) when it takes the item out of the queue and
+      #   the worktree is there
       def advance(name: nil, project: nil)
         return project_pass(project) if project
-        found = checkout_of(name)
-        pass_rows(found).tap { |rows| print_pass(rows, found["workspace"]) }
+        run_pass(checkout_of(name))
       end
 
       # The queue as a table with a footer of its state, for one workspace or a project's, read only.
@@ -484,10 +502,6 @@ module Workspace
           code: e.code, details: (e.details || {}).merge("next_actions" => [again]))
       end
 
-      def print_pass(rows, workspace)
-        rows.each { |r| @output.puts pass_sentence(r, workspace) }
-      end
-
       def pass_sentence(r, workspace, project: false)
         id = r["id"]
         run = r["run_id"] ? " (run #{r["run_id"]})" : ""
@@ -550,9 +564,27 @@ module Workspace
         "paused at its limit#{limit_figures(r["limits"])}; nothing started. #{go_on(r["next_actions"].first)}"
       end
 
-      def pass_rows(found)
+      def run_pass(found)
         here = WorkflowStart::Here.new(workspace: found["workspace"], path: found["path"], caller_pane: nil)
-        @advance.call(workspace: found["workspace"], checkout: here).map { |r| r.merge("position" => nil) }
+        @advance.call(workspace: found["workspace"], checkout: here).map { |r| told_pass_row(r, pass_sentence(r, found["workspace"])) }
+      end
+
+      # Prints a pass's row and gives it as a result row.
+      def told_pass_row(row, sentence)
+        @output.puts sentence
+        row = row.merge("position" => nil)
+        ENDED_OUTCOMES.include?(row["outcome"]) ? with_kept_worktree(row, row) : row
+      end
+
+      # The row of an item that left the queue, with the checkout of its own, if it has one. A start that failed may not
+      # have made the worktree, so only one that is there is called kept, on the row and to the person.
+      def with_kept_worktree(row, item)
+        checkout = item["checkout"] or return row
+        row = row.merge("checkout" => checkout)
+        return row unless File.directory?(checkout["path"])
+        name = checkout["workspace"]
+        @output.puts "  Its worktree is kept at #{TerminalText.escape(checkout["path"])}; `workspace finish #{name}` or `workspace kill #{name}` removes it."
+        row.merge("worktree_kept" => true)
       end
 
       # One pass of a project's queue, printed as a sentence per row like the workspace's.
@@ -561,9 +593,7 @@ module Workspace
           raise Workspace::Error, "work-queue advance --project is not available: no project pass was wired"
         end
         proj = resolve_project(project)
-        rows = @project_advance.call(project: proj, members: proj.members).map { |r| r.merge("position" => nil) }
-        rows.each { |r| @output.puts project_pass_sentence(r, proj.name) }
-        rows
+        @project_advance.call(project: proj, members: proj.members).map { |r| told_pass_row(r, project_pass_sentence(r, proj.name)) }
       end
 
       # The project of `advance --project` (and the `extra` of its document): a name, member workspace
@@ -585,16 +615,16 @@ module Workspace
       end
 
       # One item into a project's own queue, the one {WorkQueueProjectAdvance} delivers: a `go` item is
-      # checked against the checkout it would run in (its pinned member, else the main one), and no daemon
-      # is started.
-      def project_add(kind:, spec:, position:, headless:, on_fail:, dedupe_key:, added_by:, project:, target:)
+      # checked against the checkout it would run in (its pinned member, else the main one) unless it gets its own,
+      # and no daemon is started.
+      def project_add(kind:, spec:, position:, headless:, on_fail:, dedupe_key:, added_by:, project:, target:, worktree:, base:)
         raise Workspace::Error, "work-queue add --project is not available: no project queue was wired" unless @project_store_factory
         proj = resolve_project(project)
         target = project_target(proj, target)
-        check_project_go(proj, target) if kind == "go"
+        check_project_go(proj, target) if kind == "go" && !worktree
         store = @project_store_factory.call(proj.name)
         outcome, item, place = store.add(kind: kind, spec: spec, position: position, headless: headless, on_fail: on_fail,
-          dedupe_key: dedupe_key, added_by: added_by, target: target)
+          dedupe_key: dedupe_key, added_by: added_by, target: target, worktree: worktree, base: base)
         @output.puts((outcome == :added) ? "Queued #{item["id"]} (#{kind}) at position #{place} in project '#{proj.name}'." : "Item #{item["id"]} is already queued for that key.")
         print_off_hint(store.snapshot, queue_flags(proj.name, true), project: proj.name)
         [with_project_daemons(row(outcome.to_s, item, place).merge("target" => item["target"]), proj)]
@@ -628,13 +658,18 @@ module Workspace
       end
 
       # The same add with `--retry-failed`, for a task that was left out.
-      def retry_action(from, from_run, flags, target:, headless:, on_fail:)
+      def retry_action(from, from_run, flags, target:, headless:, on_fail:, worktree:, base:)
         args = from ? ["--from", from] : ["--from-run", from_run]
         args += ["--retry-failed", *flags]
         args += ["--target", target] if target && target != "any"
         args << "--headless" if headless
         args += ["--on-fail", on_fail] unless on_fail == "stop"
+        args += worktree_flags(worktree, base)
         NextAction.build("work-queue add", *args)
+      end
+
+      def worktree_flags(worktree, base)
+        worktree ? ["--worktree", *(["--base", base] if base)] : []
       end
 
       # @param target [String, nil] where a task would run, for a project's queue
@@ -871,11 +906,10 @@ module Workspace
         Workspace::Error.new("Item #{item["id"]} is starting; retry once its start has landed.", code: "item_starting", details: {"id" => item["id"]})
       end
 
-      def run_going?(run_id)
-        !WorkflowRunStore::TERMINAL_STATES.include?(@run_store.run(run_id).state)
-      rescue Workspace::Error => e
-        raise unless e.code == "unknown_run"
-        false
+      # The run, or nil when it has ended, is gone or there is none.
+      def going_run(run_id)
+        run = read_run(run_id)
+        run unless run.nil? || WorkflowRunStore::TERMINAL_STATES.include?(run.state)
       end
 
       def waiting_on(item)
@@ -999,7 +1033,7 @@ module Workspace
                "reason" => item["reason"], "run_id" => item.dig("result", "run_id"), "dedupe_key" => item["dedupe_key"]}
         row["detail"] = item["detail"] if item["detail"]
         row["source"] = item["source"] if item["source"]
-        row
+        row.merge(item.slice("worktree", "base", "checkout"))
       end
 
       def what(item) = shortened(WorkQueueItem.summary(item))
@@ -1079,6 +1113,15 @@ module Workspace
         "task #{name}#{title}#{size}, from #{TerminalText.escape(origin)}"
       end
 
+      # The line `show` gives an item with a worktree of its own: where it is, or that its start has yet to choose.
+      def worktree_line(item)
+        return unless item["worktree"]
+        checkout = item["checkout"]
+        return "its own worktree#{" from #{TerminalText.escape(item["base"])}" if item["base"]}, made when the item starts" unless checkout
+        workspace, branch, path = checkout.values_at("workspace", "branch", "path").map { |text| TerminalText.escape(text) }
+        "worktree '#{workspace}' on branch #{branch} at #{path}"
+      end
+
       # The one name a row's footer and status line go by: the project's own row by its project.
       def queue_name(queue)
         return "project '#{queue["project"]}'" if queue["scope"] == "project"
@@ -1096,6 +1139,8 @@ module Workspace
         @output.puts "  position #{item["position"]}, headless #{item["headless"] ? "yes" : "no"}, on_fail #{item["on_fail"]}, added #{item["added_at"]}"
         task = task_line(item["source"])
         @output.puts "  #{task}" if task
+        worktree = worktree_line(item)
+        @output.puts "  #{worktree}" if worktree
         @output.puts "  run #{item["run_id"]}" if item["run_id"]
         @output.puts "  reason #{item["reason"]}" if item["reason"]
         note = WorkQueueItem.detail_text(item, flags: ["--name", workspace])
@@ -1159,6 +1204,7 @@ module Workspace
         (spec["inputs"] || {}).each { |k, v| flags += ["--input", "#{k}=#{v}"] }
         flags << "--headless" if entry["headless"]
         flags += ["--on-fail", entry["on_fail"]] if entry["on_fail"]
+        flags += worktree_flags(entry["worktree"], entry["base"])
         flags += ["--target", entry["target"]] if project && entry["target"].to_s.strip != "" && entry["target"] != "any"
         tail = project ? ["--project", project] : ["--name", workspace]
         NextAction.build("work-queue add", entry["kind"], *words.compact, *flags, *tail)
