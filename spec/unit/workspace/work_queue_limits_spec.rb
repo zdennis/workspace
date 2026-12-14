@@ -124,6 +124,15 @@ RSpec.describe Workspace::WorkQueueLimits do
       expect(queue.limits["runs"][1]).not_to have_key("tokens")
     end
 
+    it "stores the last attempt of a cancelled run whose step is still marked running" do
+      steps = {"a" => {"state" => "running", "attempts" => [{"n" => 1, "usage" => {"input_tokens" => 70}}]}}
+      runs["wr_1"] = run_hash(0, state: "cancelled", steps: steps)
+      queue = queue_class.new(stored(max_runs: 5, ids: %w[wr_1]))
+      limits_object.settle(queue)
+
+      expect(queue.limits["runs"][0]).to include("tokens" => 70, "uncounted" => 0)
+    end
+
     it "replaces the stored figures of an ended run whose file now says more" do
       runs["wr_1"] = run_hash(300)
       queue = queue_class.new(stored(max_runs: 5, ids: %w[wr_1], extra: {"wr_1" => {"tokens" => 100, "uncounted" => 1}}))

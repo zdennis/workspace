@@ -93,7 +93,7 @@ Running `enable` again on a queue that is already on, without limit flags, keeps
 
 Giving either flag replaces both limits: `enable --max-runs 5` on a queue that also had a token limit leaves it with the run limit only. A pause with another cause, such as a failed item, stays whatever the flags; `enable` then says to run `work-queue resume`.
 
-`work-queue resume` does not lift a limit. On a queue paused at its limit it fails with `queue_limit_reached`, changes nothing, and gives the figures and the `enable` command to go on. `work-queue skip` with no held item names the same command there. While an off queue has limits, `add`, `list` and `advance` give the `enable` command with its limit flags and say that without them the limits are removed.
+`work-queue resume` does not lift a limit. On a queue paused at its limit it fails with `queue_limit_reached`, changes nothing, and gives the figures and the `enable` command to go on. `work-queue skip` with no held item names the same command there. While an off queue has limits, `add`, `advance` and, when the queue is not also paused, `list` give the `enable` command with its limit flags and say that without them the limits are removed.
 
 `work-queue status` shows when the count started and what is used, such as `limits since 2026-12-14T09:00:00.000Z: 2 of 5 runs, 300000 of 900000 tokens`. Its `--json` rows carry the same figures as `limits`. They are read from the runs each time. `list` does not show them.
 

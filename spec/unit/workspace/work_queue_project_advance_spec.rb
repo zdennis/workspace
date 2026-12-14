@@ -181,6 +181,19 @@ RSpec.describe Workspace::WorkQueueProjectAdvance do
       expect(started.size).to eq(1)
     end
 
+    it "still stops at the token limit when a finished run's file is gone" do
+      enabled_queue
+      store.transaction { |q| q.set_limits(max_runs: nil, max_tokens: 1000) }
+      pass
+      finished_run("run-1", 5000)
+      expect(pass.last["reason"]).to eq("empty")
+      allow(run_store).to receive(:run).with("run-1").and_raise(Workspace::Error.new("No run", code: "unknown_run"))
+      add
+
+      expect(pass.last).to include("reason" => "queue_limit_reached", "limits" => include("tokens" => {"used" => 5000, "allowed" => 1000, "uncounted" => 0}))
+      expect(started.size).to eq(1)
+    end
+
     it "starts the next item while tokens stay below the limit" do
       enabled_queue(2)
       store.transaction { |q| q.set_limits(max_runs: nil, max_tokens: 101) }
