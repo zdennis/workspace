@@ -634,7 +634,7 @@ init, doctor, launch, start, add, stop, kill, finish, relaunch, restore, focus, 
 - IO injection: classes accept `output:`, `error_output:`, `input:` for testability
 - YARD docs on all public classes and methods
 - Tests use RSpec, run with `bundle exec rspec`. Serial is the default. CI runs the whole suite on every push; locally, a change runs only the specs it can break (see "Running specs for a change").
-- `script/parallel-spec [ARGS...]` runs the suite in parallel with parallel_tests (one process per performance core; about 44s against 232s serial). Each process gets its own short `HOME` and `XDG_*` directory under `/tmp`, and SimpleCov results merge into `coverage/`. Only a whole-suite run (no arguments) uses and refreshes the timings in `tmp/parallel_runtime_rspec.log` (untracked); with arguments, or before a log exists, files are grouped by size. Extra arguments go to `parallel_rspec`.
+- `script/parallel-spec [ARGS...]` runs the suite in parallel with parallel_tests (one process per performance core; about 44s against about 16 minutes serial; two serial suites can run at once, see `docs/parallel-test-runs.md`). Each process gets its own short `HOME` and `XDG_*` directory under `/tmp`, and SimpleCov results merge into `coverage/`. Only a whole-suite run (no arguments) uses and refreshes the timings in `tmp/parallel_runtime_rspec.log` (untracked); with arguments, or before a log exists, files are grouped by size. Extra arguments go to `parallel_rspec`.
 - Lint with `bundle exec standardrb lib/ spec/`
 - `bin/` is for project executables (the public interface) — only `bin/workspace` belongs here
 - `script/` is for project-specific dev scripts and tooling (e.g., test helpers, one-off utilities)
