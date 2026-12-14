@@ -145,7 +145,7 @@ RSpec.describe LearningExample do
 
       expect(candidates.size).to eq(1)
       expect(candidates.first).to include("rule" => "quiet_reviewer", "kind" => "reviewer",
-        "saving" => {"tokens" => 3_000, "minutes" => nil, "basis" => "estimated", "missing_usage" => 0})
+        "saving" => {"tokens" => 3_000, "minutes" => nil, "basis" => "estimated", "missing_usage" => 0, "missing_times" => 0})
       expect(candidates.first["seen"]).to eq("reviewer" => "calm", "group" => "panel", "verdicts" => 20, "rejections" => 0,
         "other_reviewers" => {"strict" => {"verdicts" => 20, "rejections" => 1}})
       expect(candidates.first["runs"]).to eq((1..20).map { |n| "run-%02d" % n }.reverse)
@@ -244,6 +244,284 @@ RSpec.describe LearningExample do
       expect(text).not_to include("\e")
       expect(text).to include("\\e[31mcalm")
       expect(text).not_to include("x" * 80)
+    end
+  end
+
+  def candidates(rule) = document["candidates"].select { |each| each["rule"] == rule }
+
+  # A time on the day every run here starts, so many minutes after nine.
+  def at(minutes) = (Time.utc(2026, 12, 1, 9) + (minutes * 60).round).iso8601
+
+  def span(from, to) = {started_at: at(from), ended_at: at(to)}
+
+  describe "the constant_output rule" do
+    def note_run(n, text, **rest)
+      id = "run-%02d" % n
+      put(id, steps: {"note" => [attempt(usage: usage(100), evidence: [evidence(id, "note.1.out.0.md", text)], **rest)]})
+    end
+
+    it "lists a step whose output opens with the same line in 20 runs, with the step's measured tokens and minutes" do
+      1.upto(20) { |n| note_run(n, "\n---\nnothing to do\n\nrun #{n}\n") }
+
+      expect(candidates("constant_output")).to match([include(
+        "kind" => "check", "runs" => (1..20).map { |n| "run-%02d" % n }.reverse,
+        "seen" => {"step" => "note", "first_line" => "nothing to do", "runs" => 20, "attempts" => 20,
+                   "attempts_with_no_readable_output" => 0, "failures" => {}},
+        "saving" => {"tokens" => 2_000, "minutes" => 200.0, "basis" => "measured", "missing_usage" => 0, "missing_times" => 0}
+      )])
+      expect(main[1]).to include("first line nothing to do", "failures (none)", "2,000 tokens, 200.0 minutes (measured)")
+    end
+
+    it "leaves out a step with one differing first line" do
+      1.upto(20) { |n| note_run(n, "nothing to do\n") }
+      note_run(21, "started the next one\n")
+      expect(candidates("constant_output")).to eq([])
+    end
+
+    it "leaves out a step with 19 runs" do
+      1.upto(19) { |n| note_run(n, "nothing to do\n") }
+      expect(candidates("constant_output")).to eq([])
+    end
+
+    it "leaves out a step that writes a reviewer's file, with or without a verdict" do
+      1.upto(20) { |n| note_run(n, "reviewer: calm\nnotes #{n}\n") }
+      expect(candidates("constant_output")).to eq([])
+    end
+
+    it "counts the attempts with no usage, and gives no token figure when none has any" do
+      1.upto(20) { |n| note_run(n, "nothing to do\n", **((n <= 3) ? {usage: nil} : {})) }
+      expect(candidates("constant_output").first["saving"]).to include("tokens" => 1_700, "missing_usage" => 3)
+
+      1.upto(20) { |n| note_run(n, "nothing to do\n", usage: nil) }
+      expect(candidates("constant_output").first["saving"]).to include("tokens" => nil, "minutes" => 200.0, "missing_usage" => 20)
+    end
+
+    it "leaves attempts that were not delivered out of every count" do
+      1.upto(20) do |n|
+        id = "run-#{n}"
+        put(id, steps: {"note" => [attempt(1, "not_delivered"), attempt(2, usage: usage(100), evidence: [evidence(id, "note.2.out.0.md", "nothing to do\n")])]})
+      end
+      expect(candidates("constant_output").first["seen"]).to include("attempts" => 20, "attempts_with_no_readable_output" => 0)
+    end
+
+    it "counts attempts with no readable output in the listed runs only" do
+      1.upto(20) { |n| note_run(n, "nothing to do\n") }
+      put("run-21", steps: {"note" => [attempt(1, "failed"), attempt(2, evidence: [evidence("run-21", "note.2.out.0.md", "nothing to do\n")])]})
+      put("run-22", steps: {"note" => [attempt(1, "failed")]})
+      expect(candidates("constant_output").first["seen"]).to include("runs" => 21, "attempts" => 22, "attempts_with_no_readable_output" => 1)
+    end
+
+    it "counts an attempt that ends before it starts, or has no end, as one with no readable times" do
+      1.upto(18) { |n| note_run(n, "nothing to do\n") }
+      note_run(19, "nothing to do\n", **span(10, 0))
+      note_run(20, "nothing to do\n", ended_at: nil)
+      expect(candidates("constant_output").first["saving"]).to include("minutes" => 180.0, "missing_times" => 2)
+      expect(main[1]).to include("attempts with no usage: 0, with no readable times: 2")
+    end
+
+    it "counts time that attempts of one run share once, and splits a usage that siblings share as an estimate" do
+      1.upto(20) do |n|
+        id = "run-#{n}"
+        note = evidence(id, "note.1.out.0.md", "nothing to do\n")
+        put(id, groups: {"work" => "pair", "note" => "pair"}, steps: {
+          "work" => [attempt(usage: usage(300))],
+          "note" => [attempt(1, usage: nil, usage_shared: {"group" => "pair", "step" => "work", "attempt" => 1}, evidence: [note], **span(0, 10)),
+            attempt(2, usage: usage(50), evidence: [note], **span(5, 12)), attempt(3, "not_delivered", **span(12, 60))]
+        })
+      end
+      expect(candidates("constant_output").first["saving"]).to eq("tokens" => 4_000, "minutes" => 240.0, "basis" => "estimated", "missing_usage" => 0, "missing_times" => 0)
+    end
+  end
+
+  describe "the restated_verdicts rule" do
+    def judged(id, step, n, reviewer, verdict, **times)
+      attempt(n, usage: usage(10), evidence: [evidence(id, "#{step}.#{n}.out.0.md", "reviewer: #{reviewer}\nverdict: #{verdict}\n")], **times)
+    end
+
+    def tally(id, n, said, outcome: "passed", **rest)
+      text = "# Round #{id} #{n}\n" + said.map { |reviewer, verdict| "#{reviewer}: #{verdict}\n" }.join
+      attempt(n, outcome, usage: usage(40), evidence: [evidence(id, "tally.#{n}.out.0.md", text)], **rest)
+    end
+
+    # One round: two reviewers side by side, then a step that writes what `said` gives for them.
+    def tally_run(n, said: {"strict" => "approve", "calm" => "approve"}, **rest)
+      id = "run-%02d" % n
+      put(id, groups: {"judge-0" => "panel", "judge-1" => "panel"}, steps: {
+        "judge-0" => [judged(id, "judge-0", 1, "strict", "approve", **span(0, 5))],
+        "judge-1" => [judged(id, "judge-1", 1, "calm", "approve", **span(0, 5))],
+        "tally" => [tally(id, 1, said, **span(5, 7), **rest)]
+      })
+    end
+
+    it "lists a step that repeated its reviewers' verdicts in 20 rounds, with its failures by code" do
+      1.upto(19) { |n| tally_run(n) }
+      tally_run(20, outcome: "failed", code: "moved")
+
+      expect(candidates("restated_verdicts")).to match([include(
+        "kind" => "check", "runs" => (1..20).map { |n| "run-%02d" % n }.reverse,
+        "seen" => {"step" => "tally", "rounds" => 20, "mismatches" => 0, "tallies" => 20, "tallies_not_compared" => 0,
+                   "restated" => {"strict" => 20, "calm" => 20}, "attempts" => 20, "failures" => {"moved" => 1}},
+        "saving" => {"tokens" => 800, "minutes" => 40.0, "basis" => "measured", "missing_usage" => 0, "missing_times" => 0}
+      )])
+    end
+
+    it "leaves out a step with one mismatched verdict" do
+      1.upto(20) { |n| tally_run(n) }
+      tally_run(21, said: {"strict" => "approve", "calm" => "reject"})
+      expect(candidates("restated_verdicts")).to eq([])
+    end
+
+    it "leaves out a step with 19 rounds and one that names a single reviewer" do
+      1.upto(19) { |n| tally_run(n) }
+      tally_run(20, said: {"strict" => "approve", "someone" => "approve"})
+      expect(candidates("restated_verdicts")).to eq([])
+    end
+
+    it "reads the first 10 lines: a verdict on line 10 counts and one on line 11 does not" do
+      verdicts = {"strict" => "approve", "calm" => "approve"}
+      fillers = ->(count) { (1..count).to_h { |n| ["filler #{n}", "approve"] } }
+      1.upto(19) { |n| tally_run(n) }
+      # Line 1 is a heading, so 8 fillers put the two verdicts on lines 10 and 11.
+      tally_run(20, said: fillers.call(8).merge(verdicts))
+      expect(candidates("restated_verdicts")).to eq([])
+
+      tally_run(20, said: fillers.call(7).merge(verdicts))
+      expect(candidates("restated_verdicts").first["seen"]).to include("rounds" => 20)
+    end
+
+    # A run given as [verdict, from, to] for each attempt of a reviewer's step, and [what it says, from, to] for each tally.
+    # A nil in place of the first is an attempt that was never delivered. `judge-2` is a second step of the reviewer calm.
+    def timed_run(id, tally:, **judges)
+      steps = judges.to_h do |key, attempts|
+        step = key.to_s.tr("_", "-")
+        [step, attempts.map.with_index(1) do |(verdict, from, to), n|
+          next attempt(n, "not_delivered", **span(from, to)) unless verdict
+          judged(id, step, n, (step == "judge-0") ? "strict" : "calm", verdict, **span(from, to))
+        end]
+      end
+      tallies = tally.map.with_index(1) do |(said, from, to), n|
+        said ? tally(id, n, {"strict" => said[0], "calm" => said[1]}, **span(from, to)) : attempt(n, "not_delivered", **span(from, to))
+      end
+      put(id, groups: steps.to_h { |step, _| [step, "panel"] }, steps: steps.merge("tally" => tallies))
+    end
+
+    def twenty_runs(**run) = 1.upto(20) { |n| timed_run("run-%02d" % n, **run) }
+
+    def compared = candidates("restated_verdicts").first&.fetch("seen")&.slice("rounds", "tallies_not_compared")
+
+    it "joins by time, not by attempt number, when an undelivered attempt shifted the numbers" do
+      rounds = [[%w[reject approve], 5, 7], [%w[approve reject], 15, 17], [%w[reject approve], 25, 27]]
+      judges = {judge_0: [["reject", 0, 5], [nil, 8, 9], ["approve", 10, 15], ["reject", 20, 25]],
+                judge_1: [["approve", 0, 5], ["reject", 10, 15], ["approve", 20, 25]]}
+      twenty_runs(tally: rounds, **judges)
+      expect(compared).to eq("rounds" => 60, "tallies_not_compared" => 0)
+
+      timed_run("run-21", tally: rounds.first(2) + [[%w[approve approve], 25, 27]], **judges)
+      expect(compared).to be_nil
+    end
+
+    it "takes the verdict that ended last, not the one with the highest attempt number, when a reviewer has two steps" do
+      twenty_runs(judge_0: [["approve", 0, 5]], judge_1: [[nil, 0, 1], ["approve", 1, 2]], judge_2: [["reject", 3, 5]], tally: [[%w[approve reject], 5, 7]])
+      expect(compared).to eq("rounds" => 20, "tallies_not_compared" => 0)
+    end
+
+    it "passes over an attempt that was not delivered between a verdict and its tally" do
+      twenty_runs(judge_0: [["approve", 0, 5]], judge_1: [["reject", 0, 5], [nil, 5, 6]], tally: [[%w[approve reject], 6, 8]])
+      expect(compared).to eq("rounds" => 20, "tallies_not_compared" => 0)
+    end
+
+    it "passes over a verdict whose attempt was still running when the tally started" do
+      twenty_runs(judge_0: [["approve", 0, 5]], judge_1: [["approve", 0, 5], ["reject", 5, 12]], tally: [[%w[approve approve], 6, 8]])
+      expect(compared).to eq("rounds" => 20, "tallies_not_compared" => 0)
+    end
+
+    it "counts a round tallied twice once" do
+      1.upto(19) { |n| tally_run(n) }
+      timed_run("run-20", judge_0: [["approve", 0, 5]], judge_1: [["reject", 0, 5]], tally: [[%w[approve reject], 5, 7], [%w[approve reject], 8, 9]])
+      expect(candidates("restated_verdicts").first["seen"]).to include("rounds" => 20, "tallies" => 21)
+
+      FileUtils.rm(File.join(dir, "archive", "run-01.json"))
+      expect(compared).to be_nil
+    end
+
+    it "leaves out 20 rounds that are all in one run, and lists them with a second run" do
+      starts = (0...20).map { |n| n * 10 }
+      timed_run("run-21", judge_0: starts.map { |from| ["approve", from, from + 5] }, judge_1: starts.map { |from| ["approve", from, from + 5] },
+        tally: starts.map { |from| [%w[approve approve], from + 5, from + 7] })
+      expect(compared).to be_nil
+
+      tally_run(1)
+      expect(compared).to eq("rounds" => 21, "tallies_not_compared" => 0)
+    end
+
+    # A 21st run whose second reviewer gave no verdict in its last attempt.
+    def half_known_run(strict:)
+      id = "run-21"
+      put(id, groups: {"judge-0" => "panel", "judge-1" => "panel"}, steps: {
+        "judge-0" => [judged(id, "judge-0", 1, "strict", "approve", **span(0, 5))],
+        "judge-1" => [judged(id, "judge-1", 1, "calm", "reject", **span(0, 2)), attempt(2, "failed", **span(2, 5))],
+        "tally" => [tally(id, 1, {"strict" => strict, "calm" => "approve"}, **span(5, 7))]
+      })
+    end
+
+    it "does not compare a round when a reviewer's last delivered attempt gave no verdict, unless another verdict differs" do
+      1.upto(20) { |n| tally_run(n) }
+      half_known_run(strict: "approve")
+      expect(candidates("restated_verdicts").first["seen"]).to include("rounds" => 20, "tallies_not_compared" => 1)
+
+      half_known_run(strict: "reject")
+      expect(candidates("restated_verdicts")).to eq([])
+    end
+  end
+
+  describe "the repeated_check rule" do
+    def checked(head, from, to, exit_code: 0, command: "run tests")
+      attempt(head: {"before" => "old", "after" => head}.compact, usage: usage(10), **span(from - 1, to),
+        check: {"command" => command, "started_at" => at(from), "ended_at" => at(to), "exit_code" => exit_code})
+    end
+
+    def check_run(n, first: {}, second: {}, heads: %w[abc abc], seconds: 60)
+      put("run-#{n}", steps: {"build" => [checked(heads.first, 1, 3, **first)], "recheck" => [checked(heads.last, 5, 5 + seconds / 60.0, **second)]})
+    end
+
+    it "lists a pair of steps that ran the same check on the same commit in 2 runs, with the later check's minutes" do
+      check_run(1)
+      check_run(2, seconds: 90, second: {exit_code: 1})
+
+      expect(candidates("repeated_check")).to match([include(
+        "kind" => "check", "runs" => %w[run-2 run-1],
+        "seen" => {"earlier_step" => "build", "later_step" => "recheck", "command" => "run tests", "repeats" => 2, "repeats_that_did_not_pass" => 1,
+                   "note" => "the same commit does not prove the same working tree"},
+        "saving" => {"tokens" => 0, "minutes" => 2.5, "basis" => "measured", "missing_usage" => 0, "missing_times" => 0}
+      )])
+      expect(main[1]).to include("the same commit does not prove the same working tree")
+    end
+
+    it "pairs a third check with the one just before it, so its time counts once" do
+      1.upto(2) do |n|
+        put("run-#{n}", steps: {"build" => [checked("abc", 1, 3)], "recheck" => [checked("abc", 5, 7)], "last" => [checked("abc", 8, 12)]})
+      end
+      found = candidates("repeated_check").map { |each| [each["seen"].values_at("earlier_step", "later_step"), each["saving"]["minutes"]] }
+      expect(found).to contain_exactly([%w[build recheck], 4.0], [%w[recheck last], 8.0])
+    end
+
+    {
+      "the commit differs" => {heads: %w[abc def]},
+      "the commit is not known" => {heads: [nil, nil]},
+      "the later check took under 60 seconds" => {seconds: 59},
+      "the earlier check failed" => {first: {exit_code: 1}},
+      "the command differs" => {second: {command: "run lint"}}
+    }.each do |reason, change|
+      it "leaves a run out when #{reason}, and a pair seen in 1 run" do
+        check_run(1)
+        check_run(2, **change)
+        expect(candidates("repeated_check")).to eq([])
+      end
+    end
+
+    it "leaves out checks that ran side by side" do
+      1.upto(2) { |n| put("run-#{n}", steps: {"build" => [checked("abc", 1, 5)], "recheck" => [checked("abc", 2, 6)]}) }
+      expect(candidates("repeated_check")).to eq([])
     end
   end
 

@@ -21,9 +21,23 @@ module LearningExample
   NOTE = "These are candidates only. This script gives no verdict: whether one is true, new or worth doing is for a person to judge."
   MAX_TEXT = 80
   RUNS_SHOWN = 5
+  # The fewest runs behind a candidate, for a rule that sets no higher number.
+  MIN_RUNS = 2
 
   # Text from a run file or an evidence copy, made safe for a terminal and short.
   def self.shown(text) = Workspace::TerminalText.escape(text)[0, MAX_TEXT]
+
+  # A stretch of one run's time; nil from {.read} unless both ends are readable and in order.
+  Span = Struct.new(:run_id, :from, :to) do
+    def self.read(run_id, from, to)
+      from, to = [from, to].map { |text| Time.iso8601(text) if text.is_a?(String) }
+      new(run_id, from, to) if from && to && from <= to
+    rescue ArgumentError
+      nil
+    end
+
+    def seconds = to - from
+  end
 
   # One stored attempt. `row` is what {Workspace::WorkflowAttempts} reads; `stored` is the attempt itself, which also
   # holds `usage_shared`; `outputs` are the texts of its output copies that could be read.
@@ -38,6 +52,10 @@ module LearningExample
       claim = other.stored.to_h["usage_shared"]
       claim.is_a?(Hash) && claim["step"] == step && claim["attempt"] == stored.n
     end
+
+    def span = Span.read(run_id, row["started_at"], row["ended_at"])
+
+    def check_span = Span.read(run_id, *row["check"].to_h.values_at("started_at", "ended_at"))
 
     # The verdict header of each output that has one, in order.
     def verdict_headers = outputs.filter_map { |text| self.class.verdict_header(text) }
@@ -109,6 +127,52 @@ module LearningExample
     end
   end
 
+  # What attempts cost, for a candidate's `saving`.
+  module Saving
+    # @param attempts [Array<Attempt>] the attempts that would not have run; the ones never delivered cost nothing
+    # @param runs [Array<Run>] holds every run of those attempts, to find the sibling a shared usage is stored on
+    def self.of(attempts, runs, basis: "measured")
+      siblings = runs.to_h { |run| [run.id, run.attempts] }
+      delivered = attempts.select(&:delivered?)
+      shares = delivered.map { |attempt| share(attempt, siblings.fetch(attempt.run_id)) }
+      known = shares.compact
+      spans = delivered.map(&:span)
+      {"tokens" => known.empty? ? nil : known.sum(&:first).round, "minutes" => minutes(spans),
+       "basis" => (known.any? { |_, sharers| sharers > 1 }) ? "estimated" : basis, "missing_usage" => shares.count(nil),
+       "missing_times" => spans.count(nil)}
+    end
+
+    # Time that spans of one run have in common counts once.
+    #
+    # @param spans [Array<Span, nil>]
+    # @return [Float, nil] nil when no span is readable
+    def self.minutes(spans)
+      spans = spans.compact
+      return if spans.empty?
+      seconds = spans.group_by(&:run_id).values.sum do |own|
+        reached = own.map(&:from).min
+        own.sort_by(&:from).sum do |span|
+          added = [span.to - [span.from, reached].max, 0].max
+          reached = [reached, span.to].max
+          added
+        end
+      end
+      seconds.fdiv(60).round(1)
+    end
+
+    # An even split of a usage that siblings share, since it can't be told apart.
+    #
+    # @return [Array(Float, Integer), nil] the attempt's tokens and how many attempts the usage was split over
+    def self.share(attempt, siblings)
+      holder = attempt.shared? ? siblings.find { |other| other.claims?(attempt) } : attempt
+      tokens = holder && Workspace::WorkflowBudget.attempt_tokens(holder.stored)
+      return unless tokens
+      sharers = 1 + siblings.count { |other| holder.claims?(other) }
+      [tokens.fdiv(sharers), sharers]
+    end
+    private_class_method :share
+  end
+
   # A reviewer that has never rejected, beside one that has. A panel is the reviewers that judge the same thing: the
   # steps of a group (or one step) whose output files carry a verdict header, or the engine's own reviewers of a step.
   class QuietReviewer
@@ -176,7 +240,7 @@ module LearningExample
           tokens.compact.map { |count| count.fdiv(reviewers[id]) }
         end
       end
-      {"tokens" => shares.empty? ? nil : shares.sum.round, "minutes" => nil, "basis" => "estimated", "missing_usage" => missing}
+      {"tokens" => shares.empty? ? nil : shares.sum.round, "minutes" => nil, "basis" => "estimated", "missing_usage" => missing, "missing_times" => 0}
     end
 
     # The attempts of one run that hold what the panel's reviewers used; `steps` are the ones that gave verdicts.
@@ -196,7 +260,158 @@ module LearningExample
     end
   end
 
-  RULES = [QuietReviewer.new].freeze
+  # How often each failure code ended one of these attempts.
+  def self.failures(attempts) = attempts.select { |each| each.row["outcome"] == "failed" }.map { |each| each.row["code"] || "no code" }.tally
+
+  # A step whose output opens with the same line every time. A step that writes a reviewer's file is left to
+  # {QuietReviewer}.
+  class ConstantOutput
+    MIN_CONSTANT_RUNS = 20
+
+    def call(runs)
+      runs.flat_map(&:attempts).select(&:delivered?).group_by(&:step).filter_map do |step, attempts|
+        read = attempts.select { |attempt| attempt.outputs.any? }
+        next if read.any? { |attempt| attempt.outputs.any? { |text| reviewer_file?(text) } }
+        run_ids = read.map(&:run_id).uniq
+        openings = read.map { |attempt| attempt.outputs.map { |text| first_line(text) } }.uniq
+        next unless run_ids.size >= MIN_CONSTANT_RUNS && openings.size == 1
+        candidate(step, openings.first, attempts.select { |attempt| run_ids.include?(attempt.run_id) }, run_ids, runs)
+      end
+    end
+
+    private
+
+    def reviewer_file?(text) = text.each_line.first(3).any? { |line| line.start_with?("reviewer:") }
+
+    # A line with no letter or digit, such as the `---` that opens front matter, counts as blank.
+    def first_line(text) = text.each_line.find { |line| line.match?(/[[:alnum:]]/) }.to_s.strip
+
+    def candidate(step, lines, attempts, run_ids, runs)
+      {
+        "rule" => "constant_output", "kind" => "check",
+        "title" => "Skip step #{LearningExample.shown(step)} unless it has something to do",
+        "seen" => {"step" => step, "first_line" => lines.join(" | "), "runs" => run_ids.size, "attempts" => attempts.size,
+                   "attempts_with_no_readable_output" => attempts.count { |attempt| attempt.outputs.empty? }, "failures" => LearningExample.failures(attempts)},
+        "runs" => run_ids,
+        "suggestion" => "Work out the step's condition in a plain check, and skip the step unless it holds.",
+        "saving" => Saving.of(attempts, runs)
+      }
+    end
+  end
+
+  # A step whose output only repeats the verdicts that the reviewers before it wrote. The verdicts are joined by time,
+  # not by attempt number, because an attempt that was never delivered shifts the numbers.
+  class RestatedVerdicts
+    MIN_ROUNDS = 20
+    MIN_REVIEWERS = 2
+    LINES = 10
+    LINE = /\A(\S.*?):[ \t]*(approve|reject)\s*\z/i
+
+    # `sources` are the reviewers' attempts the round was read from; `match` is false when a verdict differs, and nil when
+    # none does but one is not known.
+    Round = Struct.new(:attempt, :roles, :sources, :match, keyword_init: true)
+
+    def call(runs)
+      steps = reviewer_steps(runs)
+      rounds = runs.flat_map { |run| run.attempts.select(&:delivered?).filter_map { |attempt| round(attempt, run.attempts, steps) } }
+      rounds.group_by { |round| round.attempt.step }.filter_map do |step, own|
+        compared = own.reject { |round| round.match.nil? }
+        run_ids = compared.map { |round| round.attempt.run_id }.uniq
+        # A round tallied twice is one round.
+        distinct = compared.uniq { |round| [round.attempt.run_id, round.sources] }.size
+        next unless compared.all?(&:match) && distinct >= MIN_ROUNDS && run_ids.size >= LearningExample::MIN_RUNS
+        candidate(step, compared, distinct, own.size - compared.size, run_ids, runs)
+      end
+    end
+
+    private
+
+    # @return [Hash{String=>Array<String>}] the steps that wrote each reviewer's files, by the reviewer's name in lower case
+    def reviewer_steps(runs)
+      runs.flat_map(&:attempts).flat_map { |attempt| attempt.verdict_headers.map { |header| [header["reviewer"].downcase, attempt.step] } }
+        .uniq.group_by(&:first).transform_values { |pairs| pairs.map(&:last) }
+    end
+
+    def round(attempt, siblings, steps)
+      said = attempt.outputs.flat_map { |text| text.each_line.first(LINES) }.filter_map { |line| line.match(LINE)&.captures }
+        .map { |role, word| [role.downcase, Workspace::WorkflowReviewTally.verdict_alias(word)] }.select { |role, _| steps.key?(role) }.uniq
+      roles = said.map(&:first).uniq
+      return if roles.size < MIN_REVIEWERS
+      sources = roles.to_h { |role| [role, latest(siblings, steps[role], attempt)] }
+      given = sources.to_h { |role, source| [role, source && verdict(source, role)] }
+      Round.new(attempt: attempt, roles: roles, sources: sources.values.compact.map { |source| [source.step, source.stored.n] }.sort,
+        match: said.all? { |role, word| [nil, word].include?(given[role]) } && (given.value?(nil) ? nil : true))
+    end
+
+    # The last delivered attempt of +steps+ that had ended when +attempt+ started, whether or not it gave a verdict.
+    def latest(siblings, steps, attempt)
+      start = attempt.span&.from
+      siblings.select { |each| start && steps.include?(each.step) && each.delivered? && each.span && each.span.to <= start }.max_by { |each| each.span.to }
+    end
+
+    def verdict(attempt, role)
+      header = attempt.verdict_headers.find { |each| each["reviewer"].downcase == role }
+      header && Workspace::WorkflowReviewTally.verdict_alias(header["verdict"])
+    end
+
+    def candidate(step, compared, distinct, left_out, run_ids, runs)
+      attempts = runs.select { |run| run_ids.include?(run.id) }.flat_map(&:attempts).select { |attempt| attempt.step == step && attempt.delivered? }
+      {
+        "rule" => "restated_verdicts", "kind" => "check",
+        "title" => "Let a plain check do the tally of step #{LearningExample.shown(step)}",
+        "seen" => {"step" => step, "rounds" => distinct, "mismatches" => 0, "tallies" => compared.size, "tallies_not_compared" => left_out,
+                   "restated" => compared.flat_map(&:roles).tally, "attempts" => attempts.size, "failures" => LearningExample.failures(attempts)},
+        "runs" => run_ids,
+        "suggestion" => "Tally the reviewers' files in a plain check. Keep whatever else the step's failures show it caught.",
+        "saving" => Saving.of(attempts, runs)
+      }
+    end
+  end
+
+  # A check run again on a commit it had already passed on, in the same run.
+  class RepeatedCheck
+    MIN_SECONDS = 60
+
+    Pair = Struct.new(:earlier, :later)
+
+    def call(runs)
+      runs.flat_map { |run| pairs(run.attempts) }.group_by { |pair| [pair.earlier.step, pair.later.step] }.filter_map do |steps, own|
+        run_ids = own.map { |pair| pair.later.run_id }.uniq
+        candidate(steps, own.map(&:later), run_ids) if run_ids.size >= LearningExample::MIN_RUNS
+      end
+    end
+
+    private
+
+    # Each later check is paired once, with the last check it repeats, so its time counts once.
+    def pairs(attempts)
+      checked = attempts.select { |attempt| attempt.check_span && subject(attempt).all?(String) }
+      checked.select { |attempt| attempt.check_span.seconds >= MIN_SECONDS }.filter_map do |later|
+        earlier = checked.select do |each|
+          subject(each) == subject(later) && each.row["check"]["exit_code"] == 0 && !each.equal?(later) && each.check_span.to <= later.check_span.from
+        end
+        Pair.new(earlier.max_by { |each| each.check_span.to }, later) unless earlier.empty?
+      end
+    end
+
+    def subject(attempt) = [attempt.row["check"]["command"], attempt.row["head"].to_h["after"]]
+
+    def candidate(steps, later, run_ids)
+      earlier_step, later_step = steps
+      {
+        "rule" => "repeated_check", "kind" => "check",
+        "title" => "Reuse the check of step #{LearningExample.shown(earlier_step)} in step #{LearningExample.shown(later_step)} when the commit is the same",
+        "seen" => {"earlier_step" => earlier_step, "later_step" => later_step, "command" => later.map { |each| each.row["check"]["command"] }.uniq.join(" | "),
+                   "repeats" => later.size, "repeats_that_did_not_pass" => later.count { |each| each.row["check"]["exit_code"] != 0 },
+                   "note" => "the same commit does not prove the same working tree"},
+        "runs" => run_ids,
+        "suggestion" => "Keep the earlier result, and run the check again only when the commit or the working tree has changed.",
+        "saving" => {"tokens" => 0, "minutes" => Saving.minutes(later.map(&:check_span)), "basis" => "measured", "missing_usage" => 0, "missing_times" => 0}
+      }
+    end
+  end
+
+  RULES = [QuietReviewer.new, ConstantOutput.new, RestatedVerdicts.new, RepeatedCheck.new].freeze
 
   # The report as text.
   module Text
@@ -234,7 +449,7 @@ module LearningExample
         "   seen: #{phrase(candidate["seen"])}",
         "   runs: #{runs.size} (#{runs.first(RUNS_SHOWN).join(", ")}#{more})",
         "   suggestion: #{candidate["suggestion"]}",
-        "   saving: #{amount(saving["tokens"], "tokens")}, #{amount(saving["minutes"], "minutes")} (#{saving["basis"]}); attempts with no usage: #{saving["missing_usage"]}"
+        "   saving: #{amount(saving["tokens"], "tokens")}, #{amount(saving["minutes"], "minutes")} (#{saving["basis"]}); attempts with no usage: #{saving["missing_usage"]}, with no readable times: #{saving["missing_times"]}"
       ]
     end
 
@@ -242,6 +457,7 @@ module LearningExample
 
     def self.phrase(value)
       return shown(value) unless value.is_a?(Hash)
+      return "none" if value.empty?
       value.map { |key, each| "#{shown(key).tr("_", " ")} #{each.is_a?(Hash) ? "(#{phrase(each)})" : phrase(each)}" }.join(", ")
     end
 
