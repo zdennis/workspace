@@ -27,6 +27,13 @@ RSpec.describe Workspace::CockpitView do
   let(:gate) { situation("gate:wr_2:plan:1", workspace: "beta", reason: "gate plan waits", refs: {"run" => "wr_2"}) }
   let(:review) { situation("review:x", klass: "default", workspace: "gamma", reason: "review ready", last_seen: "2026-12-04T12:00:00Z") }
 
+  it "ages an ask row from first_seen and other rows from last_seen" do
+    ask = situation("ask:ws:a1", klass: "default", workspace: "ask-ws", reason: "Use X?", last_seen: "2026-12-06T11:59:00Z").merge("first_seen" => "2026-12-06T11:00:00Z")
+    frame = render(model_for([ask, gate]))
+    expect(frame).to include(row("> ", "ask-ws", "Use X?", "1h")).or include(row("  ", "ask-ws", "Use X?", "1h"))
+    expect(frame).to include(row("  ", "beta", "gate plan waits", "30m")).or include(row("> ", "beta", "gate plan waits", "30m"))
+  end
+
   it "draws the full frame at 100x40" do
     frame = render(model_for([stuck, gate, review]), status: "following")
 

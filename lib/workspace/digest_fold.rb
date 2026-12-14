@@ -339,7 +339,8 @@ module Workspace
 
     def ask_spec(ask, workspace)
       {key: "ask:#{workspace}:#{ask["id"]}", cls: "default", workspace: workspace,
-       reason: clean(ask["question"]) || "question", refs: {"ask" => ask["id"], "pane" => ask["pane_id"]}}
+       reason: clean(ask["question"]) || "question", refs: {"ask" => ask["id"], "pane" => ask["pane_id"]},
+       first_seen: parse_time(ask["asked_at"])&.utc&.iso8601(3)}
     end
 
     def ask_event(pass, type, f, asks)
@@ -350,7 +351,7 @@ module Workspace
       key = "ask:#{workspace}:#{f["id"]}"
       return resolve(pass, key) unless type == "ask_created"
       spec = ask_spec({"id" => f["id"], "pane_id" => f["pane_id"]}, workspace)
-      upsert(pass, key, spec[:cls], workspace, reason: spec[:reason], refs: spec[:refs])
+      upsert(pass, key, spec[:cls], workspace, reason: spec[:reason], refs: spec[:refs], first_seen: spec[:first_seen])
     end
 
     def inbox_changed(pass, scope_fact)
@@ -454,12 +455,12 @@ module Workspace
 
     # Opens the situation, or, when it is open already, updates it: with +bump+ as a repeat of its event
     # (count and last_seen only, plus what the event now says), without it to what +count+ and the rest say.
-    def upsert(pass, key, cls, workspace, reason: nil, refs: {}, count: nil, bump: true)
+    def upsert(pass, key, cls, workspace, reason: nil, refs: {}, count: nil, bump: true, first_seen: nil)
       existing = pass.state["situations"][key]
       if existing.nil? || existing["state"] == "handled"
         situation = {"id" => "s_" + Digest::SHA1.hexdigest("#{key}#{pass.at}")[0, 12], "class" => cls, "key" => key,
                      "workspace" => workspace, "refs" => blank_refs.merge(refs), "reason" => reason, "count" => count || 1,
-                     "first_seen" => pass.at, "last_seen" => pass.at, "state" => "open", "notified_at" => nil, "rev" => pass.rev}
+                     "first_seen" => first_seen || pass.at, "last_seen" => pass.at, "state" => "open", "notified_at" => nil, "rev" => pass.rev}
         pass.state["situations"][key] = situation
         record(pass, :opened, situation)
       elsif bump
@@ -480,7 +481,7 @@ module Workspace
     def sync(pass, prefix, specs)
       specs.each do |spec|
         upsert(pass, spec[:key], spec[:cls], spec[:workspace], reason: spec[:reason], refs: spec.fetch(:refs, {}),
-          count: spec[:count], bump: false)
+          count: spec[:count], bump: false, first_seen: spec[:first_seen])
       end
       resolve_prefix(pass, prefix, except: specs.map { |spec| spec[:key] })
     end

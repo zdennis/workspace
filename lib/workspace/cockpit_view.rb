@@ -171,7 +171,7 @@ module Workspace
       selected = situation["id"] == model.selected_id
       reason_width = width - 2 - WORKSPACE_COLUMN - 1 - 1 - AGE_COLUMN
       text = "#{selected ? "> " : "  "}#{fit(situation["workspace"], WORKSPACE_COLUMN).ljust(WORKSPACE_COLUMN)} " \
-        "#{fit(situation["reason"], reason_width).ljust(reason_width)} #{age(situation["last_seen"], now).rjust(AGE_COLUMN)}"
+        "#{fit(situation["reason"], reason_width).ljust(reason_width)} #{age(situation["key"].to_s.start_with?("ask:") ? situation["first_seen"] : situation["last_seen"], now).rjust(AGE_COLUMN)}"
       selected ? style.inverse(text) : text
     end
 

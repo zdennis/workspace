@@ -115,7 +115,7 @@ module Workspace
 
     def asks_of(workspace)
       @ask_store_factory.call(@config.ask_state_path(workspace)).list(open_only: true).map do |ask|
-        {"id" => ask["id"], "question" => ask["question"], "pane_id" => ask["pane"]}
+        {"id" => ask["id"], "question" => ask["question"], "pane_id" => ask["pane"], "asked_at" => ask["asked_at"]}
       end
     end
 

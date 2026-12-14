@@ -96,6 +96,7 @@ RSpec.describe Workspace::DigestReads do
       asks = reads.for_line({"type" => "ask_created", "data" => {"workspace" => "api"}})["asks"]
       expect(asks.map { |ask| ask["question"] }).to include("Which one?")
       expect(asks.first).to include("pane_id" => "%3")
+      expect(asks.first["asked_at"]).to match(/\A\d{4}-\d\d-\d\dT/)
     end
   end
 

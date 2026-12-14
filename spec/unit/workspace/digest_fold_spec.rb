@@ -308,6 +308,15 @@ RSpec.describe Workspace::DigestFold do
       expect(kinds(fold.fold(state, life("ask_withdrawn", id: "a2"), now: now))).to eq([[:resolved, "ask:ws:a2"]])
     end
 
+    it "opens an ask with the time it was asked as first_seen, and an update does not move it" do
+      ask = {"workspace" => "ws", "id" => "a1", "question" => "Q?", "asked_at" => "2026-12-05T11:00:00Z"}
+      fold.reconcile(state, {"asks" => [ask]}, now: now)
+      situation = state["situations"]["ask:ws:a1"]
+      expect(situation).to include("first_seen" => "2026-12-05T11:00:00.000Z", "last_seen" => "2026-12-05T12:00:00.000Z")
+      fold.reconcile(state, {"asks" => [ask.merge("question" => "Q2?")]}, now: now + 60)
+      expect(state["situations"]["ask:ws:a1"]).to include("reason" => "Q2?", "first_seen" => "2026-12-05T11:00:00.000Z")
+    end
+
     it "resolves an ask the re-read no longer lists" do
       fold.fold(state, life("ask_created", id: "a1"), now: now)
       changes = fold.fold(state, life("ask_answered", id: "a1"), facts: {"asks" => []}, now: now)
