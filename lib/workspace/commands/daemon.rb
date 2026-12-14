@@ -333,9 +333,7 @@ module Workspace
       end
 
       def started_at(process)
-        process && Time.strptime("#{process[:lstart].to_s.squeeze(" ")} +0000", "%a %b %d %H:%M:%S %Y %z").utc.iso8601
-      rescue ArgumentError
-        nil
+        ProcessTree.started_at(process)&.iso8601
       end
 
       def entry_hash(entry)

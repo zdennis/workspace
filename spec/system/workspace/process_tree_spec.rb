@@ -24,6 +24,45 @@ RSpec.describe Workspace::ProcessTree do
     end
   end
 
+  describe ".started_at" do
+    def with_tz(zone)
+      before = ENV["TZ"]
+      ENV["TZ"] = zone
+      yield
+    ensure
+      ENV["TZ"] = before
+    end
+
+    it "reads the start time as UTC whatever the caller's time zone" do
+      started = with_tz("America/New_York") { described_class.started_at(tree.snapshot.find(200)) }
+
+      expect(started).to eq(Time.utc(2026, 9, 25, 8, 0, 1))
+      expect(started).to be_utc
+    end
+
+    it "reads a one-digit day, which ps pads with a space" do
+      expect(described_class.started_at(tree.snapshot.find(1))).to eq(Time.utc(1970, 1, 1))
+    end
+
+    it "reads a real process's start time as UTC under another TZ" do
+      started = with_tz("America/New_York") { described_class.started_at(described_class.new.snapshot.find(Process.pid)) }
+
+      expect(started).to be_between(Time.now - 86_400, Time.now)
+      expect(started.to_i).to be_within(2).of(Time.now.to_i - process_age)
+    end
+
+    def process_age
+      days, clock = `ps -o etime= -p #{Process.pid}`.strip.then { |text| text.include?("-") ? text.split("-") : ["0", text] }
+      clock.split(":").reduce(0) { |total, part| total * 60 + part.to_i } + days.to_i * 86_400
+    end
+
+    it "is nil for text that is no time, a missing one and no process" do
+      expect(described_class.started_at({lstart: "not a date"})).to be_nil
+      expect(described_class.started_at({pid: 1})).to be_nil
+      expect(described_class.started_at(nil)).to be_nil
+    end
+  end
+
   describe "a callable timeout" do
     let(:calls) { [] }
     let(:timeout) {
@@ -124,6 +163,17 @@ RSpec.describe Workspace::ProcessTree do
       missing = described_class.new(command: ["/nonexistent/ps"])
 
       expect { missing.snapshot }.to raise_error(Workspace::Error, /could not read the process table \(Errno::ENOENT/)
+    end
+  end
+
+  describe "#children" do
+    it "answers the direct children, not theirs" do
+      expect(tree.snapshot.children(100).map { |p| p[:pid] }).to eq([200, 500, 600])
+    end
+
+    it "answers nothing for a leaf or an unknown process" do
+      expect(tree.snapshot.children(300)).to eq([])
+      expect(tree.snapshot.children(9999)).to eq([])
     end
   end
 

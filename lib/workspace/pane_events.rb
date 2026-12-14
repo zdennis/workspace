@@ -15,6 +15,10 @@ module Workspace
       "user_prompt" => "main_prompt_after_stop", "session_start" => "session_start_after_stop", "session_end" => "session_end_after_stop"
     }.freeze
 
+    # Main events after which the next main activity begins a turn.
+    TURN_BOUNDARIES = ["stop", "session_start", "session_end"].freeze
+    private_constant :TURN_BOUNDARIES
+
     # Events that start, end, or restart a turn clear a wait whoever raised it,
     # except that a main stop or failed turn leaves a sub-agent's wait.
     TURN_EVENTS = ["user_prompt", "stop", "session_start", "session_end", "turn_failed"].freeze
@@ -120,6 +124,34 @@ module Workspace
         end
       end
 
+      # Keeps +:turn_began_at+, the time after which a child process counts as
+      # started by the turn. A boundary sets it and raises +:turn_start_due+, so
+      # the first main activity after it sets the time again: an MCP server
+      # started between the session's start and its first prompt is older than
+      # the turn. Later activity, a prompt typed in mid-turn included, leaves it.
+      #
+      # It stays unset while this monitor can't say when the turn began: a first
+      # event may come in mid-turn. A first prompt in a pane read back as done or
+      # idle does begin one. Compaction sends a session start in mid-turn, so that
+      # one is no boundary and no activity.
+      def note_turn_start(pane, event, now)
+        name = event["event"]
+        return if event["agent_id"] || (name == "session_start" && event["source"] == "compact")
+
+        if TURN_BOUNDARIES.include?(name)
+          pane[:turn_began_at] = now
+          pane[:turn_start_due] = true
+        elsif MAIN_ACTIVITY.key?(name) && (pane[:turn_start_due] || first_prompt_since_restore?(pane, name))
+          pane[:turn_began_at] = now
+          pane.delete(:turn_start_due)
+        end
+      end
+
+      # A prompt that follows other main activity was typed in mid-turn.
+      def first_prompt_since_restore?(pane, name)
+        name == "user_prompt" && pane[:restored_ready] && !pane[:turn_began_at] && !pane[:main_active_at]
+      end
+
       # Waits are kept per agent, since the main agent and parallel sub-agents
       # can each be waiting on a person at once. Any other event from an agent
       # ends that agent's wait: a tool ran after a permission prompt, say. It
@@ -136,6 +168,7 @@ module Workspace
       # that agent; otherwise it can't say whose dialog it is and the fields stay
       # null.
       def apply_event(pane, event, now)
+        note_turn_start(pane, event, now)
         note_main_turn(pane, event, now)
 
         # A tool starting says nothing about a wait: with tools run side by side, one

@@ -135,6 +135,114 @@ RSpec.describe Workspace::PaneEvents do
     end
   end
 
+  describe "when the turn began" do
+    %w[stop session_start session_end].each do |boundary|
+      it "is set by a main #{boundary} and again by the first main activity after it only" do
+        apply(boundary)
+        expect(pane).to include(turn_began_at: now, turn_start_due: true)
+
+        apply("user_prompt", {}, now + 60)
+        expect(pane[:turn_began_at]).to eq(now + 60)
+        expect(pane).not_to include(:turn_start_due)
+
+        apply("tool_start", {"tool" => "Bash"}, now + 70)
+        apply("user_prompt", {}, now + 80)
+        expect(pane[:turn_began_at]).to eq(now + 60)
+      end
+    end
+
+    it "is set by a tool that starts a turn with no prompt" do
+      apply("stop")
+      apply("tool_start", {"tool" => "Bash"}, now + 5)
+
+      expect(pane[:turn_began_at]).to eq(now + 5)
+    end
+
+    it "moves on through a /clear: the session's end, its new start, then the prompt" do
+      apply("stop")
+      apply("session_end", {"reason" => "clear"}, now + 1)
+      apply("session_start", {"source" => "clear"}, now + 2)
+      expect(pane).to include(turn_began_at: now + 2, turn_start_due: true)
+
+      apply("user_prompt", {}, now + 3)
+      expect(pane[:turn_began_at]).to eq(now + 3)
+    end
+
+    it "does not move for the session start compaction sends in mid-turn" do
+      apply("stop")
+      apply("user_prompt", {}, now + 5)
+      apply("session_start", {"source" => "compact"}, now + 60)
+      expect(pane[:turn_began_at]).to eq(now + 5)
+      expect(pane).not_to include(:turn_start_due)
+
+      apply("tool_start", {"tool" => "Bash"}, now + 70)
+      expect(pane[:turn_began_at]).to eq(now + 5)
+    end
+
+    it "still waits for the turn's first activity after a compaction between turns" do
+      apply("stop")
+      apply("session_start", {"source" => "compact"}, now + 5)
+      expect(pane).to include(turn_began_at: now, turn_start_due: true)
+
+      apply("user_prompt", {}, now + 10)
+      expect(pane[:turn_began_at]).to eq(now + 10)
+    end
+
+    it "does not move for an event that is neither a boundary nor activity" do
+      apply("stop")
+      apply("notification", {"notification_type" => "idle_prompt"}, now + 60)
+
+      expect(pane).to include(turn_began_at: now, turn_start_due: true)
+    end
+
+    it "does not move for a sub-agent's events" do
+      apply("stop")
+      apply("tool_start", {"agent_id" => "a1", "tool" => "Bash"}, now + 1)
+      apply("subagent_start", {"agent_id" => "a1"}, now + 2)
+      apply("stop", {"agent_id" => "a1"}, now + 3)
+
+      expect(pane).to include(turn_began_at: now, turn_start_due: true)
+    end
+
+    it "is unknown while the first events seen may be in mid-turn" do
+      apply("tool_start", "tool" => "Bash", "tool_use_id" => "t1")
+      apply("tool_use", "tool_use_id" => "t1")
+      apply("user_prompt")
+      apply("session_start", "source" => "compact")
+      apply("stop", "agent_id" => "a1")
+
+      expect(pane).not_to include(:turn_began_at, :turn_start_due)
+    end
+
+    context "with a pane read back as done or idle" do
+      before { pane[:restored_ready] = true }
+
+      it "is set by the first prompt and not by a later one" do
+        apply("user_prompt")
+        apply("user_prompt", {}, now + 30)
+
+        expect(pane[:turn_began_at]).to eq(now)
+        expect(pane).not_to include(:turn_start_due)
+      end
+
+      it "stays unknown when a compaction came before the prompt, since it may be in mid-turn" do
+        apply("session_start", "source" => "compact")
+        apply("user_prompt", {}, now + 30)
+        expect(pane).not_to include(:turn_began_at, :turn_start_due)
+
+        apply("stop", {}, now + 60)
+        expect(pane).to include(turn_began_at: now + 60, turn_start_due: true)
+      end
+
+      it "stays unknown when a tool came before the prompt, which was then typed in mid-turn" do
+        apply("tool_start", "tool" => "Bash")
+        apply("user_prompt", {}, now + 30)
+
+        expect(pane).not_to include(:turn_began_at)
+      end
+    end
+  end
+
   describe "waits" do
     it "opens a wait on a notification, with its cleaned message" do
       apply("notification", "message" => "Pick\none")

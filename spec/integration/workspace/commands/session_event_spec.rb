@@ -1362,6 +1362,7 @@ RSpec.describe Workspace::Commands::SessionEvent do
 
     it "forwards a session start's source and a session end's reason, with the agent kind" do
       expect(deliver("hook_event_name" => "SessionStart", "source" => "resume")).to include("kind" => "claude", "source" => "resume")
+      expect(deliver("hook_event_name" => "SessionStart", "source" => "compact")).to include("kind" => "claude", "source" => "compact")
       expect(deliver("hook_event_name" => "SessionEnd", "reason" => "logout")).to include("kind" => "claude", "reason" => "logout")
       expect(deliver("hook_event_name" => "Stop")).not_to have_key("kind")
     end

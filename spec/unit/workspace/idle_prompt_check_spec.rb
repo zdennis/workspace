@@ -175,6 +175,158 @@ RSpec.describe Workspace::IdlePromptCheck do
     expect(check.refusal(facts, text)).to be_nil
   end
 
+  describe "#turn_reading" do
+    def reading(capture, kind: "claude") = check.turn_reading(kind, capture)
+
+    def fixture(name)
+      File.read(File.join(PROJECT_ROOT, "spec", "fixtures", "claude_screens", name))
+    end
+
+    [
+      "✽ Frosting… (1m 18s · ↓ 1.4k tokens)",
+      "✶ Thinking…",
+      "✻ Fixing T5: the readings… (12s)",
+      "✢ Checking the parser (second pass)… (3s · esc to see more)",
+      "· Reading (a: b)…",
+      "* #{"Reworking the detector " * 4}now… (40m 2s)",
+      "  ctrl+c, esc to interrupt"
+    ].each do |row|
+      it "reads #{row.inspect} as running" do
+        expect(reading(screen(row, ""))).to eq(:running)
+      end
+    end
+
+    [
+      "✻ Churned for 22s · done 9:59 AM",
+      "✻ Crunched for 14s · done 11:05 AM · 1 shell still running",
+      "· 1 shell still running",
+      "✻ Waiting for 1 background agent to finish",
+      "  ⎿  Interrupted · What should Claude do instead?",
+      "  ⎿  Tip: press ctrl+o to expand the output and look…",
+      "  ✻ Fixing T5: quoted in a reply… (12s)"
+    ].each do |row|
+      it "reads #{row.inspect} as clear" do
+        expect(reading(screen(row, ""))).to eq(:clear)
+      end
+    end
+
+    it "reads a real live spinner as running and real finished turns as clear" do
+      expect(reading(fixture("live_spinner.txt"))).to eq(:running)
+      expect(reading(fixture("done_line_idle.txt"))).to eq(:clear)
+      expect(reading(fixture("done_line_shell_running.txt"))).to eq(:clear)
+      expect(reading(fixture("quoted_busy_words_after_done.txt"))).to eq(:clear)
+    end
+
+    it "reads `esc to interrupt` below the box as running" do
+      expect(reading(screen(below: ["  esc to interrupt"]))).to eq(:running)
+    end
+
+    {
+      "the status row itself" => ["✻ Retrying in 12 seconds… (attempt 2/10)", ""],
+      "a status row with the error first" => ["✻ API error · Retrying in 5s · attempt 2", ""],
+      "a nested row under the spinner" => ["✽ Frosting… (2s)", "  ⎿  API Error (Overloaded) · Retrying in 5 seconds", ""],
+      "a nested row over the spinner, under a blank one" => ["⏺ On it.", "", "  ⎿  API Error · Retrying in 5 seconds", "✽ Frosting… (2s)", ""]
+    }.each do |where, above|
+      it "reads a retry in #{where} as clear" do
+        expect(reading(screen(*above))).to eq(:clear)
+      end
+    end
+
+    it "reads a retry below the box as clear, beside a spinner or `esc to interrupt` too" do
+      expect(reading(screen(below: ["  Retrying in 12 seconds"]))).to eq(:clear)
+      expect(reading(screen("✽ Frosting… (2s)", "", below: ["  Retrying in 5s · esc to interrupt"]))).to eq(:clear)
+    end
+
+    {
+      "a reply" => ["⏺ The client logs Retrying in 5 seconds and goes on.", "  Retrying in 5 seconds", ""],
+      "a prompt" => ["❯ why does it say Retrying in 5 seconds?", ""],
+      "tool output" => ["⏺ Bash(bin/fetch)", "  ⎿  Retrying in 5 seconds", "     Retrying in 10 seconds", ""],
+      "tool output that touches the spinner" => ["⏺ Bash(bin/fetch)", "  ⎿  Retrying in 5 seconds"]
+    }.each do |where, above|
+      it "reads a live spinner as running with a retry quoted in #{where}" do
+        expect(reading(screen(*above, "✽ Frosting… (2s)", "  ⎿  Tip: try something", ""))).to eq(:running)
+      end
+    end
+
+    it "reads a live spinner as running with a retry in a draft, on its first row or a later one" do
+      expect(reading(screen("✽ Frosting… (2s)", "", input: "Retrying in 5 seconds"))).to eq(:running)
+      expect(reading(screen("✽ Frosting… (2s)", "", input: "look:\n  Retrying in 5 seconds"))).to eq(:running)
+      expect(reading(screen("✽ Frosting… (2s)", "", input: "look:\n  ─────\n  Retrying in 5 seconds"))).to eq(:running)
+    end
+
+    it "reads a live spinner as running with a retry quoted in a status line" do
+      expect(reading(screen("✽ Frosting… (2s)", "", below: ["  last prompt: Retrying in 5s"]))).to eq(:running)
+    end
+
+    [
+      "✽ Testing the Retrying in 5s row… (41m 2s)",
+      "✽ Draw the row · Retrying in 5s… (41m 2s)",
+      "✽ Fix API error · Retrying in 5s… (41m 2s)",
+      "✽ API error banner · Retrying in 5s… (41m 2s)",
+      "✻ Retrying in 3 regions… (12s)",
+      "✻ Retrying in CI… (12s)"
+    ].each do |row|
+      it "reads the spinner #{row.inspect}, named for its task, as running" do
+        expect(reading(screen(row, ""))).to eq(:running)
+      end
+    end
+
+    [
+      "  ⎿  ◻ Show Retrying in 5 seconds on the row",
+      "  ⎿  ✔ Handle the Retrying in 5s row",
+      "  ⎿  Next: Show Retrying in 5 seconds on the row",
+      "  ⎿  ◻ Draw the row · Retrying in 5s"
+    ].each do |row|
+      it "reads a live spinner with #{row.inspect} under it as running" do
+        expect(reading(screen("✽ Frosting… (2s)", row, ""))).to eq(:running)
+      end
+    end
+
+    it "reads a retry after an API error's own text as clear" do
+      expect(reading(screen("✽ Frosting… (2s)", "  ⎿  API Error: 529 overloaded_error · Retrying in 1m 5s", ""))).to eq(:clear)
+    end
+
+    it "reads a retry row it can't place as running" do
+      expect(reading(screen("  Retrying in 12 seconds", ""))).to eq(:running)
+    end
+
+    it "does not read busy wording in a draft as a running turn" do
+      expect(reading(screen(input: "press esc to interrupt\n  or Retrying in 5s"))).to eq(:clear)
+    end
+
+    it "reads busy wording as running when the box's closing rule is off screen" do
+      expect(reading([rule, "❯ ", "  esc to interrupt", ""].join("\n"))).to eq(:running)
+    end
+
+    it "reads a spinner over a typed draft as running" do
+      expect(reading(screen("✽ Frosting… (2s)", "", input: "half a thought"))).to eq(:running)
+    end
+
+    it "reads a spinner with a colon above the last finished turn as clear" do
+      expect(reading(screen("✻ Fixing T5: the readings… (12s)", "✻ Brewed for 25s · done", ""))).to eq(:clear)
+    end
+
+    it "reads a custom status line that ends in an ellipsis as clear" do
+      expect(reading(screen(below: ["* proj: long-branch…"]))).to eq(:clear)
+    end
+
+    it "says nothing for a failed capture, an empty one or a dialog" do
+      expect(reading(nil)).to be_nil
+      expect(reading("")).to be_nil
+      expect(reading("✽ Frosting… (2s)\nDo you want to proceed?\n❯ 1. Yes\n")).to be_nil
+      expect(reading(fixture("question_open_single.txt"))).to be_nil
+    end
+
+    it "says nothing for an agent it does not know" do
+      expect(reading(screen("✽ Frosting… (2s)", ""), kind: "unknown")).to be_nil
+      expect(reading(screen("✽ Frosting… (2s)", ""), kind: nil)).to be_nil
+    end
+
+    it "leaves the refusal's narrower spinner test as it was" do
+      expect(check.refusal(facts, screen("✻ Fixing T5: the readings… (12s)", ""))).to be_nil
+    end
+  end
+
   describe "with scrollback rows" do
     let(:capture) { Struct.new(:raw, :history_rows) }
 
