@@ -24,6 +24,17 @@ RSpec.describe Workspace::WorkQueueItem do
       item = {"id" => "ab", "state" => "held", "reason" => "gate", "result" => {"run_id" => "wr_1"}}
       expect(argv(item).map(&:first)).to eq(["workflow approve", "work-queue skip", "work-queue cancel"])
     end
+
+    it "names the step to approve only when a gate's detail has one" do
+      item = {"id" => "ab", "state" => "held", "reason" => "gate", "result" => {"run_id" => "wr_1"}}
+      expect(argv(item).first).to eq(["workflow approve", "wr_1"])
+      expect(argv(item.merge("detail" => {"step" => "lint"})).first).to eq(["workflow approve", "wr_1", "--step", "lint"])
+    end
+
+    it "offers the run's status for any other hold, whatever its detail" do
+      item = {"id" => "ab", "state" => "held", "reason" => "stalled", "detail" => {"step" => "lint"}, "result" => {"run_id" => "wr_1"}}
+      expect(argv(item).first).to eq(["workflow status", "wr_1"])
+    end
   end
   describe ".detail_text" do
     it "is nil for an item with no detail, an unknown reason or a detail it does not read" do

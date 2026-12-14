@@ -40,6 +40,15 @@ RSpec.describe Workspace::WorkQueueProjectAdvance do
   let(:lock_namespace) { instance_double(Workspace::LockNamespace, resolve: {key: "ns", display: "app", dir: File.join(state_dir, "locks", "ns")}) }
   let(:lock_holder) { instance_double(Workspace::LockHolder, holder_alive?: true, start_time: "start-1") }
   let(:status) { double("status", run: {"runs" => [{"current" => {"reason" => {"actions" => [{"action" => "workflow resume", "args" => ["wr_1"], "needs" => []}]}}}]}) }
+  let(:panes) { FakeWorkflowPanes.new }
+  let(:snapshot_client) { instance_double(Workspace::AgentSnapshotClient) }
+  let(:notes) { instance_double(Workspace::Commands::Notes, info: {"dir" => File.join(@dir, "notes")}) }
+  let(:look) do
+    real = Workspace::WorkflowStatus.new(store: run_store, panes: panes, snapshot_client: snapshot_client, ask_store_for: ->(_) { raise "the look reads no questions" },
+      gate_note: Workspace::WorkflowGateNote.new(notes: notes), clock: clock)
+    Workspace::WorkQueueLook.new(run_store: run_store, status: real, needs_me: Workspace::WorkflowNeedsMe.new(clock: clock),
+      daemon_running: ->(name) { daemons_up.include?(name) }, default_stall: -> { 600 }, downtime: nil, clock: clock)
+  end
   let(:daemons_up) { %w[app app.wt] }
   let(:started) { [] }
   let(:starter) do
@@ -53,7 +62,7 @@ RSpec.describe Workspace::WorkQueueProjectAdvance do
   let(:starters) { {"workflow" => starter, "go" => starter} }
   let(:lock_names) { ->(_item, _project) { [] } }
   let(:advance) do
-    described_class.new(store_factory: ->(_name) { store }, run_store: run_store, starters: starters, lock_holder: lock_holder, status: status,
+    described_class.new(store_factory: ->(_name) { store }, run_store: run_store, starters: starters, lock_holder: lock_holder, status: status, look: look,
       catalog: catalog, lock_namespace: lock_namespace, workflow_catalog: nil, agent_running: ->(name) { daemons_up.include?(name) },
       here: ->(member) { Workspace::Commands::WorkflowStart::Here.new(workspace: member.workspace, path: member.path, caller_pane: nil) },
       lock_names: lock_names, clock: queue_clock)
@@ -150,5 +159,76 @@ RSpec.describe Workspace::WorkQueueProjectAdvance do
     expect(rows.map { |row| [row["outcome"], row["id"], row["workspace"]] }).to eq([["succeeded", first, nil], ["started", second, "app"]])
     expect(history.entries.map { |entry| entry.values_at("id", "outcome") }).to eq([[first, "succeeded"]])
     expect(run_store.run("wr_1").state).to eq("completed")
+  end
+
+  describe "a run in a member that waits for a person" do
+    let(:pane) { {"pane_id" => "%7", "kind" => "claude", "state" => "working"} }
+
+    before do
+      allow(snapshot_client).to receive(:fetch).with("app.wt", timeout: anything) { {"panes" => [pane]} }
+      add(target: "app.wt")
+      add
+      store.set_enabled(true)
+      pass
+      panes.bind(workspace: "app.wt", pane: "%7", run_id: "wr_1")
+      edit_run(run_store, "wr_1") do |run|
+        run["definition"]["steps"][0]["title"] = "Build"
+        run["steps"]["build"]["attempts"] = [{"n" => 1, "started_at" => now.first.iso8601}]
+      end
+    end
+
+    def stop(code, state: "running", gate: nil, **details)
+      edit_run(run_store, "wr_1") do |run|
+        run["state"] = "waiting"
+        run["reason"] = {"code" => code, "since" => now.first.iso8601, "details" => {"step" => "build"}.merge(details.transform_keys(&:to_s))}
+        run["steps"]["build"].merge!({"state" => state, "gate" => gate}.compact)
+      end
+    end
+
+    def argv(row) = row["next_actions"].map { |each| [each["action"], *each["args"]] }
+
+    it "holds the project's item under the stop's name, pauses the project's queue and starts nothing elsewhere" do
+      stop("waiting_agent_input")
+      pane["state"] = "idle"
+
+      rows = pass
+      expect(rows.map { |row| row.values_at("outcome", "reason", "run_id", "workspace") }).to eq([["held", "waiting_agent_input", "wr_1", nil]])
+      expect(argv(rows.first).last).to eq(["work-queue skip", "aaaa1111", "--project", "app"])
+      expect(item("aaaa1111")).to include("state" => "held", "reason" => "waiting_agent_input")
+      expect(store.snapshot["paused"]).to include("reason" => "waiting_agent_input")
+      expect(started.size).to eq(1)
+    end
+
+    it "holds at a gate without pausing, and goes on once it is approved" do
+      stop("waiting_you", state: "passed", gate: {"state" => "waiting"}, kind: "gate")
+      row = pass.first
+      expect(row).to include("outcome" => "held", "reason" => "gate", "run_id" => "wr_1")
+      expect(argv(row).first).to eq(%w[workflow\ approve wr_1 --step build --attempt 1])
+      expect(item("aaaa1111")).to include("state" => "held", "reason" => "gate")
+      expect(store.snapshot["paused"]).to be_nil
+
+      edit_run(run_store, "wr_1") do |run|
+        run["state"] = "running"
+        run["reason"] = nil
+        run["steps"]["build"].merge!("state" => "running", "gate" => nil)
+      end
+      expect(pass.first).to include("outcome" => "active")
+      expect(item("aaaa1111")["state"]).to eq("active")
+      expect(store.snapshot["paused"]).to be_nil
+    end
+
+    it "holds a run a person paused without pausing, and goes on once it is unpaused" do
+      edit_run(run_store, "wr_1") { |run| run["paused"] = {"since" => now.first.iso8601, "by" => "zach"} }
+      row = pass.first
+      expect(row).to include("outcome" => "held", "reason" => "paused", "run_id" => "wr_1")
+      expect(argv(row)).to eq([["workflow unpause", "wr_1"], ["workflow cancel", "wr_1"]])
+      expect(item("aaaa1111")).to include("state" => "held", "reason" => "paused")
+      expect(store.snapshot["paused"]).to be_nil
+
+      edit_run(run_store, "wr_1") { |run| run.delete("paused") }
+      expect(pass.first).to include("outcome" => "active")
+      expect(item("aaaa1111")["state"]).to eq("active")
+      expect(store.snapshot["paused"]).to be_nil
+    end
   end
 end

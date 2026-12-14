@@ -26,6 +26,8 @@ RSpec.describe Workspace::WorkQueueReconcile do
         @finished << @runs.delete(id)
       end
 
+      def run(id) = @runs.fetch(id)
+
       def unarchived = @runs.values
 
       def finished_since(_time) = @finished
@@ -114,8 +116,120 @@ RSpec.describe Workspace::WorkQueueReconcile do
     end
   end
 
-  it "is the failure reasons both passes hold and pause on" do
-    expect(described_class::FAILURE_REASONS).to eq(%w[failed_check budget_spent run_timed_out])
-    expect(Workspace::WorkQueueAdvance::FAILURE_REASONS).to eq(described_class::FAILURE_REASONS)
+  describe "#check_run" do
+    let(:lock_holder) { double("lock_holder") }
+    let(:look) { Workspace::WorkQueueLook }
+    let(:gate) { {"state" => "passed", "attempts" => [{"n" => 1}], "gate" => {"state" => "waiting"}} }
+    let(:store) do
+      Workspace::WorkQueueStore.new(path: File.join(dir, "work-queue.json"), clock: clock, id_generator: -> { "aaaa1111" },
+        history: Workspace::WorkQueueHistory.new(path: File.join(dir, "history.jsonl"), clock: clock))
+    end
+
+    before do
+      store.add(kind: "workflow", spec: {"workflow" => "rpiv"})
+      store.transaction do |queue|
+        claim = queue.claim_next(claimed_by: {"pid" => 1, "started" => "t0"})["claim"]
+        queue.record_run("aaaa1111", claim: claim, run_id: "r1")
+      end
+      a_run
+    end
+
+    def a_run(step: {"state" => "running", "attempts" => [{"n" => 1}]}, **fields)
+      run_store.add({"id" => "r1", "state" => "waiting", "workspace" => "api-w", "definition" => {"steps" => [{"id" => "s1"}]},
+                     "steps" => {"s1" => step}}.merge(fields.transform_keys(&:to_s)))
+    end
+
+    def item = store.snapshot["items"].first
+
+    def held(reason, detail: nil) = store.transaction { |queue| queue.hold("aaaa1111", reason: reason, detail: detail) }
+
+    # What the look saw of the item and run as they stand now.
+    def seen(outcome, **fields)
+      look::Seen.new(item_id: item["id"], item_state: item["state"], item_reason: item["reason"], run_id: "r1",
+        fingerprint: look.fingerprint(run_store.run("r1")), decision: look::Decision.new(outcome: outcome, **fields))
+    end
+
+    def check(seen = nil) = store.transaction { |queue| reconcile.check_run(queue, queue.current, "api-w", seen: seen) }
+
+    def argv(row) = row["next_actions"].map { |each| [each["action"], *each["args"]] }
+
+    it "holds a run whose own step waits at a gate with no look, an unknown one and one out of date, without pausing" do
+      looks = {none: -> {}, unknown: -> { seen(:unknown) }, stale: -> { seen(:going).with(fingerprint: ["other"]) }}
+      looks.each_value do |made|
+        a_run(step: gate)
+        row = check(made.call)
+        expect(row).to include("outcome" => "held", "reason" => "gate", "run_id" => "r1")
+        expect(argv(row)).to eq([["workflow approve", "r1"]])
+        expect(item).to include("state" => "held", "reason" => "gate")
+        expect(store.snapshot["paused"]).to be_nil
+        store.transaction { |queue| queue.unhold("aaaa1111") }
+      end
+    end
+
+    it "keeps an item held for another stop under its reason when the look can't be used, though its step waits at a gate" do
+      a_run(step: gate)
+      held("stalled")
+      before = store.snapshot
+      [nil, seen(:unknown), seen(:going).with(fingerprint: ["other"])].each do |look|
+        row = check(look)
+        expect(row).to include("outcome" => "held", "reason" => "stalled")
+        expect(argv(row)).to eq([["workflow status", "r1"], ["work-queue skip", "aaaa1111", "--name", "api-w"]])
+      end
+      expect(store.snapshot).to eq(before)
+    end
+
+    it "keeps an active item active when the look can't be used" do
+      expect(check(seen(:unknown))).to include("outcome" => "active")
+      expect(check).to include("outcome" => "active")
+      expect(item["state"]).to eq("active")
+    end
+
+    it "does not use a look at another item, state, reason or run, or at a run since moved on" do
+      stop = seen(:hold, reason: "failed_check", pause: true)
+      others = {item_id: "bbbb2222", item_state: "held", item_reason: "gate", run_id: "r2", fingerprint: ["other"]}
+      others.each { |field, value| expect(check(stop.with(field => value))).to include("outcome" => "active") }
+      expect(store.snapshot["paused"]).to be_nil
+
+      expect(check(stop)).to include("outcome" => "held", "reason" => "failed_check")
+      expect(store.snapshot["paused"]["reason"]).to eq("failed_check")
+    end
+
+    it "does not use a look once the run file is too damaged to compare" do
+      stop = seen(:hold, reason: "failed_check", pause: true)
+      a_run(step: {"state" => "running"})
+
+      expect(check(stop)).to include("outcome" => "active")
+    end
+
+    it "pauses only when the decision says so, whatever the reason" do
+      check(seen(:hold, reason: "failed_check", pause: false))
+      expect(item).to include("state" => "held", "reason" => "failed_check")
+      expect(store.snapshot["paused"]).to be_nil
+    end
+
+    it "names the stop over the gate of the run's own step" do
+      a_run(step: gate)
+      expect(check(seen(:hold, reason: "turn_ended_incomplete", pause: true))).to include("reason" => "turn_ended_incomplete")
+      expect(store.snapshot["paused"]["reason"]).to eq("turn_ended_incomplete")
+    end
+
+    it "brings the detail of an unchanged hold up to date" do
+      check(seen(:hold, reason: "gate", detail: {"step" => "lint"}))
+      check(seen(:hold, reason: "gate", detail: {"step" => "test"}))
+      expect(item["detail"]).to eq("step" => "test")
+
+      check(seen(:hold, reason: "gate"))
+      expect(item).to include("state" => "held", "reason" => "gate")
+      expect(item).not_to have_key("detail")
+    end
+
+    it "reads a person's pause and a live park from the run, ahead of the look" do
+      a_run(paused: {"since" => now.iso8601})
+      expect(check(seen(:hold, reason: "failed_check", pause: true))).to include("outcome" => "held", "reason" => "paused")
+
+      a_run(paused: {"since" => now.iso8601}, parked: {"expires_at" => (now + 60).iso8601})
+      expect(check(seen(:going))).to include("outcome" => "held", "reason" => "parked")
+      expect(store.snapshot["paused"]).to be_nil
+    end
   end
 end

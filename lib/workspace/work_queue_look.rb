@@ -41,7 +41,17 @@ module Workspace
 
     # What the look saw, with its decision. The pass uses it only while the item's id, state and reason and the run's
     # {WorkQueueLook.fingerprint} are still the same.
-    Seen = Data.define(:item_id, :item_state, :item_reason, :run_id, :fingerprint, :decision)
+    Seen = Data.define(:item_id, :item_state, :item_reason, :run_id, :fingerprint, :decision) do
+      # @param item [Hash] the queue's current item, read again under the lock
+      # @param run [WorkflowRun] its run, read again too
+      # @return [Boolean] whether both still stand as the look saw them
+      def current?(item, run)
+        [item_id, item_state, item_reason, run_id] == [item["id"], item["state"], item["reason"], run.id] &&
+          fingerprint == WorkQueueLook.fingerprint(run)
+      rescue *READ_ERRORS
+        false
+      end
+    end
 
     GOING = Decision.new(outcome: :going)
     UNKNOWN = Decision.new(outcome: :unknown)

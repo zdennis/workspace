@@ -28,14 +28,21 @@ module Workspace
       when "queued" then [NextAction.build("work-queue rm", item["id"], *name)]
       when "starting" then [NextAction.build("work-queue status", *name)]
       else
-        first = if run_id && item["reason"] == "gate"
-          NextAction.build("workflow approve", run_id)
-        elsif run_id
-          NextAction.build("workflow status", run_id)
-        end
         skip = (item["state"] == "held") ? [NextAction.build("work-queue skip", item["id"], *name)] : []
-        [first, *skip, NextAction.build("work-queue cancel", item["id"], *name)].compact
+        [(run_action(item) if run_id), *skip, NextAction.build("work-queue cancel", item["id"], *name)].compact
       end
+    end
+
+    # What a person does next about the run of a started item: approve the gate it is held at, naming the step when the
+    # item's detail does (`workflow approve RUN` alone reads the run's current step only), else read its status.
+    #
+    # @param item [Hash] an item with a run
+    # @return [Hash] a {NextAction} entry
+    def self.run_action(item)
+      run_id = item.dig("result", "run_id")
+      return NextAction.build("workflow status", run_id) unless item["reason"] == "gate"
+      step = item.dig("detail", "step")
+      NextAction.build("workflow approve", run_id, *(step ? ["--step", step] : []))
     end
 
     # What a held item's detail says is in the way, as one sentence a person can act on; nil when the item

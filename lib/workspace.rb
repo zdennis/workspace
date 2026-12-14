@@ -1623,10 +1623,12 @@ module Workspace
       WorkQueueStore.new(path: config.project_work_queue_path(project), history: WorkQueueHistory.new(path: config.project_work_queue_history_path(project)),
         project: project, event_log: event_log)
     end
+    work_queue_look = WorkQueueLook.new(run_store: workflow_store, status: workflow_status, needs_me: workflow_needs_me,
+      daemon_running: config.method(:agent_running?), default_stall: sweep_default_stall, downtime: workflow_downtime)
     work_queue_advance = WorkQueueAdvance.new(store_factory: work_queue_store_for, run_store: workflow_store, starters: work_queue_starters.to_h,
-      lock_holder: lock_holder, status: workflow_status, branch_of: git.method(:head_name))
+      lock_holder: lock_holder, status: workflow_status, look: work_queue_look, branch_of: git.method(:head_name))
     work_queue_project_advance = WorkQueueProjectAdvance.new(store_factory: project_work_queue_store_for, run_store: workflow_store,
-      starters: work_queue_starters.to_h, lock_holder: lock_holder, status: workflow_status, catalog: project_catalog,
+      starters: work_queue_starters.to_h, lock_holder: lock_holder, status: workflow_status, look: work_queue_look, catalog: project_catalog,
       lock_namespace: lock_namespace, workflow_catalog: workflow_catalog, agent_running: config.method(:agent_running?),
       here: ->(member) { Commands::WorkflowStart::Here.new(workspace: member.workspace, path: member.path, caller_pane: nil) },
       branch_of: git.method(:head_name))

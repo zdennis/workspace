@@ -14,6 +14,7 @@ module Workspace
     # @param starters [Hash{String=>#call}] kind to starter, as {WorkQueueStarters#to_h} gives
     # @param lock_holder [LockHolder] the claiming process's start time and a claim holder's liveness
     # @param status [WorkflowStatus] a parked run's actions
+    # @param look [WorkQueueLook] whether the current item's run waits for a person, asked before the queue's lock is taken
     # @param catalog [ProjectCatalog] maps a lock holder's worktree to the member working on it
     # @param lock_namespace [LockNamespace] resolves the project's shared lock store
     # @param workflow_catalog [WorkflowCatalog] reads an item's workflow definition, project-aware
@@ -26,9 +27,10 @@ module Workspace
     #   read from the picked member's checkout just before a starter runs and recorded as the item's
     #   `start_branch`. Nil records none.
     # @param clock [#now]
-    def initialize(store_factory:, run_store:, starters:, lock_holder:, status:, catalog:, lock_namespace:,
+    def initialize(store_factory:, run_store:, starters:, lock_holder:, status:, look:, catalog:, lock_namespace:,
       workflow_catalog:, agent_running:, here:, lock_names: nil, branch_of: nil, clock: Time)
       @branch_of = branch_of
+      @look = look
       @store_factory = store_factory
       @run_store = run_store
       @starters = starters
@@ -58,8 +60,9 @@ module Workspace
       store = @store_factory.call(project.name)
       rows = []
       picked = nil
+      seen = @look.call(store)
       claimed = store.transaction do |queue|
-        @reconcile.reconcile(queue, project.name, rows)
+        @reconcile.reconcile(queue, project.name, rows, seen: seen)
         next nil if queue.current
         refusal = refusal(queue, project)
         if refusal

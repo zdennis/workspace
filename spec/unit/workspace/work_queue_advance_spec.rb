@@ -9,7 +9,19 @@ RSpec.describe Workspace::WorkQueueAdvance do
   let(:store) { Workspace::WorkQueueStore.new(path: File.join(dir, "work-queue.json"), history: history, clock: clock, id_generator: -> { ids.next }) }
   let(:run_store) { fake_runs.new }
   let(:lock_holder) { double("lock_holder", start_time: "Fri Nov 20 11:00:00 2026", holder_alive?: false) }
-  let(:status) { double("status", run: {"runs" => [{"current" => {"reason" => {"actions" => [{"action" => "workflow resume", "args" => ["r1"], "needs" => []}]}}}]}) }
+  let(:shown) { {} }
+  # The status row of a run, for the look and for a park's actions: its gate or stored reason, with +shown+ over it.
+  let(:status) do
+    double("status").tap do |status|
+      allow(status).to receive(:run) do |id, **|
+        {"runs" => [{"id" => id, "state" => "waiting", "current" => {"step" => "s1", "attempt" => 1, "reason" => reason_of(run_store.run(id))}.merge(shown), "steps" => [{"id" => "s1"}]}]}
+      end
+    end
+  end
+  let(:look) do
+    Workspace::WorkQueueLook.new(run_store: run_store, status: status, needs_me: Workspace::WorkflowNeedsMe.new(clock: -> { now }),
+      daemon_running: ->(_workspace) { true }, default_stall: -> { 600 }, downtime: nil, clock: -> { now })
+  end
   let(:started) { [] }
   let(:starter) do
     lambda do |item, workspace:, checkout:, note:|
@@ -20,7 +32,7 @@ RSpec.describe Workspace::WorkQueueAdvance do
   end
   let(:starters) { {"workflow" => starter, "go" => starter} }
   let(:checkout) { Workspace::Commands::WorkflowStart::Here.new(workspace: "api-w", path: "/repo/api-w", caller_pane: nil) }
-  let(:advance) { described_class.new(store_factory: ->(name) { (name == "api-w") ? store : raise("wrong workspace") }, run_store: run_store, starters: starters, lock_holder: lock_holder, status: status, clock: clock) }
+  let(:advance) { described_class.new(store_factory: ->(name) { (name == "api-w") ? store : raise("wrong workspace") }, run_store: run_store, starters: starters, lock_holder: lock_holder, status: status, look: look, clock: clock) }
 
   after { FileUtils.remove_entry(dir) }
 
@@ -32,7 +44,8 @@ RSpec.describe Workspace::WorkQueueAdvance do
       end
 
       def add(hash)
-        run = {"current" => "s1", "steps" => {"s1" => {"state" => "running"}}}.merge(hash)
+        run = {"current" => "s1", "steps" => {"s1" => {"state" => "running"}}, "definition" => {"steps" => [{"id" => "s1"}]}}.merge(hash)
+        run["steps"] = run["steps"].transform_values { |step| {"attempts" => [{"n" => 1}]}.merge(step) }
         @runs[run["id"]] = Workspace::WorkflowRun.from_h(run)
       end
 
@@ -56,8 +69,22 @@ RSpec.describe Workspace::WorkQueueAdvance do
     end
   end
 
+  def reason_of(run)
+    return {"code" => "parked", "actions" => [{"action" => "workflow resume", "args" => ["r1"], "needs" => []}]} if Workspace::WorkflowTransitions.parked(run.to_h, now) == :waiting
+    if run.current_step.gate_waiting?
+      return {"code" => "waiting_you", "details" => {"kind" => "gate"}, "actions" => [{"action" => "workflow approve", "args" => [run.id], "needs" => []}]}
+    end
+    run.reason && {"details" => {}, "actions" => [{"action" => "workflow status", "args" => [run.id], "needs" => []}]}.merge(run.reason)
+  end
+
   def pass
     advance.call(workspace: "api-w", checkout: checkout)
+  end
+
+  # A pass whose look is the block.
+  def pass_looking(&block)
+    described_class.new(store_factory: ->(_name) { store }, run_store: run_store, starters: starters, lock_holder: lock_holder, status: status,
+      look: block, clock: clock).call(workspace: "api-w", checkout: checkout)
   end
 
   def add(kind = "workflow", **options)
@@ -123,7 +150,7 @@ RSpec.describe Workspace::WorkQueueAdvance do
       let(:first_id) { "aaaa1111" }
       let(:advance) do
         described_class.new(store_factory: ->(_name) { store }, run_store: run_store, starters: starters, lock_holder: lock_holder,
-          status: status, branch_of: branch_of, clock: clock)
+          status: status, look: look, branch_of: branch_of, clock: clock)
       end
 
       it "reads the checkout's branch after the claim and before the starter, with the lock free, and records it" do
@@ -150,7 +177,7 @@ RSpec.describe Workspace::WorkQueueAdvance do
       it "leaves the key out when the branch can't be read" do
         enabled_queue
         branch_of_nil = described_class.new(store_factory: ->(_name) { store }, run_store: run_store, starters: starters,
-          lock_holder: lock_holder, status: status, branch_of: ->(_path) {}, clock: clock)
+          lock_holder: lock_holder, status: status, look: look, branch_of: ->(_path) {}, clock: clock)
         branch_of_nil.call(workspace: "api-w", checkout: checkout)
         expect(item(first_id).keys).not_to include("start_branch")
       end
@@ -282,6 +309,13 @@ RSpec.describe Workspace::WorkQueueAdvance do
       expect(item(first)["state"]).to eq("active")
     end
 
+    it "holds and pauses for an expired park whose status says it ran out of time" do
+      first = started_item(parked: {"expires_at" => (now - 60).iso8601})
+      shown["reason"] = {"code" => "waiting_you", "details" => {"kind" => "dispatch", "error" => "parked_timeout"}, "actions" => []}
+      expect(pass.first).to include("outcome" => "held", "id" => first, "reason" => "waiting_you")
+      expect(store.snapshot["paused"]["reason"]).to eq("waiting_you")
+    end
+
     it "holds a run at a gate with a workflow approve next_action" do
       first = started_item(step: {"state" => "passed", "gate" => {"state" => "waiting"}})
       row = pass.first
@@ -301,12 +335,48 @@ RSpec.describe Workspace::WorkQueueAdvance do
       end
     end
 
-    it "keeps a paused run, or one waiting on dispatch, active" do
+    it "holds a run a person paused without pausing the queue, and keeps one waiting on dispatch active" do
       first = started_item(paused: {"since" => now.iso8601})
-      expect(pass.first).to include("outcome" => "active", "run_id" => "run-1")
+      row = pass.first
+      expect(row).to include("outcome" => "held", "id" => first, "reason" => "paused", "run_id" => "run-1")
+      expect(actions(row)).to eq([["workflow unpause", "run-1"], ["workflow cancel", "run-1"]])
+      expect(store.snapshot["paused"]).to be_nil
       with_run("run-1", state: "waiting", reason: {"code" => "waiting_lock"})
       expect(pass.first["outcome"]).to eq("active")
       expect(item(first)["state"]).to eq("active")
+    end
+
+    it "asks the look with the queue's lock free" do
+      started_item(reason: {"code" => "failed_check"})
+      free = nil
+      rows = pass_looking do |queue|
+        File.open("#{store.path}.lock", File::RDWR | File::CREAT) { |f| free = f.flock(File::LOCK_EX | File::LOCK_NB) }
+        look.call(queue)
+      end
+      expect(rows.first["outcome"]).to eq("held")
+      expect(free).to eq(0)
+    end
+
+    it "does not pause a resumed queue again for the same stop, and does for another" do
+      first = started_item(reason: {"code" => "failed_check"})
+      pass
+      store.resume
+      expect(pass.first).to include("outcome" => "held", "reason" => "failed_check")
+      expect(store.snapshot["paused"]).to be_nil
+
+      with_run("run-1", reason: {"code" => "waiting_agent_input"})
+      expect(pass.first).to include("outcome" => "held", "reason" => "waiting_agent_input")
+      expect(item(first)["reason"]).to eq("waiting_agent_input")
+      expect(store.snapshot["paused"]["reason"]).to eq("waiting_agent_input")
+    end
+
+    it "drops the look when the run changes before the lock is taken" do
+      first = started_item(reason: {"code" => "failed_check"})
+      rows = pass_looking do |queue|
+        look.call(queue).tap { with_run("run-1", state: "running", step: {"state" => "running", "attempts" => [{"n" => 2}]}) }
+      end
+      expect(rows.first).to include("outcome" => "active", "id" => first)
+      expect(store.snapshot["paused"]).to be_nil
     end
 
     it "puts a held item back to active once the run moves on" do
@@ -405,7 +475,7 @@ RSpec.describe Workspace::WorkQueueAdvance do
 
   describe "an active item found by a pass after the daemon restarted" do
     def restarted_advance
-      described_class.new(store_factory: ->(_name) { store }, run_store: run_store, starters: starters, lock_holder: lock_holder, status: status, clock: clock)
+      described_class.new(store_factory: ->(_name) { store }, run_store: run_store, starters: starters, lock_holder: lock_holder, status: status, look: look, clock: clock)
     end
 
     it "re-reads it from its run and never starts it again, nor the next" do
@@ -418,8 +488,26 @@ RSpec.describe Workspace::WorkQueueAdvance do
       expect(item("bbbb2222")["state"]).to eq("queued")
     end
 
-    it "keeps waiting on a run that is going but whose pane is gone, leaving it to workflow recover" do
-      first = started_item("waiting", reason: {"code" => "agent_gone"})
+    def pane_gone(**mark)
+      retried = {"cause" => "pane_gone", "n" => 1, "max" => 2}.merge(mark.transform_keys(&:to_s))
+      first = started_item("running", step: {"state" => "running"}, reason: {"code" => "pane_gone", "since" => (now - 60).iso8601},
+        sweep: {"step" => "s1", "attempt" => 1, "stalled" => {"pane_gone" => (now - 60).iso8601}, "recovered" => {}, "infra_retry" => retried})
+      [first, Workspace::WorkflowTransitions.infra_retry(run_store.run("run-1").to_h, now)[:state]]
+    end
+
+    it "holds and pauses for a run whose pane is gone with no restart to come" do
+      first, restart = pane_gone(given_up: {"at" => now.iso8601, "reason" => "no_session"})
+      expect(restart).to eq(:exhausted)
+      rows = restarted_advance.call(workspace: "api-w", checkout: checkout)
+
+      expect(rows.first).to include("outcome" => "held", "id" => first, "reason" => "pane_gone")
+      expect(store.snapshot["paused"]["reason"]).to eq("pane_gone")
+      expect(started.size).to eq(1)
+    end
+
+    it "keeps waiting on a run whose pane is gone while its restart is scheduled" do
+      first, restart = pane_gone(due: (now + 60).iso8601)
+      expect(restart).to eq(:waiting)
       3.times { restarted_advance.call(workspace: "api-w", checkout: checkout) }
 
       expect(item(first)).to include("state" => "active", "result" => include("run_id" => "run-1"))
@@ -460,7 +548,7 @@ RSpec.describe Workspace::WorkQueueAdvance do
     # Each pass reads the queue through its own store, as two processes would.
     def racer
       own = Workspace::WorkQueueStore.new(path: path, history: history, clock: clock, workspace: "api-w", event_log: event_log)
-      described_class.new(store_factory: ->(_name) { own }, run_store: run_store, starters: starters, lock_holder: lock_holder, status: status, clock: clock)
+      described_class.new(store_factory: ->(_name) { own }, run_store: run_store, starters: starters, lock_holder: lock_holder, status: status, look: look, clock: clock)
     end
 
     it "records each transition once: the finished item, then the next one's start" do

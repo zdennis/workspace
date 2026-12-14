@@ -182,7 +182,7 @@ The same pane list carries `waits` per pane: every open wait as `agent_id`, `too
 | `started` | none; `run_id` is the new run |
 | `succeeded` | none; the item's run completed |
 | `active` | none; the run goes on |
-| `held` | `gate`, `parked`, `failed_check`, `budget_spent` or `run_timed_out` |
+| `held` | what the run waits on a person for. `gate`, `parked` and `paused` (a person's `workflow pause`) hold the item and leave the queue on. Any other value is the code `workflow status` gives the stop (such as `failed_check`, `budget_spent`, `run_timed_out`, `waiting_agent_input`, `turn_ended_incomplete`, `review_rounds_spent`, `waiting_you`, `pane_gone`, `stalled` or `idle`), and the queue pauses too, whatever `--on-fail` says. The list is open: treat a value you don't know as a stop. `next_actions` are the run's own from `workflow status`, plus `work-queue skip` when the hold pauses the queue |
 | `failed`, `cancelled` | the run's state; the queue paused unless the item had `--on-fail continue` |
 | `unchanged` | `disabled`, `paused`, `empty`, `run_going` or `starting` |
 | `launch_failed` | `unknown_kind`, `usage_error`, `start_failed`, or the error code of the failed start |

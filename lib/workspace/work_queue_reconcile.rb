@@ -11,8 +11,8 @@ module Workspace
   # passes the workspace and takes the default `--name NAME`, a project pass passes the project
   # and builds `--project NAME`.
   class WorkQueueReconcile
-    # The run reasons that mean a step failed: the item is held and the queue paused.
-    FAILURE_REASONS = %w[failed_check budget_spent run_timed_out].freeze
+    # The holds that never pause the queue; `work-queue skip` is offered on a pass's row for every other one.
+    UNPAUSED_HOLDS = %w[gate parked paused].freeze
 
     # @param run_store [WorkflowRunStore]
     # @param lock_holder [LockHolder] the claiming process's start time and a claim holder's liveness
@@ -45,7 +45,8 @@ module Workspace
     # @param queue [WorkQueueStore::Transaction]
     # @param name [String] the queue's name, for the rows' next actions
     # @param rows [Array<Hash>] appended to
-    def reconcile(queue, name, rows)
+    # @param seen [WorkQueueLook::Seen, nil] what the look saw before the transaction
+    def reconcile(queue, name, rows, seen: nil)
       item = queue.current
       return unless item
       if item["state"] == "starting"
@@ -54,16 +55,20 @@ module Workspace
         return rows << interrupted(queue, item, name, "interrupted") unless run
         item = queue.adopt(item["id"], run_id: run.id)
       end
-      rows << check_run(queue, item, name)
+      rows << check_run(queue, item, name, seen: seen)
     end
 
-    # Reads the current item's run and finishes, holds or resumes the item for what it says.
+    # Reads the current item's run and finishes, holds or resumes the item for what it says. A finished run, a live
+    # park and a person's pause are read from the run itself. Whether any other run waits for a person is the look's
+    # answer, used only while the item and run are still as the look saw them; without it an active item is held when
+    # its run's own step waits at a gate, and any other item keeps its state and reason until the next pass.
     #
     # @param queue [WorkQueueStore::Transaction]
     # @param item [Hash] the current item
     # @param name [String] the queue's name, for the row's next actions
+    # @param seen [WorkQueueLook::Seen, nil] what the look saw before the transaction
     # @return [Hash] the row
-    def check_run(queue, item, name)
+    def check_run(queue, item, name, seen: nil)
       run = read_run(item.dig("result", "run_id"))
       return interrupted(queue, item, name, "unknown_run") unless run
       id = run.id
@@ -81,18 +86,15 @@ module Workspace
         hold(queue, item, "parked")
         return row("held", item, reason: "parked", run_id: id)
       end
-      if run.current_step&.gate_waiting?
-        hold(queue, item, "gate")
-        return row("held", item, reason: "gate", run_id: id, next_actions: [NextAction.build("workflow approve", id)])
+      if run.paused
+        hold(queue, item, "paused")
+        return row("held", item, reason: "paused", run_id: id, next_actions: [NextAction.build("workflow unpause", id), NextAction.build("workflow cancel", id)])
       end
-      code = run.reason_for(run.current)&.dig("code")
-      if FAILURE_REASONS.include?(code)
-        queue.pause(code) if hold(queue, item, code)
-        return row("held", item, reason: code, run_id: id,
-          next_actions: [NextAction.build("workflow status", id), NextAction.build("work-queue skip", item["id"], *@queue_flags.call(name))])
-      end
+      decision = seen.decision if seen&.current?(item, run)
+      return undecided(queue, item, run, name) if decision.nil? || decision.outcome == :unknown
+      return held_by(queue, item, id, decision, name) if decision.hold?
       queue.unhold(item["id"])
-      row("active", item, run_id: id, next_actions: [NextAction.build("workflow status", id)])
+      active_row(item, id)
     end
 
     # Finds the run a claimed start made, by the `(claim TOKEN)` mark in the run's note.
@@ -151,10 +153,42 @@ module Workspace
       row("interrupted", item, reason: reason, run_id: item.dig("result", "run_id"), next_actions: [history_show(item, name), resume(name)])
     end
 
-    def hold(queue, item, reason)
-      return false if item["state"] == "held" && item["reason"] == reason
+    # Holds the item for the look's decision. The queue pauses only when the hold is new, so a pass does not undo a
+    # person's `work-queue resume`.
+    def held_by(queue, item, run_id, decision, name)
+      held = hold(queue, item, decision.reason, detail: decision.detail)
+      queue.pause(decision.reason) if held && decision.pause
+      row("held", item, reason: decision.reason, run_id: run_id, next_actions: decision.next_actions + (decision.pause ? [skip(item, name)] : []))
+    end
+
+    # The item's row when no look can be used. A held item keeps its reason: renaming it for one pass would make the
+    # next one hold it anew and pause a queue the person resumed.
+    def undecided(queue, item, run, name)
+      if item["state"] == "held"
+        skips = UNPAUSED_HOLDS.include?(item["reason"]) ? [] : [skip(item, name)]
+        return row("held", item, reason: item["reason"], run_id: run.id, next_actions: [WorkQueueItem.run_action(item), *skips])
+      end
+      return active_row(item, run.id) unless run.current_step&.gate_waiting?
+      hold(queue, item, "gate")
+      row("held", item, reason: "gate", run_id: run.id, next_actions: [WorkQueueItem.run_action(item)])
+    end
+
+    # @return [Boolean] whether the hold is new; one under the same reason only has its detail brought up to date
+    def hold(queue, item, reason, detail: nil)
+      if item["state"] == "held" && item["reason"] == reason
+        queue.refresh_detail(item["id"], detail)
+        return false
+      end
       queue.unhold(item["id"])
-      !queue.hold(item["id"], reason: reason).nil?
+      !queue.hold(item["id"], reason: reason, detail: detail).nil?
+    end
+
+    def active_row(item, run_id)
+      row("active", item, run_id: run_id, next_actions: [NextAction.build("workflow status", run_id)])
+    end
+
+    def skip(item, name)
+      NextAction.build("work-queue skip", item["id"], *@queue_flags.call(name))
     end
 
     def starting_row(item, name)

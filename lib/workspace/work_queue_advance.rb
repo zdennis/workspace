@@ -7,19 +7,18 @@ module Workspace
   # run outside it, and recorded under it again, so two passes never start the same item. The
   # reconcile and claim-liveness halves are shared with {WorkQueueProjectAdvance}.
   class WorkQueueAdvance
-    # The run reasons that mean a step failed: the item is held and the queue paused.
-    FAILURE_REASONS = WorkQueueReconcile::FAILURE_REASONS
-
     # @param store_factory [#call] workspace name to its {WorkQueueStore}
     # @param run_store [WorkflowRunStore]
     # @param starters [Hash{String=>#call}] kind to starter, as {WorkQueueStarters#to_h} gives
     # @param lock_holder [LockHolder] the claiming process's start time and a claim holder's liveness
     # @param status [WorkflowStatus] a parked run's actions
+    # @param look [WorkQueueLook] whether the current item's run waits for a person, asked before the queue's lock is taken
     # @param branch_of [#call, nil] checkout path to the branch checked out there (`HEAD` when detached) or nil;
     #   read just before a starter runs and recorded as the item's `start_branch`. Nil records none.
     # @param clock [#now]
-    def initialize(store_factory:, run_store:, starters:, lock_holder:, status:, branch_of: nil, clock: Time)
+    def initialize(store_factory:, run_store:, starters:, lock_holder:, status:, look:, branch_of: nil, clock: Time)
       @branch_of = branch_of
+      @look = look
       @store_factory = store_factory
       @run_store = run_store
       @starters = starters
@@ -36,8 +35,9 @@ module Workspace
     def call(workspace:, checkout:)
       store = @store_factory.call(workspace)
       rows = []
+      seen = @look.call(store)
       claimed = store.transaction do |queue|
-        @reconcile.reconcile(queue, workspace, rows)
+        @reconcile.reconcile(queue, workspace, rows, seen: seen)
         next nil if queue.current
         refusal = refusal(queue, workspace)
         if refusal

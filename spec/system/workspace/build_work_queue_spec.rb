@@ -13,9 +13,17 @@ RSpec.describe "Workspace.build_cli work queue wiring" do
         go: an_instance_of(Workspace::Commands::Go), workflow_project: an_instance_of(Workspace::WorkflowProject),
         catalog: an_instance_of(Workspace::WorkflowCatalog)
       ).and_return(instance_double(Workspace::WorkQueueStarters, to_h: {}))
+      look = instance_double(Workspace::WorkQueueLook)
+      expect(Workspace::WorkQueueLook).to receive(:new).with(
+        run_store: an_instance_of(Workspace::WorkflowRunStore), status: an_instance_of(Workspace::WorkflowStatus),
+        needs_me: an_instance_of(Workspace::WorkflowNeedsMe), daemon_running: an_instance_of(Method), default_stall: instance_of(Proc),
+        downtime: an_instance_of(Workspace::WorkflowDowntime)
+      ).once.and_return(look)
+      expect(Workspace::WorkQueueAdvance).to receive(:new).with(hash_including(look: look)).and_return(instance_double(Workspace::WorkQueueAdvance))
       expect(Workspace::WorkQueueProjectAdvance).to receive(:new).with(
         store_factory: instance_of(Proc), run_store: an_instance_of(Workspace::WorkflowRunStore), starters: {},
         lock_holder: an_instance_of(Workspace::LockHolder), status: an_instance_of(Workspace::WorkflowStatus),
+        look: look,
         catalog: an_instance_of(Workspace::ProjectCatalog), lock_namespace: an_instance_of(Workspace::LockNamespace),
         workflow_catalog: an_instance_of(Workspace::WorkflowCatalog), agent_running: an_instance_of(Method),
         here: instance_of(Proc), branch_of: an_instance_of(Method)
