@@ -414,10 +414,8 @@ module Workspace
         written = @files.add(id, text, dry_run: dry_run)
         note = if found&.first == "project"
           "; the project definition at #{found.last} hides it in #{project}"
-        elsif found&.first&.start_with?("source:")
-          "; the source definition at #{found.last} shadows it"
-        elsif found&.first&.start_with?("bundle:")
-          "; the #{found.first} definition at #{found.last} shadows it"
+        elsif found&.first&.start_with?("source:", "bundle:")
+          "; it shadows the #{found.first} definition at #{found.last}"
         elsif found&.first == "builtin"
           "; it shadows the preset of the same id"
         end

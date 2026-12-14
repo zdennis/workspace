@@ -146,6 +146,16 @@ RSpec.describe "workspace bundle through build_cli" do
     expect(out).to include("bundle_part_in_use", warning)
   end
 
+  it "lets your own workflow take the place of a bundle's, and says so" do
+    write_bundle(File.join(@home, "team"))
+    workspace("bundle", "install", "./team", "--yes")
+
+    out, _err, status = workspace("workflow", "add", "ship", File.join(@home, "team/workflows/ship.yml"))
+
+    expect(status).to eq(0)
+    expect(out).to include("; it shadows the bundle:team definition at ")
+  end
+
   it "reads a GitHub bundle through the injected runner, and puts a refusal on stdout as one document" do
     out, err, status = workspace("bundle", "install", "acme/bundles/team", "--json")
 
