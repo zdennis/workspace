@@ -117,6 +117,12 @@ RSpec.describe LearningExample do
       expect(document["header"]).to include("runs" => 1, "unfinished" => 1)
     end
 
+    it "counts a run that ended but was not moved to the archive as unfinished" do
+      panel_run("run-1", {"calm" => "approve"})
+      panel_run("run-2", {"calm" => "approve"}, state: "failed")
+      expect(document["header"]).to include("runs" => 1, "unfinished" => 1, "other_workflows" => 0)
+    end
+
     it "notes on stderr each --exclude that matches no run of the workflow, and keeps stdout one document" do
       panel_run("run-1", {"calm" => "approve"})
       panel_run("run-2", {"calm" => "approve"}, workflow: "other")
@@ -147,8 +153,8 @@ RSpec.describe LearningExample do
       expect(candidates.size).to eq(1)
       expect(candidates.first).to include("rule" => "quiet_reviewer", "kind" => "reviewer",
         "saving" => {"tokens" => 3_000, "minutes" => nil, "basis" => "estimated", "missing_usage" => 0, "missing_times" => 0})
-      expect(candidates.first["seen"]).to eq("reviewer" => "calm", "group" => "panel", "verdicts" => 20, "rejections" => 0,
-        "other_reviewers" => {"strict" => {"verdicts" => 20, "rejections" => 1}})
+      expect(candidates.first["seen"]).to eq("reviewer" => "calm", "group" => "panel", "verdicts" => 20, "rejections" => 0, "verdicts_not_understood" => 0,
+        "other_reviewers" => {"strict" => {"verdicts" => 20, "rejections" => 1, "verdicts_not_understood" => 0}})
       expect(candidates.first["runs"]).to eq((1..20).map { |n| "run-%02d" % n }.reverse)
     end
 
@@ -163,6 +169,15 @@ RSpec.describe LearningExample do
     it "leaves out a reviewer that rejected once" do
       panel_runs(20)
       panel_run("run-21", {"strict" => "approve", "calm" => "reject"})
+      expect(document["candidates"]).to eq([])
+    end
+
+    it "counts verdicts in words it does not know apart, and not towards the 20" do
+      panel_runs(20)
+      panel_run("run-21", {"strict" => "approve", "calm" => "changes requested"})
+      expect(document["candidates"].first["seen"]).to include("reviewer" => "calm", "verdicts" => 20, "rejections" => 0, "verdicts_not_understood" => 1)
+
+      panel_run("run-20", {"strict" => "approve", "calm" => "changes requested"})
       expect(document["candidates"]).to eq([])
     end
 
@@ -238,6 +253,34 @@ RSpec.describe LearningExample do
 
       expect(candidates.map { |each| each["seen"].slice("reviewer", "step", "verdicts") }).to eq([{"reviewer" => "calm", "step" => "work", "verdicts" => 20}])
       expect(candidates.first["saving"]).to include("tokens" => 2_000, "missing_usage" => 0)
+    end
+
+    it "reads an engine reviewer's rejection in a round that decided nothing" do
+      approvals = %w[strict calm].map { |name| {"reviewer" => name, "verdict" => "approve", "counted" => true} }
+      engine_run = lambda do |n, first_round|
+        rounds = [first_round, approvals].each_with_index.map { |rows, index| {"round" => index + 1, "pane" => "%1", "usage" => usage(200), "reviews" => rows} }
+        put("run-#{n}", steps: {"work" => [attempt(usage: usage(5_000), reviews: approvals, rounds: rounds)]})
+      end
+      1.upto(20) { |n| engine_run.call(n, [{"reviewer" => "strict", "verdict" => "comment", "counted" => true}]) }
+      expect(document["candidates"].map { |each| each["seen"]["reviewer"] }).to eq(["calm"])
+
+      engine_run.call(20, [{"reviewer" => "calm", "verdict" => "comment", "counted" => true}])
+      expect(document["candidates"]).to eq([])
+    end
+
+    it "counts an engine reviewer once in a round that was read again after another reviewer ran again" do
+      calm = {"reviewer" => "calm", "verdict" => "approve", "counted" => true}
+      missing = {"reviewer" => "strict", "verdict" => nil, "counted" => false}
+      twice_read = lambda do |n|
+        full = [{"reviewer" => "strict", "verdict" => (n == 1) ? "comment" : "approve", "counted" => true}, calm]
+        rounds = [[missing, calm], full].map { |rows| {"round" => 1, "pane" => "%1", "usage" => usage(200), "reviews" => rows} }
+        put("run-#{n}", steps: {"work" => [attempt(usage: usage(5_000), reviews: full, rounds: rounds)]})
+      end
+      1.upto(19) { |n| twice_read.call(n) }
+      expect(document["candidates"]).to eq([])
+
+      twice_read.call(20)
+      expect(document["candidates"].first["seen"]).to include("reviewer" => "calm", "verdicts" => 20)
     end
 
     it "prints an escape sequence in a reviewer's name escaped, and a long name cut" do
@@ -486,7 +529,7 @@ RSpec.describe LearningExample do
       put("run-#{n}", steps: {"build" => [checked(heads.first, 1, 3, **first)], "recheck" => [checked(heads.last, 5, 5 + seconds / 60.0, **second)]})
     end
 
-    it "lists a pair of steps that ran the same check on the same commit in 2 runs, with the later check's minutes" do
+    it "lists a pair of steps that ran the same check on the same commit in 2 runs, with the minutes of each later check that passed" do
       check_run(1)
       check_run(2, seconds: 90, second: {exit_code: 1})
 
@@ -494,7 +537,7 @@ RSpec.describe LearningExample do
         "kind" => "check", "runs" => %w[run-2 run-1],
         "seen" => {"earlier_step" => "build", "later_step" => "recheck", "command" => "run tests", "repeats" => 2, "repeats_that_did_not_pass" => 1,
                    "note" => "the same commit does not prove the same working tree"},
-        "saving" => {"tokens" => 0, "minutes" => 2.5, "basis" => "measured", "missing_usage" => 0, "missing_times" => 0}
+        "saving" => {"tokens" => 0, "minutes" => 1.0, "basis" => "measured", "missing_usage" => 0, "missing_times" => 0}
       )])
       expect(main[1]).to include("the same commit does not prove the same working tree")
     end
@@ -521,6 +564,11 @@ RSpec.describe LearningExample do
       end
     end
 
+    it "reads an attempt whose stored head is no table as one whose commit is not known" do
+      1.upto(2) { |n| put("run-#{n}", steps: {"build" => [checked("abc", 1, 3)], "recheck" => [checked("abc", 5, 7).merge("head" => "abc")]}) }
+      expect(candidates("repeated_check")).to eq([])
+    end
+
     it "leaves out checks that ran side by side" do
       1.upto(2) { |n| put("run-#{n}", steps: {"build" => [checked("abc", 1, 5)], "recheck" => [checked("abc", 2, 6)]}) }
       expect(candidates("repeated_check")).to eq([])
@@ -531,8 +579,8 @@ RSpec.describe LearningExample do
     def worked(n, outcome, from, to, tokens: 100, **rest) = attempt(n, outcome, usage: tokens && usage(tokens), **span(from, to), **rest)
 
     # A build that a failed check sends back once: the rework is build 2 and check 2.
-    def looped_run(n, code: "check_failed", goto: "build")
-      put("run-#{n}", on_fail: {"check" => goto && {"goto" => goto, "max" => 1}}, steps: {
+    def looped_run(n, code: "check_failed", goto: "build", except: nil)
+      put("run-#{n}", on_fail: {"check" => goto && {"goto" => goto, "max" => 1, "except" => except}.compact}, steps: {
         "build" => [worked(1, "passed", 0, 10), worked(2, "passed", 12, 15)],
         "check" => [worked(1, "failed", 10, 12, code: code), worked(2, "passed", 15, 16)],
         "last" => [worked(1, "passed", 16, 30)]
@@ -560,6 +608,13 @@ RSpec.describe LearningExample do
       looped_run(1)
       looped_run(2, goto: nil)
       expect(candidates("repeated_failure").first["seen"]).to include("prompt_of_step" => "check")
+    end
+
+    it "aims at the failing step itself for a rejected review and for a code its on_fail excepts" do
+      [{code: "review_rejected"}, {code: "guard", except: ["guard"]}].each do |change|
+        1.upto(2) { |n| looped_run(n, **change) }
+        expect(candidates("repeated_failure").first["seen"]).to include("prompt_of_step" => "check")
+      end
     end
 
     it "counts each attempt once when failures follow each other" do

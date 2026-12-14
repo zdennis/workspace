@@ -110,7 +110,7 @@ module LearningExample
       header = {
         "workflow" => workflow, "until" => before&.utc&.iso8601, "runs" => runs.size,
         "first_start" => starts.first, "last_start" => starts.last,
-        "excluded" => excluded.map(&:id), "unfinished" => unfinished.size, "after_until" => late.size,
+        "excluded" => excluded.map(&:id), "unfinished" => unfinished.size + unarchived(workflow, loaded["runs"]), "after_until" => late.size,
         "other_workflows" => other_workflows(workflow), "unreadable" => loaded["unreadable"],
         "evidence_problems" => problems.sort.to_h,
         "definitions" => kept.map { |run| run.definition_sha256 || "none" }.tally.sort_by { |sha, count| [-count, sha] }.to_h
@@ -119,6 +119,11 @@ module LearningExample
     end
 
     private
+
+    # Runs that ended but were not moved to the archive, which the loader passes over.
+    def unarchived(workflow, loaded)
+      (@store.unarchived.select { |run| run.workflow == workflow }.map(&:id) - loaded.map(&:id)).size
+    end
 
     def other_workflows(workflow)
       (@store.unarchived + @store.finished).uniq(&:id).count { |run| run.workflow != workflow }
@@ -204,11 +209,13 @@ module LearningExample
   end
 
   # A reviewer that has never rejected, beside one that has. A panel is the reviewers that judge the same thing: the
-  # steps of a group (or one step) whose output files carry a verdict header, or the engine's own reviewers of a step.
+  # steps of a group (or one step) whose output files carry a verdict header, or the engine's own reviewers of a step. A
+  # verdict in words this does not know may be a rejection, so it is counted apart and shown.
   class QuietReviewer
     MIN_VERDICTS = 20
 
-    Verdict = Struct.new(:run_id, :step, :panel, :reviewer, :rejected)
+    # `word` is "approve", "comment" (a rejection) or :unknown.
+    Verdict = Struct.new(:run_id, :step, :panel, :reviewer, :word)
     Panel = Struct.new(:kind, :id, :source)
 
     def call(runs)
@@ -228,19 +235,37 @@ module LearningExample
     end
 
     def engine_verdicts(attempt)
-      Array(attempt.row["reviews"]).grep(Hash).reject { |row| row["counted"] == false }.filter_map do |row|
+      engine_rows(attempt).filter_map do |row|
         verdict(attempt, Panel.new("step", attempt.step, :engine), row["reviewer"], row["verdict"])
       end
     end
 
+    # The attempt's own `reviews` are the last decided round's; a round that decided nothing has its verdicts only under
+    # `rounds`. A round whose reviewers ran again in part is stored once for each time it was read, so a reviewer's last
+    # counted row of a round is its one verdict there.
+    #
+    # @return [Array<Hash>] the counted rows
+    def engine_rows(attempt)
+      rounds = Array(attempt.row["rounds"]).grep(Hash).select { |round| round["reviews"] }
+      rounds = [{"reviews" => attempt.row["reviews"]}] if rounds.empty?
+      rows = rounds.flat_map { |round| Array(round["reviews"]).grep(Hash).map { |row| [round["round"], row] } }
+      rows.reject { |_, row| row["counted"] == false }.to_h { |round, row| [[round, row["reviewer"]], row] }.values
+    end
+
     def verdict(attempt, panel, reviewer, word)
+      return unless reviewer.is_a?(String) && word.is_a?(String)
       word = Workspace::WorkflowReviewTally.verdict_alias(word)
-      return unless reviewer.is_a?(String) && Workspace::WorkflowReviewTally::VERDICTS.include?(word)
-      Verdict.new(attempt.run_id, attempt.step, panel, reviewer, word == "comment")
+      word = :unknown unless Workspace::WorkflowReviewTally::VERDICTS.include?(word)
+      Verdict.new(attempt.run_id, attempt.step, panel, reviewer, word)
+    end
+
+    def count(verdicts)
+      words = verdicts.map(&:word)
+      {"verdicts" => words.size - words.count(:unknown), "rejections" => words.count("comment"), "verdicts_not_understood" => words.count(:unknown)}
     end
 
     def candidates(panel, verdicts, attempts)
-      counts = verdicts.group_by(&:reviewer).transform_values { |own| {"verdicts" => own.size, "rejections" => own.count(&:rejected)} }
+      counts = verdicts.group_by(&:reviewer).transform_values { |own| count(own) }
       return [] if counts.none? { |_, count| count["rejections"].positive? }
       quiet = counts.select { |_, count| count["rejections"].zero? && count["verdicts"] >= MIN_VERDICTS }
       quiet.map do |reviewer, count|
@@ -424,19 +449,24 @@ module LearningExample
       end
     end
 
-    def subject(attempt) = [attempt.row["check"]["command"], attempt.row["head"].to_h["after"]]
+    def subject(attempt)
+      head = attempt.row["head"]
+      [attempt.row["check"]["command"], head.is_a?(Hash) ? head["after"] : nil]
+    end
 
+    # A repeat that did not pass told something the earlier result did not, so its time is no saving.
     def candidate(steps, later, run_ids)
       earlier_step, later_step = steps
+      passed, not_passed = later.partition { |each| each.row["check"]["exit_code"] == 0 }
       {
         "rule" => "repeated_check", "kind" => "check",
         "title" => "Reuse the check of step #{LearningExample.shown(earlier_step)} in step #{LearningExample.shown(later_step)} when the commit is the same",
         "seen" => {"earlier_step" => earlier_step, "later_step" => later_step, "command" => later.map { |each| each.row["check"]["command"] }.uniq.join(" | "),
-                   "repeats" => later.size, "repeats_that_did_not_pass" => later.count { |each| each.row["check"]["exit_code"] != 0 },
+                   "repeats" => later.size, "repeats_that_did_not_pass" => not_passed.size,
                    "note" => "the same commit does not prove the same working tree"},
         "runs" => run_ids,
         "suggestion" => "Keep the earlier result, and run the check again only when the commit or the working tree has changed.",
-        "saving" => Saving.of_time(later.map(&:check_span))
+        "saving" => Saving.of_time(passed.map(&:check_span))
       }
     end
   end
@@ -482,9 +512,11 @@ module LearningExample
     end
 
     # The line belongs in the step that does the work again, as the newest definition that has the failing step names it.
+    # A rejected review sends its own step round again, and a code under `except` goes back to no step.
     def prompt_line(step, code, runs)
       on_fail = runs.find { |run| run.on_fail.key?(step) }&.on_fail&.fetch(step)
-      target = (on_fail.is_a?(Hash) && on_fail["goto"]) || step
+      goes_back = on_fail.is_a?(Hash) && code != "review_rejected" && !Array(on_fail["except"]).include?(code)
+      target = (goes_back && on_fail["goto"]) || step
       {kind: "prompt line", seen: {"prompt_of_step" => target},
        title: "Add a line to the prompt of step #{LearningExample.shown(target)} against #{LearningExample.shown(code)} failures of step #{LearningExample.shown(step)}",
        suggestion: "Read what caused these failures. If they have one cause, say in the prompt how to avoid it."}
