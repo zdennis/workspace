@@ -316,6 +316,7 @@ module Workspace
       "input_required" => "workflow run is missing a required input. Pass it with --input; a task or pr input is filled from the branch's pull request or name, except on the default branch or in the main checkout. workflow start names that exact workflow run command in details.next.",
       "workflow_command_unset" => "A step's check names the project's test or lint command and the project has none (also `workflow check`).",
       "workflow_program_missing" => "A step's `require: exec:` names a program that can't run (not on PATH, not an executable file, or missing in the checkout). details.workflow, details.program (the first), details.steps (each as step, program, problem).",
+      "workflow_needs_unmet" => "workflow start, run and go: the definition's `needs:` names files, programs, remotes, packs or workspace features the project or machine lacks; checked before anything is made, also under --dry-run. details.workflow, details.workspace, details.project, details.missing (each as kind, name, problem, fix; a file adds where, a feature wanted and found).",
       "workflow_test_files_unset" => "A step's `require: exec:` uses {{changed.tests}} and the workspace has no `commands.test_files`. details.workflow, details.workspace, details.steps.",
       "step_without_status" => "workflow check named a step that has no `status:` command. details.workflow, details.step.",
       "artifacts_not_directory" => "workflow check --artifacts named a path that is not an existing directory. details.path.",

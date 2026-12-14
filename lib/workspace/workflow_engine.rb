@@ -74,8 +74,8 @@ module Workspace
 
     # Checks everything `start` would refuse, and changes nothing. See {WorkflowStarter#preflight}.
     # @return [Hash{String=>Object}] "workflow", "workspace", "project", "step", "pane", "inputs" and "packs"
-    def preflight(definition:, workspace:, worktree:, inputs:, pane: nil, tree: worktree, checkout: nil)
-      @starter.preflight(definition: definition, workspace: workspace, worktree: worktree, inputs: inputs, pane: pane, tree: tree, checkout: checkout)
+    def preflight(definition:, workspace:, worktree:, inputs:, pane: nil, tree: worktree, checkout: nil, place: nil)
+      @starter.preflight(definition: definition, workspace: workspace, worktree: worktree, inputs: inputs, pane: pane, tree: tree, checkout: checkout, place: place)
     end
 
     # A step's first-attempt instructions; writes nothing. See {WorkflowStarter#render}.

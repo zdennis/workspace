@@ -265,4 +265,53 @@ RSpec.describe Workspace::WorkflowStarter do
       expect(checker).to have_received(:problem).with("nosuchprog_zz", anything)
     end
   end
+
+  describe "needs" do
+    let(:yaml) { "title: Flow\nneeds:\n  files: [docs/x.md]\n  programs: [nosuchprog_zz]\n  remotes: [origin]\n  workspace: {nonesuch: 1}\nsteps:\n  one:\n    prompt: Go.\n    require:\n      - exec: \"nosuchprog_zz --flag\"\n" }
+    let(:git) { instance_double(Workspace::Git, remote_names: []) }
+    let(:library) { instance_double(Workspace::Library) }
+    let(:needs) { Workspace::WorkflowNeeds.new(git: git, library: library, features: {"workflow" => 5}, exec_program: Workspace::WorkflowExecProgram) }
+
+    def build(needs:)
+      described_class.new(change: change, store: store, prompt: prompt, dispatch: dispatch, progress: progress, lineage: lineage,
+        commands_config: commands_config, guard: guard, gate_note: gate_note, needs: needs, clock: clock)
+    end
+
+    it "refuses with every unmet need in one error, judged before the exec programs and the pane" do
+      error = refusal { build(needs: needs).preflight(definition: definition, workspace: "app", worktree: worktree, inputs: {}, pane: "%3") }
+
+      expect(error.code).to eq("workflow_needs_unmet")
+      expect(error.details.slice("workflow", "workspace", "project")).to eq("workflow" => "flow", "workspace" => "app", "project" => "app")
+      expect(error.details["missing"].map { |item| item["kind"] }).to eq(%w[file program remote workspace])
+      expect(error.message).to start_with("Workflow flow needs things this project lacks:\n")
+      expect(error.message).to include("file docs/x.md: is not in #{worktree}", "remote origin:", "workspace nonesuch:")
+      expect(dispatch.calls).to be_empty
+    end
+
+    it "judges a revision above this one's" do
+      yml = "title: Flow\nneeds:\n  workspace: {workflow: 9}\nsteps:\n  one:\n    prompt: Go.\n"
+      defn = Workspace::WorkflowDefinition.parse(yml, id: "flow", source: "global", path: "/defs/flow.yml")
+      error = refusal { build(needs: needs).preflight(definition: defn, workspace: "app", worktree: worktree, inputs: {}) }
+
+      expect(error.details["missing"].first).to include("kind" => "workspace", "wanted" => 9, "found" => 5)
+    end
+
+    it "judges files in the given place, else in the tree, and leaves them unjudged with neither" do
+      yml = "title: Flow\nneeds:\n  files: [docs/x.md]\nsteps:\n  one:\n    prompt: Go.\n"
+      defn = Workspace::WorkflowDefinition.parse(yml, id: "flow", source: "global", path: "/defs/flow.yml")
+      place = Workspace::WorkflowNeeds::Place.in_directory(worktree, copied: ["docs/x.md"])
+
+      expect(refusal { build(needs: needs).preflight(definition: defn, workspace: "app", worktree: worktree, inputs: {}, place: place) }).to be_nil
+      expect(refusal { build(needs: needs).preflight(definition: defn, workspace: "app", worktree: worktree, inputs: {}, tree: nil) }).to be_nil
+      expect(refusal { build(needs: needs).preflight(definition: defn, workspace: "app", worktree: worktree, inputs: {}) }.code).to eq("workflow_needs_unmet")
+    end
+
+    it "never calls the checker for a definition with no needs, and skips it with no checker" do
+      checker = instance_double(Workspace::WorkflowNeeds)
+      plain = Workspace::WorkflowDefinition.parse("title: Flow\nsteps:\n  one:\n    prompt: Go.\n", id: "flow", source: "global", path: "/defs/flow.yml")
+
+      expect(refusal { build(needs: checker).preflight(definition: plain, workspace: "app", worktree: worktree, inputs: {}) }).to be_nil
+      expect(refusal { build(needs: nil).preflight(definition: definition, workspace: "app", worktree: worktree, inputs: {}) }.code).to eq("workflow_program_missing")
+    end
+  end
 end
