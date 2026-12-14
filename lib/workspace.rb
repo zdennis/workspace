@@ -243,6 +243,7 @@ require_relative "workspace/pane_events"
 require_relative "workspace/pane_states"
 require_relative "workspace/pane_alerts"
 require_relative "workspace/pane_screen_rules"
+require_relative "workspace/turn_stuck_check"
 require_relative "workspace/pane_scanner"
 require_relative "workspace/pane_view"
 require_relative "workspace/session_monitor"
@@ -1478,7 +1479,8 @@ module Workspace
     session_monitor_builder = SessionMonitorBuilder.new(tmux: tmux, logger: logger, error_output: error_output,
       agent_commands: agent_commands, alert_config: alert_config, agentd_config: agentd_config,
       lock_reaper: lock_reaper, ps_timeout: ps_timeout, event_log: event_log, context_reader: context_reader,
-      label_reader: TranscriptLabel.new, task_store: task_store, scan_slots: scan_slots)
+      label_reader: TranscriptLabel.new, task_store: task_store, scan_slots: scan_slots,
+      turn_stuck_after: -> { workflow_config.turn_stuck_after })
     notes_dir_of = ->(ws) { notes_command.info(name: ws)["dir"] }
     goal_delivery = DeliveryFacts.new(git: git)
     # Per workspace and per watch: WorkflowStatus#runs keeps per-call state, and a watch reads on its own thread,

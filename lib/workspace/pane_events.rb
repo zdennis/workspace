@@ -65,6 +65,8 @@ module Workspace
         pane[:session_id] = event["session_id"] || pane[:session_id]
         note_label_source(pane, event)
         pane[:last_event_at] = now
+        note_unstuck(pane, now)
+        pane.delete(:first_clear)
         # Events from before agents other than Claude Code had hooks carry no kind.
         pane[:hook_kind] = event["agent_kind"] || "claude"
         track_tools(pane, event, now)
@@ -81,6 +83,18 @@ module Workspace
         pane[:waits].each_key { |agent_id| pane[:permission_requests].delete(agent_id) }
         pane[:waits].clear
         pane.delete(:alerted_waits)
+      end
+
+      # Records proof that the pane's turn is not hung: the time of it, with the
+      # silence counted so far and any {TurnStuckCheck} mark gone.
+      #
+      # @param pane [Hash] the pane's record, changed in place
+      # @param now [Time]
+      # @return [void]
+      def note_unstuck(pane, now)
+        pane[:unstuck_at] = now
+        pane.delete(:silent_seconds)
+        pane.delete(:turn_stuck)
       end
 
       # A new wait for an agent: one the last daemon alerted for keeps its

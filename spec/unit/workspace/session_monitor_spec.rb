@@ -1678,6 +1678,196 @@ RSpec.describe Workspace::SessionMonitor do
     end
   end
 
+  describe "a hung turn (turn_stuck)" do
+    let(:start) { Time.utc(2026, 12, 4, 12, 0, 0) }
+    let(:times) { [start] }
+    let(:clock) { Struct.new(:source) { def now = source[0] }.new(times) }
+    let(:limit) { 1800 }
+    let(:event_log) { nil }
+    let(:processes) { [process(200, 1, "-zsh", start - 7200), process(250, 200, "claude", start - 3600)] }
+    let(:panes) { [{id: "%2", index: 1, pid: 200, command: "node", cwd: "/project", title: "Claude"}] }
+    let(:rule) { "─" * 40 }
+    let(:shown) { {above: [], below: ["  [Model] example status"], ticks: 0} }
+
+    def process(pid, ppid, args, started)
+      {pid: pid, ppid: ppid, command: args.split.first, args: args, lstart: started.strftime("%a %b %e %H:%M:%S %Y")}
+    end
+
+    def new_monitor
+      described_class.new(tmux: tmux, process_tree: process_tree, session_name: "proj", idle_after: 30, clock: clock,
+        event_log: event_log, turn_stuck_after: -> { limit })
+    end
+
+    subject(:monitor) { new_monitor }
+
+    # What the pane shows; a `%d` in a row is the count of scans, so the row moves.
+    def show(*above, below: ["  [Model] example status"]) = shown.merge!(above: above, below: below)
+
+    def spinning = show("✽ Frosting… (%dm 3s · ↓ 1.4k tokens)", "")
+
+    def screen
+      rows = [*shown[:above], rule, "❯ ", rule, *shown[:below], ""]
+      rows.map { |row| row.sub("%d", shown[:ticks].to_s) }.join("\n")
+    end
+
+    def scans(count, seconds: 10, on: monitor)
+      count.times do
+        times[0] += seconds
+        shown[:ticks] += 1
+        on.scan
+      end
+    end
+
+    def hook(name, on: monitor, **fields)
+      on.record({"event" => name, "pane_id" => "%2", "session_id" => "s1"}.merge(fields.transform_keys(&:to_s)))
+    end
+
+    def row(on: monitor) = on.snapshot["panes"].first.slice("state", "turn_stuck", "turn_stuck_since", "unstuck_at")
+
+    before do
+      allow(process_tree).to receive(:snapshot) { Workspace::ProcessTree::Snapshot.new(processes) }
+      allow(tmux).to receive(:capture_pane_by_id) { screen }
+      allow(tmux).to receive(:capture_screen_scrollback) { Workspace::Tmux::StyledCapture.new(screen, 0).freeze }
+      spinning
+    end
+
+    def hang
+      scans(1)
+      hook("stop")
+      hook("user_prompt")
+      scans(184)
+    end
+
+    it "is reported once the silence passes the limit, and an event clears it" do
+      hang
+      expect(monitor.turn_stuck?("%2")).to be(false)
+      scans(1)
+
+      expect(monitor.turn_stuck?("%2")).to be(true)
+      expect(row).to eq("state" => "working", "turn_stuck" => true, "turn_stuck_since" => times[0].iso8601(3), "unstuck_at" => "2026-12-04T12:00:10.000Z")
+
+      hook("tool_start", tool: "Bash", tool_use_id: "t1")
+      expect(monitor.turn_stuck?("%2")).to be(false)
+      expect(row).to include("turn_stuck" => false, "turn_stuck_since" => nil, "unstuck_at" => times[0].iso8601(3))
+    end
+
+    it "is false for a pane not scanned yet" do
+      expect(monitor.turn_stuck?("%9")).to be(false)
+    end
+
+    it "is reported on a pane that reads done, when a hung /clear sent no event" do
+      scans(1)
+      hook("stop")
+      scans(187)
+
+      expect(row).to include("state" => "done", "turn_stuck" => true)
+    end
+
+    it "is reported when the hung /clear's session_end came" do
+      scans(1)
+      hook("stop")
+      hook("session_end")
+      scans(187)
+
+      expect(row).to include("state" => "working", "turn_stuck" => true)
+    end
+
+    it "is not reported for a finished turn whose status line keeps ticking" do
+      show("✻ Churned for 22s · done 9:59 AM", "", below: ["  [Model] 12:%d"])
+      hang
+      scans(10)
+
+      expect(row).to include("turn_stuck" => false, "unstuck_at" => times[0].iso8601(3))
+    end
+
+    it "is not reported for an agent that waits to retry an API call" do
+      show("✽ Frosting… (%dm 2s)", "  ⎿  API Error (Overloaded) · Retrying in 5 seconds", "")
+      hang
+      scans(10)
+
+      expect(row).to include("turn_stuck" => false, "unstuck_at" => times[0].iso8601(3))
+    end
+
+    it "is not reported while the screen shows no input box" do
+      scans(1)
+      hook("stop")
+      scans(50)
+      shown[:above] = ["Do you want to proceed? %d"]
+      allow(tmux).to receive(:capture_screen_scrollback).and_return("Do you want to proceed?\n❯ 1. Yes\n")
+      scans(400)
+
+      expect(row).to include("turn_stuck" => false, "unstuck_at" => "2026-12-04T12:00:10.000Z")
+    end
+
+    context "with the limit off" do
+      let(:limit) { nil }
+
+      it "reports none and captures no styled screen" do
+        hang
+        scans(20)
+
+        expect(row).to include("turn_stuck" => false)
+        expect(tmux).not_to have_received(:capture_screen_scrollback)
+      end
+
+      it "still takes a still screen for proof" do
+        hang
+        show("✻ Churned for 22s · done 9:59 AM", "")
+        scans(4)
+
+        expect(row).to include("unstuck_at" => times[0].iso8601(3))
+      end
+    end
+
+    %w[working done idle].each do |restored|
+      context "after a daemon restart with the pane's logged state #{restored}" do
+        let(:event_log) do
+          logged = {"pane_pid" => 200, "state" => restored, "since" => (start - 100).iso8601(3)}
+          instance_double(Workspace::EventLog, record: nil, latest_agent_alerts: {}, latest_agent_states: {"%2" => logged})
+        end
+
+        it "says nothing of a pane that still moves and hangs" do
+          scans(1)
+          expect(row).to include("state" => restored, "turn_stuck" => false, "unstuck_at" => nil)
+
+          scans(400)
+          expect(row).to include("turn_stuck" => false, "unstuck_at" => nil)
+        end
+
+        it "has proof from an event" do
+          scans(20)
+          hook("notification", message: "hello")
+          expect(row).to include("unstuck_at" => times[0].iso8601(3))
+        end
+
+        it "has proof from a still screen" do
+          scans(20)
+          show("✽ Frosting… (2s)", "")
+          scans(3)
+          expect(row).to include("unstuck_at" => nil)
+          scans(1)
+          expect(row).to include("unstuck_at" => times[0].iso8601(3))
+        end
+
+        it "has proof from a finished screen with a ticking status line" do
+          scans(20)
+          show("✻ Churned for 22s · done 9:59 AM", "", below: ["  [Model] 12:%d"])
+          scans(1)
+          expect(row).to include("unstuck_at" => nil)
+          scans(1)
+          expect(row).to include("unstuck_at" => times[0].iso8601(3))
+        end
+
+        it "has proof from an agent that left the pane" do
+          scans(20)
+          processes.pop
+          scans(1)
+          expect(row).to include("turn_stuck" => false, "unstuck_at" => times[0].iso8601(3))
+        end
+      end
+    end
+  end
+
   describe "a failed turn (turn_failed)" do
     def event(name, extra = {})
       monitor.record({"event" => name, "pane_id" => "%2", "session_id" => "s1"}.merge(extra))

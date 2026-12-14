@@ -357,6 +357,7 @@ New per-file detail goes there, never here.
 - `lib/workspace/pane_alerts.rb` — The monitor's alert rules and the one writer of alert marks.
 - `lib/workspace/pane_screen_rules.rb` — The scan's screen rules: permission waits and closed questions.
 - `lib/workspace/pane_scanner.rb` — The reads of the monitor's scan: pane details, process snapshot, history and refresh.
+- `lib/workspace/turn_stuck_check.rb` — Marks a Claude Code pane whose turn has hung, and notes the last proof that it has not.
 - `lib/workspace/pane_view.rb` — What `SessionMonitor#snapshot` shows: rows, document and caches.
 - `lib/workspace/pane.rb` — One tmux pane of one session as the daemon's desks see it.
 - `lib/workspace/pane_factory.rb` — Builds `Pane`s by id, listing panes only when needed.

@@ -206,6 +206,19 @@ RSpec.describe Workspace do
       expect(JSON.parse(out.string)).to include("ok")
     end
 
+    it "gives the session monitor the hung-turn limit of the global config, as it is when asked" do
+      given = nil
+      allow(Workspace::SessionMonitorBuilder).to receive(:new) do |**options|
+        given = options
+        instance_double(Workspace::SessionMonitorBuilder)
+      end
+      cli
+      expect(given[:turn_stuck_after].call).to eq(1800)
+
+      expect(run_cli("config", "set", "workflows.turn_stuck_after", "45m")).to eq(0), err.string
+      expect(given[:turn_stuck_after].call).to eq(2700)
+    end
+
     describe "the agent daemon's scan slots" do
       let(:slot_dir) { File.join(config.state_dir, "scan-slots") }
       let(:ws) { "slotws" }

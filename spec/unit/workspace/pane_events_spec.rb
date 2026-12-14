@@ -504,6 +504,19 @@ RSpec.describe Workspace::PaneEvents do
     end
   end
 
+  describe "proof that a turn is not hung" do
+    %w[user_prompt tool_start tool_use notification permission_request subagent_stop stop session_start session_end turn_failed].each do |name|
+      it "is a #{name} event, which drops the mark and the count" do
+        pane.merge!(turn_stuck: {at: now - 60}, silent_seconds: 1860, first_clear: {at: now - 5, digest: "d"})
+
+        apply(name)
+
+        expect(pane[:unstuck_at]).to eq(now)
+        expect(pane.keys).not_to include(:turn_stuck, :silent_seconds, :first_clear)
+      end
+    end
+  end
+
   describe ".clear_waiting" do
     it "ends every wait, the waiting agents' requests and the alerted marks" do
       pane[:waits] = {"a1" => {since: now}}

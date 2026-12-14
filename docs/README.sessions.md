@@ -70,7 +70,7 @@ A coding-agent pane (any pane whose `kind` isn't `"shell"`) carries four fields 
 | `current_tool_since` | ISO 8601 UTC time that tool started, or `null` |
 | `subagents` | The sub-agents running now, each `{"agent_id", "description", "since"}`. `description` is the Agent call's description (cut to 120 characters; the sub-agent's name when it has none) and `since` is ISO 8601 UTC. `agent_id` is `null` until it can be told which sub-agent an id belongs to: Claude Code names a sub-agent only once it runs, so the id is taken from its first hook event when exactly one running sub-agent has none, and from its stop. A sub-agent leaves the list when its stop is seen, or when the turn or session ends. Its Agent call returning does not end it, since a background Agent call returns at once. With sub-agents in parallel and no id, a stop closes the oldest running one |
 
-`current_tool` ends on the tool's PostToolUse or PostToolUseFailure, and on the turn or session ending or a new prompt, so a tool whose finish was never seen does not stay current past the turn. A pane that is `working` with `current_tool: "Bash"` since 12 seconds ago is busy; one whose `last_event_at` is many minutes old is probably hung. The older `agents` list stays as it was.
+`current_tool` ends on the tool's PostToolUse or PostToolUseFailure, and on the turn or session ending or a new prompt, so a tool whose finish was never seen does not stay current past the turn. A pane that is `working` with `current_tool: "Bash"` since 12 seconds ago is busy; one whose `last_event_at` is many minutes old may be hung, which `turn_stuck` says (see [hung-turn fields](#hung-turn-fields)). The older `agents` list stays as it was.
 
 ### Turn-end fields
 
@@ -85,6 +85,24 @@ A pane the monitor watches carries five more fields, which [`workflow`](README.w
 | `open_tools` | The names of the main agent's tools that have started and not ended, oldest first (`[]` between tools). Esc on an `AskUserQuestion` or `ExitPlanMode` sends no hook, so it stays here until the screen shows the empty input box unchanged for 8 seconds; see [`workflow`](README.workflow.md) |
 
 `sessions --json` also carries a top-level `features` list naming what the daemon can do, today `["parked_resume"]`: it can release a parked [`workflow resume`](README.workflow.md#resuming-from-the-runs-own-pane). A daemon started before that code has no `features` key at all, and a caller treats that as "not available". Run `workspace daemon restart` once after upgrading to get it.
+
+### Hung-turn fields
+
+A hung Claude Code turn still shows a moving spinner, so its pane reads `working` (or `done`, when the hang came after the turn's `Stop`) for hours. Each pane carries three fields about it (capability `sessions` revision 8):
+
+| Field | Meaning |
+|-------|---------|
+| `turn_stuck` | `true` once the pane has shown a moving spinner for `workflows.turn_stuck_after` (default `30m`, see [`config`](README.config.md)) with no hook event and nothing open that explains the silence, else `false` |
+| `turn_stuck_since` | ISO 8601 UTC time (milliseconds) the pane was marked, or `null`. `last_event_at` says when the silence began |
+| `unstuck_at` | ISO 8601 UTC time (milliseconds) of the last proof this daemon had that the turn is not hung, or `null` when it has had none |
+
+Read the two facts apart: a pane with `turn_stuck: false` and `unstuck_at: null` means "can't say", which is what every pane reads just after a daemon restart.
+
+Proof is a hook event, a pane with no agent in it, a screen that stayed the same for 30 seconds, or two scans in a row, at least 5 seconds apart and with the screen changed between them, that show no running turn (an agent waiting to retry an API call counts as that). Any of them ends the mark.
+
+The silence counts from a minute after the last hook event. It stands still, and starts again where it was, while a permission dialog or question is open, a tool or sub-agent runs, the screen can't be read, the agent's own process can't be found, or the agent has a child process started since the turn began. An MCP server older than the turn and `caffeinate` don't count as such a child. Time the machine slept adds at most a minute, or two poll intervals when that is longer.
+
+Only Claude Code panes whose hooks have reported to this daemon are marked. A pane whose turn ended on an API error has `turn_failed` instead. A change to `workflows.turn_stuck_after` applies at the next scan, with no daemon restart; with `off`, no pane is marked and `unstuck_at` goes by events, a still screen and a missing agent alone. After a daemon restart a pane that hangs is not marked until it has sent the new daemon a hook event.
 
 ### Waiting detail
 

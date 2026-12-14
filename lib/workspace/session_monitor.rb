@@ -98,6 +98,9 @@ module Workspace
     #   skipped rather than waited out. nil scans without a limit.
     # @param question_check [Workspace::QuestionClosedCheck] reads whether a
     #   question dialog is gone from a pane's screen
+    # @param turn_stuck_after [#call] answers the silent seconds after which a
+    #   moving pane's turn counts as hung, or nil for no detection; asked again
+    #   as scans need it (see {TurnStuckCheck})
     # @param scanner [Workspace::PaneScanner, nil] the scan's pane, process and
     #   screen reads; nil builds one over +tmux+, +process_tree+, +providers+,
     #   +detector+, +question_check+ and +event_log+
@@ -105,7 +108,8 @@ module Workspace
       providers: AgentProvider.all, detector: AgentDetector.new, poll_interval: DEFAULT_POLL_INTERVAL, idle_after: AgentProvider::DEFAULT_IDLE_AFTER,
       clock: Time, logger: Workspace::Logger.new, error_output: $stderr, lock_reaper: nil,
       notifier: nil, idle_alert_after: nil, event_log: nil, project: nil,
-      context_reader: nil, label_reader: nil, task_reader: nil, scan_slots: nil, question_check: QuestionClosedCheck.new, scanner: nil)
+      context_reader: nil, label_reader: nil, task_reader: nil, scan_slots: nil, question_check: QuestionClosedCheck.new,
+      turn_stuck_after: -> {}, scanner: nil)
       @session_name = session_name
       @poll_interval = poll_interval
       @idle_after = idle_after
@@ -122,6 +126,7 @@ module Workspace
       @scan_slots = scan_slots
       @scanner = scanner || PaneScanner.new(tmux: tmux, process_tree: process_tree, session_name: session_name,
         providers: providers, detector: detector, question_check: question_check, idle_after: idle_after,
+        turn_stuck_check: TurnStuckCheck.new(limit: turn_stuck_after, idle_after: idle_after, poll_interval: poll_interval, detector: detector),
         clock: clock, logger: logger, error_output: error_output, event_log: event_log, project: @project)
       @panes = {}
       @failed_scans = 0
@@ -311,6 +316,13 @@ module Workspace
         pane[:turn_ended] = true
       end
       nil
+    end
+
+    # @param pane_id [String] tmux pane id
+    # @return [Boolean] whether the pane's turn is marked as hung (see
+    #   {TurnStuckCheck}); false for a pane not scanned yet
+    def turn_stuck?(pane_id)
+      @lock.synchronize { !!@panes[pane_id]&.key?(:turn_stuck) }
     end
 
     # The state the restart busy check goes by. A pane's agent that has ended

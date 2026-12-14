@@ -81,7 +81,7 @@ While the workspace has a going run, the daemon also starts `workspace workflow 
 
 | Where | Method | Why it stays |
 | --- | --- | --- |
-| `session_monitor.rb:536`, `:211`, `:858`, `:913` | `perform_scan`, `rescan_pane`, `question_capture`, `refresh_activity` | the scan reads the whole session, and each capture is one of its per-pane reads |
+| `session_monitor.rb:536`, `:211`, `:858`, `:913` | `perform_scan`, `rescan_pane`, `styled_capture`, `refresh_activity` | the scan reads the whole session, and each capture is one of its per-pane reads |
 | `session_monitor_builder.rb:57` | `call` | names the session for a new monitor |
 | `commands/agent.rb:775`, `:404`, `:547`, `:745` | `serve_workspace`, `pane_alive?`, `handle_handoff_watch`, `resolve_restart_pane` | session name and pane lists, read before a pane is chosen |
 | `commands/agent.rb:828`, `:829`, `:873`, `:896`, `:1087`, `:1128` | `deliver_urgent_steer`, `handle_command`, `advance_state`, `deliver_queued_steers` | pipeline stage delivery by pane index, out of S4b's scope (pipeline is deprecated) |
@@ -154,7 +154,7 @@ A pane that waits 30 minutes without a break is given up as `deferred`, with not
 
 While the daemon is recovering a pane, [`agent-run send`](README.agent-run.md) to a pane that currently reads as a shell answers `not_an_agent`. That can last until the next attempt, up to 15 minutes. A queued prompt isn't dropped.
 
-**What it doesn't detect.** A frozen agent (one stopped with `SIGSTOP`, for example) isn't detected as such: the typed attempt ends `not_typed`, because the paste can't render, and a SIGINT stays pending until the process runs again. A request that hangs without failing isn't detected either, because Claude Code reports no error for it, and neither is a resumed agent that then hangs. Recovery acts on API errors Claude Code reports, nothing else.
+**What it doesn't detect.** A frozen agent (one stopped with `SIGSTOP`, for example) isn't detected as such: the typed attempt ends `not_typed`, because the paste can't render, and a SIGINT stays pending until the process runs again. A request that hangs without failing isn't detected either, because Claude Code reports no error for it, and neither is a resumed agent that then hangs. Recovery acts on API errors Claude Code reports, nothing else. The session monitor does mark a turn that has hung with its spinner still moving, as `turn_stuck` in `sessions --json` (see [hung-turn fields](README.sessions.md#hung-turn-fields)), but recovery types and stops nothing for it.
 
 **Turning it off.** `agent.recovery.enabled` is on by default. `workspace config set agent.recovery.enabled false` turns it off for the workspace, project or globally (see [`config`](README.config.md)); read the effective value with `workspace config agent.recovery.enabled` (`config get` prints nothing for a key that only has its default). The daemon reads the key when it starts, so the change takes effect at the next start: `workspace agentd restart`.
 

@@ -210,6 +210,17 @@ RSpec.describe Workspace::IdlePromptCheck do
       end
     end
 
+    ["  ⎿  Running…", "  ⎿  Running… (54s · timeout 5m)"].each do |row|
+      it "reads #{row.inspect} left on an interrupted screen as clear, and as running under a live spinner" do
+        expect(reading(screen("⏺ Bash(bin/slow)", row, "  ⎿  Interrupted · What should Claude do instead?", ""))).to eq(:clear)
+        expect(reading(screen("⏺ Bash(bin/slow)", row, "", "✽ Frosting… (2s)", ""))).to eq(:running)
+      end
+    end
+
+    it "reads `esc to interrupt` on a nested row as running" do
+      expect(reading(screen("  ⎿  Running… (3s · esc to interrupt)", ""))).to eq(:running)
+    end
+
     it "reads a real live spinner as running and real finished turns as clear" do
       expect(reading(fixture("live_spinner.txt"))).to eq(:running)
       expect(reading(fixture("done_line_idle.txt"))).to eq(:clear)

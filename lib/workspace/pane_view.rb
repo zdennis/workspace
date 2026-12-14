@@ -104,6 +104,9 @@ module Workspace
         "turn_failed" => !pane[:turn_failed].nil?,
         "turn_failed_since" => pane[:turn_failed]&.dig(:at)&.utc&.iso8601,
         "turn_failed_kind" => pane[:turn_failed]&.dig(:kind),
+        "turn_stuck" => !pane[:turn_stuck].nil?,
+        "turn_stuck_since" => pane[:turn_stuck]&.dig(:at)&.utc&.iso8601(3),
+        "unstuck_at" => pane[:unstuck_at]&.utc&.iso8601(3),
         "session_id" => pane[:session_id],
         "display_label" => label,
         "agents" => pane[:agents].map { |agent|

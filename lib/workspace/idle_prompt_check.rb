@@ -45,6 +45,10 @@ module Workspace
     NESTED_RETRY_ROW = /\A\s*⎿\s+#{RETRY_STATUS}/
     FOOTER_RETRY_ROW = /\A\s*#{RETRY_WAIT}/
 
+    # A row nested under another. A tool's `⎿  Running…` stays on an interrupted
+    # screen, so {#turn_reading} takes no such row for the spinner.
+    NESTED_ROW = /\A\s*⎿/
+
     # The rule that closes the input box. Typed rows are indented, so a rule in a
     # draft is not taken for it.
     CLOSING_RULE = /\A─{3,}/
@@ -105,7 +109,7 @@ module Workspace
       return :clear if retrying?(above, footer)
 
       # With no closing rule on screen the draft can't be told from what is below it.
-      busy = busy_rows?(above, closing_rule ? footer : below) || above.any? { |row| row.match?(GLYPH_SPINNER_ROW) }
+      busy = above.any? { |row| running_row?(row) } || (closing_rule ? footer : below).any? { |row| row.match?(BUSY_WORDS) }
       busy ? :running : :clear
     end
 
@@ -114,6 +118,10 @@ module Workspace
     def busy_row?(screen, kind)
       above, below = rows_around_box(screen, @providers.find { |provider| provider.key == kind }.ready_pattern)
       above.nil? || busy_rows?(above, below)
+    end
+
+    def running_row?(row)
+      row.match?(BUSY_WORDS) || row.match?(GLYPH_SPINNER_ROW) || (row.match?(SPINNER_ROW) && !row.match?(NESTED_ROW))
     end
 
     def retrying?(above, footer)
