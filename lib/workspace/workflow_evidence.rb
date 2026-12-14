@@ -23,6 +23,9 @@ module Workspace
 
     UNSAFE = /[^A-Za-z0-9._-]/
 
+    # A copy's stored name must be a plain file name.
+    NAME = /\A[A-Za-z0-9][A-Za-z0-9._-]*\z/
+
     # A stand-in for the destination file that remembers why a write failed, since the digest
     # reading the source reports any system error as "no such file".
     class Sink
@@ -119,6 +122,44 @@ module Workspace
         # The file was rewritten after the round read it: the copy holds bytes no tally counted.
         entry.merge("problem" => "changed_since_read", "read_sha256" => read[index])
       end
+    end
+
+    # The copy's path when the name is a plain file name and the run's evidence directory is a real directory,
+    # else nil and why: `invalid_name`, or `no_evidence_directory` (absent, a link, or a run id that is not one).
+    # The stored name comes from the run file, so it is never trusted as a path.
+    #
+    # @param run_id [String]
+    # @param name [String] an evidence entry's `name`
+    # @return [Array(String, nil), Array(nil, String)]
+    def copy_path(run_id, name)
+      id = run_id.to_s
+      dir = RunLiveness::ID_PATTERN.match?(id) ? File.join(@dir, id) : nil
+      return [nil, "no_evidence_directory"] unless dir && File.lstat(dir).directory?
+      return [nil, "invalid_name"] unless name.is_a?(String) && NAME.match?(name)
+      [File.join(dir, name), nil]
+    rescue SystemCallError
+      [nil, "no_evidence_directory"]
+    end
+
+    # Reads one evidence copy and checks it against the entry's `sha256`. The bytes are read and hashed through
+    # one handle, so the bytes returned are the bytes checked. A link or a file that is not a regular file reads
+    # as `missing`.
+    #
+    # @param run_id [String]
+    # @param entry [Hash{String=>Object}] an evidence entry (`name`, `sha256`, `problem`, `too_large`)
+    # @param max_bytes [Integer] the most bytes read
+    # @return [Array(String, nil), Array(nil, String)] the bytes (binary) and nil, or nil and the problem:
+    #   `not_copied`, `missing`, `too_large`, `changed`, or a reason of {#copy_path}
+    def read(run_id, entry, max_bytes:)
+      return [nil, "not_copied"] if !entry.is_a?(Hash) || entry["problem"] || entry["too_large"] || !entry["sha256"].is_a?(String)
+      path, problem = copy_path(run_id, entry["name"])
+      return [nil, problem] unless path
+      bytes = String.new(encoding: Encoding::BINARY)
+      content = WorkflowProduced.digest(path, max_bytes: max_bytes, sink: bytes)
+      return [nil, "missing"] unless content
+      return [nil, "too_large"] if content.too_large
+      return [nil, "changed"] unless content.sha256 == entry["sha256"]
+      [bytes, nil]
     end
 
     # Removes a finished run's evidence directory.

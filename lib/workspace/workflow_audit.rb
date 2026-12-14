@@ -25,13 +25,12 @@ module Workspace
     # Entry kinds whose source file in the checkout is compared with the copy.
     SOURCE_KINDS = %w[prompt check_log review].freeze
 
-    NAME = /\A[A-Za-z0-9][A-Za-z0-9._-]*\z/
-
     # @param attempts [Workspace::WorkflowAttempts] reads the run's attempt rows
     # @param dir [String] the evidence directory ({Config#workflow_evidence_dir})
     def initialize(attempts:, dir:)
       @attempts = attempts
       @dir = dir
+      @evidence = WorkflowEvidence.new(dir: dir)
     end
 
     # @param run [WorkflowRun, Hash{String=>Object}] a stored run, going or finished
@@ -109,17 +108,8 @@ module Workspace
       {"status" => (content.sha256 == entry["sha256"]) ? "ok" : "changed", "now_sha256" => content.sha256, "bytes" => content.bytes}
     end
 
-    # The copy's path when the name is a plain file name and the run's evidence directory is a real directory,
-    # else nil and why: `invalid_name`, or `no_evidence_directory` (absent, a link, or a run id that is not one).
-    #
-    # @return [Array(String, nil), Array(nil, String)]
     def copy_path(run, name)
-      dir = directory(run)
-      return [nil, "no_evidence_directory"] unless dir && File.lstat(dir).directory?
-      return [nil, "invalid_name"] unless name.is_a?(String) && NAME.match?(name)
-      [File.join(dir, name), nil]
-    rescue SystemCallError
-      [nil, "no_evidence_directory"]
+      @evidence.copy_path(run.id, name)
     end
 
     def source_status(run, entry)
