@@ -8,7 +8,7 @@ require "digest"
 RSpec.describe Workspace::WorkflowDefinition do
   pins = {
     "bugfix" => {sha256: "0809245135af9b3d3bb4715a8f660b4edabf7d196617bc17e8eed800a5fc532a", resolved_sha256: "0809245135af9b3d3bb4715a8f660b4edabf7d196617bc17e8eed800a5fc532a", to_h: "f67c1cfbafe5018c2f557010fd64564e667af25bb6deb8b34cfe2827d7ebe195"},
-    "deliver" => {sha256: "1765ae7233429c329c0fb39186095e1d6af6ccb513e7d773930369d553c743b3", resolved_sha256: "1758a7a44b8b5c38c36b54a5ab950dc870b3e6f7cfa639054a7a84631423fa53", to_h: "1869ecfbc813ef0228cfeb277c700fed61cc9de196e0ae171b16ac58f4068ef6"},
+    "deliver" => {sha256: "1765ae7233429c329c0fb39186095e1d6af6ccb513e7d773930369d553c743b3", resolved_sha256: "b208e6ccc8825b8ead7bb0c473dd61b5667bf6f6266e5079726bd18cfcee3879", to_h: "d823c504c3a711de04f3cab6686de06ce9e2e7557b29f2b37653dd545f8088bc"},
     "explore-parallel" => {sha256: "55d2085d2fd45d5caae5356c847a66f7f961ade405b507b273cd6a6b3f072e0b", resolved_sha256: "55d2085d2fd45d5caae5356c847a66f7f961ade405b507b273cd6a6b3f072e0b", to_h: "037fa990ee86f5eeab630d2a18a583b4a26545a93f99868e076b4d7d8daa0eac"},
     "explore" => {sha256: "0c9103d9fd3a39c92cafb2a04b11b801793ed3941f810538ba4be1a9fa02f3ae", resolved_sha256: "0c9103d9fd3a39c92cafb2a04b11b801793ed3941f810538ba4be1a9fa02f3ae", to_h: "546c52d5747ccba4ba40c3219df144c0b4ad771e89f1c0d736f2ce42fbacb17e"},
     "investigate" => {sha256: "d8f97197f6618be2d906398c9b56ddb602140d1073aa45de54f1840f3261c71f", resolved_sha256: "d8f97197f6618be2d906398c9b56ddb602140d1073aa45de54f1840f3261c71f", to_h: "2e7f41928cd67fe6de2a63b94091fb7e065cf100d151c4bdd462156746155269"},
@@ -59,6 +59,12 @@ RSpec.describe Workspace::WorkflowDefinition do
 
     expect(run).to eq("workspace step check-ids --prefix R --defined requirements.md --plan-details && workspace step check-ids --prefix AC --defined acceptance.md --plan-details")
     expect(run).not_to include("ruby")
+  end
+
+  it "gives deliver's code_review step no lock, check, proof or failure loop of its own" do
+    step = PresetSimulation.definition("deliver").to_h["steps"].find { |each| each["id"] == "code_review" }
+
+    expect(step.values_at("uses", "status", "require", "on_fail")).to all(satisfy { |value| value.nil? || value.empty? })
   end
 
   it "declares needs on deliver and pr-feedback only" do
