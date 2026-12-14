@@ -451,9 +451,19 @@ RSpec.describe Workspace::CLI::WorkQueue do
       run("show", "3fa9", "--name", "other")
       run("active")
 
-      expect(command).to have_received(:show).with(id: "3fa9", name: "other")
-      expect(command).to have_received(:active).with(name: nil)
+      expect(command).to have_received(:show).with(id: "3fa9", name: "other", project: nil)
+      expect(command).to have_received(:active).with(name: nil, project: nil)
       expect(usage_error("show")).to include("needs an item ID")
+    end
+
+    it "passes --project to show and active, and still refuses it with --name" do
+      run("show", "3fa9", "--project", "api")
+      run("active", "--project")
+
+      expect(command).to have_received(:show).with(id: "3fa9", name: nil, project: "api")
+      expect(command).to have_received(:active).with(name: nil, project: true)
+      expect(usage_error("show", "3fa9", "--name", "a", "--project")).to include("Give only one of --name and --project")
+      expect(usage_error("active", "--name", "a", "--project")).to include("Give only one of --name and --project")
     end
 
     it "wraps the command's Hash in a JSON document under --json" do
@@ -476,7 +486,7 @@ RSpec.describe Workspace::CLI::WorkQueue do
       run("active", "--watch", "--name", "other")
 
       expect(command).to have_received(:watch_list).with(name: nil, project: true, interval: 2.0)
-      expect(command).to have_received(:watch_active).with(name: "other", interval: 2.0)
+      expect(command).to have_received(:watch_active).with(name: "other", project: nil, interval: 2.0)
       expect(command).not_to have_received(:list)
       expect(command).not_to have_received(:active)
     end
@@ -486,7 +496,10 @@ RSpec.describe Workspace::CLI::WorkQueue do
       run("active", "--interval", "3", "--watch")
 
       expect(command).to have_received(:watch_list).with(name: nil, project: nil, interval: 0.5)
-      expect(command).to have_received(:watch_active).with(name: nil, interval: 3.0)
+      expect(command).to have_received(:watch_active).with(name: nil, project: nil, interval: 3.0)
+
+      run("active", "--watch", "--project", "api")
+      expect(command).to have_received(:watch_active).with(name: nil, project: "api", interval: 2.0)
     end
 
     it "exits with a non-zero exit code of the watch" do

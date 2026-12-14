@@ -1754,9 +1754,65 @@ RSpec.describe Workspace::Commands::WorkQueue do
       history.append("id" => "fin00001", "kind" => "workflow", "spec" => {}, "outcome" => "succeeded", "finished_at" => "2026-01-01T00:00:00.000Z")
       expect { command.show(id: "fin0") }.to raise_error(Workspace::Error) { |e|
         expect(e.code).to eq("unknown_queue_item")
-        expect(e.message).to include("`workspace work-queue history show fin00001`")
+        expect(e.message).to include("`workspace work-queue history show fin00001 --name api-w`")
       }
       expect { command.show(id: "zzzz") }.to raise_error(Workspace::Error) { |e| expect(e.message).not_to include("history show") }
+    end
+
+    describe "on a project's queue" do
+      let(:flags) { ["--project", "api"] }
+
+      before { project_stores["api"].add(kind: "workflow", spec: {"workflow" => "rpiv"}, target: "other") }
+
+      it "shows an item by id prefix, with the project, its target and actions that name --project" do
+        id = project_stores["api"].snapshot["items"].first["id"]
+        doc = command.show(id: id[0, 4], project: "api")
+
+        expect(doc).to include("project" => "api")
+        expect(doc).not_to have_key("workspace")
+        expect(doc["item"]).to include("id" => id, "target" => "other", "position" => 1)
+        expect(doc["next_actions"]).to eq([Workspace::NextAction.build("work-queue rm", id, *flags)])
+        expect(output.string).to include("#{id} in project 'api': queued")
+      end
+
+      it "points a finished id at the project's history" do
+        project_stores["api"].history.append("id" => "fin00001", "kind" => "workflow", "spec" => {}, "outcome" => "succeeded", "finished_at" => "2026-01-01T00:00:00.000Z")
+
+        expect { command.show(id: "fin0", project: "api") }.to raise_error(Workspace::Error) { |e|
+          expect(e.code).to eq("unknown_queue_item")
+          expect(e.message).to include("`workspace work-queue history show fin00001 --project api`")
+          expect(e.details["next_actions"]).to eq([Workspace::NextAction.build("work-queue history show", "fin00001", *flags)])
+        }
+      end
+
+      it "does not look in the workspace's own queue" do
+        own = stores["api-w"].snapshot["items"].first["id"]
+
+        expect { command.show(id: own, project: "api") }.to raise_error(Workspace::Error) { |e| expect(e.code).to eq("unknown_queue_item") }
+      end
+
+      it "says nothing is active when no item runs" do
+        doc = command.active(project: "api")
+
+        expect(doc).to include("project" => "api", "item" => nil, "next_actions" => [])
+        expect(output.string).to include("Nothing is active in project 'api'.")
+      end
+
+      it "shows the current item with actions that name --project" do
+        id = project_stores["api"].snapshot["items"].first["id"]
+        project_stores["api"].set_enabled(true)
+        project_stores["api"].transaction do |queue|
+          item = queue.claim_next(claimed_by: {"pid" => 1, "started" => nil})
+          queue.record_run(item["id"], claim: item["claim"], run_id: "r1")
+          queue.hold(item["id"], reason: "gate", detail: nil)
+        end
+        doc = command.active(project: "api")
+
+        expect(doc).to include("project" => "api")
+        expect(doc["item"]).to include("id" => id, "target" => "other")
+        expect(doc["next_actions"].flat_map { |a| a["args"] }).to include("--project", "api")
+        expect(doc["next_actions"].flat_map { |a| a["args"] }).not_to include("--name")
+      end
     end
 
     it "leaves the log line out when an item has no log" do

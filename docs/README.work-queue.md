@@ -9,8 +9,8 @@ workspace work-queue add workflow ID [--ref REF] [--prompt TEXT] [--input K=V]..
 workspace work-queue add go ARG [--text] [--workflow ID] [--input K=V]... [--needs ID[:completed|:merged]]... [OPTIONS]
 workspace work-queue add (--from PATH | --from-run RUN) [--retry-failed] [--dry-run] [--headless] [--on-fail MODE] [--worktree [--base REF]] [--name WORKSPACE | --project [NAME] [--target WS]] [--json]
 workspace work-queue list [--name WORKSPACE | --project [NAME]] [--watch [--interval SECONDS]] [--json]
-workspace work-queue show ITEM [--name WORKSPACE] [--json]
-workspace work-queue active [--name WORKSPACE] [--watch [--interval SECONDS]] [--json]
+workspace work-queue show ITEM [--name WORKSPACE | --project [NAME]] [--json]
+workspace work-queue active [--name WORKSPACE | --project [NAME]] [--watch [--interval SECONDS]] [--json]
 workspace work-queue graph [--name WORKSPACE | --project [NAME]] [--json]
 workspace work-queue rm ITEM... [--name WORKSPACE | --project [NAME]] [--json]
 workspace work-queue move ITEM (--before ID | --after ID | --top | --bottom) [--if-revision N] [--name WORKSPACE] [--json]
@@ -249,7 +249,7 @@ What to do depends on where the needed item came from:
 - **Added by hand.** Queueing it again gives it a new id, and the waiting item still names the old one. Remove the waiting item and add it again with `--needs` and the new id.
 - **No longer needed**, say because you did the work yourself. Remove the waiting item and add it again without the need. For a task, `rm` its item, take the need out of the list's file and add the file with `--from`.
 
-To remove an item from a project's queue, give `rm` the queue: `work-queue rm ITEM --project NAME`.
+To remove an item from a project's queue, give `rm` the queue: `work-queue rm ITEM --project NAME`. `show` and `active` read a project's queue the same way, and the actions they print then name `--project NAME`.
 
 `rm` warns when it removes an item that others need and names them (`needed_item_removed`). `add --needs` warns when a need has already failed (`need_failed`). Both still do what you asked.
 

@@ -373,18 +373,19 @@ module Workspace
       # One pending item in full.
       #
       # @param id [String] an id or unique prefix
-      # @return [Hash] `"workspace"`, `"item"` (`result.log_path` is nil for workflow and go items) and `"next_actions"`
+      # @param project [nil, true, String] as {Workspace::StatusScope#resolve}: the project's own queue
+      # @return [Hash] `"workspace"` or, for a project's queue, `"project"`; `"item"` (`result.log_path` is nil for
+      #   workflow and go items) and `"next_actions"`
       # @raise [Workspace::Error] `unknown_queue_item` or `ambiguous_queue_item`
-      def show(id:, name: nil)
-        workspace = workspace_of(name)
-        store = @store_factory.call(workspace)
+      def show(id:, name: nil, project: nil)
+        owner, label, store, history, flags = queue_of(name, project, "show")
         snapshot = store.snapshot
-        item = find_pending(workspace, id)
+        item = find_pending(store, history, flags, id)
         position = snapshot["items"].index { |i| i["id"] == item["id"] } + 1
         doc = item.merge("position" => position, "what" => what(item), "run_id" => item.dig("result", "run_id"))
         doc = doc.merge(needs_fields(item, need_verdicts(store, snapshot["items"])[snapshot["items"].find { |i| i["id"] == item["id"] }]))
-        print_item(workspace, doc)
-        {"workspace" => workspace, "item" => doc, "next_actions" => item_actions(item, workspace), "warnings" => []}
+        print_item(label, doc, flags)
+        owner.merge("item" => doc, "next_actions" => item_actions(item, flags), "warnings" => [])
       end
 
       # The queue's items with the needs each has and how each need stands, read only. Prints the drawing. A history
@@ -416,16 +417,16 @@ module Workspace
       #
       # @return [Hash] `"workspace"`, `"item"` (nil when none), `"waiting_on"` (`on`, `reason`, `run_id`, `run_state`, `step`)
       #   and `"next_actions"`
-      def active(name: nil)
-        render_active(name, @output)
+      def active(name: nil, project: nil)
+        render_active(name, project, @output)
       end
 
       # {#active} redrawn every `interval` seconds until Ctrl-C.
       #
       # @param interval [Numeric] seconds between frames
       # @return [Hash] `{exit_code: 0}`
-      def watch_active(name: nil, interval: 2)
-        watch(interval) { |io| render_active(name, io) }
+      def watch_active(name: nil, project: nil, interval: 2)
+        watch(interval) { |io| render_active(name, project, io) }
       end
 
       # One line per queue: on, off or paused, the active item and the queued count.
@@ -525,18 +526,18 @@ module Workspace
       end
 
       # The queued item, or the error with a pointer to history when the id is a finished item's.
-      def find_pending(workspace, id)
-        @store_factory.call(workspace).find(id)
+      def find_pending(store, history, flags, id)
+        store.find(id)
       rescue Workspace::Error => e
         raise unless e.code == "unknown_queue_item"
         finished = begin
-          @history_factory.call(workspace).find(id)
+          history.find(id)
         rescue Workspace::Error
           nil
         end
         raise unless finished
-        again = NextAction.build("work-queue history show", finished["id"], "--name", workspace)
-        raise Workspace::Error.new("#{e.message} #{finished["id"]} is a finished item; run `workspace work-queue history show #{finished["id"]}`.",
+        again = NextAction.build("work-queue history show", finished["id"], *flags)
+        raise Workspace::Error.new("#{e.message} #{finished["id"]} is a finished item; run `workspace work-queue history show #{finished["id"]} #{flags.join(" ")}`.",
           code: e.code, details: (e.details || {}).merge("next_actions" => [again]))
       end
 
@@ -559,6 +560,18 @@ module Workspace
         when "requeued" then "#{id} is back in the queue: its start was interrupted before it made a run."
         when "unchanged" then unchanged_sentence(r, workspace)
         else "#{r["outcome"]}#{" #{id}" if id}#{" (#{r["reason"]})" if r["reason"]}"
+        end
+      end
+
+      # What a verb on one queue works with: the document's owner key, the label for a line, the store, its history,
+      # and the flags that address the queue in a command.
+      def queue_of(name, project, word)
+        if project
+          proj, store = project_queue(project, word)
+          [{"project" => proj.name}, "project '#{proj.name}'", store, store.history, queue_flags(proj.name, true)]
+        else
+          workspace = workspace_of(name)
+          [{"workspace" => workspace}, "'#{workspace}'", @store_factory.call(workspace), @history_factory.call(workspace), queue_flags(workspace, false)]
         end
       end
 
@@ -1076,7 +1089,7 @@ module Workspace
         nil
       end
 
-      def item_actions(item, workspace) = WorkQueueItem.item_actions(item, workspace)
+      def item_actions(item, flags) = WorkQueueItem.item_actions(item, flags)
 
       def workspaces_for(name, project)
         return [workspace_of(name)] if project.nil?
@@ -1187,7 +1200,7 @@ module Workspace
                "reason" => item["reason"], "run_id" => item.dig("result", "run_id"), "dedupe_key" => item["dedupe_key"]}
         row["detail"] = item["detail"] if item["detail"]
         row["source"] = item["source"] if item["source"]
-        row.merge(item.slice("worktree", "base", "checkout")).merge(needs_fields(item, verdict))
+        row.merge(item.slice("worktree", "base", "checkout", "target")).merge(needs_fields(item, verdict))
       end
 
       # `needs` and `blocked_by` of an item with needs; `reason` is the verdict too while the item waits. Nothing for an
@@ -1215,20 +1228,20 @@ module Workspace
         end
       end
 
-      def render_active(name, io)
-        workspace = workspace_of(name)
-        items = @store_factory.call(workspace).snapshot["items"]
+      def render_active(name, project, io)
+        owner, label, store, _history, flags = queue_of(name, project, "active")
+        items = store.snapshot["items"]
         item = items.find { |i| WorkQueueStore::CURRENT_STATES.include?(i["state"]) }
         unless item
-          io.puts "Nothing is active in '#{workspace}'."
-          return {"workspace" => workspace, "item" => nil, "waiting_on" => nil, "next_actions" => [], "warnings" => []}
+          io.puts "Nothing is active in #{label}."
+          return owner.merge("item" => nil, "waiting_on" => nil, "next_actions" => [], "warnings" => [])
         end
         waiting = waiting_on(item)
         io.puts "#{item["id"]} #{item["state"]} #{item["kind"]} #{what(item)}"
         io.puts "  waiting on #{waiting["on"]}#{": #{waiting["reason"]}" if waiting["reason"]}"
-        note = WorkQueueItem.detail_text(item, flags: ["--name", workspace])
+        note = WorkQueueItem.detail_text(item, flags: flags)
         io.puts "  #{note}" if note
-        {"workspace" => workspace, "item" => item_row(item, items.index(item) + 1), "waiting_on" => waiting, "next_actions" => item_actions(item, workspace), "warnings" => []}
+        owner.merge("item" => item_row(item, items.index(item) + 1), "waiting_on" => waiting, "next_actions" => item_actions(item, flags), "warnings" => [])
       end
 
       def print_list(queue, io)
@@ -1305,8 +1318,8 @@ module Workspace
         "'#{queue["workspace"]}'"
       end
 
-      def print_item(workspace, item)
-        @output.puts "#{item["id"]} in '#{workspace}': #{item["state"]} #{item["kind"]} #{item["what"]}"
+      def print_item(label, item, flags)
+        @output.puts "#{item["id"]} in #{label}: #{item["state"]} #{item["kind"]} #{item["what"]}"
         @output.puts "  position #{item["position"]}, headless #{item["headless"] ? "yes" : "no"}, on_fail #{item["on_fail"]}, added #{item["added_at"]}"
         task = task_line(item["source"])
         @output.puts "  #{task}" if task
@@ -1315,7 +1328,7 @@ module Workspace
         @output.puts "  run #{item["run_id"]}" if item["run_id"]
         @output.puts "  reason #{item["reason"]}" if item["reason"]
         @output.puts "  it #{needs_line(item["blocked_by"])}" if waiting?(item)
-        note = WorkQueueItem.detail_text(item, flags: ["--name", workspace])
+        note = WorkQueueItem.detail_text(item, flags: flags)
         @output.puts "  #{note}" if note
         @output.puts "  log #{item.dig("result", "log_path")}" if item.dig("result", "log_path")
         @output.puts "  error #{TerminalText.escape(item.dig("result", "error"))}" if item.dig("result", "error")

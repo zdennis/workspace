@@ -154,7 +154,7 @@ RSpec.describe Workspace::Commands::Next do
     end
 
     it "carries a queue item's WorkQueueItem actions through" do
-      actions = Workspace::WorkItems.actions(Workspace::WorkQueueItem.item_actions({"id" => "1", "state" => "queued", "spec" => {}}, "alpha"))
+      actions = Workspace::WorkItems.actions(Workspace::WorkQueueItem.item_actions({"id" => "1", "state" => "queued", "spec" => {}}, ["--name", "alpha"]))
       results["alpha"] = result(item("queue:alpha:1", "queued", actions: actions))
       entry = command.document["workspaces"].first
       expect(entry["items"].first["actions"]).to eq(actions)

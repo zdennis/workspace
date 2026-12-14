@@ -143,7 +143,7 @@ module Workspace
       item("queue:#{workspace}:#{queue_item["id"]}", "queue", workspace, project, WorkQueueItem.summary(queue_item), state,
         {"code" => waiting ? verdict.state : queue_item["state"].to_s, "text" => text, "since" => queue_item["started_at"] || queue_item["added_at"], "source" => "queue"},
         tmux.merge("pane" => nil), blocked_by: waiting ? verdict.blockers.map { |blocker| queue_blocker(blocker) } : [], run: run_id ? {"id" => run_id, "workflow" => nil, "node" => nil, "attempt" => nil, "loops" => {}, "dots" => nil} : nil,
-        actions: WorkItems.actions(WorkQueueItem.item_actions(queue_item, workspace)))
+        actions: WorkItems.actions(WorkQueueItem.item_actions(queue_item, ["--name", workspace])))
     end
 
     def queue_blocker(blocker)

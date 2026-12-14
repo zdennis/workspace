@@ -2283,24 +2283,26 @@ module Workspace
         ]
       },
       "show" => {
-        usage: ["work-queue show ITEM [--name WORKSPACE] [--json]"],
+        usage: ["work-queue show ITEM [--name WORKSPACE | --project [NAME]] [--json]"],
         summary: "Show one queued item in full",
         about: [WQ_ID, "It prints the item's spec, state, run and log path. A finished item is in `work-queue history show`."],
-        options: [NAME_OPT, JSON_OPT],
+        options: [NAME_OPT, WQ_PROJECT_OPT_ACTION, JSON_OPT],
         examples: [
           ["workspace work-queue show 3fa9", "one item by the start of its id"],
           ["workspace work-queue show 3fa9 --name api.worktree-x", "the same in another workspace"],
+          ["workspace work-queue show 3fa9 --project api", "one item of the project's own queue"],
           ["workspace work-queue show 3fa9 --json", "one JSON document, with next actions"]
         ]
       },
       "active" => {
-        usage: ["work-queue active [--name WORKSPACE] [--watch [--interval SECONDS]] [--json]"],
+        usage: ["work-queue active [--name WORKSPACE | --project [NAME]] [--watch [--interval SECONDS]] [--json]"],
         summary: "Show the item that is running and what it waits on",
         about: ["Says `Nothing is active` when no item is starting, active or held. A held item waits on a person; its next actions say how to approve or skip.", "--watch redraws it until Ctrl-C (exit 0); it cannot be combined with --json."],
-        options: [NAME_OPT, WQ_WATCH_OPT, WQ_INTERVAL_OPT, JSON_OPT],
+        options: [NAME_OPT, WQ_PROJECT_OPT_ACTION, WQ_WATCH_OPT, WQ_INTERVAL_OPT, JSON_OPT],
         examples: [
           ["workspace work-queue active", "which item the queue is on, and what it waits for"],
           ["workspace work-queue active --name api.worktree-x", "the same for another workspace"],
+          ["workspace work-queue active --project api", "the same for the project's own queue"],
           ["workspace work-queue active --watch", "follow the running item until Ctrl-C"],
           ["workspace work-queue active --json", "one JSON document, for a script"]
         ]

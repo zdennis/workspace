@@ -22,11 +22,11 @@ module Workspace
     # The next actions one item offers, as {NextAction} entries: what a person can do with it now.
     #
     # @param item [Hash]
-    # @param workspace [String] the queue's workspace
+    # @param flags [Array<String>] the flags that address the item's queue: `["--name", WORKSPACE]` or `["--project", NAME]`
     # @return [Array<Hash>]
-    def self.item_actions(item, workspace)
+    def self.item_actions(item, flags)
       run_id = item.dig("result", "run_id")
-      name = ["--name", workspace]
+      name = flags
       case item["state"]
       when "queued" then [NextAction.build("work-queue rm", item["id"], *name)]
       when "starting" then [NextAction.build("work-queue status", *name)]

@@ -14,8 +14,8 @@ module Workspace
       SUBCOMMANDS = {
         "add" => %i[name project target json top after_current before after headless on_fail worktree base dedupe_key ref prompt input needs text workflow from from_run retry_failed dry_run],
         "list" => %i[name project json watch interval],
-        "show" => %i[name json],
-        "active" => %i[name json watch interval],
+        "show" => %i[name project json],
+        "active" => %i[name project json watch interval],
         "graph" => %i[name project json],
         "rm" => %i[name project json],
         "move" => %i[name json before after top bottom if_revision],
@@ -140,7 +140,7 @@ module Workspace
           opts.separator "Run `workspace work-queue VERB --help` for a verb's options."
           opts.separator ""
           opts.on("--name NAME", "Workspace whose queue to use (default: detected from the current directory)") { |v| take(options, :name, v) }
-          opts.on("--project [NAME]", "list, status and history list: every workspace of a project (read only); add, rm, advance, enable, disable and resume: the project's own queue") { |v| take(options, :project, v || true) }
+          opts.on("--project [NAME]", "list, status and history list: every workspace of a project (read only); show, active, add, rm, advance, enable, disable and resume: the project's own queue") { |v| take(options, :project, v || true) }
           opts.on("--target WS", "add --project: the member workspace to run the item in, or any (the default)") { |v| take(options, :target, v) }
           opts.on("--top", "add: put the item first among the queued ones; move: move it there") { take(options, :top, true) }
           opts.on("--bottom", "move: move the item to the end") { take(options, :bottom, true) }
@@ -193,13 +193,13 @@ module Workspace
           end
         when "show"
           id = one_id(args, label)
-          read(invocation, label, json) { @command.show(id: id, name: name) }
+          read(invocation, label, json) { @command.show(id: id, name: name, project: options[:project]) }
         when "active"
           no_args(args, label)
           if options[:watch]
-            watching(invocation, options) { |interval| @command.watch_active(name: name, interval: interval) }
+            watching(invocation, options) { |interval| @command.watch_active(name: name, project: options[:project], interval: interval) }
           else
-            read(invocation, label, json) { @command.active(name: name) }
+            read(invocation, label, json) { @command.active(name: name, project: options[:project]) }
           end
         when "graph"
           no_args(args, label)

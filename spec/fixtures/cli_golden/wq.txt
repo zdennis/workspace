@@ -17,8 +17,8 @@ Usage: workspace work-queue add workflow ID [--ref REF] [--prompt TEXT] [--input
        workspace work-queue add go ARG [--text] [--workflow ID] [--input K=V]... [--needs ID[:completed|:merged]]... [OPTIONS]
        workspace work-queue add (--from PATH | --from-run RUN) [--retry-failed] [--dry-run] [--headless] [--on-fail MODE] [--worktree [--base REF]] [--name WORKSPACE | --project [NAME] [--target WS]] [--json]
        workspace work-queue list [--name WORKSPACE | --project [NAME]] [--watch [--interval SECONDS]] [--json]
-       workspace work-queue show ITEM [--name WORKSPACE] [--json]
-       workspace work-queue active [--name WORKSPACE] [--watch [--interval SECONDS]] [--json]
+       workspace work-queue show ITEM [--name WORKSPACE | --project [NAME]] [--json]
+       workspace work-queue active [--name WORKSPACE | --project [NAME]] [--watch [--interval SECONDS]] [--json]
        workspace work-queue graph [--name WORKSPACE | --project [NAME]] [--json]
        workspace work-queue rm ITEM... [--name WORKSPACE | --project [NAME]] [--json]
        workspace work-queue move ITEM (--before ID | --after ID | --top | --bottom) [--if-revision N] [--name WORKSPACE] [--json]
@@ -58,7 +58,7 @@ Subcommands:
 Run `workspace work-queue VERB --help` for a verb's options.
 
         --name NAME                  Workspace whose queue to use (default: detected from the current directory)
-        --project [NAME]             list, status and history list: every workspace of a project (read only); add, rm, advance, enable, disable and resume: the project's own queue
+        --project [NAME]             list, status and history list: every workspace of a project (read only); show, active, add, rm, advance, enable, disable and resume: the project's own queue
         --target WS                  add --project: the member workspace to run the item in, or any (the default)
         --top                        add: put the item first among the queued ones; move: move it there
         --bottom                     move: move the item to the end

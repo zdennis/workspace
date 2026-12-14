@@ -14,7 +14,7 @@ RSpec.describe Workspace::WorkQueueItem do
   end
 
   describe ".item_actions" do
-    def argv(item) = described_class.item_actions(item, "alpha").map { |each| [each["action"], *each["args"]] }
+    def argv(item) = described_class.item_actions(item, ["--name", "alpha"]).map { |each| [each["action"], *each["args"]] }
 
     it "offers rm for a queued item" do
       expect(argv("id" => "ab", "state" => "queued")).to eq([["work-queue rm", "ab", "--name", "alpha"]])
@@ -39,7 +39,7 @@ RSpec.describe Workspace::WorkQueueItem do
   it "offers work-queue resume only once nothing is in the way of a failed run" do
     offers = lambda do |reason, problem|
       item = {"id" => "ab", "state" => "held", "reason" => reason, "detail" => {"problem" => problem}, "result" => {"run_id" => "wr_1"}}
-      described_class.item_actions(item, "alpha").map { |each| [each["action"], *each["args"]] }
+      described_class.item_actions(item, ["--name", "alpha"]).map { |each| [each["action"], *each["args"]] }
     end
 
     expect(offers.call("failed_work_on_branch", "cleared").first).to eq(["work-queue resume", "--name", "alpha"])
