@@ -2215,7 +2215,7 @@ module Workspace
           "own (a --ref or go ARG that names a ticket, pull request or branch keeps that one's branch). A new branch starts",
           "from origin's default branch as it is then, or from --base. The worktree stays when the item ends, until",
           "`workspace finish`, `prune` or `kill` removes it.",
-          "With --from or --from-run it queues the tasks of a task list (a JSON file), each after the tasks it needs.",
+          "With --from or --from-run it queues the tasks of a task list (a JSON file). Each waits for the tasks it needs.",
           "The whole list is checked first: any problem queues nothing, prints every problem and exits 1, with",
           "--dry-run too. --from-run reads the `tasks.json` a step of the run wrote, also after its worktree is gone,",
           "and refuses one the run does not stand by. A task already queued or done is left alone, so the same add can",
@@ -2226,7 +2226,7 @@ module Workspace
           "(`completed`, the default) or its commit is also on the default branch (`merged`). Give it more than once",
           "for more needs. A need that has already failed or was removed is warned about at once; the item stays queued",
           "and does not start. A task list gives each task's needs itself, so --needs can't be used with one.",
-          "The format and the refusals are under \"Task lists\" in docs/README.work-queue.md."
+          "See \"Items that need others\" and \"Task lists\" in docs/README.work-queue.md."
         ],
         options: [NAME_OPT,
           ["--project NAME", "The project's own queue (NAME, a member workspace or a path; bare: the project of the current workspace)"],

@@ -78,7 +78,7 @@ Each workspace has its own queue, kept in its state directory, with a log of fin
 
 A queue is off until `work-queue enable`; `add` alone runs nothing. `disable` stops new starts; the running item keeps going and a pass still reads it.
 
-A pass reads the running item and finishes or holds it, or starts the next one when the queue is on, not paused, and no workflow run is going in the workspace. The workspace's [agent daemon](README.agentd.md) runs a pass for a queue with items: after a coding agent's turn ends in the workspace (once the `workflow advance` that turn started has exited, since a run usually finishes there), and on its scan (`agentd.poll_interval`) whenever the queue file or the run it waits on changed, or at least once a minute while an item is current. It starts each pass as its own `workspace work-queue advance --name WORKSPACE` process, so it does exactly what a person's `advance` does, and writes the pass's output to the daemon's log. `enable` and `add` start the daemon when none answers; one that can't be started is a warning on the row (`daemon_not_started`), never a failure. `list` and `status` say whether the daemon is up and warn (`daemon_not_running`) for an enabled queue whose daemon does not answer.
+A pass reads the running item and finishes or holds it, or starts the next one when the queue is on, not paused, and no workflow run is going in the workspace. The next one is the first queued item whose [needs](#items-that-need-others) are met. The workspace's [agent daemon](README.agentd.md) runs a pass for a queue with items: after a coding agent's turn ends in the workspace (once the `workflow advance` that turn started has exited, since a run usually finishes there), and on its scan (`agentd.poll_interval`) whenever the queue file or the run it waits on changed, or at least once a minute while an item is current or a queued one waits for a need. It starts each pass as its own `workspace work-queue advance --name WORKSPACE` process, so it does exactly what a person's `advance` does, and writes the pass's output to the daemon's log. `enable` and `add` start the daemon when none answers; one that can't be started is a warning on the row (`daemon_not_started`), never a failure. `list` and `status` say whether the daemon is up and warn (`daemon_not_running`) for an enabled queue whose daemon does not answer.
 
 `work-queue advance` runs the same pass by hand, for when the daemon is down. `advance` works in the workspace's own checkout, which must be on a branch; only an item with `--worktree` runs elsewhere. Each thing the pass did prints as a sentence. The exit code is 1 when every row of the pass ended badly, 3 when only some did, and 0 otherwise. A row ends badly when a start failed (`launch_failed`), a claim was lost, an item was `interrupted`, or a run `failed` or was `cancelled` and the queue paused for it; a failed or cancelled run under `--on-fail continue` does not count, and neither does an item that is just held. For `cancel --and-continue` the `cancelled` row is not counted. The outcomes and reasons are in [README.json.md](README.json.md#work-queue).
 
@@ -110,9 +110,9 @@ Giving either flag replaces both limits: `enable --max-runs 5` on a queue that a
 
 `--project NAME` (or `--project` alone, for the project of the current workspace) reaches a queue that belongs to the whole project instead of one workspace: one document per project, kept next to the per-workspace ones in the state directory. `add --project` queues into it, `--target WS` pins the item to one member, and the default `target` is `any` — the pass picks. `enable`, `disable`, `resume` and `history show` take the project queue the same way; the action verbs still carry `--name WS` for the workspace whose queue they act on.
 
-`work-queue advance --project` reconciles its current item through the same rules a workspace pass uses, then claims the first queued item whose target is `any` (or a named member) and starts it in the first member, in project order, that exists, has no workflow run going, holds no lock the item's workflow needs, and whose agent daemon answers; none qualifies and the item stays queued, with the reason on the pass's row. A project row names the member an item landed in. Without `--project` nothing changes: a workspace's queue still runs its own items in its own checkout. An item added with `--worktree` is different in both: the member or workspace is only where its start is made from, and it runs in [a worktree of its own](#an-item-with-its-own-worktree). Every member's daemon starts the project's pass the way it starts its own — after a turn ends, and on its scan when what a pass reads changed — and the queue file's lock lets exactly one pass claim at a time; a person's `advance --project` is one more runner over the same pass.
+`work-queue advance --project` reconciles its current item through the same rules a workspace pass uses, then claims the first queued item whose target is `any` (or a named member) and whose [needs](#items-that-need-others) are met, and starts it in the first member, in project order, that exists, has no workflow run going, holds no lock the item's workflow needs, and whose agent daemon answers; none qualifies and the item stays queued, with the reason on the pass's row. A project row names the member an item landed in. Without `--project` nothing changes: a workspace's queue still runs its own items in its own checkout. An item added with `--worktree` is different in both: the member or workspace is only where its start is made from, and it runs in [a worktree of its own](#an-item-with-its-own-worktree). Every member's daemon starts the project's pass the way it starts its own — after a turn ends, and on its scan when what a pass reads changed — and the queue file's lock lets exactly one pass claim at a time; a person's `advance --project` is one more runner over the same pass.
 
-A pass that cannot start anything says why: the queue is `disabled`, `paused`, `empty` or at its limit (`queue_limit_reached`), or a workflow run is going (`run_going`).
+A pass that cannot start anything says why: the queue is `disabled`, `paused`, `empty` or at its limit (`queue_limit_reached`), a workflow run is going (`run_going`), or every queued item it could start [waits for another](#items-that-need-others) (`need_waiting` or `need_failed`).
 
 ### Restarts and reboots
 
@@ -133,7 +133,7 @@ When an item fails or is cancelled, the queue pauses with that reason, unless th
 
 #### `--on-fail continue`
 
-A run that failed on a verdict and has no retry left (a check that ran and failed, an unmet `require:` proof, or a failure the agent reported; its retries are used up, or the failed step has no step to go back to, such as the first one) waits for a person, and under `stop` the item is held and the queue pauses. Under `continue` the pass ends the run as `failed` and goes on, but only when the checkout is as the item found it: the branch the item started on is checked out, HEAD is the commit the run began at, no merge, rebase or similar is unfinished, and nothing is changed or untracked. Then the item finishes `failed` (its `error` names the step and cause), the queue does not pause, and the same pass starts the next item. Items share one branch, so the next one would otherwise run on top of what the failed one left.
+A run that failed on a verdict and has no retry left (a check that ran and failed, an unmet `require:` proof, or a failure the agent reported; its retries are used up, or the failed step has no step to go back to, such as the first one) waits for a person, and under `stop` the item is held and the queue pauses. Under `continue` the pass ends the run as `failed` and goes on, but only when the checkout is as the item found it: the branch the item started on is checked out, HEAD is the commit the run began at, no merge, rebase or similar is unfinished, and nothing is changed or untracked. Then the item finishes `failed` (its `error` names the step and cause), the queue does not pause, and the same pass starts the next item that can start. An item that needs the failed one [stays queued](#when-a-need-fails). Items share one branch, so the next one would otherwise run on top of what the failed one left.
 
 An item added with `--worktree` skips the checkout check: its commits and changes stay in its own worktree, and the next item starts. Use it for a workflow that commits as it goes. The stops under [Holds and pauses](#holds-and-pauses) still hold it.
 
@@ -187,7 +187,7 @@ None of this applies with `--worktree`, which runs nothing in place: `add go ARG
 
 **The branch.** With a ref, or one that `go` reads out of its ARG, the run works on that ref's branch, as `workflow start REF` does. Otherwise the branch is named from the text (the workflow's id when there is none) and the item's id, such as `add-audit-log-3fa9c1d2`.
 
-**The base.** A new branch starts from origin's default branch, or from the local one when there is no `origin`. `--base REF` names another branch, tag or commit, and a local one wins: `--base main` is your local `main`, `--base origin/main` is origin's. A ref's branch that already exists is used as it is, whatever the base.
+**The base.** A new branch starts from origin's default branch, or from the local one when there is no `origin`. `--base REF` names another branch, tag or commit, and a local one wins: `--base main` is your local `main`, `--base origin/main` is origin's. A ref's branch that already exists is used as it is, whatever the base. To start only once another item's work is on the default branch, see [Waiting for a merge](#waiting-for-a-merge).
 
 **A start that is refused** ends the item as `launch_failed` and pauses the queue, under `--on-fail continue` too. `work-queue history show ITEM` gives the message. These are the ones to expect:
 
@@ -202,6 +202,81 @@ None of this applies with `--worktree`, which runs nothing in place: `add go ARG
 In a project's queue, the member that is picked or named by `--target` is only where the start is made from. An item without `--worktree` is never put in a worktree this queue made for another item, unless `--target` names it. The queue knows those worktrees from its items and its history, so one is an ordinary member again once its item's history is gone, after 365 days. It does not know the ones a member's own queue made.
 
 The run's turns end in another workspace, so a workspace's queue starts the next item on its daemon's next scan, not right after the turn.
+
+### Items that need others
+
+An item can name other items of its queue that it needs. A pass starts the first queued item whose needs are met and passes over the ones that still wait, so a waiting item holds nothing back behind it. Items without needs start in queue order.
+
+#### Declaring a need
+
+```sh
+workspace work-queue add workflow rpiv --prompt "Add the CSV writer"      # prints its id, say a1b2c3d4
+workspace work-queue add workflow rpiv --prompt "Add the export button" --needs a1b2
+workspace work-queue add workflow rpiv --prompt "Document the export" --worktree --needs a1b2:merged
+```
+
+`--needs` takes the id, or a unique start of one, of a queued or finished item of the same queue. A workspace's queue and its project's are two queues. Repeat the flag for more needs; the item waits for all of them. In a [task list](#task-lists), a task's `needs` names other tasks of the list, as `"T1"` or as `{"task": "T1", "until": "merged"}`.
+
+An item keeps the needs it was added with. To change them, remove the item and add it again; `move` changes only its place. An `add` that would make items wait for each other is refused with `queue_needs_cycle`.
+
+Items queued by an older version (`work_queue` 7 or lower in `workspace capabilities`) have no needs, even those from a task list with `needs`. They start in queue order. To make them wait, `rm` them and add the list again.
+
+#### What meets a need
+
+| `until` | The need is met once |
+|---------|----------------------|
+| `completed` (the default) | the needed item has finished as `succeeded` |
+| `merged` | it has finished as `succeeded` and its run's final commit is on the default branch |
+
+Only `succeeded` counts. An item you `skip` or `cancel` does not meet a need, even when its work is good.
+
+#### When a need fails
+
+A queued item reads `need_failed` when an item it needs:
+
+- finished as `failed`, `cancelled`, `skipped`, `interrupted` or `launch_failed`
+- was taken out with `rm`
+- is gone from the history, through `history clear` or after 365 days
+- succeeded with no commit recorded, for a `merged` need: it finished before `work-queue` recorded commits, or its checkout could not be read
+
+The item stays queued and does not start until you act. It does not pause the queue, and the items after it go on. (The needed item's own failure still pauses the queue, unless that item has `--on-fail continue`.) This is new for task lists: under `--on-fail continue` a task used to start even when one it needs had failed.
+
+Only the items that need the failed one directly read `need_failed`. When A failed, B needs A and C needs B, C reads `need_waiting`, on B.
+
+What to do depends on where the needed item came from:
+
+- **A task list.** Add the list again with `--retry-failed`. The failed task gets a new item, and the tasks that need it wait for that one. An item added with `--needs` on a task's item follows the retry too.
+- **Added by hand.** Queueing it again gives it a new id, and the waiting item still names the old one. Remove the waiting item and add it again with `--needs` and the new id.
+- **No longer needed**, say because you did the work yourself. Remove the waiting item and add it again without the need. For a task, `rm` its item, take the need out of the list's file and add the file with `--from`.
+
+`rm` warns when it removes an item that others need and names them (`needed_item_removed`). `add --needs` warns when a need has already failed (`need_failed`). Both still do what you asked.
+
+#### Waiting for a merge
+
+Use `merged` when an item must start from the needed item's work and that work gets there through the default branch. An item with `--worktree` is the usual case: its new branch starts from origin's default branch, and a need that is only `completed` does not put the work there. The other way is `--base` with the needed item's branch, which needs no merge. Items that run in the same checkout, one after another, find the earlier work there already.
+
+A pass looks for the merge only when it could start something: no item is running and the queue is on and not paused. It looks in the checkout's own copy of the default branch first, and fetches that branch from `origin` when the commit is not there. Without an `origin` it looks at the local `main` or `master`. While an item waits, the agent daemon starts a pass about once a minute, so expect a minute or so between the merge and the start. The needed item's branch and worktree may be gone by then. A merge that a pass has seen stays met.
+
+These limits are worth knowing before you choose `merged`:
+
+- **A squash or rebase merge never counts.** It puts new commits on the default branch, and the pass looks for the one the run made. The item goes on waiting, and `list` names the commit. Remove the item and add it again with a need on `completed`, or without one.
+- **Commits made after the run ended are not seen.** The final commit is the one checked out when the run's last step ended. If you push fixes to the branch later, the item can start once the run's own commit is merged, with or without them.
+- **A run that committed nothing** is judged by the commit it ended on. That one may be on the default branch already, and then the need is met at once.
+
+When the fetch fails, the item keeps waiting and `work-queue advance` says why (`problem` in its JSON). A queue fetches at most once in 30 seconds, so a pass right after a failed one does not try again and gives no reason. If origin renamed its default branch, the message names the fix to run in the checkout: `git remote set-head origin --auto`.
+
+#### Why an item waits
+
+`list` prints a line below its table for each item that waits, and `show ITEM` prints the same line:
+
+```text
+b2c3d4e5: it needs a1b2c3d4 (Add the writer) to succeed; it is active
+c3d4e5f6: it needs a1b2c3d4 (Add the writer) on the default branch; commit 1a2b3c4d is not there yet
+```
+
+For a need that failed, the line says how it failed and what helps. `advance` says the same of the first waiting item when nothing could start. [`graph`](#reading-the-queue) draws every item with its needs, and [`workspace work`](README.work.md#queue-items-with-needs) names what each waiting item of a workspace's queue is blocked by; it does not list a project's queue, so use `list --project` or `graph --project` there.
+
+`list`, `show`, `graph` and `work` run no git. A merge reads as not there yet until a pass has seen it. When the history can't be read, `list` and `show` leave out the lines that depend on it. The fields for a script are `reason` and `blocked_by`, in [README.json.md](README.json.md#work-queue).
 
 ### Task lists
 
@@ -237,7 +312,7 @@ A task list is a JSON file of tasks to queue together. `add --from PATH` reads o
 }
 ```
 
-These are queued as T1, T3, T2: list order, except that a task comes after the ones it needs.
+These are queued as T1, T3, T2: list order, except that a task comes after the ones it needs. T2 then starts only once T1 and T3 have succeeded.
 
 The keys of the list:
 
@@ -258,7 +333,7 @@ The keys of a task:
 | `workflow` | unless the list has one | A workflow id, looked up from the queue's checkout (for a project's queue, from the `--target` member's, else the project's first member's) |
 | `inputs` | no | An object of the workflow's other inputs, each value a string. Every required input must be here, also one that `--here` could fill from the branch |
 | `worktree` | no | `true` or `false`, in place of the list's: whether this task runs in a worktree of its own. `--worktree` still makes it one when this is `false`. Only `true` or `false` is taken |
-| `needs` | no | An array of the tasks in this list that this one waits for. Each is a task's id (`"T1"`), which waits until that task has succeeded, or an object such as `{"task": "T1", "until": "merged"}`. `until` is `completed` (the same as the id alone, and the default) or `merged`: the task has succeeded and its commit is on the default branch. One task given with both, any other key, and a cycle are refused |
+| `needs` | no | An array of the tasks in this list that this one [waits for](#items-that-need-others). Each is a task's id (`"T1"`) or an object such as `{"task": "T1", "until": "merged"}`, where `until` is `completed` (the default, and what the id alone means) or `merged`. One task given with both, any other key, and a cycle are refused |
 | `title` | no | A short name, shown by `add` and `show` |
 | `size` | no | `S`, `M` or `L`, shown by `show`. It changes nothing about the run |
 
@@ -278,12 +353,11 @@ Any other key is refused, and so are a file over 1 MiB and text that is not UTF-
 | ended any other way (`failed`, `cancelled`, `skipped`, `interrupted` or `launch_failed`) | not queued (`not_queued`), with the command that queues it again: the same `add` with `--retry-failed` |
 
 - The queue knows a task by the ids of the list and the task, not by its text. To run a task whose text you changed after it was queued or succeeded, give it a new id.
-- Tasks already queued are not moved, even when you changed their `needs` or gave them a new task to need. A new task goes before the queued tasks that need it, which can put it before one it needs itself. Check the order with `work-queue list` and fix it with `work-queue move`.
+- Tasks already queued are not moved and keep the needs they were added with, even when you changed their `needs` in the file or gave them a new task to need. To give a queued task its new needs, `rm` its item and add the list again.
+- A new task stores its needs as the file gives them, also when one of them is `not_queued`. It is queued, reads `need_failed` and the answer names the need.
 - A task taken out with `work-queue rm` before it ever ended, or whose history is gone (`history clear`, or the 365-day limit), is new to the queue, so the next `add` queues it again.
 - Each queue has its own history. The same list added to another workspace's queue, or to the project's, is queued there too.
 - The `work-queue add` that `history show --json` offers queues the text as a plain item, outside its list. Use `--retry-failed` to run a task again as part of the list.
-
-`needs` sets the order and nothing more. With `--on-fail continue` a task starts even when one it needs failed. The same holds for a new task whose need is `not_queued`: it is queued, and the answer names the need. A project's queue starts tasks in this order, but its members run them at the same time, so a task can start before the one it needs is done. A task with a worktree has the work of a task it needs only if that work is on origin's default branch (or the `--base`) when it starts; the queue does not wait for the merge.
 
 #### A list from a run
 
@@ -325,13 +399,15 @@ A list that is taken can still come with warnings, each with a [code](README.jso
 
 ### Reading the queue
 
-`list` prints one row per item (position, id, state, kind, what it runs, headless and age, plus a TASK column of `LIST/TASK` when an item came from a [task list](#task-lists)) and a footer: on, off or paused, and why. `show` prints one item: a line with its id, state, kind and what it runs, a line with its position, whether it is headless, its `on_fail` and when it was added, and, where set, one line each for its task (with its title, size and where its list came from), worktree (workspace, branch and path, once its start has chosen them), run id, reason, what is in the way (read from the held item's detail: the commits, changed paths, branch or moved HEAD, or the step of a gate with its `workflow approve RUN --step STEP`), log path and error. `active`, `status`, `list` and the sentence `advance` prints say the same about a held item. An item with `needs` also shows, below the table of `list` and in `show`, one line for each queued item that waits: what it needs and how that stands, such as `it needs a1b2c3d4 (Add the writer) to succeed; it is active`, `it needs b2c3d4e5 on the default branch; commit 1a2b3c4d is not there yet`, or, for a need that failed, why and how to go on. `list` and `show` run no git, so a merge that no pass has seen yet reads as not there yet; the next pass looks. When the history can't be read, these lines are left out and the rest is printed. A pass that starts nothing because of needs says the same, plus why the default branch could not be checked, if so. The JSON rows are in [JSON](README.json.md). A finished item is in `history show`. `active` prints the item that is starting, active or held and what it waits on, or `Nothing is active`. `status` prints one line per queue: on, off or paused, the active item and how many are queued. With `--project`, `status` reads every workspace's queue of the project plus the project's own, and `history show` finds the item in the project's history when no workspace's has it.
+`list` prints one row per item (position, id, state, kind, what it runs, headless and age, plus a TASK column of `LIST/TASK` when an item came from a [task list](#task-lists)) and a footer: on, off or paused, and why. `show` prints one item: a line with its id, state, kind and what it runs, a line with its position, whether it is headless, its `on_fail` and when it was added, and, where set, one line each for its task (with its title, size and where its list came from), worktree (workspace, branch and path, once its start has chosen them), run id, reason, what is in the way (read from the held item's detail: the commits, changed paths, branch or moved HEAD, or the step of a gate with its `workflow approve RUN --step STEP`), log path and error. `active`, `status`, `list` and the sentence `advance` prints say the same about a held item. The JSON rows are in [JSON](README.json.md). A finished item is in `history show`. `active` prints the item that is starting, active or held and what it waits on, or `Nothing is active`. `status` prints one line per queue: on, off or paused, the active item and how many are queued. With `--project`, `status` reads every workspace's queue of the project plus the project's own, and `history show` finds the item in the project's history when no workspace's has it.
+
+`list` and `show` also say what a queued item waits for; see [Why an item waits](#why-an-item-waits).
 
 `move` takes exactly one of `--before`, `--after`, `--top` and `--bottom`. The running item cannot move (`item_active`), and moving an item to where it is says `unchanged`. `--if-revision N` guards against someone else changing the queue: it fails with `stale_revision` unless the queue is at revision N. `list --json` gives the revision.
 
 `history list` shows finished items oldest first; `history show` prints one with its spec, and its next action is the `work-queue add` that queues it again. `history clear` takes exactly one of `--before DATE` and `--all`, asks first unless `--yes`, and under `--json`, `--no-input` or without a terminal fails with `confirmation_required` instead of asking.
 
-`graph [--name WS | --project [NAME]]` draws the queue in order, with a line under each item for each need. An item that others need and that has finished or is gone comes first, once, marked `✓` or `✗`. A queued item that waits for a need is `◆` `need_waiting`, or `need_failed` when the need ended without succeeding. A `merged` need says it must be on the default branch, with the short commit while it is not; `graph` does no git check, so a commit not recorded as met reads as not there yet. When the history can't be read, only the needs that depend on it show as `unknown`. `--json` gives `nodes` and `edges` (see `docs/README.json.md`).
+`graph [--name WS | --project [NAME]]` draws the queue in order, with a line under each item for each need. An item that others need and that has finished or is gone comes first, once, marked `✓` or `✗`. A queued item that waits for a need is `◆` `need_waiting`, or `need_failed` when the need ended without succeeding. A `merged` need says it must be on the default branch, with the short commit while it is not; `graph` does no git check, so a commit not recorded as met reads as not there yet. When the history can't be read, only the needs that depend on it show as `unknown`. `--json` gives `nodes` and `edges` (see [README.json.md](README.json.md#work-queue)).
 
 ### Watching a queue
 
@@ -374,6 +450,11 @@ workspace work-queue add go --text "Fix the flaky login spec" --on-fail continue
 
 # Run the item in a worktree of its own, and go on past a failure whatever it left there
 workspace work-queue add workflow rpiv --prompt "Add audit log" --worktree --on-fail continue
+
+# Start the second item only once the first has succeeded (a1b2 is the first one's id)
+workspace work-queue add workflow rpiv --prompt "Add the CSV writer"
+workspace work-queue add workflow rpiv --prompt "Add the export button" --needs a1b2
+workspace work-queue graph
 
 # Queue a task list: check it, then add it
 workspace work-queue add --from tasks.json --dry-run
