@@ -40,11 +40,12 @@ RSpec.describe Workspace::BundlePlanner do
     end
   end
   let(:gh) { ->(*, **) { raise "no gh call expected" } }
+  let(:parts_in_use) { Workspace::BundlePartsInUse.new(catalog: Workspace::WorkflowCatalog.new(config: config, bundles: -> { store.workflow_dirs })) }
   let(:planner) do
     described_class.new(store: store, fetcher: Workspace::BundleFetcher.new(runner: gh, home: @root), library_installer: library_installer,
       project_defaults: Workspace::ProjectDefaults.new(config: nil, git: git, repo_remote: nil, project_settings: settings),
       project_settings: settings, needs: Workspace::WorkflowNeeds.new(git: git, library: library, features: {"workflow" => 3}),
-      workflow_project: workflow_project, git: git, config: config, workflow_sources: -> { [] })
+      workflow_project: workflow_project, git: git, config: config, parts_in_use: parts_in_use, workflow_sources: -> { [] })
   end
   let(:files) do
     {
@@ -367,6 +368,28 @@ RSpec.describe Workspace::BundlePlanner do
       expect(planned.command_changes).to eq([])
       expect(planned.warnings).to eq([])
       expect(plan(refresh: true, expected_id: "team")).not_to be_record_change
+    end
+
+    it "warns when the person's workflows build on a workflow or step library the new version dropped" do
+      put(File.join(config_dir, "workflows"), "mine.yml" => "extends: ship\n", "other.yml" => "steps:\n  lint:\n    import: lint\n")
+      expect(plan.warnings).to eq([])
+      FileUtils.rm([File.join(bundle, "workflows/ship.yml"), File.join(bundle, "workflows/steps/lint.yml")])
+      put(bundle, "workflows/new.yml" => workflow("bin/new"))
+
+      expect(plan.warnings).to eq([
+        {"code" => "bundle_part_in_use", "message" => "mine extends the workflow ship, directly or through another, which the new version of this bundle no longer holds."},
+        {"code" => "bundle_part_in_use", "message" => "other imports the step library lint, which the new version of this bundle no longer holds."}
+      ])
+    end
+
+    it "doesn't warn about the bundle's own workflows, which change with it, nor about what extends only those" do
+      put(File.join(config_dir, "workflows"), "mine.yml" => "extends: kid\n")
+      put(bundle, "workflows/kid.yml" => "extends: ship\n")
+      install
+      FileUtils.rm(File.join(bundle, "workflows/ship.yml"))
+      put(bundle, "workflows/kid.yml" => workflow("bin/kid"))
+
+      expect(plan.warnings).to eq([])
     end
 
     it "plans only a record change for a new version of the same files elsewhere" do

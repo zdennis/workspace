@@ -73,7 +73,7 @@ A bundle at the root of a repository is not accepted: `acme/bundles` alone is re
 - **Library entries** are written to the global library.
 - **Settings** are written to the settings of the project you are in. Run the install inside that project's checkout; elsewhere, a bundle with settings is refused (`bundle_project_unknown`). A checkout is a project once workspace has a config for it: [`workspace add PATH`](README.add.md) writes one.
 
-Run the same command again to update. Files the new version dropped are deleted, unless you edited them. When nothing is different, nothing is written. If an install was interrupted, the same command finishes it.
+Run the same command again to update. Files the new version dropped are deleted, unless you edited them; a warning (`bundle_part_in_use`) names each of your workflows that extends or imports one of those. When nothing is different, nothing is written. If an install was interrupted, the same command finishes it.
 
 [`workspace self-update`](README.self-update.md#bundles) does the same for every installed bundle, from any directory. It does not put back a setting you took out. It updates the settings in every project that has them, and also looks at the project of the checkout you installed the bundle from: when a new version is the first one with settings, they are written there.
 
@@ -255,7 +255,7 @@ Each part's `outcome` is `removed`, `kept` (you changed it, or it can't be read)
 | `commands` | `place`, `change` (`new`, `changed` or `removed`), `old` and `new` |
 | `backups` | Paths of the settings files copied aside |
 
-Warnings are in the document's `warnings`, each with `code` and `message`: `bundle_setting_kept`, `bundle_source_changed` (the bundle was installed from another source before) and `shadowed` (two places have a workflow of the same id, or a step library of the same name).
+Warnings are in the document's `warnings`, each with `code` and `message`: `bundle_setting_kept`, `bundle_source_changed` (the bundle was installed from another source before), `bundle_part_in_use` (your workflows build on a part this version dropped) and `shadowed` (two places have a workflow of the same id, or a step library of the same name).
 
 A refusal for commands is the error document, with `--yes` in `retry.flags`. Its `details` have `prompt` (the question to put to a person), `bundle` (the id), `source`, `ref`, `commit`, and `commands`, with every new and changed one.
 

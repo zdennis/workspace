@@ -15,8 +15,6 @@ module Workspace
     SHARED = "shared".freeze
     ABSENT = "absent".freeze
 
-    IN_USE_CODE = "bundle_part_in_use".freeze
-
     # What to do about one project's settings. `existing` is the name its settings file has, nil when there is none;
     # `file` is one of the `file` outcomes of {BundleRemover#remove}.
     ProjectUndo = Data.define(:name, :entry, :existing, :path, :current, :result, :file)
@@ -29,13 +27,13 @@ module Workspace
     # @param library_installer [Workspace::LibrarySourceInstaller] deletes the library entries
     # @param project_settings [Workspace::ProjectSettings]
     # @param settings_file [Workspace::BundleSettingsFile]
-    # @param catalog [Workspace::WorkflowCatalog] finds the workflows that extend the bundle's
-    def initialize(store:, library_installer:, project_settings:, settings_file:, catalog:)
+    # @param parts_in_use [Workspace::BundlePartsInUse] names what outside the bundle builds on its workflows
+    def initialize(store:, library_installer:, project_settings:, settings_file:, parts_in_use:)
       @store = store
       @library_installer = library_installer
       @project_settings = project_settings
       @settings_file = settings_file
-      @catalog = catalog
+      @parts_in_use = parts_in_use
     end
 
     # Holds the install lock throughout. Every file is read before the first one is changed.
@@ -63,7 +61,7 @@ module Workspace
         projects = record["projects"].sort.map { |name, entry| undo(name, entry) }
         workflows = workflow_rows(record)
         steps = step_rows(id)
-        warnings = extended_warnings(id, workflows) + imported_warnings(id, steps)
+        warnings = in_use_warnings(id, workflows, steps)
         # The null device holds no entries, so every recorded one counts as dropped.
         library = @library_installer.check_directory(File::NULL, owned: record["library"]).rows
         unless dry_run
@@ -100,28 +98,10 @@ module Workspace
       end
     end
 
-    # Those of the bundle itself go with it. One of the person's that is found before the bundle's stays in effect,
-    # unless it builds on the bundle's.
-    def extended_warnings(id, workflows)
-      names = workflows.select { |row| row["outcome"] == REMOVED }.map { |row| row["name"] }
-      layer = WorkflowCatalog.bundle_layer(id)
-      names.filter_map do |name|
-        own = (@catalog.locate(name)&.first == layer) ? [] : [name]
-        next if own.any? && !@catalog.extends_own_id_in?(name, layer)
-        children = own + (@catalog.extended_by(name) - names)
-        next if children.empty?
-        {"code" => IN_USE_CODE, "message" => "#{children.join(", ")} #{(children.size == 1) ? "extends" : "extend"} the workflow #{name}, directly or through another, which this bundle holds."}
-      end
-    end
-
-    def imported_warnings(id, steps)
-      steps.filter_map do |step|
-        path = File.join(@store.current_snapshot_dir(id), "workflows", "steps", "#{step["name"]}.yml")
-        users = @catalog.importers_of(path).reject { |each| each["source"] == WorkflowCatalog.bundle_layer(id) }
-          .map { |each| each["project"] ? "#{each["id"]} (project #{each["project"]})" : each["id"] }
-        next if users.empty?
-        {"code" => IN_USE_CODE, "message" => "#{users.join(", ")} #{(users.size == 1) ? "imports" : "import"} the step library #{step["name"]}, which this bundle holds."}
-      end
+    def in_use_warnings(id, workflows, steps)
+      dir = @store.current_snapshot_dir(id)
+      @parts_in_use.warnings(id, dir: dir && File.join(dir, "workflows"), workflows: workflows.select { |row| row["outcome"] == REMOVED }.map { |row| row["name"] },
+        steps: steps.map { |row| row["name"] }, holder: "this bundle holds")
     end
 
     # The record doesn't name the step libraries, so the snapshot does.

@@ -42,11 +42,12 @@ RSpec.describe Workspace::BundleInstaller do
   let(:commit) { +("a" * 40) }
   let(:gh) { ->(*, **) { raise "no gh call expected" } }
   let(:fetcher) { Workspace::BundleFetcher.new(runner: gh, home: @root) }
+  let(:parts_in_use) { Workspace::BundlePartsInUse.new(catalog: Workspace::WorkflowCatalog.new(config: config, bundles: -> { store.workflow_dirs })) }
   let(:planner) do
     Workspace::BundlePlanner.new(store: store, fetcher: fetcher, library_installer: library_installer,
       project_defaults: Workspace::ProjectDefaults.new(config: nil, git: git, repo_remote: nil, project_settings: settings),
       project_settings: settings, needs: Workspace::WorkflowNeeds.new(git: git, library: library, features: {"workflow" => 3}),
-      workflow_project: workflow_project, git: git, config: config, workflow_sources: -> { [] })
+      workflow_project: workflow_project, git: git, config: config, parts_in_use: parts_in_use, workflow_sources: -> { [] })
   end
   let(:times) { [Time.utc(2026, 12, 14, 18), Time.utc(2026, 12, 15, 18), Time.utc(2026, 12, 16, 18)] }
   let(:installer) do
@@ -492,7 +493,7 @@ RSpec.describe Workspace::BundleInstaller do
     describe "of a bundle whose removal stopped partway" do
       def remover(store)
         Workspace::BundleRemover.new(store: store, library_installer: library_installer, project_settings: settings, settings_file: settings_file,
-          catalog: Workspace::WorkflowCatalog.new(config: config, bundles: -> { store.workflow_dirs }))
+          parts_in_use: parts_in_use)
       end
 
       before do

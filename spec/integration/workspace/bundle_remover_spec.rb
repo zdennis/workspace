@@ -49,7 +49,8 @@ RSpec.describe Workspace::BundleRemover do
   def settings_path(project = "shop") = settings.project_config_path(project)
 
   def remover_with(**changed)
-    described_class.new(store: store, library_installer: library_installer, project_settings: settings, settings_file: settings_file, catalog: catalog, **changed)
+    described_class.new(store: store, library_installer: library_installer, project_settings: settings, settings_file: settings_file,
+      parts_in_use: Workspace::BundlePartsInUse.new(catalog: catalog), **changed)
   end
 
   def put(path, text)
@@ -382,6 +383,14 @@ RSpec.describe Workspace::BundleRemover do
     it "is named when the person's own of the same id builds on it" do
       put(File.join(@root, "config/workflows/ship.yml"), "extends: ship\n")
       expect(remover.remove("team", dry_run: true)["warnings"].map { |each| each["message"] }).to eq(["ship extends the workflow ship, directly or through another, which this bundle holds."])
+    end
+
+    it "names the person's own one that is in effect, though the bundle holds its id too" do
+      put(File.join(store.current_snapshot_dir("team"), "workflows/deploy.yml"), "title: Deploy\n")
+      store.save(store.find("team").merge("workflows" => store.find("team")["workflows"].merge("deploy" => {"digests" => ["d"]})))
+      put(File.join(@root, "config/workflows/deploy.yml"), "extends: ship\n")
+
+      expect(remover.remove("team", dry_run: true)["warnings"].map { |each| each["message"] }).to eq(["deploy extends the workflow ship, directly or through another, which this bundle holds."])
     end
 
     it "is joined by a step library that others import" do

@@ -145,10 +145,11 @@ module Workspace
     # @param workflow_project [Workspace::WorkflowProject] names the project of a directory
     # @param git [Workspace::Git] finds the checkout of a directory
     # @param config [Workspace::Config] names the directories of the person's and the shipped definitions
+    # @param parts_in_use [Workspace::BundlePartsInUse] names what outside the bundle builds on a part an update drops
     # @param workflow_sources [#call, nil] the directories of the listed workflow sources, as {WorkflowCatalog} takes them
     # @param contents [Workspace::BundleContents]
     # @param commands [Workspace::BundleCommands]
-    def initialize(store:, fetcher:, library_installer:, project_defaults:, project_settings:, needs:, workflow_project:, git:, config:,
+    def initialize(store:, fetcher:, library_installer:, project_defaults:, project_settings:, needs:, workflow_project:, git:, config:, parts_in_use:,
       workflow_sources: nil, contents: BundleContents.new, commands: BundleCommands.new)
       @store = store
       @fetcher = fetcher
@@ -159,6 +160,7 @@ module Workspace
       @workflow_project = workflow_project
       @git = git
       @config = config
+      @parts_in_use = parts_in_use
       @workflow_sources = workflow_sources
       @contents = contents
       @commands = commands
@@ -257,7 +259,8 @@ module Workspace
       recorded = records.find { |each| each["id"] == manifest.id }
       others = records - [recorded]
       workflow_dir = File.join(staged, "workflows")
-      check = workflow_check(manifest.id, staged)
+      catalog = staged_catalog(manifest.id, staged)
+      check = WorkflowSourceCheck.new(catalog: catalog, layer: WorkflowCatalog.bundle_layer(manifest.id))
       defaults, problems = read_defaults(staged)
       problems += workflow_problems(check, workflow_dir, staged)
       commands = commands_of(staged, problems)
@@ -270,13 +273,21 @@ module Workspace
       snapshot = @store.current_snapshot_dir(manifest.id)
       digest = LibraryStore.digest(staged)
       workflows = workflow_rows(workflow_dir, snapshot && File.join(snapshot, "workflows"))
+      steps = workflow_rows(File.join(workflow_dir, "steps"), snapshot && File.join(snapshot, "workflows/steps"))
       Plan.new(manifest: manifest, source: fetched.source, ref: fetched.ref, commit: fetched.commit,
         checkout: (refresh && recorded) ? recorded["checkout"] : place.checkout,
         staged: staged, digest: digest, recorded: recorded, snapshot_change: digest != digest_of(snapshot),
-        workflows: workflows, steps: workflow_rows(File.join(workflow_dir, "steps"), snapshot && File.join(snapshot, "workflows/steps")),
+        workflows: workflows, steps: steps,
         library: library, projects: projects, skipped_projects: skipped,
         commands: commands, command_changes: BundleCommands.changes(accepted_commands(recorded), commands),
-        warnings: source_warnings(recorded, fetched) + check.shadowing(workflow_dir, workflows.select(&:digest).map(&:name)))
+        warnings: source_warnings(recorded, fetched) + check.shadowing(workflow_dir, workflows.select(&:digest).map(&:name)) +
+          dropped_warnings(manifest.id, snapshot, catalog, workflows, steps))
+    end
+
+    def dropped_warnings(id, snapshot, after, *rows)
+      workflows, steps = rows.map { |each| each.select { |row| row.outcome == :removed }.map(&:name) }
+      @parts_in_use.warnings(id, dir: snapshot && File.join(snapshot, "workflows"), workflows: workflows, steps: steps,
+        after: after, holder: "the new version of this bundle no longer holds")
     end
 
     # Starting to remove a bundle takes the yes back.
@@ -285,10 +296,9 @@ module Workspace
     end
 
     # Reads the staged definitions in the place they will have, beside every other layer.
-    def workflow_check(id, staged)
+    def staged_catalog(id, staged)
       dirs = @store.workflow_dirs.merge(id => File.join(staged, "workflows")).sort.to_h
-      catalog = WorkflowCatalog.new(config: @config, sources: @workflow_sources, bundles: -> { dirs })
-      WorkflowSourceCheck.new(catalog: catalog, layer: WorkflowCatalog.bundle_layer(id))
+      WorkflowCatalog.new(config: @config, sources: @workflow_sources, bundles: -> { dirs })
     end
 
     def workflow_problems(check, dir, staged)

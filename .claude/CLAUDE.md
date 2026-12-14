@@ -310,6 +310,7 @@ New per-file detail goes there, never here.
 - `lib/workspace/bundle_fetcher.rb` — Copies a whole bundle, from GitHub at one commit or a local directory, into a staging directory.
 - `lib/workspace/bundle_commands.rb` — Lists every command a bundle holds, by place, and what changed between two lists.
 - `lib/workspace/bundle_settings.rb` — Pure merge and undo of a bundle's settings in one project's settings.
+- `lib/workspace/bundle_parts_in_use.rb` — Names the workflows outside a bundle that build on parts a removal or an update takes away.
 - `lib/workspace/bundle_planner.rb` — Stages a bundle, checks it whole and plans what an install changes, without installing.
 - `lib/workspace/bundle_settings_file.rb` — Writes or deletes a project's settings file for a bundle, under its lock, unless it changed.
 - `lib/workspace/bundle_installer.rb` — Installs a bundle under the install lock: plan, command gate, then library, snapshot and settings.

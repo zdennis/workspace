@@ -130,6 +130,22 @@ RSpec.describe "workspace bundle through build_cli" do
     expect(JSON.parse(out)).to include("code" => "bundle_forbidden", "details" => {"problems" => [include("key" => "notes.default_dir")]})
   end
 
+  it "warns, on an install and in self-update, that your workflow extends one the new version dropped" do
+    team = File.join(@home, "team")
+    write_bundle(team)
+    workspace("bundle", "install", "./team", "--yes")
+    mine = File.join(@home, ".config", "workspace", "workflows", "mine.yml")
+    FileUtils.mkdir_p(File.dirname(mine))
+    File.write(mine, "extends: ship\n")
+    File.delete(File.join(team, "workflows/ship.yml"))
+    warning = "mine extends the workflow ship, directly or through another, which the new version of this bundle no longer holds."
+
+    out, err, status = workspace("bundle", "install", "./team", "--dry-run")
+    expect([out + err, status]).to match([include("Warning: #{warning}"), 0])
+    out, = workspace("self-update", "--json")
+    expect(out).to include("bundle_part_in_use", warning)
+  end
+
   it "reads a GitHub bundle through the injected runner, and puts a refusal on stdout as one document" do
     out, err, status = workspace("bundle", "install", "acme/bundles/team", "--json")
 

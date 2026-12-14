@@ -307,6 +307,7 @@ require_relative "workspace/bundle_contents"
 require_relative "workspace/bundle_fetcher"
 require_relative "workspace/bundle_commands"
 require_relative "workspace/bundle_settings"
+require_relative "workspace/bundle_parts_in_use"
 require_relative "workspace/bundle_planner"
 require_relative "workspace/bundle_settings_file"
 require_relative "workspace/bundle_installer"
@@ -1694,12 +1695,13 @@ module Workspace
     project_defaults_command = Commands::ProjectDefaults.new(project_defaults: project_defaults, project_settings: project_settings,
       workspace_checkout: workspace_checkout, file_backup: file_backup, output: output, error_output: error_output)
     project_family = CLI::Project.new(project_defaults_command: project_defaults_command, common: common, working_dir: working_dir)
-    bundle_planner = BundlePlanner.new(store: bundle_store, fetcher: BundleFetcher.new(runner: bundle_source_runner || GithubSourceClient.method(:run)),
+    bundle_parts_in_use = BundlePartsInUse.new(catalog: workflow_catalog)
+    bundle_planner = BundlePlanner.new(parts_in_use: bundle_parts_in_use, store: bundle_store, fetcher: BundleFetcher.new(runner: bundle_source_runner || GithubSourceClient.method(:run)),
       library_installer: library_source_installer, project_defaults: project_defaults, project_settings: project_settings, needs: workflow_needs,
       workflow_project: workflow_project, git: git, config: config, workflow_sources: workflow_source_dirs)
     bundle_settings_file = BundleSettingsFile.new(project_settings: project_settings, file_backup: file_backup)
     bundle_installer = BundleInstaller.new(store: bundle_store, planner: bundle_planner, library_installer: library_source_installer, settings_file: bundle_settings_file)
-    bundle_remover = BundleRemover.new(store: bundle_store, library_installer: library_source_installer, project_settings: project_settings, settings_file: bundle_settings_file, catalog: workflow_catalog)
+    bundle_remover = BundleRemover.new(parts_in_use: bundle_parts_in_use, store: bundle_store, library_installer: library_source_installer, project_settings: project_settings, settings_file: bundle_settings_file)
     bundle_command = Commands::Bundle.new(installer: bundle_installer, status: bundle_status, remover: bundle_remover, store: bundle_store, output: output, error_output: error_output)
     self_update_command = Commands::SelfUpdate.new(daemon: daemon_command, library: library_command, workflow: workflow_command, bundle: bundle_command, output: output, error_output: error_output, env: env)
     bundle_family = CLI::Bundle.new(bundle_command: bundle_command, common: common, working_dir: working_dir)
