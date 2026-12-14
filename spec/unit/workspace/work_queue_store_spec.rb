@@ -529,6 +529,114 @@ RSpec.describe Workspace::WorkQueueStore do
     end
   end
 
+  describe "a worktree item" do
+    let(:holder) { {"pid" => 42, "started" => "Thu Nov 20 11:59:00 2026"} }
+    let(:checkout) { {"branch" => "fix-aaaa1111", "workspace" => "w-fix", "path" => "/tmp/w-fix", "base" => "origin/main"} }
+
+    def claim
+      store.transaction { |q| q.claim_next(claimed_by: holder) }
+    end
+
+    it "leaves the worktree and base keys out unless asked" do
+      add
+      expect(store.find("aaaa").keys & %w[worktree base checkout interrupted_starts]).to eq([])
+    end
+
+    it "stores worktree and base when asked" do
+      add(worktree: true, base: "origin/dev")
+      expect(store.find("aaaa")).to include("worktree" => true, "base" => "origin/dev")
+    end
+
+    it "stores worktree alone without a base" do
+      add(worktree: true)
+      expect(store.find("aaaa")).to include("worktree" => true)
+      expect(store.find("aaaa")).not_to have_key("base")
+    end
+
+    describe "#record_checkout" do
+      before { add(worktree: true) }
+
+      it "stores the checkout on the starting item that holds the claim" do
+        item = claim
+        expect(store.transaction { |q| q.record_checkout("aaaa1111", claim: item["claim"], checkout: checkout) }).to eq(:recorded)
+        expect(store.find("aaaa")["checkout"]).to eq(checkout)
+      end
+
+      it "is lost for another claim" do
+        claim
+        expect(store.transaction { |q| q.record_checkout("aaaa1111", claim: "other", checkout: checkout) }).to eq(:lost)
+        expect(store.find("aaaa")).not_to have_key("checkout")
+      end
+
+      it "is lost for a gone item" do
+        item = claim
+        store.transaction { |q| q.finish("aaaa1111", outcome: "interrupted") }
+        expect(store.transaction { |q| q.record_checkout("aaaa1111", claim: item["claim"], checkout: checkout) }).to eq(:lost)
+      end
+
+      it "is lost for an active item" do
+        item = claim
+        store.transaction { |q| q.record_run("aaaa1111", claim: item["claim"], run_id: "r1") }
+        expect(store.transaction { |q| q.record_checkout("aaaa1111", claim: item["claim"], checkout: checkout) }).to eq(:lost)
+      end
+
+      it "keeps the checkout through the run and into the history" do
+        item = claim
+        store.transaction do |q|
+          q.record_checkout("aaaa1111", claim: item["claim"], checkout: checkout)
+          q.record_run("aaaa1111", claim: item["claim"], run_id: "r1")
+        end
+        expect(store.find("aaaa")["checkout"]).to eq(checkout)
+        store.transaction { |q| q.finish("aaaa1111", outcome: "succeeded") }
+        expect(history.entries.first["checkout"]).to eq(checkout)
+      end
+    end
+
+    describe "#requeue" do
+      before do
+        add(worktree: true)
+        add
+      end
+
+      it "puts the item back first, queued, without its claim, keeping the checkout" do
+        item = claim
+        store.transaction { |q| q.record_checkout("aaaa1111", claim: item["claim"], checkout: checkout) }
+        requeued = store.transaction { |q| q.requeue("aaaa1111") }
+        expect(requeued).to include("state" => "queued", "started_at" => nil, "checkout" => checkout, "interrupted_starts" => 1)
+        expect(requeued.keys & %w[claim claimed_at claimed_by]).to eq([])
+        expect(order).to eq(%w[aaaa1111 bbbb2222])
+      end
+
+      it "lets claim_next take it again with a new claim" do
+        first = claim
+        store.transaction { |q| q.requeue("aaaa1111") }
+        second = claim
+        expect(second["id"]).to eq("aaaa1111")
+        expect(second["claim"]).not_to eq(first["claim"])
+      end
+
+      it "stops requeueing once the start would be the last allowed" do
+        results = Array.new(described_class::MAX_STARTS) do
+          claim
+          store.transaction { |q| q.requeue("aaaa1111") }
+        end
+        expect(results.map { |r| r&.fetch("interrupted_starts") }).to eq([1, 2, nil])
+        expect(store.find("aaaa")).to include("state" => "starting", "interrupted_starts" => 2)
+      end
+
+      it "refuses an ordinary item and changes nothing" do
+        store.remove(["aaaa1111"])
+        claim
+        expect(store.transaction { |q| q.requeue("bbbb2222") }).to be_nil
+        expect(store.find("bbbb")["state"]).to eq("starting")
+      end
+
+      it "refuses an item that is not starting" do
+        expect(store.transaction { |q| q.requeue("aaaa1111") }).to be_nil
+      end
+    end
+  end
+
   describe "finish" do
     before do
       add

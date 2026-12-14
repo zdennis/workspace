@@ -29,6 +29,10 @@ module Workspace
     # What a claim writes into an item, removed once the run is recorded.
     CLAIM_KEYS = %w[claim claimed_at claimed_by].freeze
 
+    # How many times a worktree item is started in all; once this many starts were interrupted, the item
+    # is not put back in the queue.
+    MAX_STARTS = 3
+
     # The states that make an item the queue's current one.
     CURRENT_STATES = %w[starting active held].freeze
 
@@ -102,10 +106,12 @@ module Workspace
       # @param target [String, nil] `"any"` or the workspace to run the item in; nil means
       #   the item's own queue's workspace
       # @param source [Hash, nil] where the item came from, such as a task list; the key is left out when nil
+      # @param worktree [Boolean] whether the item runs in a worktree of its own; the key is left out when false
+      # @param base [String, nil] the ref that worktree starts from; the key is left out when nil
       # @return [Array(Symbol, Hash, Integer)] `:added` or `:unchanged`, the item and its position from 1
       # @raise [Workspace::Error] `queue_full`, `invalid_queue_target`, `unknown_queue_item`,
       #   `ambiguous_queue_item` or `item_active` for a `before:` target that is not queued
-      def add(kind:, spec:, position: :bottom, headless: false, on_fail: "stop", dedupe_key: nil, added_by: nil, target: nil, source: nil)
+      def add(kind:, spec:, position: :bottom, headless: false, on_fail: "stop", dedupe_key: nil, added_by: nil, target: nil, source: nil, worktree: false, base: nil)
         if dedupe_key
           same = items.find { |i| i["dedupe_key"] == dedupe_key }
           return [:unchanged, same, items.index(same) + 1] if same
@@ -124,6 +130,8 @@ module Workspace
                 "dedupe_key" => dedupe_key, "target" => target, "state" => "queued", "started_at" => nil,
                 "reason" => nil, "result" => {"run_id" => nil, "log_path" => nil, "error" => nil}}
         item["source"] = source if source
+        item["worktree"] = true if worktree
+        item["base"] = base if base
         index = insertion_index(position)
         items.insert(index, item)
         [:added, item, index + 1]
@@ -285,6 +293,35 @@ module Workspace
         activate(item, run_id)
         item["start_branch"] = branch if branch
         :recorded
+      end
+
+      # Stores the checkout a worktree item's start chose, before anything is made. The key is not a claim key,
+      # so it stays through {#record_run}, {#finish} and into the history.
+      #
+      # @param id [String] the item's exact id
+      # @param claim [String] the token {#claim_next} gave
+      # @param checkout [Hash] the checkout's branch, workspace, path and so on
+      # @return [Symbol] `:recorded`, or `:lost` when the item is gone, no longer `starting` or carries another claim
+      def record_checkout(id, claim:, checkout:)
+        item = items.find { |i| i["id"] == id && i["state"] == "starting" && i["claim"] == claim }
+        return :lost unless item
+        item["checkout"] = checkout
+        :recorded
+      end
+
+      # Puts a `starting` worktree item back to `queued` in its place, so its start can be tried again. The claim
+      # fields and `started_at` go, the `checkout` stays, and `interrupted_starts` counts the unfinished start.
+      #
+      # @param id [String] the item's exact id
+      # @return [Hash, nil] the item, or nil when it is gone, not `starting`, has no `worktree`, or the
+      #   interrupted start was its {MAX_STARTS}th; nothing changes then
+      def requeue(id)
+        item = items.find { |i| i["id"] == id && i["state"] == "starting" }
+        return nil unless item && item["worktree"]
+        interrupted = item.fetch("interrupted_starts", 0) + 1
+        return nil if interrupted >= MAX_STARTS
+        CLAIM_KEYS.each { |key| item.delete(key) }
+        item.merge!("state" => "queued", "started_at" => nil, "interrupted_starts" => interrupted)
       end
 
       # Takes a `starting` item whose run was found after its holder died as `active`.
