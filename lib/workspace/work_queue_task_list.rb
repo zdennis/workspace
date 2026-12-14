@@ -98,7 +98,7 @@ module Workspace
       end
 
       def load(text)
-        return add("the list is #{text.bytesize} bytes; the limit is #{MAX_BYTES}") if text.bytesize > MAX_BYTES
+        return add("the list is over the limit of #{MAX_BYTES} bytes") if text.bytesize > MAX_BYTES
         text = text.dup.force_encoding(Encoding::UTF_8)
         return add("the list is not UTF-8 text") unless text.valid_encoding?
         # A repeated key would otherwise drop a value in silence. The json of an older Ruby ignores the option.

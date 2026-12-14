@@ -179,7 +179,7 @@ RSpec.describe Workspace::WorkQueueTaskList do
       text = JSON.generate(document(task("T1")))
       at_limit = text.ljust(described_class::MAX_BYTES)
       expect(parse(at_limit).tasks.size).to eq(1)
-      expect(problems("#{at_limit} ")).to eq(["the list is 1048577 bytes; the limit is 1048576"])
+      expect(problems("#{at_limit} ")).to eq(["the list is over the limit of 1048576 bytes"])
     end
 
     it "refuses a document that is not an object" do
