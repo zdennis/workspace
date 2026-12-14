@@ -12,7 +12,11 @@ RSpec.describe Workspace::WorkspaceLeftovers do
     ->(name) { Workspace::InboxStore.new(path: inbox_path.call(name), scope: "workspace:#{name}", error_output: error_output) }
   end
   let(:ask_store_for) { ->(name) { Workspace::AskStore.new(path: ask_path.call(name), error_output: error_output) } }
-  subject(:leftovers) { described_class.new(inbox_for: inbox_for, ask_store_for: ask_store_for, event_log: event_log) }
+  let(:queue_path) { ->(name) { File.join(tmpdir, "queue-#{name}.json") } }
+  let(:queue_store_for) do
+    ->(name) { Workspace::WorkQueueStore.new(path: queue_path.call(name), history: Workspace::WorkQueueHistory.new(path: File.join(tmpdir, "history-#{name}.jsonl")), workspace: name, event_log: event_log) }
+  end
+  subject(:leftovers) { described_class.new(inbox_for: inbox_for, ask_store_for: ask_store_for, event_log: event_log, queue_store_for: queue_store_for) }
 
   after { FileUtils.remove_entry(tmpdir) if File.directory?(tmpdir) }
 
@@ -150,6 +154,60 @@ RSpec.describe Workspace::WorkspaceLeftovers do
       result = described_class.new(inbox_for: inbox_for, ask_store_for: ask_store_for).clear("gone", reason: "workspace_killed")
 
       expect(result[:inbox]).to eq(1)
+    end
+
+    describe "queue: true" do
+      def queue_two
+        store = queue_store_for.call("gone")
+        store.add(kind: "workflow", spec: {"workflow" => "rpiv"})
+        store.add(kind: "workflow", spec: {"workflow" => "rpiv"})
+        store.pause("failed_work_on_branch")
+        store
+      end
+
+      it "cancels every queue item with the reason and lifts the pause" do
+        store = queue_two
+
+        result = leftovers.clear("gone", reason: "workspace_gone", queue: true)
+
+        expect(result).to eq(inbox: 0, asks: 0, queue: 2, warnings: [])
+        expect(store.snapshot).to include("items" => [], "paused" => nil)
+        expect(store.history.entries.map { |e| [e["outcome"], e["reason"]] }).to eq([["cancelled", "workspace_gone"]] * 2)
+      end
+
+      it "leaves the queue alone when not asked" do
+        store = queue_two
+
+        result = leftovers.clear("gone", reason: "workspace_gone")
+
+        expect(result.keys).to eq(%i[inbox asks warnings])
+        expect(store.snapshot["items"].size).to eq(2)
+      end
+
+      it "makes no file when the queue file does not exist" do
+        result = leftovers.clear("gone", reason: "workspace_gone", queue: true)
+
+        expect(result).to eq(inbox: 0, asks: 0, queue: 0, warnings: [])
+        expect(Dir.children(tmpdir)).to be_empty
+      end
+
+      it "makes no file and no count when no queue store is wired" do
+        bare = described_class.new(inbox_for: inbox_for, ask_store_for: ask_store_for, event_log: event_log)
+
+        expect(bare.clear("gone", reason: "workspace_gone", queue: true)).to eq(inbox: 0, asks: 0, queue: 0, warnings: [])
+      end
+
+      it "warns about a corrupt queue and still closes questions and inbox items" do
+        add_item("open")
+        ask_store_for.call("gone").add(question: "q", default: "d")
+        File.write(queue_path.call("gone"), "{not json")
+
+        result = leftovers.clear("gone", reason: "workspace_gone", queue: true)
+
+        expect(result).to include(inbox: 1, asks: 1, queue: 0)
+        expect(result[:warnings].size).to eq(1)
+        expect(result[:warnings].first).to start_with("Could not cancel the queue items of gone: ")
+      end
     end
   end
 end

@@ -206,3 +206,62 @@ RSpec.describe Workspace::WorkQueueStore, "events" do
     expect(event_log.types.count("work_queue_resumed")).to eq(1)
   end
 end
+
+RSpec.describe Workspace::WorkQueueStore::Transaction, "#finish_all" do
+  let(:dir) { Dir.mktmpdir }
+  let(:path) { File.join(dir, "work-queue.json") }
+  let(:history) { Workspace::WorkQueueHistory.new(path: File.join(dir, "history.jsonl")) }
+  let(:events) { [] }
+  let(:event_log) { double("event_log").tap { |log| allow(log).to receive(:record) { |**args| events << [args[:type], args[:data]] } } }
+  let(:store) { Workspace::WorkQueueStore.new(path: path, history: history, workspace: "gone-w", event_log: event_log) }
+
+  after { FileUtils.remove_entry(dir) }
+
+  def item(id, state, extra = {})
+    {"id" => id, "kind" => "workflow", "spec" => {"workflow" => "rpiv"}, "state" => state, "result" => {}}.merge(extra)
+  end
+
+  def write_queue(items, paused: nil)
+    File.write(path, JSON.generate({"revision" => 3, "paused" => paused, "items" => items}))
+  end
+
+  it "finishes queued, starting, active and held items, writes one history entry and one event each" do
+    write_queue([item("h1", "held"), item("a1", "active"), item("s1", "starting", "claim" => "c", "claimed_at" => "t", "claimed_by" => {"pid" => 1}),
+      item("q1", "queued"), item("q2", "queued")])
+
+    entries = store.transaction { |q| q.finish_all(outcome: "cancelled", reason: "workspace_gone") }
+
+    expect(entries.map { |e| e["id"] }).to eq(%w[h1 a1 s1 q1 q2])
+    expect(store.snapshot["items"]).to eq([])
+    expect(history.entries.map { |e| [e["id"], e["outcome"], e["reason"]] })
+      .to match_array(%w[h1 a1 s1 q1 q2].map { |id| [id, "cancelled", "workspace_gone"] })
+    finished = events.filter_map { |type, data| data if type == "work_queue_item_finished" }
+    expect(finished.map { |data| data["id"] }).to eq(%w[h1 a1 s1 q1 q2])
+    expect(finished.map { |data| data["outcome"] }.uniq).to eq(["cancelled"])
+  end
+
+  it "lifts the pause in the same transaction, with the finished events before the resumed one" do
+    write_queue([item("q1", "queued")], paused: {"reason" => "failed_work_on_branch", "at" => "2026-01-01T00:00:00.000Z"})
+    seen = nil
+    allow(event_log).to receive(:record) { |**args|
+      events << [args[:type], args[:data]]
+      seen ||= JSON.parse(File.read(path))["paused"]
+    }
+
+    store.transaction { |q| q.finish_all(outcome: "cancelled", reason: "workspace_gone") }
+
+    expect(store.snapshot["paused"]).to be_nil
+    expect(seen).to be_nil
+    expect(events.map(&:first)).to eq(%w[work_queue_item_finished work_queue_resumed])
+  end
+
+  it "returns no entries and writes nothing for an empty, unpaused queue" do
+    write_queue([])
+
+    entries = store.transaction { |q| q.finish_all(outcome: "cancelled", reason: "workspace_gone") }
+
+    expect(entries).to eq([])
+    expect(JSON.parse(File.read(path))["revision"]).to eq(3)
+    expect(events).to be_empty
+  end
+end

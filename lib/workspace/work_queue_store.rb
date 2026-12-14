@@ -366,6 +366,18 @@ module Workspace
         entry
       end
 
+      # Finishes every item, whatever its state, and lifts the pause, so the digest's re-read on
+      # `work_queue_item_finished` sees both.
+      #
+      # @param outcome [String] as {#finish}
+      # @param reason [String, nil]
+      # @return [Array<Hash>] the history entries, in queue order
+      def finish_all(outcome:, reason:)
+        entries = items.map { |i| i["id"] }.filter_map { |id| finish(id, outcome: outcome, reason: reason) }
+        resume
+        entries
+      end
+
       private
 
       def activate(item, run_id)
