@@ -54,6 +54,12 @@ module Workspace
       counts
     end
 
+    # @param run [WorkflowRun, Hash{String=>Object}]
+    # @return [Boolean] whether the run's evidence was pruned (see {WorkflowRunStore#evidence_pruned_at})
+    def evidence_pruned?(run)
+      !@store.evidence_pruned_at(WorkflowRun.from_h(run).id).nil?
+    end
+
     # @param text [Object]
     # @return [Time, nil] the ISO 8601 time, nil for anything else
     def time_of(text)

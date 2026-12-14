@@ -72,6 +72,32 @@ RSpec.describe Workspace::WorkflowInsights do
     end
   end
 
+  describe "evidence_pruned" do
+    before { 1.upto(4) { |n| put("run-#{n}") } }
+
+    it "is 0 when no run had its evidence pruned" do
+      expect(read["evidence_pruned"]).to eq(0)
+    end
+
+    it "counts the runs read that had their evidence pruned, and changes no other figure" do
+      before_figures = read.except("evidence_pruned")
+      store.mark_evidence_pruned("run-2")
+      store.mark_evidence_pruned("run-4")
+
+      result = read
+
+      expect(result["evidence_pruned"]).to eq(2)
+      expect(result.except("evidence_pruned")).to eq(before_figures)
+    end
+
+    it "counts only the runs it read" do
+      store.mark_evidence_pruned("run-1")
+      store.mark_evidence_pruned("run-4")
+
+      expect(read(runs: 1)["evidence_pruned"]).to eq(1)
+    end
+  end
+
   it "is not enough with fewer than 3 runs" do
     put("run-1")
     put("run-2")

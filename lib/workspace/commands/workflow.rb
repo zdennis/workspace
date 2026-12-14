@@ -764,6 +764,10 @@ module Workspace
         raise Workspace::Error, "workflow trace is not available: no trace reader was wired" unless @trace
         stored = @store.run(run).to_h
         events, warnings = trace_events(run)
+        pruned_at = @store.evidence_pruned_at(run)
+        if pruned_at
+          warnings << {code: "evidence_pruned", message: "The run's evidence was pruned at #{pruned_at}; workflows.archive.keep_evidence sets how many runs keep theirs. The trace reads only the run and its events, so nothing is missing from it."}
+        end
         now = @clock.call
         stops = @downtime ? @downtime.spans(now) : []
         result = @trace.read(stored, events, now: now, event_errors: @store.event_errors(run), stops: stops, warnings: warnings)
@@ -876,11 +880,11 @@ module Workspace
       # @raise [Workspace::Error] code `unknown_run`, or `unknown_step` for a +step+ the run doesn't have
       def audit(run:, step: nil, json: false)
         raise Workspace::Error, "workflow audit is not available: no audit reader was wired" unless @audit
-        result = @audit.read(@store.run(run).to_h, step: step)
+        result = @audit.read(@store.run(run).to_h, step: step, evidence_pruned_at: @store.evidence_pruned_at(run))
         event_errors = @store.event_errors(run)
         if json
           document("run" => run, "step" => step, "clean" => result["clean"], "counts" => result["counts"], "directory" => result["directory"],
-            "files" => result["files"], "without_evidence" => result["without_evidence"], "event_errors" => {"count" => event_errors.size, "entries" => event_errors}, "next_actions" => audit_next_actions(run, result))
+            "evidence_pruned_at" => result["evidence_pruned_at"], "files" => result["files"], "without_evidence" => result["without_evidence"], "event_errors" => {"count" => event_errors.size, "entries" => event_errors}, "next_actions" => audit_next_actions(run, result))
         else
           print_audit(run, step, result, event_errors)
         end
@@ -1579,10 +1583,20 @@ module Workspace
           @output.puts "No evidence recorded (the attempt predates it): #{list}"
         end
         counts = result["counts"].map { |status, count| "#{count} #{status}" }.join(", ")
-        @output.puts "#{files.size} #{(files.size == 1) ? "file" : "files"}#{": " + counts unless counts.empty?}. #{result["clean"] ? "No copy differs from its record." : "A copy differs from its record."}"
-        @output.puts "Evidence kept in #{TerminalText.escape(result["directory"].to_s)}/" if result["directory"]
+        @output.puts "#{files.size} #{(files.size == 1) ? "file" : "files"}#{": " + counts unless counts.empty?}. #{audit_verdict(result)}"
+        if result["evidence_pruned_at"]
+          @output.puts "The evidence was pruned at #{TerminalText.escape(result["evidence_pruned_at"])}; workflows.archive.keep_evidence sets how many runs keep theirs."
+        elsif result["directory"]
+          @output.puts "Evidence kept in #{TerminalText.escape(result["directory"].to_s)}/"
+        end
         @output.puts "See where the copies are: workspace workflow files #{TerminalText.escape(run)}" unless result["clean"]
         print_audit_event_errors(event_errors)
+      end
+
+      # The verdict sentence of `audit`. A pruned run's copies are gone, so it claims nothing about them.
+      def audit_verdict(result)
+        return "A copy differs from its record." unless result["clean"]
+        result["evidence_pruned_at"] ? "No copy that is left differs from its record." : "No copy differs from its record."
       end
 
       # The one line of `audit` about history lines the run lost; nothing when there are none.
@@ -1613,7 +1627,7 @@ module Workspace
           else
             row["reason"]
           end
-        when "replaced", "not_copied", "too_large", "missing" then row["reason"]
+        when "replaced", "not_copied", "too_large", "missing", "pruned" then row["reason"]
         end
         detail = [detail, ("checkout copy differs" if row["source_status"] == "differs")].compact.join("; ")
         [row["step"], row["attempt"] || "-", row["kind"] || "-", row["status"].upcase.tr("_", " "), row["name"] || "-", detail.empty? ? "-" : detail].map { |cell| TerminalText.escape(cell) }
@@ -1726,6 +1740,9 @@ module Workspace
         else
           @output.puts "Not enough runs (#{result["runs"]}; insights needs #{WorkflowInsights::MIN_RUNS})."
           @output.puts "More runs are stored (#{result["stored"]}); raise --limit to read them." if result["runs"] < result["stored"]
+        end
+        if result["evidence_pruned"].to_i.positive?
+          @output.puts "#{result["evidence_pruned"]} of these runs had their evidence pruned; workflows.archive.keep_evidence sets how many runs keep theirs. The figures do not use it."
         end
         warnings = result["effects"].values.map { |each| each["warning"] }.compact.uniq
         warnings.each { |text| @output.puts text }

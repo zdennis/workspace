@@ -81,6 +81,63 @@ RSpec.describe "workspace workflow attempts through build_cli" do
     expect(File.read(config.workflow_runs_summary_path)).to include("wr_old000").and include("wr_2611010900prune")
   end
 
+  it "says the evidence was pruned in audit, trace and insights, each exiting 0, on a run pruned by keep_evidence 1" do
+    config = Workspace::Config.new
+    Workspace::ProjectSettings.new(config: config).save_global("workflows" => {"archive" => {"keep_evidence" => 1}})
+    art = File.join(ENV.fetch("HOME"), "art")
+    FileUtils.mkdir_p(art)
+    File.write(File.join(art, "plan.md"), "plan")
+    %w[wr_2611010900older wr_2611010901newer].each do |id|
+      store = Workspace::WorkflowRunStore.new(dir: config.workflow_runs_dir, archive_dir: config.workflow_archive_dir, id_generator: -> { id })
+      store.create("workflow" => "rpiv", "workspace" => "app", "state" => "running", "current" => "plan", "artifacts_dir" => art, "worktree" => art,
+        "definition" => {"steps" => [{"id" => "plan", "produces" => ["plan.md"]}]}, "steps" => {"plan" => {"attempts" => [{"n" => 1}]}})
+      cancel(id)
+      File.utime(Time.utc(2026, 1, 1), Time.utc(2026, 1, 1), File.join(config.workflow_archive_dir, "#{id}.json")) if id.end_with?("older")
+    end
+    pruned = "wr_2611010900older"
+    expect(Dir.children(config.workflow_evidence_dir)).not_to include(pruned)
+    expect(Dir.children(config.workflow_evidence_dir)).to include("wr_2611010901newer")
+
+    runs = lambda do |*argv|
+      out = StringIO.new
+      status = 0
+      begin
+        Workspace.build_cli(output: out, error_output: StringIO.new, input: StringIO.new, env: {}, exit_handler: FakeExitHandler).run(argv)
+      rescue FakeSystemExit => e
+        status = e.status
+      end
+      [status, out.string]
+    end
+
+    status, text = runs.call("workflow", "audit", pruned)
+    expect(status).to eq(0)
+    expect(text).to include("PRUNED", "The evidence was pruned at ", "workflows.archive.keep_evidence sets how many runs keep theirs.")
+    expect(text).not_to include("Evidence kept in")
+
+    status, text = runs.call("workflow", "audit", pruned, "--json")
+    expect(status).to eq(0)
+    doc = JSON.parse(text)
+    expect(doc).to include("clean" => true, "counts" => {"pruned" => 1})
+    expect(doc["evidence_pruned_at"]).to match(/\A\d{4}-\d\d-\d\dT/)
+    expect(doc["files"].first).to include("status" => "pruned", "reason" => "evidence_pruned")
+
+    status, text = runs.call("workflow", "trace", pruned)
+    expect(status).to eq(0)
+    expect(text).to include("Warning: The run's evidence was pruned at ")
+
+    status, text = runs.call("workflow", "trace", pruned, "--json")
+    expect(status).to eq(0)
+    expect(JSON.parse(text)["warnings"].map { |each| each["code"] }).to include("evidence_pruned")
+
+    status, text = runs.call("workflow", "insights", "rpiv")
+    expect(status).to eq(0)
+    expect(text).to include("1 of these runs had their evidence pruned; workflows.archive.keep_evidence sets how many runs keep theirs.")
+
+    status, text = runs.call("workflow", "insights", "rpiv", "--json")
+    expect(status).to eq(0)
+    expect(JSON.parse(text)["evidence_pruned"]).to eq(1)
+  end
+
   it "cancels, warns and prunes nothing when the global config can't be read" do
     config = Workspace::Config.new
     seed_archive(config, 3)

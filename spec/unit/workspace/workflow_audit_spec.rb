@@ -117,6 +117,54 @@ RSpec.describe Workspace::WorkflowAudit do
     expect(result["clean"]).to be(false)
   end
 
+  describe "with the evidence marked pruned" do
+    let(:pruned_at) { "2026-12-01T00:00:00Z" }
+
+    it "reports every entry as pruned, clean, when the evidence directory is gone" do
+      run = recorded_run
+      FileUtils.rm_rf(copies)
+
+      result = audit.read(run, evidence_pruned_at: pruned_at)
+
+      expect(result["files"].map { |each| [each["status"], each["reason"]] }.uniq).to eq([%w[pruned evidence_pruned]])
+      expect(result).to include("clean" => true, "counts" => {"pruned" => 3}, "evidence_pruned_at" => pruned_at)
+    end
+
+    it "reports every entry as pruned when only the reflection files are left" do
+      run = recorded_run
+      FileUtils.rm_rf(copies)
+      FileUtils.mkdir_p(copies)
+      File.write(File.join(copies, "reflection.md"), "r")
+      File.write(File.join(copies, "reflection.prompt.md"), "p")
+
+      result = audit.read(run, evidence_pruned_at: pruned_at)
+
+      expect(result["files"].map { |each| each["status"] }.uniq).to eq(["pruned"])
+      expect(result["clean"]).to be(true)
+    end
+
+    it "still reports a copy that is there and differs as changed" do
+      run = recorded_run
+      File.delete(File.join(copies, "implement.1.prompt.md"))
+      File.write(File.join(copies, "implement.1.check.log"), "edited")
+
+      result = audit.read(run, evidence_pruned_at: pruned_at)
+
+      expect(statuses(result)).to include("prompt" => "pruned", "check_log" => "changed", "output" => "ok")
+      expect(result["clean"]).to be(false)
+    end
+
+    it "leaves missing evidence with no marker as missing, and the marker nil" do
+      run = recorded_run
+      FileUtils.rm_rf(copies)
+
+      result = audit.read(run)
+
+      expect(result["files"].map { |each| each["status"] }.uniq).to eq(["missing"])
+      expect(result).to include("clean" => false, "evidence_pruned_at" => nil)
+    end
+  end
+
   it "reports a copy replaced by a link without reading through it" do
     run = recorded_run
     secret = File.join(@dir, "secret")

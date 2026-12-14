@@ -5245,6 +5245,26 @@ RSpec.describe Workspace::Commands::Workflow do
       expect(output.string).to include("CHANGED", "recorded aaaaaaaaaaaa, now bbbbbbbbbbbb; checkout copy differs", "No evidence recorded (the attempt predates it): x 2", "Evidence kept in /e/wr_2611010900abcd/")
     end
 
+    it "says when the evidence was pruned and which key sets it, and keeps the exit code 0" do
+      pruned_row = row.merge("status" => "pruned", "reason" => "evidence_pruned", "now_sha256" => nil, "source_status" => nil)
+      allow(audit_reader).to receive(:read).and_return("files" => [pruned_row], "without_evidence" => [], "counts" => {"pruned" => 1}, "clean" => true, "directory" => "/e/wr_2611010900abcd", "evidence_pruned_at" => "2026-12-01T00:00:00Z")
+      allow(real_store).to receive(:evidence_pruned_at).with("wr_2611010900abcd").and_return("2026-12-01T00:00:00Z")
+
+      expect(audit_command.audit(run: "wr_2611010900abcd")).to eq(exit_code: 0)
+
+      expect(output.string).to include("PRUNED", "No copy that is left differs from its record.", "The evidence was pruned at 2026-12-01T00:00:00Z; workflows.archive.keep_evidence sets how many runs keep theirs.")
+      expect(output.string).not_to include("Evidence kept in")
+      expect(audit_reader).to have_received(:read).with(anything, step: nil, evidence_pruned_at: "2026-12-01T00:00:00Z")
+    end
+
+    it "puts evidence_pruned_at in the json document, null when not pruned" do
+      allow(audit_reader).to receive(:read).and_return("files" => [], "without_evidence" => [], "counts" => {}, "clean" => true, "directory" => nil, "evidence_pruned_at" => nil)
+
+      audit_command.audit(run: "wr_2611010900abcd", json: true)
+
+      expect(JSON.parse(output.string)).to include("evidence_pruned_at" => nil)
+    end
+
     it "shows the reason, not a question mark, for a copy it could not hash" do
       allow(audit_reader).to receive(:read).and_return("files" => [row.merge("now_sha256" => nil, "reason" => "too_large", "source_status" => nil)], "without_evidence" => [], "counts" => {"changed" => 1}, "clean" => false, "directory" => nil)
 
@@ -5604,6 +5624,26 @@ RSpec.describe Workspace::Commands::Workflow do
       allow(store).to receive(:run).with("wr_t").and_return(Workspace::WorkflowRun.from_h(run_hash))
       allow(store).to receive(:events).and_return(page)
       allow(store).to receive(:event_errors).with("wr_t").and_return([])
+      allow(store).to receive(:evidence_pruned_at).with("wr_t").and_return(nil)
+    end
+
+    it "warns that the evidence was pruned, in text and json, and changes nothing else" do
+      trace_command.trace(run: "wr_t", json: true)
+      plain = JSON.parse(output.string)
+      output.truncate(0)
+      output.rewind
+      allow(store).to receive(:evidence_pruned_at).with("wr_t").and_return("2026-12-01T00:00:00Z")
+
+      trace_command.trace(run: "wr_t", json: true)
+      pruned = JSON.parse(output.string)
+      output.truncate(0)
+      output.rewind
+      trace_command.trace(run: "wr_t")
+
+      expect(plain["warnings"].map { |each| each["code"] }).not_to include("evidence_pruned")
+      expect(pruned["warnings"].map { |each| each["code"] }).to include("evidence_pruned")
+      expect(pruned.slice("transitions", "spans", "totals")).to eq(plain.slice("transitions", "spans", "totals"))
+      expect(output.string).to include("Warning: The run's evidence was pruned at 2026-12-01T00:00:00Z; workflows.archive.keep_evidence sets how many runs keep theirs.")
     end
 
     it "prints a line per row, then the totals" do
@@ -5737,6 +5777,18 @@ RSpec.describe Workspace::Commands::Workflow do
     it "prints the header with runs read, runs stored and the store note" do
       insights_command.insights(workflow: "flow", runs: 20)
       expect(output.string.lines.first).to eq("Insights for flow: 4 runs read, of 9 matching runs stored. The store as a whole keeps only the newest finished runs (`workflows.archive.keep_runs`), so older ones are gone.\n")
+    end
+
+    it "prints one line when runs had their evidence pruned, and none otherwise" do
+      insights_command.insights(workflow: "flow", runs: 20)
+      expect(output.string).not_to include("evidence pruned")
+      output.truncate(0)
+      output.rewind
+
+      allow(reader).to receive(:read).and_return(result.merge("evidence_pruned" => 2))
+      insights_command.insights(workflow: "flow", runs: 20)
+
+      expect(output.string).to include("2 of these runs had their evidence pruned; workflows.archive.keep_evidence sets how many runs keep theirs.")
     end
 
     it "passes the run count, window and scope filter to the reader" do
