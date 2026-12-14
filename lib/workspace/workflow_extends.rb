@@ -57,7 +57,7 @@ module Workspace
 
     # @param raw [Hash] the definition's YAML mapping
     # @return [Hash] the mapping to check: the same one when it extends nothing, else the parent's with this one laid over it.
-    #   A key the child sets replaces the parent's value, except `inputs` and `reviewers`, which merge by name, and `permissions`, whose lists join (a child can only add rules); `id`, `schema_version` and `version` are never inherited. `replace:` swaps whole steps in
+    #   A key the child sets replaces the parent's value, except `inputs` and `reviewers`, which merge by name, `permissions`, whose lists join (a child can only add rules), and `needs`, a union (lists join without duplicates, a feature on both sides keeps the higher revision; a part the child gives a nil, or a badly shaped value, is not merged over); `id`, `schema_version` and `version` are never inherited. `replace:` swaps whole steps in
     #   place; `steps:` adds new ones, each after the step its `after:` names, else at the end.
     def resolve(raw)
       raw = raw.dup
@@ -81,6 +81,7 @@ module Workspace
       merged["inputs"] = merge_inputs(base["inputs"], raw["inputs"]) if raw.key?("inputs")
       merged["reviewers"] = merge_inputs(base["reviewers"], raw["reviewers"]) if raw.key?("reviewers")
       merged["permissions"] = base["permissions"] + raw["permissions"] if base["permissions"].is_a?(Array) && raw["permissions"].is_a?(Array)
+      merged["needs"] = merge_needs(base["needs"], raw["needs"]) if raw.key?("needs") || base.key?("needs")
       refuse_groups(own, base["steps"], replacements, raw["steps"])
       merged["steps"] = merged_steps("#{own} (#{found["path"]})", base["steps"], replacements, raw["steps"])
       parent_origins = definition.origins
@@ -160,6 +161,32 @@ module Workspace
       return parent if child.nil?
       return child if !child.is_a?(Hash) || !(parent.nil? || parent.is_a?(Hash))
       (parent || {}).merge(child)
+    end
+
+    # The `needs` of both as a union, never raising: a part joins only when both sides have the right type, otherwise the
+    # child's value stands as written so the definition's own check reports it. A nil, on the child's side, keeps the parent's.
+    def merge_needs(parent, child)
+      return parent if child.nil?
+      return child unless parent.is_a?(Hash) && child.is_a?(Hash)
+      child.each_with_object(parent.dup) do |(key, value), merged|
+        merged[key] = if value.nil?
+          parent[key]
+        elsif parent[key].is_a?(Array) && value.is_a?(Array)
+          (parent[key] + value).uniq
+        elsif key == "workspace" && parent[key].is_a?(Hash) && value.is_a?(Hash)
+          merge_features(parent[key], value)
+        else
+          value
+        end
+      end
+    end
+
+    # The feature revisions of both, the higher winning. A child revision that is not a whole number of 1 or more stays as written.
+    def merge_features(parent, child)
+      child.each_with_object(parent.dup) do |(name, revision), merged|
+        old = parent[name]
+        merged[name] = (old.is_a?(Integer) && revision.is_a?(Integer) && revision >= 1) ? [old, revision].max : revision
+      end
     end
 
     # A parent's relative `prompt_file:` (of a step or a reviewer) names a file beside the parent, not beside the child.

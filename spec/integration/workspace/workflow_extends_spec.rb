@@ -831,4 +831,49 @@ RSpec.describe "workflow extends" do
       end
     end
   end
+
+  describe "needs" do
+    let(:steps) { "steps:\n  one: {prompt: P, produces: [o.md]}\n" }
+
+    it "joins lists without duplicates and keeps the higher revision, over two levels" do
+      write(global_dir, "grand", "needs:\n  files: [a.md]\n  programs: [git]\n  workspace: {x: 2, y: 5}\n#{steps}")
+      write(global_dir, "mid", "extends: grand\nneeds:\n  files: [b.md, a.md]\n  workspace: {x: 3}\n")
+      write(global_dir, "kid", "extends: mid\nneeds:\n  files: [c.md]\n  remotes: [origin]\n  workspace: {y: 4, z: 1}\n")
+      expect(catalog.find("kid").to_h["needs"]).to eq(
+        "files" => %w[a.md b.md c.md], "programs" => %w[git], "remotes" => %w[origin], "workspace" => {"x" => 3, "y" => 5, "z" => 1}
+      )
+    end
+
+    it "keeps the parent's needs when the child has none or sets a nil" do
+      write(global_dir, "base", "needs:\n  files: [a.md]\n#{steps}")
+      write(global_dir, "none", "extends: base\n")
+      write(global_dir, "nil", "extends: base\nneeds:\n")
+      write(global_dir, "nil-list", "extends: base\nneeds:\n  files:\n  programs: [git]\n")
+      expect(catalog.find("none").to_h["needs"]).to eq("files" => %w[a.md])
+      expect(catalog.find("nil").to_h["needs"]).to eq("files" => %w[a.md])
+      expect(catalog.find("nil-list").to_h["needs"]).to eq("files" => %w[a.md], "programs" => %w[git])
+    end
+
+    it "takes the child's needs when the parent has none" do
+      write(global_dir, "base", steps)
+      write(global_dir, "kid", "extends: base\nneeds:\n  programs: [git]\n")
+      expect(catalog.find("kid").to_h["needs"]).to eq("programs" => %w[git])
+    end
+
+    it "reports a badly shaped child needs without raising in the merge" do
+      write(global_dir, "base", "needs:\n  files: [a.md]\n#{steps}")
+      write(global_dir, "str", "extends: base\nneeds: nope\n")
+      write(global_dir, "list", "extends: base\nneeds:\n  files: b.md\n")
+      write(global_dir, "rev", "extends: base\nneeds:\n  workspace: {x: soon}\n")
+      expect(problems_of("str")).to include(a_string_matching(/needs must be a mapping/))
+      expect(problems_of("list")).to include(a_string_matching(/needs files must be a list/))
+      expect(problems_of("rev")).to include(a_string_matching(/needs workspace x must be a whole number/))
+    end
+
+    it "reports a bad revision even when the parent has the same feature" do
+      write(global_dir, "base", "needs:\n  workspace: {x: 2}\n#{steps}")
+      write(global_dir, "kid", "extends: base\nneeds:\n  workspace: {x: 0}\n")
+      expect(problems_of("kid")).to include(a_string_matching(/needs workspace x must be a whole number/))
+    end
+  end
 end
