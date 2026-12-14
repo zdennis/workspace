@@ -24,6 +24,7 @@ module Workspace
     HANDOFF_WATCH = "handoff_watch"
     STATUS_REQUEST = "status_request"
     STATUS_POST = "status_post"
+    INTERRUPT_TURN = "interrupt_turn"
     PROMPT_SEND = "prompt_send"
     PROMPT_INTERRUPT_SEND = "prompt_interrupt_send"
     SESSIONS = "sessions"
@@ -31,7 +32,7 @@ module Workspace
     COORDINATOR_RESTART = "coordinator_restart"
 
     TYPES = [COMMAND, INJECT, RESTART_AGENT, AI_RESTART, SESSION_EVENT, HANDOFF_WATCH, STATUS_REQUEST, STATUS_POST,
-      PROMPT_SEND, PROMPT_INTERRUPT_SEND, SESSIONS, VERSION_REQUEST, COORDINATOR_RESTART].freeze
+      INTERRUPT_TURN, PROMPT_SEND, PROMPT_INTERRUPT_SEND, SESSIONS, VERSION_REQUEST, COORDINATOR_RESTART].freeze
 
     WRONG_WORKSPACE = "wrong_workspace"
     UNKNOWN_TYPE = "unknown_type"
@@ -115,6 +116,12 @@ module Workspace
     def self.status_post(pane_id:, summary:, workspace: nil, task: nil, progress: nil, reply_to: nil)
       build(STATUS_POST, workspace, {"pane_id" => pane_id, "summary" => summary, "task" => task, "progress" => progress,
         "reply_to" => reply_to}, keep: %w[pane_id summary])
+    end
+
+    # @param pane_id [String] the pane whose turn is marked as hung
+    # @param run_id [String] the workflow run the pane must still be bound to
+    def self.interrupt_turn(pane_id:, run_id:, workspace: nil)
+      build(INTERRUPT_TURN, workspace, {"pane_id" => pane_id, "run_id" => run_id}, keep: %w[pane_id run_id])
     end
 
     # @param clear_first [Boolean, nil] true adds "clear_first" and "when_idle"

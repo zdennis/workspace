@@ -503,6 +503,7 @@ require_relative "workspace/pipeline_state"
 require_relative "workspace/sentinel_poller"
 require_relative "workspace/agentd_parts"
 require_relative "workspace/agentd_restart_desk"
+require_relative "workspace/turn_interrupt_desk"
 require_relative "workspace/pipeline_desk"
 require_relative "workspace/hook_fanout"
 require_relative "workspace/workflow_nudge"
@@ -653,7 +654,7 @@ module Workspace
   # @param transcript_summary [Workspace::TranscriptSummary] says whether the main agent wrote anything after its Stop
   # @param idle_prompt_check [Workspace::IdlePromptCheck] reads a pane's input box
   # @param pane_bindings [Workspace::PaneBindings, nil] says which run a pane is bound to; a restart for a run
-  #   stops typing once that changes
+  #   stops typing once that changes, and a hung turn is interrupted only for that run (nil: for none)
   # @param plan_paused_for [#call, nil] given the workspace name, whether its plan is paused, as the default
   #   handoff watcher's +plan_paused+; nil: never paused
   # @param hook_event_log_factory [#call, nil] given the workspace name, builds the {Workspace::HookEventLog}
@@ -817,6 +818,9 @@ module Workspace
         session_monitor: monitor, hook_event_log: hook_event_log, delivery_lock: delivery_lock, restarting: restarting)
       # A --clear-first delivery holds the pane in the registry from its clear
       # until its text is typed, so restart_agent and status requests keep out.
+      turn_interrupt_desk = TurnInterruptDesk.new(panes: PaneFactory.new(tmux: tmux, session_name: session_name), session_name: session_name,
+        monitor: monitor, registry: registry, delivery_lock: delivery_lock, idle_prompt_check: idle_prompt_check, logger: logger,
+        run_of: ->(pane_id) { pane_bindings && BoundRun.new(pane_bindings: pane_bindings, tmux: tmux, env: {"TMUX_PANE" => pane_id}).author_run_id })
       queue_desk = prompt_queue_desk_factory.call(workspace: workspace, session_name: session_name,
         session_monitor: monitor, delivery_lock: delivery_lock, restarting: restarting,
         claim_restart: ->(pane_id) { registry.claim_for_queue(pane_id) },
@@ -855,7 +859,7 @@ module Workspace
       AgentdParts.new(hook_event_log: hook_event_log, monitor: monitor, restart_runner: restart_runner, restart_desk: restart_desk,
         ai_restart_desk: ai_restart_desk,
         plan_progress_watcher: plan_progress_watcher, spine_owner_report: spine_owner_report, spine_watcher: spine_watcher,
-        status_desk: status_desk, queue_desk: queue_desk, recovery_desk: recovery_desk, handoff_watcher: handoff_watcher,
+        status_desk: status_desk, turn_interrupt_desk: turn_interrupt_desk, queue_desk: queue_desk, recovery_desk: recovery_desk, handoff_watcher: handoff_watcher,
         pipeline_desk: pipeline_desk, work_queue_desk: work_queue_desk, work_queue_project_desk: work_queue_project_desk,
         hook_fanout: hook_fanout).freeze
     end

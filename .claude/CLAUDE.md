@@ -174,6 +174,7 @@ New per-file detail goes there, never here.
 - `lib/workspace/handoff_watcher.rb` — The daemon's follow-up for a `handoff check` prompt that landed and went nowhere.
 - `lib/workspace/plan_paused.rb` — Whether the workspace's plan says `status: paused`.
 - `lib/workspace/agent_status_desk.rb` — The daemon's side of `agent status request|post`.
+- `lib/workspace/turn_interrupt_desk.rb` — The daemon's side of `interrupt_turn`: presses a hung pane's interrupt key once, after checking it again.
 - `lib/workspace/prompt_typer.rb` — The one careful typing sequence into a pane, run under the delivery lock.
 - `lib/workspace/prompt_queue_store.rb` — Flock-guarded `prompt-queue.json` of prompts waiting for an idle pane.
 - `lib/workspace/hang_guard_counter.rb` — Counts the permission requests the hang guard denied per turn in `hang-guard.json`, under a lock it waits for only briefly.

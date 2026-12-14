@@ -30,10 +30,10 @@ RSpec.describe Workspace::AgentProtocol do
     end
   end
 
-  it "covers all thirteen types but coordinator_restart, which has no sender" do
+  it "covers all fourteen types but coordinator_restart, which has no sender" do
     recorded = fixture.fetch("cases").values.map { |kase| kase["builder"] }.uniq
     expect(recorded.sort).to eq((described_class::TYPES - [described_class::COORDINATOR_RESTART]).sort)
-    expect(described_class::TYPES.size).to eq(13)
+    expect(described_class::TYPES.size).to eq(14)
   end
 
   it "builds every type with the type string first" do
@@ -70,6 +70,7 @@ RSpec.describe Workspace::AgentProtocol do
       expect(JSON.generate(described_class.status_post(pane_id: "%1", summary: nil)))
         .to eq('{"type":"status_post","pane_id":"%1","summary":null}')
       expect(JSON.generate(described_class.status_request(pane_id: nil))).to eq('{"type":"status_request","pane_id":null}')
+      expect(JSON.generate(described_class.interrupt_turn(pane_id: "%1", run_id: nil))).to eq('{"type":"interrupt_turn","pane_id":"%1","run_id":null}')
       expect(JSON.generate(described_class.prompt_send(pane_id: "%1", text: nil))).to eq('{"type":"prompt_send","pane_id":"%1","text":null}')
       expect(JSON.generate(described_class.prompt_interrupt_send(pane_id: nil, text: "t")))
         .to eq('{"type":"prompt_interrupt_send","pane_id":null,"text":"t"}')
@@ -93,7 +94,7 @@ RSpec.describe Workspace::AgentProtocol do
       expect(described_class.type_of(nil)).to be_nil
     end
 
-    it "knows the twelve types" do
+    it "knows the fourteen types" do
       described_class::TYPES.each { |type| expect(described_class.known?(type)).to be(true) }
       expect(described_class.known?("nope")).to be(false)
       expect(described_class.known?(nil)).to be(false)

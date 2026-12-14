@@ -396,6 +396,16 @@
       },
       "transport_workspace": false,
       "wire": "{\"type\":\"ai_restart\",\"pane\":\"%5\",\"force\":false,\"wait\":false}"
+    },
+    "interrupt_turn#sweep": {
+      "builder": "interrupt_turn",
+      "args": {
+        "workspace": "pf",
+        "pane_id": "%5",
+        "run_id": "wr_1"
+      },
+      "transport_workspace": false,
+      "wire": "{\"type\":\"interrupt_turn\",\"workspace\":\"pf\",\"pane_id\":\"%5\",\"run_id\":\"wr_1\"}"
     }
   }
 }

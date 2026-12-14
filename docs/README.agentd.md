@@ -287,6 +287,29 @@ A `handoff_watch` message opens a follow-up watch on a pane. `workspace handoff 
 
 `pane_id` is a tmux pane id, `sent_at` an ISO 8601 time, `interval` and `max` positive numbers (`max` an integer), and `text` (the follow-up) and `sent_text` (the save-state prompt as typed) 1 to 4,000 characters. The reply is `{"ok": true, "watching": true, "reason": null}`, or `"watching": false` with `reason` `not_scanned` (the pane is in no window the monitor scans, or not yet scanned), `review_pane` (a pane in a review window is never watched), `not_claude`, `no_hooks` or `invalid`. A bad field is `{"ok": false, "error": "usage"}`, a pane running a pipeline stage `error: "pipeline_stage"` with `work_item_ref`, and anything unexpected `error: "internal_error"`. An older daemon answers `unknown_type`.
 
+### Interrupt turn
+
+An `interrupt_turn` message asks the agent to press the coding agent's interrupt key (Escape) once in a pane whose turn it has marked as hung (`turn_stuck` in [`sessions --json`](README.sessions.md)).
+
+```json
+{"type": "interrupt_turn", "workspace": "myapp", "pane_id": "%18", "run_id": "wr_261204120000ab12"}
+```
+
+A worker thread answers it, so hook events are still served meanwhile. It claims the pane as a restart does, so a restart and a press never overlap, and waits for any text being typed. Then, just before pressing, it checks again that the pane is still marked, is still bound to the run as its step's own pane (not a review pane), waits on nobody, and shows a running turn on a fresh read of its screen. It types no text, never presses twice for one message and signals no process. `ok` says the key was pressed, not that the agent came back.
+
+| Reply | Meaning |
+|-------|---------|
+| `{"ok": true, "status": "interrupted", "pane_id", "keys"}` | The keys in `keys` were pressed |
+| `error: "turn_not_stuck"`, `reason` | `not_marked`: the pane isn't marked, or its mark went away before the press. `no_running_turn`: the screen shows no running turn |
+| `error: "restart_in_progress"` | A restart, a recovery or a `--clear-first` prompt holds the pane |
+| `error: "run_unbound"` | The pane isn't bound to `run_id` as its step's own pane |
+| `error: "pane_waiting"`, `reason` | The agent waits on a person (`waiting`, `question_open`); Escape would answer the dialog |
+| `error: "pane_not_ready"`, `reason` | `no_input_prompt`: the input box isn't on screen, so a dialog may be open. `unknown`: tmux listed no panes, so nothing is known of this one |
+| `error: "no_such_pane"` / `"no_interrupt_key"` / `"usage"` | The pane closed, its agent has no known interrupt key, or `pane_id` or `run_id` is missing |
+| `error: "not_delivered"`, `keys_sent` | tmux could not press the key; `keys_sent` counts the ones that went out before it |
+
+Apart from `not_delivered` with `keys_sent` above 0, and `internal_error`, an error means nothing was pressed.
+
 ### Version
 
 `{"type": "version", "workspace": "myapp"}` asks which workspace version the agent is running (the one loaded when it started). `workspace daemon list` sends it. The reply is `{"ok": true, "version": "0.37.1"}`; an agent from before this message answers `unknown_type`.

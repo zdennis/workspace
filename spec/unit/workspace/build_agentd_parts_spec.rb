@@ -51,7 +51,7 @@ RSpec.describe "Workspace.build_agentd_parts" do
     events.select { |type, _| type == Workspace::EventLog::HANDOFF_FOLLOWUP }.map { |_, data| data["outcome"] }
   end
 
-  it "returns a builder that makes a frozen AgentdParts with its sixteen members" do
+  it "returns a builder that makes a frozen AgentdParts with its seventeen members" do
     builder = Workspace.build_agentd_parts(**options)
     expect(builder).to respond_to(:call)
 
@@ -60,13 +60,14 @@ RSpec.describe "Workspace.build_agentd_parts" do
     expect(parts).to be_a(Workspace::AgentdParts)
     expect(parts).to be_frozen
     expect(parts.members).to eq(%i[hook_event_log monitor restart_runner restart_desk ai_restart_desk plan_progress_watcher
-      spine_owner_report spine_watcher status_desk queue_desk recovery_desk handoff_watcher pipeline_desk
+      spine_owner_report spine_watcher status_desk turn_interrupt_desk queue_desk recovery_desk handoff_watcher pipeline_desk
       work_queue_desk work_queue_project_desk hook_fanout])
     expect(parts.monitor).to equal(monitor)
     expect(parts.restart_runner).to be_a(Workspace::RestartRunner)
     expect(parts.restart_desk).to be_a(Workspace::AgentdRestartDesk)
     expect(parts.ai_restart_desk).to be_nil
     expect(parts.status_desk).to be_a(Workspace::AgentStatusDesk)
+    expect(parts.turn_interrupt_desk).to be_a(Workspace::TurnInterruptDesk)
     expect(parts.queue_desk).to be_a(Workspace::PromptQueueDesk)
     expect(parts.handoff_watcher).to be_a(Workspace::HandoffWatcher)
     expect(parts.pipeline_desk).to be_a(Workspace::PipelineDesk)
@@ -90,6 +91,53 @@ RSpec.describe "Workspace.build_agentd_parts" do
     expect(built.ai_restart_desk).to be_a(Workspace::AiRestartDesk)
     expect(seen).to include(workspace: "ws", session_name: "ws", monitor: monitor, registry: registry)
     expect(build.ai_restart_desk).to be_nil
+  end
+
+  describe "the turn interrupt desk" do
+    let(:entry) { {"kind" => "run", "id" => "wr_1", "session" => "ws", "pane_slot" => "ws:0.1"} }
+    let(:bindings) { instance_double(Workspace::PaneBindings, binding_for: entry, stale?: false) }
+    let(:typing) { {kind: "claude", state: "working", open_tools: []} }
+    let(:message) { {"pane_id" => "%5", "run_id" => "wr_1"} }
+    let(:parts) { build(pane_bindings: bindings, ai_restart_worker_factory: ->(**) { Object.new }) }
+
+    before do
+      tmux.screens = ["✶ Thinking… (40m 2s)\n────────\n❯ \n────────\n"]
+      allow(tmux).to receive_messages(session_name_for_pane: "ws", pane_slot: "ws:0.1")
+      allow(monitor).to receive_messages(turn_stuck?: true, pane_kind: "claude")
+    end
+
+    def restart
+      client = StringIO.new
+      parts.ai_restart_desk.handle({"pane" => "%5"}, client)
+      JSON.parse(client.string)
+    end
+
+    it "shares the restarts' claims: a restart is refused while it presses, and it presses nothing during one" do
+      refused = []
+      allow(tmux).to receive(:send_key) do
+        refused << restart
+        true
+      end
+
+      expect(parts.turn_interrupt_desk.interrupt(message)).to include("ok" => true, "keys" => ["Escape"])
+      expect(refused).to match([a_hash_including("ok" => false, "error" => "restart_in_progress")])
+
+      registry.claim_pending("%5")
+      expect(parts.turn_interrupt_desk.interrupt(message)).to include("error" => "restart_in_progress")
+      expect(refused.size).to eq(1)
+    end
+
+    it "presses nothing in a review pane, in a pane whose binding is stale, or with no bindings to read" do
+      entry["role"] = "reviewer"
+      expect(parts.turn_interrupt_desk.interrupt(message)).to include("error" => "run_unbound")
+
+      entry.delete("role")
+      allow(bindings).to receive(:stale?).and_return(true)
+      expect(parts.turn_interrupt_desk.interrupt(message)).to include("error" => "run_unbound")
+
+      expect(build.turn_interrupt_desk.interrupt(message)).to include("error" => "run_unbound")
+      expect(tmux.sent_key_names).to be_empty
+    end
   end
 
   it "opens an inbox item for an escalated permission request only when given a permission policy config" do
