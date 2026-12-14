@@ -115,7 +115,7 @@ These are listed: a step's `status`, `guard`, `require` (`exec` and `command`) a
 
 ### What is refused
 
-One fault refuses the whole bundle, and the error names every fault found. No option turns these checks off.
+One fault refuses the whole bundle, and the error names every fault found. Links, submodules and unmet needs are reported first, on their own. No option turns these checks off.
 
 | Refused | Why |
 |---|---|
@@ -127,6 +127,7 @@ One fault refuses the whole bundle, and the error names every fault found. No op
 | `settings.json` and `settings.local.json` | Coding agents read hooks and permissions from them |
 | Links, git submodules and names that start with a dot | They can point outside the bundle, or go unseen |
 | Files in a place nothing reads, such as `workflows/ship.yaml`, `library/play/notes.txt` or an unknown kind in `library/`. Files in `workflows/` and `project-defaults/` that aren't YAML, such as a README, are fine and do nothing | You would think they were installed |
+| A workflow or library prompt with `prompt_file:` (use `prompt:`) | It would read a file outside the bundle |
 | A workflow, library entry or setting that is not valid | It would fail later, in a run |
 
 The first seven rows are `bundle_forbidden`, the others `bundle_invalid`.
@@ -134,7 +135,7 @@ The first seven rows are `bundle_forbidden`, the others `bundle_invalid`.
 Two more cases are refused because of what is there already:
 
 - **Two bundles can't hold the same thing.** A workflow id, library entry or setting (in the same project) that another installed bundle holds is refused, and the error names that bundle (`bundle_conflict`).
-- **A library entry of your own with other content is never replaced** (`library_entry_exists`). That includes an entry of this bundle that you edited since. One with the same content is fine, and stays yours.
+- **A library entry of your own with other content is never replaced** (`library_entry_exists`). That includes an entry of this bundle that you edited since. One with the same content is fine, and stays yours. When one of your `library.sources` installed it and both then move to a new version, each is refused because of the other: run `workspace library remove REF` and install the bundle first, then the sources.
 
 ### Settings you have already stay
 
@@ -171,7 +172,7 @@ team 1.2.0 from /src/team: incomplete
 
 | State | Meaning |
 |---|---|
-| `installed` | Everything the bundle installed is there |
+| `installed` | Nothing is missing. What was changed, or can't be read, is listed below it |
 | `incomplete` | Something is missing. Run the same install again to put it back |
 | `interrupted` | The last install never finished. Run the same install again to finish it, or remove the bundle |
 | `removing` | A removal was started and never finished. Run `workspace bundle remove ID` to finish it |
@@ -185,7 +186,7 @@ Good to know before you install again:
 - A missing setting is put back only in the project you run the install in. So a setting you took out on purpose comes back. To keep it out of use, give it a value of your own: `workspace config set --scope project --name shop commands.lint VALUE`. It then counts as changed, and an install leaves it alone.
 - A library entry you edited stops the install (`library_entry_exists`). Rename or delete yours first.
 
-[`workspace doctor`](README.doctor.md#bundles) has a row for the installed bundles, and warns about the last three states.
+[`workspace doctor`](README.doctor.md#bundles) has a row for the installed bundles, and warns about the last three states and about what can't be read.
 
 ### Take a bundle out
 
@@ -207,6 +208,7 @@ A removal works from any directory, needs no network and covers every project th
 - **What you changed stays**, and so does what was there before the bundle. Each has a line with the reason.
 - **The bundle's workflows always go**, also when you edited the installed copy.
 - **Workflows of yours or of another bundle that extend one of the bundle's, or import one of its step libraries,** are named in a warning, in a dry run too. They can't run any more, unless another place has the same id or name.
+- **Another bundle that `needs` a pack of this one** is not named. Its next install is refused until the pack is there again.
 - **What is gone already** is no error. The line says so.
 - **A settings file** is copied aside before it is written. It is deleted only when the bundle made it and nothing else is in it.
 

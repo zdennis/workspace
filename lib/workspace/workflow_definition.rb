@@ -157,7 +157,7 @@ module Workspace
     # @param chain [Array, nil] for {WorkflowExtends}: the id and file of each definition being read, outermost first
     # @param import_lookup [#call, nil] the lookup {WorkflowImports} finds a bare-name `import:` with, given a name and
     #   `layer:` (this definition's +source+); nil leaves each bare-name import not checked
-    # @param confine_dir [String, nil] for a source or builtin definition: its layer directory, which every
+    # @param confine_dir [String, nil] for a source, bundle or builtin definition: its layer directory, which every
     #   `PATH.yml#NAME` import must stay inside
     # @return [Workspace::WorkflowDefinition]
     # @raise [Workspace::Error] code `invalid_workflow`, with every problem in `details["problems"]`

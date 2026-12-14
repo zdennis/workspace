@@ -4,12 +4,12 @@ require "yaml"
 module Workspace
   # Finds workflow definitions by id: for a project, a file in the user's
   # `~/.config/workspace/projects/NAME/workflows/` first, then
-  # `~/.config/workspace/workflows/`, then the presets that ship with workspace
-  # (`lib/workflows/`). A file of the same id in an earlier directory replaces a
+  # `~/.config/workspace/workflows/`, then the listed `workflows.sources`, then the installed bundles, then the
+  # presets that ship with workspace (`lib/workflows/`). A file of the same id in an earlier directory replaces a
   # later one, which is how a preset is changed: copy it there and edit it.
   #
-  # Definitions are read only from the user's config and the install, never from a
-  # repository: a step's `status:` is a shell command, so a checked-in file would let
+  # Definitions are read only from the user's config, what the user installed and the presets, never from the
+  # repository being worked on: a step's `status:` is a shell command, so a checked-in file would let
   # a branch or a fork run code on the developer's machine. Every reader takes the
   # `project:` it works for, or nil for the user directory and presets alone.
   class WorkflowCatalog
