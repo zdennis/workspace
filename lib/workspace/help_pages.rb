@@ -2204,7 +2204,7 @@ module Workspace
           ["--before ID", "Put the item before this item"],
           ["--after ID", "Put the item after this item"],
           ["--headless", "Run the item without a pane"],
-          ["--on-fail MODE", "stop (pause the queue when it fails, the default) or continue (go on to the next item once the run has failed with no retry left, if the item has --worktree or the checkout is as the item found it)"],
+          ["--on-fail MODE", "stop (pause the queue when it fails, the default) or continue (go on to the next item once the run has failed with no retry left, if the checkout is as the item found it or the item has --worktree, which is how a workflow that commits can go on)"],
           ["--worktree", "Run the item in a new worktree workspace, made when the item starts and kept afterwards"],
           ["--base REF", "With --worktree: the branch, tag or commit a new branch starts from (default: origin's default branch)"],
           ["--dedupe-key KEY", "Adding the same key again changes nothing"],

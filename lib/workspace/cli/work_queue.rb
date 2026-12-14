@@ -147,7 +147,7 @@ module Workspace
           opts.on("--after ID", "add and move: place the item after this item id") { |v| take(options, :after, v) }
           opts.on("--if-revision N", "move: refuse with stale_revision unless the queue's revision is N") { |v| take(options, :if_revision, v) }
           opts.on("--headless", "add: run the item without a pane") { take(options, :headless, true) }
-          opts.on("--on-fail MODE", "add: stop (pause the queue when it fails, the default) or continue (go on to the next item once the run has failed with no retry left, if the item has --worktree or the checkout is as the item found it)") { |v| take(options, :on_fail, v) }
+          opts.on("--on-fail MODE", "add: stop (pause the queue when it fails, the default) or continue (go on to the next item once the run has failed with no retry left, if the checkout is as the item found it or the item has --worktree, which is how a workflow that commits can go on)") { |v| take(options, :on_fail, v) }
           opts.on("--worktree", "add: run the item in a new worktree workspace, made when the item starts and kept afterwards") { take(options, :worktree, true) }
           opts.on("--base REF", "add with --worktree: the branch, tag or commit a new branch starts from (default: origin's default branch)") { |v| take(options, :base, v) }
           opts.on("--dedupe-key KEY", "add: adding the same key again changes nothing") { |v| take(options, :dedupe_key, v) }
