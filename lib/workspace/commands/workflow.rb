@@ -2854,7 +2854,10 @@ module Workspace
             ("with #{Array(details["invalid"]).map { |each| "#{each["file"]} (#{PRODUCES_PROBLEMS.fetch(each["rule"], each["rule"])})" }.join(", ")}" if Array(details["invalid"]).any?),
             ("and background tasks were still listed after 90 minutes: #{tasks.join(", ")}" if tasks.any?)].compact.join(" ")
         when "failed_check"
-          [failed_check_text(details), repeat_text(details)].compact.join(". ")
+          text = failed_check_text(details)
+          again = repeat_text(details)
+          # An agent's summary often ends its own sentence.
+          again ? "#{text}#{"." unless text.match?(/[.?!]\s*\z/)} #{again}" : text
         when "budget_spent"
           "step #{details["step"]} was not started: #{budget_sentence(details)}"
         when "run_timed_out"

@@ -1771,6 +1771,9 @@ RSpec.describe Workspace::Commands::Workflow do
         reason("failed_check", {"step" => "verify", "cause" => "reported", "summary" => "no", "repeated" => true,
           "repeated_attempts" => [{"attempt" => 1}, {"attempt" => 2}, {"attempt" => 3}]}) =>
           "failed_check: step verify was reported failed: no. This is the same failure 3 times in a row: attempt 1, attempt 2, attempt 3",
+        reason("failed_check", {"step" => "verify", "cause" => "reported", "summary" => "The push was refused.", "repeated" => true,
+          "repeated_attempts" => [{"attempt" => 1}, {"attempt" => 2}, {"attempt" => 3}]}) =>
+          "failed_check: step verify was reported failed: The push was refused. This is the same failure 3 times in a row: attempt 1, attempt 2, attempt 3",
         reason("failed_check", {"step" => "verify", "cause" => "check", "timed_out" => true, "log" => "/a/v.log"}) =>
           "failed_check: step verify's check ran past its time limit; log: /a/v.log",
         reason("failed_check", {"step" => "verify", "cause" => "reported", "summary" => "two specs red"}) =>
