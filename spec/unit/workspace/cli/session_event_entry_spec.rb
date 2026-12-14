@@ -47,6 +47,64 @@ RSpec.describe Workspace::CLI::SessionEventEntry do
       expect(stdin.pos).to eq(0)
     end
 
+    context "when standard input never closes" do
+      it "returns 0 and drops the event once the deadline passes, without building anything" do
+        now = 0.0
+        stdin = double("stdin")
+        allow(stdin).to receive(:wait_readable) { |seconds|
+          now += seconds
+          nil
+        }
+        allow(Workspace).to receive(:build_cli)
+        stderr = StringIO.new
+
+        code = described_class.run(%w[session-event --agent codex], stdin: stdin, stdout: StringIO.new, stderr: stderr, env: {}, clock: -> { now })
+
+        expect(code).to eq(0)
+        expect(now).to eq(described_class::STDIN_WAIT.to_f)
+        expect(Workspace).not_to have_received(:build_cli)
+      end
+
+      it "reads a payload that arrives over several reads, one split inside a multi-byte character" do
+        payload = %({"hook_event_name":"SessionStart","session_id":"café"}).b
+        cut = payload.index("\xC3".b) + 1
+        chunks = [payload[0, 10], :wait_readable, payload[10...cut], payload[cut..], nil]
+        stdin = double("stdin", wait_readable: true)
+        allow(stdin).to receive(:read_nonblock) { chunks.shift }
+        raw = nil
+        allow(Workspace).to receive(:build_cli) { |**kwargs|
+          raw = kwargs[:input].read
+          double("cli", run: nil)
+        }
+
+        code = described_class.run(%w[session-event --agent codex], stdin: stdin, stdout: StringIO.new, stderr: StringIO.new, env: {})
+
+        expect(code).to eq(0)
+        expect(chunks).to be_empty
+        expect(raw).to eq(%({"hook_event_name":"SessionStart","session_id":"café"}))
+        expect(raw.encoding).to eq(Encoding::UTF_8)
+        expect(raw).to be_valid_encoding
+      end
+
+      it "drops the event when part of a payload arrives and then input stalls" do
+        now = 0.0
+        chunks = [%({"hook_event_name":"Sess)]
+        stdin = double("stdin")
+        allow(stdin).to receive(:wait_readable) { |seconds|
+          next true unless chunks.empty?
+          now += seconds
+          nil
+        }
+        allow(stdin).to receive(:read_nonblock) { chunks.shift }
+        allow(Workspace).to receive(:build_cli)
+
+        code = described_class.run(%w[session-event --agent codex], stdin: stdin, stdout: StringIO.new, stderr: StringIO.new, env: {}, clock: -> { now })
+
+        expect(code).to eq(0)
+        expect(Workspace).not_to have_received(:build_cli)
+      end
+    end
+
     %w[SessionStart SessionEnd PermissionRequest].each do |hook|
       it "hands a #{hook} payload to Workspace.build_cli with the raw payload as input" do
         raw = %({"hook_event_name":"#{hook}","session_id":"s1"})

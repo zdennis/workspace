@@ -9,12 +9,18 @@ module Workspace
   #
   # Written from the `session-event` hook, which must never fail, so
   # {#record} swallows every error. Lines are written under an exclusive
-  # `flock` so panes ending together never interleave a line.
+  # `flock` so panes ending together never interleave a line; after {LOCK_WAIT}
+  # seconds the line is written without it.
   class SessionLedger
+    # Seconds to wait for the ledger lock before writing the line without it.
+    LOCK_WAIT = 1
+
     # @param path [String] path to `ledger.jsonl`
     # @param clock [#call] returns the current Time, injected for specs
+    # @param lock_wait [Numeric] seconds to wait for the lock before writing without it
     # @param logger [Workspace::Logger] debug logger
-    def initialize(path:, clock: -> { Time.now }, logger: Workspace::Logger.new)
+    def initialize(path:, clock: -> { Time.now }, logger: Workspace::Logger.new, lock_wait: LOCK_WAIT)
+      @lock_wait = lock_wait
       @path = path
       @clock = clock
       @logger = logger
@@ -30,7 +36,7 @@ module Workspace
       line = JSON.generate({"at" => @clock.call.utc.iso8601(6)}.merge(entry).compact)
       FileUtils.mkdir_p(File.dirname(@path), mode: 0o700)
       File.open(@path, File::WRONLY | File::APPEND | File::CREAT, 0o600) do |file|
-        file.flock(File::LOCK_EX)
+        FileLock.poll(file, @lock_wait)
         file.write("#{line}\n")
       end
       true

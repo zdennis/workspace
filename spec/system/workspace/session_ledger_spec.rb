@@ -12,6 +12,18 @@ RSpec.describe Workspace::SessionLedger do
     File.readlines(path).map { |line| JSON.parse(line) }
   end
 
+  it "writes the line without the lock when another handle holds it past the wait" do
+    FileUtils.mkdir_p(File.dirname(path))
+    File.open(path, File::WRONLY | File::APPEND | File::CREAT) do |other|
+      other.flock(File::LOCK_EX)
+      blocked = described_class.new(path: path, clock: -> { now }, logger: Workspace::Logger.new, lock_wait: 0.05)
+
+      expect(blocked.record("event" => "session_end")).to be(true)
+    end
+
+    expect(lines.map { |l| l["event"] }).to eq(["session_end"])
+  end
+
   it "appends one JSON line stamped with the clock, creating the directory" do
     expect(ledger.record("event" => "session_start", "pane_slot" => "proj:0.1")).to be(true)
 

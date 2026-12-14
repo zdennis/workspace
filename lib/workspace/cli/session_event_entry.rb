@@ -8,6 +8,9 @@ module Workspace
     # ({Commands::SessionEvent.full_wiring?}) is handed to the whole CLI. This file's top level
     # requires nothing, so a command line that is not fast costs only its parse.
     class SessionEventEntry
+      # Seconds the hook waits for its payload on standard input before it drops the event.
+      STDIN_WAIT = 5
+
       # The flags a fast command line may carry, each at most once.
       FLAGS = %w[--workspace --agent].freeze
 
@@ -57,17 +60,36 @@ module Workspace
       # @param stdout [IO]
       # @param stderr [IO]
       # @param env [Hash]
-      # @return [Integer] the exit code
+      # @param clock [#call] monotonic seconds, for the payload's deadline
+      # @return [Integer] the exit code; 0 with the event dropped when the payload does not end within {STDIN_WAIT}
       # @raise [ArgumentError] when {.fast?} does not accept argv
-      def self.run(argv, stdin:, stdout:, stderr:, env:)
+      def self.run(argv, stdin:, stdout:, stderr:, env:, clock: -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) })
         options = options(argv) or raise ArgumentError, "not a fast session-event command line: #{argv.inspect}"
         utf8_by_default
         STDLIB.each { |name| require name }
         require_files(CLOSURE)
-        raw = stdin.read
+        raw = read_payload(stdin, clock)
+        return 0 if raw.nil?
         return run_full(argv, raw, stdout: stdout, stderr: stderr, env: env) if Commands::SessionEvent.full_wiring?(raw, options[:agent])
 
         run_fast(options, raw, stdout: stdout, stderr: stderr, env: env)
+      end
+
+      # Reads the payload to its end, giving up at {STDIN_WAIT} seconds; a cut payload can't be
+      # parsed. An IO without `wait_readable` is read whole.
+      def self.read_payload(stdin, clock)
+        return stdin.read unless stdin.respond_to?(:wait_readable)
+
+        deadline = clock.call + STDIN_WAIT
+        buffer = +""
+        loop do
+          remaining = deadline - clock.call
+          return nil unless remaining.positive? && stdin.wait_readable(remaining)
+          chunk = stdin.read_nonblock(65_536, exception: false)
+          next if chunk == :wait_readable
+          return buffer.force_encoding(Encoding.default_external) if chunk.nil?
+          buffer << chunk
+        end
       end
 
       def self.options(argv)
@@ -156,7 +178,7 @@ module Workspace
         $VERBOSE = verbose
       end
 
-      private_class_method :options, :run_full, :run_fast, :failure, :event_log, :run_store, :ps_timeout, :require_files, :utf8_by_default
+      private_class_method :read_payload, :options, :run_full, :run_fast, :failure, :event_log, :run_store, :ps_timeout, :require_files, :utf8_by_default
     end
   end
 end

@@ -50,6 +50,29 @@ module Workspace
       end
     end
 
+    # Polls a non-blocking lock on an open file until it is taken or the time is up.
+    #
+    # @param file [File] an open file
+    # @param seconds [Numeric] how long to keep trying
+    # @param shared [Boolean] a shared lock instead of an exclusive one
+    # @param clock [#call] monotonic seconds
+    # @param sleeper [#call] `(seconds)`
+    # @param on_unavailable [#call, nil] `(:lock, error)` called when the lock call itself fails
+    # @return [Boolean] whether the lock is held
+    def self.poll(file, seconds, shared: false, clock: -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) },
+      sleeper: Kernel.method(:sleep), on_unavailable: nil)
+      mode = (shared ? File::LOCK_SH : File::LOCK_EX) | File::LOCK_NB
+      deadline = clock.call + seconds
+      until file.flock(mode)
+        return false if clock.call >= deadline
+        sleeper.call(0.01)
+      end
+      true
+    rescue SystemCallError => e
+      on_unavailable&.call(:lock, e)
+      false
+    end
+
     private
 
     def prepare_dir
@@ -83,15 +106,7 @@ module Workspace
     end
 
     def acquire(file, shared, seconds)
-      deadline = @clock.call + seconds
-      until file.flock(flock_mode(shared, true))
-        return false if @clock.call >= deadline
-        @sleeper.call(0.01)
-      end
-      true
-    rescue SystemCallError => e
-      @on_unavailable&.call(:lock, e)
-      false
+      FileLock.poll(file, seconds, shared: shared, clock: @clock, sleeper: @sleeper, on_unavailable: @on_unavailable)
     end
   end
 end

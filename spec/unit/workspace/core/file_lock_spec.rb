@@ -6,6 +6,39 @@ RSpec.describe Workspace::FileLock do
 
   after { FileUtils.remove_entry(dir) }
 
+  describe ".poll" do
+    it "takes a free lock at once" do
+      File.open(File.join(dir, "free"), File::RDWR | File::CREAT) do |file|
+        expect(described_class.poll(file, 1)).to be(true)
+      end
+    end
+
+    it "gives up at the deadline when another handle holds the lock" do
+      held = File.join(dir, "held")
+      File.open(held, File::RDWR | File::CREAT) do |other|
+        other.flock(File::LOCK_EX)
+        File.open(held, File::RDWR) do |file|
+          now = 0.0
+          sleeps = []
+          result = described_class.poll(file, 1, clock: -> { now }, sleeper: ->(s) {
+            sleeps << s
+            now += 0.4
+          })
+          expect(result).to be(false)
+          expect(sleeps.size).to eq(3)
+        end
+      end
+    end
+
+    it "reports a failed flock to on_unavailable and answers false" do
+      file = instance_double(File)
+      allow(file).to receive(:flock).and_raise(Errno::ENOLCK)
+      seen = []
+      expect(described_class.poll(file, 1, on_unavailable: ->(step, _) { seen << step })).to be(false)
+      expect(seen).to eq([:lock])
+    end
+  end
+
   def hold_elsewhere(mode)
     FileUtils.mkdir_p(File.dirname(path))
     other = File.open(path, File::RDWR | File::CREAT, 0o600)
