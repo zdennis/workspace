@@ -58,8 +58,10 @@ module Workspace
       # @param ssh_hosts [Workspace::SshHostResolver] names the real host behind an ssh remote's host alias
       # @param router [Workspace::WorkflowRouter] picks the workflow for `--ref`
       # @param repo_remote [Workspace::RepoRemote, nil] reads remote URLs; built over +ssh_hosts+ when nil
+      # @param new_checkout_commit [Workspace::NewCheckoutCommit] names the commit a worktree still to be made will hold, where a workflow's needed files are judged
+      # @param start_file_copies [Workspace::StartFileCopies] lists the files `start` will copy into the worktree
       # @param output [IO]
-      def initialize(catalog:, workflow_defaults:, engine:, start_ref:, ticket_source:, git:, project_config:, workflow_project:, start:, workflow:, readiness:, tmux:, agent_commands:, excludes:, ssh_hosts:, router:, repo_remote: nil, output: $stdout)
+      def initialize(catalog:, workflow_defaults:, engine:, start_ref:, ticket_source:, git:, project_config:, workflow_project:, start:, workflow:, readiness:, tmux:, agent_commands:, excludes:, ssh_hosts:, router:, new_checkout_commit:, start_file_copies:, repo_remote: nil, output: $stdout)
         @catalog = catalog
         @workflow_defaults = workflow_defaults
         @engine = engine
@@ -76,6 +78,8 @@ module Workspace
         @excludes = excludes
         @repo_remote = repo_remote || RepoRemote.new(ssh_hosts: ssh_hosts)
         @router = router
+        @new_checkout_commit = new_checkout_commit
+        @start_file_copies = start_file_copies
         @output = output
       end
 
@@ -107,8 +111,9 @@ module Workspace
       #   a +file+ that can't be read, or a +file+ given with an id, a positional or +route+
       # @raise [Workspace::Error] code `unknown_workflow`, `no_default_workflow`, `invalid_workflow_default` (`--ref`), `workflow_not_for_ref`, `ticket_not_found`, `ticket_source_unavailable` (always for a pull
       #   request), `fork_pull_request`, `branch_exists`, or {Workspace::WorkflowEngine#preflight}'s (`input_required`,
-      #   `workflow_command_unset`, `invalid_input`, and `dirty_worktree` for a reused or adopted checkout); with +here+,
-      #   `branch_exists` when the ref's checkout is not the one it runs in
+      #   `workflow_needs_unmet`, `workflow_command_unset`, `invalid_input`, and `dirty_worktree` for a reused or adopted checkout); with +here+,
+      #   `branch_exists` when the ref's checkout is not the one it runs in; for a workflow that needs files and a new
+      #   branch, `unknown_base` when git can't find +base+ or the default branch
       def call(id: nil, ref: nil, positional: nil, prompt: nil, branch: nil, slug: false, inputs: {}, note: nil, base: nil, headless: false,
         agent_kind: nil, prompt_timeout: nil, dry_run: false, here: nil, force: false, route: false, derived_branch: nil, file: nil, root: nil)
         prompt = prompt.to_s.strip
@@ -143,7 +148,7 @@ module Workspace
           definition = @catalog.find(id, project: project)
           warnings = read_as_branch(ref, id, project) if positional
         end
-        plan = keeping_warnings(warnings) { plan(definition, ref: ref, prompt: prompt, branch: branch, slug: slug, inputs: inputs, agent_kind: agent_kind, warnings: warnings, here: here, force: force, catalog_project: project, derived_branch: derived_branch, **where) }
+        plan = keeping_warnings(warnings) { plan(definition, ref: ref, prompt: prompt, branch: branch, slug: slug, inputs: inputs, agent_kind: agent_kind, warnings: warnings, here: here, force: force, catalog_project: project, derived_branch: derived_branch, base: base, **where) }
         row = if here
           run_here(plan, here, note: note, dry_run: dry_run)
         elsif dry_run
@@ -344,7 +349,7 @@ module Workspace
           code: "no_default_workflow", details: {"kind" => kind, "ref" => ref, "known" => known}.merge(@router.unrouted(kind, workspace: project)))
       end
 
-      def plan(definition, ref:, prompt:, branch:, slug:, inputs:, agent_kind:, warnings:, here:, root:, project:, project_workspace:, force: false, catalog_project: nil, derived_branch: nil)
+      def plan(definition, ref:, prompt:, branch:, slug:, inputs:, agent_kind:, warnings:, here:, root:, project:, project_workspace:, force: false, catalog_project: nil, derived_branch: nil, base: nil)
         if here && !agent_kind
           check_agent!(here.workspace, project: project_workspace)
         else
@@ -373,10 +378,14 @@ module Workspace
 
         spec_path = spec_file(definition, resolved, ticket, path, inputs)
         seeded = seed(definition, ticket, prompt, inputs, spec_path, resolved)
+        place = if needs_files?(definition)
+          pull_request = {number: resolved.pr[:number], repo: checked.split("#").first} if checked
+          files_place(here, exists ? path : slug_worktree(resolved, ticket, project.root, slug), project.root, project_workspace: project_workspace, branch: name, base: base, pull_request: pull_request)
+        end
         # A checkout that is already there is the one the agent starts in, so its tree is checked; a new one starts clean.
         checked =
           begin
-            @engine.preflight(definition: definition, workspace: here&.workspace || project.name, worktree: here&.path || project.root, inputs: seeded, pane: nil, tree: exists ? path : nil, checkout: path)
+            @engine.preflight(definition: definition, workspace: here&.workspace || project.name, worktree: here&.path || project.root, inputs: seeded, pane: nil, tree: exists ? path : nil, checkout: path, **{place: place}.compact)
           rescue Workspace::Error => e
             raise unless e.code == "input_required"
 
@@ -387,6 +396,39 @@ module Workspace
           end
         Plan.new(definition: definition, catalog_project: catalog_project, ref: resolved, branch: name, project: project, path: path, would_create: !exists, inputs: checked["inputs"],
           ticket: ticket, spec_path: spec_path, checked: checked, warnings: warnings, prompt: prompt, checkout: checkout_ref(resolved, ticket))
+      end
+
+      def needs_files?(definition)
+        WorkflowDefinition.needs(definition.to_h)["files"].to_a.any?
+      end
+
+      # The worktree `start --slug` reuses for a ticket when its branch is not the freshly slugged one planned here
+      # (the plain key, or an older title's words).
+      def slug_worktree(resolved, ticket, root, slug)
+        return unless slug && resolved && ticket
+
+        branch = @start_ref.reused_slug_branch(resolved, ticket["title"], @git.worktree_branches(repo: root))
+        branch && @git.find_worktree_by_branch(branch, repo: root)
+      end
+
+      # Where the workflow's needed files are judged: the checkout it runs in, or what the worktree will hold once
+      # `start` has made or reused it, which is its files (or the commit it will check out) and the ones `start` copies in.
+      # Naming that commit can fetch, so this is asked only for a workflow that needs files, after the fork checks.
+      #
+      # @param existing [String, nil] the reused or adopted worktree; nil when it is still to be made
+      # @param root [String] the project's main checkout
+      # @param pull_request [Hash, nil] `:number` and `:repo` (`host/owner/repo`) as the fork check read them
+      # @return [Workspace::WorkflowNeeds::Place]
+      def files_place(here, existing, root, project_workspace:, branch:, base:, pull_request:)
+        return WorkflowNeeds::Place.in_directory(here.path) if here
+
+        copied = @start_file_copies.available(project_name: project_workspace, source_root: root)
+        return WorkflowNeeds::Place.in_directory(existing, copied: copied) if existing
+
+        answer = @new_checkout_commit.call(root, branch: branch, base: base, pull_request: pull_request)
+        return WorkflowNeeds::Place.unreadable(answer.unreadable, label: answer.label, copied: copied) unless answer.commit
+
+        WorkflowNeeds::Place.in_commit(repo: root, commit: answer.commit, label: answer.label, copied: copied)
       end
 
       # Refuses a ref of a kind the definition's `applies_to` does not list, unless +force+ (then a

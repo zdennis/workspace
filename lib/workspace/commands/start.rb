@@ -786,9 +786,7 @@ module Workspace
         # A worktree already made for this ticket (plain or slugged, even under an
         # older title) is reused, not duplicated under a new name.
         if %w[jira github_issue].include?(ref.kind)
-          existing = @git.worktree_branches(repo: root)
-          reuse = [slugged.branch, ref.branch].find { |branch| existing.include?(branch) } ||
-            existing.find { |branch| @start_ref.slug_branch?(branch, ref) }
+          reuse = @start_ref.reused_slug_branch(ref, @task_title, @git.worktree_branches(repo: root))
           return ref.dup.tap { |copy| copy.branch = reuse } if reuse
         end
         if slugged.branch == ref.branch
@@ -839,6 +837,8 @@ module Workspace
         @launch_command.call([config_name], **kwargs)
       end
 
+      # {Workspace::NewCheckoutCommit} follows this method to name the commit a new worktree will hold before it is
+      # made, so a change to which branch or base is picked here, or to the fetch, belongs there too.
       def resolve_or_create_branch(branch_name, base:, yes:, interactive:, quiet:, root:)
         if @git.branch_exists?(branch_name, repo: root)
           note_base_ignored(branch_name, quiet: quiet) if base

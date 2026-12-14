@@ -38,6 +38,7 @@ Never run `workflow approve` or `workflow reject` unless the person asked for th
 | `unknown_workflow` | No such id. `workflow show` lists them. |
 | `dirty_worktree` | A step that must leave the checkout alone found it unclean. Ask the person. |
 | `fork_pull_request` | Stop and tell the person. Going round it with `start` or `workflow run` is theirs to decide: it runs an agent on a stranger's code. |
+| `workflow_needs_unmet` | The workflow's `needs:` (files, programs, remotes, packs, a `workspace` feature revision; needs `workflow` 70) are not met. Nothing started. `details.missing` lists each item with its `fix`; do what it says, or tell the person, then start again. `--dry-run` finds it too. |
 | `workflow_needs_claude` | The main agent pane is not Claude Code. |
 | `ticket_source_unavailable` | `gh` or `jira` missing, timed out or failed; also covers `ticket_not_found`. |
 

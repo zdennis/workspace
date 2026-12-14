@@ -23,9 +23,10 @@ module Workspace
     # @param exec_program [#problem] judges argument 1 of each `exec` proof, as {WorkflowExecProgram} does (default); `workflow simulate` gives one that accepts every program
     # @param main_agent [Workspace::MainAgent, nil] reads the project's main agent kind; nil (a builder that
     #   does not wire one) skips the `subagents` refusal
+    # @param needs [Workspace::WorkflowNeeds, nil] judges a definition's `needs:` in {#preflight}; nil (the simulator, specs) skips it
     # @param clock [#call] returns the current Time
     def initialize(change:, store:, prompt:, dispatch:, progress:, lineage:, commands_config:, guard:, gate_note:,
-      task_store: nil, workspace_known: nil, exec_program: WorkflowExecProgram, main_agent: nil, clock: -> { Time.now })
+      task_store: nil, workspace_known: nil, exec_program: WorkflowExecProgram, main_agent: nil, needs: nil, clock: -> { Time.now })
       @change = change
       @store = store
       @prompt = prompt
@@ -39,6 +40,7 @@ module Workspace
       @workspace_known = workspace_known
       @exec_program = exec_program
       @main_agent = main_agent
+      @needs = needs
       @clock = clock
     end
 
@@ -54,15 +56,18 @@ module Workspace
     #   file); nil skips the look
     # @param checkout [String, nil] the path of a checkout that does not exist yet (the worktree `workflow start`
     #   will have `start` make), checked for characters unsafe in shell commands like +worktree+ and +tree+
+    # @param place [Workspace::WorkflowNeeds::Place, nil] where the definition's needed files are judged; nil judges them in +tree+, and not at all when that is nil too (files are left for the second preflight)
     # @return [Hash{String=>Object}] "workflow", "workspace", "project", "step" (the first
     #   step), "pane", "inputs" and "packs" (the refs the first step's instructions use)
     # @raise [Workspace::Error] code `input_required` for a missing input, `usage` for an
-    #   unknown one, `workflow_command_unset` when a step's check names a command the
+    #   unknown one, `workflow_needs_unmet` when the project or machine lacks something the definition's `needs:`
+    #   names (every one listed, judged before commands and programs), `workflow_command_unset` when a step's check names a command the
     #   workspace has not set, `workflow_test_files_unset` for `{{changed.tests}}` with no `commands.test_files`, `workflow_program_missing` for an `exec` program that can't run (a relative one is judged in +tree+, not at all when it is nil), `dirty_worktree` when +tree+ is not clean for a guarded step, `pane_has_run` when the pane already runs a workflow, and
     #   the composer's errors for a pack that can't be read
-    def preflight(definition:, workspace:, worktree:, inputs:, pane: nil, tree: worktree, checkout: nil)
+    def preflight(definition:, workspace:, worktree:, inputs:, pane: nil, tree: worktree, checkout: nil, place: nil)
       data = definition.to_h
       inputs = check_inputs(data, inputs)
+      check_needs(data, workspace, worktree, tree, place)
       check_checkout_path(data, [worktree, tree, checkout].compact.uniq)
       check_notes_path(data, workspace)
       check_tree(data, tree)
@@ -291,6 +296,20 @@ module Workspace
         "Workflow #{data["id"]} runs programs that can't run:\n  #{lines.join("\n  ")}\nInstall each, fix its path, or edit the workflow. A bare name is looked up on the PATH of the process that starts the step (the daemon's, for a run), which can differ from your shell's.",
         code: "workflow_program_missing",
         details: {"workflow" => data["id"], "program" => missing.first["program"], "steps" => missing}
+      )
+    end
+
+    # Refuses a definition whose `needs:` the project or machine does not meet, every item at once.
+    def check_needs(data, workspace, worktree, tree, place)
+      needs = WorkflowDefinition.needs(data)
+      return if @needs.nil? || needs.empty?
+      place ||= WorkflowNeeds::Place.in_directory(tree) if tree
+      unmet = @needs.call(needs, cwd: worktree, place: place).unmet
+      return if unmet.empty?
+      raise Workspace::Error.new(
+        "Workflow #{TerminalText.escape(data["id"])} needs things this project lacks:\n#{WorkflowNeeds.lines(unmet).map { |line| "  #{line}" }.join("\n")}",
+        code: "workflow_needs_unmet",
+        details: {"workflow" => data["id"], "workspace" => workspace, "project" => @lineage.resolve(cwd: worktree).name, "missing" => unmet}
       )
     end
 

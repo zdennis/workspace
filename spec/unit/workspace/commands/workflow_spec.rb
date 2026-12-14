@@ -345,6 +345,25 @@ RSpec.describe Workspace::Commands::Workflow do
       expect(output.string).not_to include("Version:")
     end
 
+    it "prints one Needs line when the definition declares needs, and none otherwise" do
+      with = Workspace::WorkflowDefinition.parse("needs:\n  programs: [gh]\n  remotes: [origin]\n  workspace: {workflow: 70}\nsteps:\n  a:\n    prompt: Go.\n", id: "flow", source: "global", path: "/defs/flow.yml")
+      allow(catalog).to receive(:find).with("flow", project: anything).and_return(with)
+      command.show(id: "flow")
+      expect(output.string).to include("Needs: programs gh; remotes origin; workspace workflow 70\n")
+
+      output.truncate(0)
+      output.rewind
+      command.show(id: "flow", json: true)
+      expect(JSON.parse(output.string).dig("workflow", "needs")).to eq("programs" => ["gh"], "remotes" => ["origin"], "workspace" => {"workflow" => 70})
+
+      output.truncate(0)
+      output.rewind
+      without = Workspace::WorkflowDefinition.parse("steps:\n  a:\n    prompt: Go.\n", id: "plain", source: "global", path: "/defs/plain.yml")
+      allow(catalog).to receive(:find).with("plain", project: anything).and_return(without)
+      command.show(id: "plain")
+      expect(output.string).not_to include("Needs:")
+    end
+
     it "says so when there are none" do
       allow(catalog).to receive(:list).and_return([])
 

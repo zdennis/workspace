@@ -1924,3 +1924,142 @@ RSpec.describe Workspace::Git, "#branch_names" do
     Dir.mktmpdir { |dir| expect(git.local_branch_names(dir)).to eq([]) }
   end
 end
+
+RSpec.describe Workspace::Git, "reads for the workflow needs check" do
+  subject(:git) { described_class.new(output: StringIO.new, input: StringIO.new) }
+
+  def sh(path, *args)
+    out = IO.popen(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-C", path, *args], err: [:child, :out], &:read)
+    raise "git #{args.join(" ")} failed: #{out}" unless $?.success?
+    out.strip
+  end
+
+  around do |example|
+    Dir.mktmpdir("git-needs") do |dir|
+      @root = File.realpath(dir)
+      example.run
+    end
+  end
+
+  let(:repo) { File.join(@root, "repo") }
+
+  before do
+    FileUtils.mkdir_p(File.join(repo, "dir"))
+    File.write(File.join(repo, "dir", "a.txt"), "a")
+    File.write(File.join(repo, "with space.txt"), "s")
+    File.write(File.join(repo, "line\nbreak.txt"), "n")
+    File.symlink("dir", File.join(repo, "linkdir"))
+    File.symlink("nowhere", File.join(repo, "dangling"))
+    sh(@root, "init", "-q", "-b", "main", repo)
+    sh(repo, "add", "-A")
+    sh(repo, "commit", "-q", "-m", "one")
+  end
+
+  describe "#path_in_commit?" do
+    def in_commit?(file) = git.path_in_commit?(repo, "HEAD", file)
+
+    it "is true for a file and for a directory" do
+      expect(in_commit?("dir/a.txt")).to be(true)
+      expect(in_commit?("dir")).to be(true)
+    end
+
+    it "is true for a path with a space" do
+      expect(in_commit?("with space.txt")).to be(true)
+    end
+
+    it "is true for a path with a line break, and false for a missing one" do
+      expect(in_commit?("line\nbreak.txt")).to be(true)
+      expect(in_commit?("line\nother.txt")).to be(false)
+    end
+
+    it "is false for a missing path" do
+      expect(in_commit?("nope.txt")).to be(false)
+    end
+
+    it "follows a committed symlinked directory" do
+      expect(in_commit?("linkdir/a.txt")).to be(true)
+    end
+
+    it "is false through a dangling symlink and for a file used as a directory" do
+      expect(in_commit?("dangling")).to be(false)
+      expect(in_commit?("dir/a.txt/deeper")).to be(false)
+    end
+
+    it "judges a link to an absolute path on this machine, and passes one that leaves by a relative path" do
+      File.write(File.join(@root, "outside.txt"), "o")
+      File.symlink(File.join(@root, "outside.txt"), File.join(repo, "abs"))
+      File.symlink(File.join(@root, "gone.txt"), File.join(repo, "abs-gone"))
+      File.symlink("../outside.txt", File.join(repo, "rel"))
+      sh(repo, "add", "-A")
+      sh(repo, "commit", "-q", "-m", "links")
+
+      expect(in_commit?("abs")).to be(true)
+      expect(in_commit?("abs-gone")).to be(false)
+      expect(in_commit?("rel")).to be(true)
+    end
+
+    it "is true for a submodule, and false for a path inside it" do
+      sh(repo, "update-index", "--add", "--cacheinfo", "160000,#{"1" * 40},vendor")
+      sh(repo, "commit", "-q", "-m", "submodule")
+
+      expect(in_commit?("vendor")).to be(true)
+      expect(in_commit?("vendor/a.txt")).to be(false)
+    end
+
+    it "is false for a path of the wrong case" do
+      expect(in_commit?("DIR/a.txt")).to be(false)
+    end
+
+    it "is false for a commit that is not there" do
+      expect(git.path_in_commit?(repo, "nosuchcommit", "dir/a.txt")).to be(false)
+    end
+
+    it "is nil when git cannot answer" do
+      expect(git.path_in_commit?(@root, "HEAD", "dir/a.txt")).to be_nil
+    end
+  end
+
+  describe "#remote_names" do
+    it "is empty with no remotes and lists every remote" do
+      expect(git.remote_names(repo)).to eq([])
+      sh(repo, "remote", "add", "origin", "/x")
+      sh(repo, "remote", "add", "upstream", "/y")
+      expect(git.remote_names(repo)).to eq(%w[origin upstream])
+      expect(git.remotes?(repo)).to be(true)
+    end
+
+    it "is nil outside a repository" do
+      expect(git.remote_names(@root)).to be_nil
+    end
+  end
+
+  describe "#fetch_commit" do
+    let(:origin) { File.join(@root, "origin.git") }
+
+    before do
+      sh(@root, "init", "-q", "--bare", origin)
+      sh(repo, "remote", "add", "origin", origin)
+      sh(repo, "push", "-q", "origin", "main")
+      sh(repo, "checkout", "-q", "-b", "pr")
+      File.write(File.join(repo, "pr.txt"), "p")
+      sh(repo, "add", "-A")
+      sh(repo, "commit", "-q", "-m", "pr")
+      @pr_head = sh(repo, "rev-parse", "HEAD")
+      sh(repo, "push", "-q", "origin", "pr:refs/pull/7/head")
+      sh(repo, "checkout", "-q", "main")
+      sh(repo, "branch", "-D", "pr")
+      sh(repo, "gc", "--prune=now", "-q")
+    end
+
+    it "gives the commit id of a pull request ref once it is here" do
+      expect(git.fetch_commit(repo, "origin", "refs/pull/7/head")).to eq(@pr_head)
+      expect(git.path_in_commit?(repo, @pr_head, "pr.txt")).to be(true)
+    end
+
+    it "is nil for a ref the remote does not have" do
+      expect(git.fetch_commit(repo, "origin", "refs/pull/8/head")).to be_nil
+      sh(repo, "push", "-q", "origin", "main:refs/heads/refs/pull/8/head")
+      expect(git.fetch_commit(repo, "origin", "refs/pull/8/head")).to be_nil
+    end
+  end
+end

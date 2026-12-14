@@ -278,4 +278,51 @@ RSpec.describe Workspace::WorkflowLint do
       expect(main_agent).not_to have_received(:kind)
     end
   end
+
+  describe "needs" do
+    let(:git) { instance_double(Workspace::Git, path_of: "/repo/wt") }
+    let(:checker) { instance_double(Workspace::WorkflowNeeds) }
+    let(:with_needs) { described_class.new(library: library, commands_config: commands_config, lineage: lineage, workflow_config: workflow_config, project_config: project_config, needs: checker, git: git) }
+    let(:text) { "needs:\n  files: [Gemfile]\n  packs: [nope]\nsteps:\n  a:\n    prompt: P\n    include: [nope]\n" }
+    let(:file_item) { {"kind" => "file", "name" => "Gemfile", "where" => "/repo/wt", "problem" => "is not in /repo/wt", "fix" => "Create it."} }
+    let(:pack_item) { {"kind" => "pack", "name" => "nope", "problem" => "No library entry", "fix" => "Add the pack."} }
+
+    before do
+      allow(commands_config).to receive(:for_project).and_return({test: "t", lint: "l"})
+      allow(checker).to receive(:call).and_return(Workspace::WorkflowNeeds::Result.new(unmet: [file_item, pack_item], not_checked: []))
+    end
+
+    it "warns once per unmet item with the item attached, judging files in the checkout validate runs in" do
+      found = with_needs.call(definition(text), cwd: "/repo/wt")
+      expect(checker).to have_received(:call).with(anything, cwd: "/repo/wt", place: Workspace::WorkflowNeeds::Place.in_directory("/repo/wt"))
+      warning = found["warnings"].find { |w| w["code"] == "need_unmet" }
+      expect(warning).to include("step" => nil, "need" => file_item, "message" => "needs file Gemfile: is not in /repo/wt. Create it.")
+    end
+
+    it "skips a pack unknown_pack already named" do
+      found = with_needs.call(definition(text), cwd: "/repo/wt")
+      expect(found["warnings"].map { |w| w["code"] }).to eq(%w[unknown_pack need_unmet])
+    end
+
+    it "judges nothing for a definition with no needs, and skips the check without a checker" do
+      with_needs.call(definition("steps:\n  a:\n    prompt: P\n"), cwd: "/repo")
+      expect(checker).not_to have_received(:call)
+      expect(lint.call(definition(text), cwd: "/repo")["warnings"].map { |w| w["code"] }).not_to include("need_unmet")
+    end
+
+    it "says git could not read the checkout when it gives no top level" do
+      allow(git).to receive(:path_of).and_return(nil)
+      allow(checker).to receive(:call).and_return(Workspace::WorkflowNeeds::Result.new(unmet: [], not_checked: %w[file]))
+      found = with_needs.call(definition(text), cwd: "/repo/wt")
+      expect(found["not_checked"]).to include(include("code" => "needs_not_checked", "message" => /git could not read this checkout/))
+    end
+
+    it "lists the kinds it could not judge outside a git checkout, once" do
+      allow(lineage).to receive(:resolve).and_return(Workspace::WorkspaceLineage::Lineage.new(name: "x", path: "/tmp", git_common_dir: nil, is_worktree: false))
+      allow(checker).to receive(:call).and_return(Workspace::WorkflowNeeds::Result.new(unmet: [], not_checked: %w[file remote]))
+      found = with_needs.call(definition(text), cwd: "/tmp")
+      expect(checker).to have_received(:call).with(anything, cwd: nil, place: nil)
+      expect(found["not_checked"].select { |n| n["code"] == "needs_not_checked" }).to match([include("step" => nil, "message" => /file, remote.*not in a git checkout/)])
+    end
+  end
 end

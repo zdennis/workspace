@@ -10,6 +10,10 @@ inputs:
     description: What to build. A ticket key with a sentence, or a path to a spec in the worktree. `workflow run` fills it from the open pull request, else `Branch NAME`, when left out.
     required: true
 
+needs:
+  programs: [gh]
+  remotes: [origin]
+
 instructions: |
   You are working on {{inputs.task}} in workspace {{workspace}}, branch {{branch}}.
   Every artifact for this run goes under {{artifacts}}/. Earlier steps' artifacts are

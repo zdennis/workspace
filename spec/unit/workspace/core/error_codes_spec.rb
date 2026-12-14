@@ -16,6 +16,10 @@ RSpec.describe Workspace::ErrorCodes do
     expect(described_class.known?("relaunch_failed")).to be true
   end
 
+  it "registers workflow_needs_unmet" do
+    expect(described_class.known?("workflow_needs_unmet")).to be true
+  end
+
   it "registers the library source codes" do
     %w[library_source_invalid library_source_local_missing library_source_gh_missing library_source_failed library_source_prompt_file].each do |code|
       expect(described_class.known?(code)).to be true

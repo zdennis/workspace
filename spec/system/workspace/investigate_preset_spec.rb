@@ -231,7 +231,8 @@ RSpec.describe "the investigate preset" do
       Workspace::Commands::WorkflowStart.new(catalog: catalog, workflow_defaults: instance_double(Workspace::WorkflowDefaults), engine: engine, start_ref: start_ref, ticket_source: ticket_source, git: git,
         project_config: project_config, workflow_project: instance_double(Workspace::WorkflowProject, for_directory: nil), start: instance_double(Workspace::Commands::Start), workflow: instance_double(Workspace::Commands::Workflow),
         readiness: instance_double(Workspace::AgentReadiness, deadline_in: 99.0), tmux: instance_double(Workspace::Tmux), agent_commands: agent_commands,
-        excludes: instance_double(Workspace::GitExclude, add: true), ssh_hosts: instance_double(Workspace::SshHostResolver, hostname: nil), router: instance_double(Workspace::WorkflowRouter), output: StringIO.new)
+        excludes: instance_double(Workspace::GitExclude, add: true), ssh_hosts: instance_double(Workspace::SshHostResolver, hostname: nil), router: instance_double(Workspace::WorkflowRouter),
+        new_checkout_commit: instance_double(Workspace::NewCheckoutCommit), start_file_copies: instance_double(Workspace::StartFileCopies), output: StringIO.new)
     end
 
     before do

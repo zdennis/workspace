@@ -289,6 +289,7 @@ require_relative "workspace/workflow_source_installer"
 require_relative "workspace/library_source_installer"
 require_relative "workspace/focus_config"
 require_relative "workspace/workflow_defaults"
+require_relative "workspace/workflow_default_needs"
 require_relative "workspace/workflow_branch_inputs"
 require_relative "workspace/workflow_seed"
 require_relative "workspace/workflow_log_tail"
@@ -301,6 +302,8 @@ require_relative "workspace/workflow_definition"
 require_relative "workspace/workflow_argv"
 require_relative "workspace/workflow_exec_program"
 require_relative "workspace/workflow_lint"
+require_relative "workspace/workflow_needs"
+require_relative "workspace/new_checkout_commit"
 require_relative "workspace/workflow_catalog"
 require_relative "workspace/workflow_source"
 require_relative "workspace/workflow_router"
@@ -583,6 +586,7 @@ module Workspace
   # @param downtime [Workspace::WorkflowDowntime, nil] the machine's recorded downtime, cut from the run, step and round
   #   clocks the engine reads (default: none, so they run on wall time)
   # @param exec_program [#problem] judges argument 1 of each `exec` proof when a run starts (default: {WorkflowExecProgram}, a lookup on this process's PATH)
+  # @param needs [Workspace::WorkflowNeeds, nil] judges a definition's `needs:` in the start preflight (default: nil, which skips that check)
   # @param transcript [#last_assistant_message] reads a transcript's last assistant message, for the status line a turn ends with
   #   (default: a new {TranscriptSummary})
   # @param clock [#call] returns the current Time
@@ -593,7 +597,7 @@ module Workspace
   def self.build_workflow_engine(store:, resources:, composer:, panes:, checker:, commands_config:, lineage:, git:, guard:, excludes:, gate_note:,
     env_stopper: nil, workspace_known: nil, event_log: nil, task_store: nil, attempt_record: nil, require_check: nil, log_tail: nil, alerts: nil, run_inbox: nil, inbox_for: nil, ask_for: nil, review_round: nil, review_tally: nil, review_closer: nil, review_revision: nil,
     review_runner: nil, round_rerun: nil, review_summary: nil, round_holder: nil, holder_alive: nil, interrupter: ->(*) { raise Workspace::Error, "cannot interrupt: no key presser was given" }, clock: -> { Time.now },
-    prompt_writer: File.method(:write), downtime: nil, exec_program: WorkflowExecProgram, transcript: TranscriptSummary.new, main_agent: nil)
+    prompt_writer: File.method(:write), downtime: nil, exec_program: WorkflowExecProgram, transcript: TranscriptSummary.new, main_agent: nil, needs: nil)
     attempt_record ||= WorkflowAttemptRecord.new(guard: guard, clock: clock)
     require_check ||= WorkflowRequire.new(guard: guard, notes_dir_of: ->(workspace) { gate_note.notes_dir_of(workspace) },
       commands_config: commands_config, checker: checker)
@@ -619,7 +623,7 @@ module Workspace
     evaluation = WorkflowEvaluation.new(change: change, store: store, progress: progress, panes: panes, checker: checker, require_check: require_check,
       guard: guard, commands_config: commands_config, inbox_for: inbox_for, ask_for: ask_for, review_round: review_round, review_tally: review_tally, review_closer: review_closer, review_revision: review_revision, round_rerun: round_rerun, transcript: transcript, clock: clock)
     starter = WorkflowStarter.new(change: change, store: store, prompt: prompt, dispatch: dispatch, progress: progress,
-      lineage: lineage, commands_config: commands_config, guard: guard, gate_note: gate_note, task_store: task_store, workspace_known: workspace_known, exec_program: exec_program, main_agent: main_agent, clock: clock)
+      lineage: lineage, commands_config: commands_config, guard: guard, gate_note: gate_note, task_store: task_store, workspace_known: workspace_known, exec_program: exec_program, main_agent: main_agent, needs: needs, clock: clock)
     recovery = WorkflowRecovery.new(change: change, store: store, dispatch: dispatch, progress: progress, evaluation: evaluation, holder_alive: holder_alive, panes: panes, downtime: downtime, clock: clock)
     decisions = WorkflowDecisions.new(change: change, store: store, progress: progress, dispatch: dispatch, evaluation: evaluation,
       attempt_record: attempt_record, gate_note: gate_note, panes: panes, guard: guard, holder_alive: holder_alive, interrupter: interrupter, recovery: recovery, downtime: downtime, clock: clock)
@@ -1168,7 +1172,9 @@ module Workspace
     end
     workflow_alerts = WorkflowAlerts.new(alert_config: alert_config, log_path: File.join(config.state_dir, "workflow-alerts.log"), error_output: error_output, event_log: event_log)
     workflow_run_inbox = WorkflowRunInbox.new(inbox_for: workflow_inbox_for, event_log: event_log, inbox_dir: config.inbox_dir, error_output: error_output)
+    workflow_needs = WorkflowNeeds.new(git: git, library: library, features: Commands::Capabilities::FEATURES)
     workflow_engine = build_workflow_engine(
+      needs: workflow_needs,
       store: workflow_store,
       resources: RunResources.new(lock_namespace: lock_namespace, lock_holder: lock_holder, lock_config: lock_config, terminator: process_group_terminator),
       composer: instruction_composer,
@@ -1264,7 +1270,8 @@ module Workspace
         files: WorkflowFiles.new(config: config, catalog: workflow_catalog),
         run_files: WorkflowRunFiles.new,
         lint: WorkflowLint.new(library: library, commands_config: commands_config, lineage: lineage, project_config: project_config,
-          workflow_config: WorkflowConfig.new(config_resolver: config_resolver), main_agent: main_agent),
+          workflow_config: WorkflowConfig.new(config_resolver: config_resolver), main_agent: main_agent,
+          needs: workflow_needs, git: git),
         attempts: WorkflowAttempts.new,
         trace: WorkflowTrace.new,
         downtime: workflow_downtime,
@@ -1340,7 +1347,8 @@ module Workspace
     workflow_start_command = Commands::WorkflowStart.new(
       catalog: workflow_catalog, workflow_defaults: workflow_defaults, engine: workflow_engine, start_ref: start_ref, ticket_source: ticket_source, git: git,
       project_config: project_config, workflow_project: workflow_project, start: start_command, workflow: workflow_command, readiness: agent_readiness, tmux: tmux, agent_commands: agent_commands,
-      excludes: GitExclude.new(git: git), repo_remote: repo_remote, ssh_hosts: ssh_host_resolver, router: WorkflowRouter.new(catalog: workflow_catalog, workflow_defaults: workflow_defaults), output: output
+      excludes: GitExclude.new(git: git), repo_remote: repo_remote, ssh_hosts: ssh_host_resolver, router: WorkflowRouter.new(catalog: workflow_catalog, workflow_defaults: workflow_defaults),
+      new_checkout_commit: NewCheckoutCommit.new(git: git, repo_remote: repo_remote), start_file_copies: start_file_copies, output: output
     )
     workspace_at = lambda do |path|
       real = CheckoutMove.real_path(path)
@@ -1376,7 +1384,7 @@ module Workspace
       backups: TmuxinatorBackupStore.new(config: config, writer: tmuxinator_config_writer), locks: name_migration,
       project_config: project_config, tmux: tmux, differ: TextDiff.new,
       retention: TmuxinatorBackupConfig.new(config_resolver: config_resolver, error_output: error_output))
-    doctor = Doctor.new(config: config, state: state, command_probe: Doctor::CommandProbe.new, app_probe: Doctor::AppProbe.new, hook_installer: hook_installer, hooks_config: hooks_config, project_detector: project_detector, git: git, pipeline_config: pipeline_config, permission_policy_config: permission_policy_config, launch_mode: launch_mode, project_settings: project_settings, plan: plan_command, snapshot_client: agent_snapshot_client, project_catalog: project_catalog, agent_commands: agent_commands, project_config: project_config, main_agent: main_agent, file_backup: file_backup, writer: tmuxinator_config_writer, event_log: event_log, skills: skills_command, library: library, template_validator: template_validator, template_status: template_status, template_apply: template_apply, run_health: WorkflowRunHealth.new(store: workflow_store, liveness: run_liveness, lock_dir: config.lock_dir), review_orphans: workflow_review_orphans, tmux: tmux, daemon_stopper: agent_daemon_stopper, process_tree: daemon_process_tree, sweep_schedule: sweep_schedule, alert_config: alert_config, sweep_last_path: config.workflow_sweep_last_path, sweep_log_path: config.sweep_log_path, output: output, env: env)
+    doctor = Doctor.new(config: config, state: state, command_probe: Doctor::CommandProbe.new, app_probe: Doctor::AppProbe.new, hook_installer: hook_installer, hooks_config: hooks_config, project_detector: project_detector, git: git, pipeline_config: pipeline_config, permission_policy_config: permission_policy_config, launch_mode: launch_mode, project_settings: project_settings, plan: plan_command, snapshot_client: agent_snapshot_client, project_catalog: project_catalog, agent_commands: agent_commands, project_config: project_config, main_agent: main_agent, file_backup: file_backup, writer: tmuxinator_config_writer, event_log: event_log, skills: skills_command, library: library, template_validator: template_validator, template_status: template_status, template_apply: template_apply, run_health: WorkflowRunHealth.new(store: workflow_store, liveness: run_liveness, lock_dir: config.lock_dir), review_orphans: workflow_review_orphans, tmux: tmux, daemon_stopper: agent_daemon_stopper, process_tree: daemon_process_tree, sweep_schedule: sweep_schedule, alert_config: alert_config, default_needs: WorkflowDefaultNeeds.new(catalog: workflow_catalog, defaults: workflow_defaults, project: workflow_project, git: git, needs: workflow_needs), sweep_last_path: config.workflow_sweep_last_path, sweep_log_path: config.sweep_log_path, output: output, env: env)
     events_command = Commands::Events.new(
       stream_factory: -> { EventStream.new(lifecycle_path: config.event_log_file, hook_dir: config.hook_events_dir) }, output: output
     )

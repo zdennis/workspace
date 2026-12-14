@@ -20,7 +20,10 @@ class FakeGit
   # @param worktree_branch [String, Hash, nil] `worktree_branch` per checkout
   # @param common_dir_from_files [String, Hash, nil] `common_dir_from_files` per checkout
   # @param root [String, nil] what `root` answers
-  def initialize(remote_url: nil, paths: {}, head_name: nil, current_branch_name: nil, worktree_branch: nil, common_dir_from_files: nil, root: nil)
+  # @param remote_names [Array<String>, Hash, nil] `remote_names` per checkout
+  # @param path_in_commit [Boolean, Hash, nil] `path_in_commit?`, per `[commit, file]` when a Hash
+  # @param fetch_commit [String, Hash, nil] `fetch_commit`, per `[remote, ref]` when a Hash
+  def initialize(remote_url: nil, paths: {}, head_name: nil, current_branch_name: nil, worktree_branch: nil, common_dir_from_files: nil, root: nil, remote_names: nil, path_in_commit: nil, fetch_commit: nil)
     @remote_url = remote_url
     @paths = paths
     @head_name = head_name
@@ -28,6 +31,9 @@ class FakeGit
     @worktree_branch = worktree_branch
     @common_dir_from_files = common_dir_from_files
     @root = root
+    @remote_names = remote_names
+    @path_in_commit = path_in_commit
+    @fetch_commit = fetch_commit
     @calls = []
   end
 
@@ -45,6 +51,18 @@ class FakeGit
   def worktree_branch(path) = answer(:worktree_branch, @worktree_branch, path)
 
   def common_dir_from_files(path) = answer(:common_dir_from_files, @common_dir_from_files, path)
+
+  def remote_names(path) = answer(:remote_names, @remote_names, path)
+
+  def path_in_commit?(path, commit, file)
+    @calls << [:path_in_commit?, path, commit, file]
+    @path_in_commit.is_a?(Hash) ? @path_in_commit[[commit, file]] : @path_in_commit
+  end
+
+  def fetch_commit(path, remote, ref)
+    @calls << [:fetch_commit, path, remote, ref]
+    @fetch_commit.is_a?(Hash) ? @fetch_commit[[remote, ref]] : @fetch_commit
+  end
 
   def root = answer(:root, @root, nil)
 

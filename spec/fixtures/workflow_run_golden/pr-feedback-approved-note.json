@@ -87,11 +87,16 @@
         "max_attempts": null
       }
     ],
+    "needs": {
+      "programs": [
+        "gh"
+      ]
+    },
     "produces_check": "strict"
   },
   "definition_source": "preset",
   "definition_path": "<ROOT>/lib/workflows/pr-feedback.yml",
-  "definition_sha256": "7deb5a59a8dadad680ad126978028368380ae33236f1e7b9378c26b4066a1e9b",
+  "definition_sha256": "27e91ea82aa69eb511365150c3bea1675514eca5429087e4c0291bf60ef65c0f",
   "workspace": "app.worktree-x",
   "project": "app",
   "worktree": "<TMP>/app",
@@ -126,7 +131,7 @@
             "before": "1111111111111111111111111111111111111111",
             "after": "1111111111111111111111111111111111111111"
           },
-          "definition_sha256": "7deb5a59a8dadad680ad126978028368380ae33236f1e7b9378c26b4066a1e9b",
+          "definition_sha256": "27e91ea82aa69eb511365150c3bea1675514eca5429087e4c0291bf60ef65c0f",
           "prompt_sha256": "<PROMPT_SHA>",
           "packs": [
             {
@@ -184,7 +189,7 @@
             "before": "1111111111111111111111111111111111111111",
             "after": null
           },
-          "definition_sha256": "7deb5a59a8dadad680ad126978028368380ae33236f1e7b9378c26b4066a1e9b",
+          "definition_sha256": "27e91ea82aa69eb511365150c3bea1675514eca5429087e4c0291bf60ef65c0f",
           "prompt_sha256": "<PROMPT_SHA>",
           "packs": [
             {

@@ -718,6 +718,23 @@ RSpec.describe Workspace::WorkflowEngine do
   end
 
   describe "#start" do
+    it "refuses a definition whose needs are unmet and stores no run" do
+      needs_git = instance_double(Workspace::Git, remote_names: [])
+      needs = Workspace::WorkflowNeeds.new(git: needs_git, library: instance_double(Workspace::Library), features: {})
+      needy = definition("needs:\n  files: [docs/x.md]\n  remotes: [origin]\nsteps:\n  plan:\n    prompt: Plan it.\n")
+
+      error = begin
+        build_engine(needs: needs).start(actor: "person", definition: needy, workspace: "app.worktree-x", worktree: worktree, inputs: {}, pane: "%5")
+        nil
+      rescue Workspace::Error => e
+        e
+      end
+
+      expect(error.code).to eq("workflow_needs_unmet")
+      expect(error.details["missing"].map { |item| item["kind"] }).to eq(%w[file remote])
+      expect(Dir.glob(File.join(runs_dir, "*.json"))).to be_empty
+    end
+
     it "stores the resolved definition of a workflow that extends another, so editing the parent later changes nothing in the run" do
       defs = FileUtils.mkdir_p(File.join(@dir, "defs")).first
       File.write(File.join(defs, "base.yml"), "steps:\n  plan:\n    prompt: Plan it.\n    produces: [plan.md]\n")

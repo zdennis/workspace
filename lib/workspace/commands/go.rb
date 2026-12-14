@@ -237,7 +237,7 @@ module Workspace
 
         raise Workspace::UsageError, "--base would be ignored: go runs in this checkout, which starts from where it is now. Drop --base, or drop --here to make a new workspace." if in_place
 
-        return if !base.start_with?("-") && @git.commit_exists?(root, base)
+        return if !base.start_with?("-") && @git.rev_parse(root, base)
 
         raise Workspace::Error.new("--base #{base.inspect} is not a branch, tag or commit of this repository, so nothing was started. A branch on origin may need `git fetch`.",
           code: "unknown_base", details: {"base" => base})
