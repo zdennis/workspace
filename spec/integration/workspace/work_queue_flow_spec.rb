@@ -541,7 +541,7 @@ RSpec.describe "a work queue from add to history over real runs" do
         give_up
         wq_json("advance")
 
-        expect(status.run("wr_1")["runs"].first).to include("id" => "wr_1", "state" => "failed")
+        expect(status.run("wr_1")["runs"].first).to include("id" => "wr_1", "state" => "failed", "failure" => include("step" => "verify", "attempt" => 1, "cause" => "check"))
         out.truncate(0)
         out.rewind
         workflow_command.attempts(run: "wr_1", json: true)
@@ -552,7 +552,7 @@ RSpec.describe "a work queue from add to history over real runs" do
         out.truncate(0)
         out.rewind
         workflow_command.trace(run: "wr_1", json: true)
-        expect(out.string).to include("run_failed")
+        expect(JSON.parse(out.string)["transitions"].last).to include("type" => "run_failed", "to" => "failed", "step" => "verify", "attempt" => 1, "cause" => "check", "actor" => "daemon")
       end
 
       it "holds and pauses naming the commits made, leaves the run waiting, and takes the item back once the run is resumed" do
