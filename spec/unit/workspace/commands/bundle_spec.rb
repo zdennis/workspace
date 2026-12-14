@@ -294,6 +294,14 @@ RSpec.describe Workspace::Commands::Bundle do
       expect(out.string).to start_with("Updated bundle team 2.0 from /src/team (commit new).\n")
     end
 
+    it "goes on to the next bundle after one that failed" do
+      records << record.merge("id" => "tools", "source" => "/src/tools")
+      allow(installer).to receive(:install).with("acme/my bundles/team", any_args).and_raise(Workspace::Error.new("gone", code: "bundle_source_failed"))
+      allow(installer).to receive(:install).with("/src/tools", any_args).and_return(row.merge("id" => "tools", "outcome" => "updated"))
+
+      expect(command.refresh.map { |each| each.values_at("id", "outcome", "code") }).to eq([["team", "failed", "bundle_source_failed"], ["tools", "updated", nil]])
+    end
+
     it "says when no bundle is installed" do
       records.clear
       expect(command.refresh).to eq([])

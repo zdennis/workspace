@@ -13,11 +13,13 @@ RSpec.describe Workspace::WorkflowSourceCheck do
   let(:layer) { "bundle:acme" }
   let(:located) { {} }
   let(:hidden) { {} }
+  let(:step) { {"path" => nil, "layer" => nil, "searched" => [], "shadows" => []} }
   let(:catalog) do
     dir = @dir
     double("catalog", parent_lookup: ->(_id, below: nil) {}, import_lookup: ->(name, layer:) { {"path" => nil, "searched" => [], "shadows" => []} },
       locate: nil).tap do |double|
       allow(double).to receive(:confine_dir) { |name| (name == "bundle:acme") ? dir : nil }
+      allow(double).to receive(:import_step) { step }
       allow(double).to receive(:locate) { |id| located[id] }
       allow(double).to receive(:parent) { |id, below:| hidden[id] }
     end
@@ -95,6 +97,18 @@ RSpec.describe Workspace::WorkflowSourceCheck do
       located["ship"] = [layer, File.join(@dir, "ship.yml")]
       hidden["ship"] = {"source" => "builtin", "path" => "/b/ship.yml"}
       expect(check.shadowing(@dir, %w[ship])).to eq([{"code" => "shadowed", "message" => "bundle:acme ship shadows the builtin definition of the same id (/b/ship.yml)."}])
+    end
+
+    it "names a step library that the person's imports now find before another layer's" do
+      write("steps/verify.yml", "steps: {}\n")
+      step.merge!("layer" => layer, "shadows" => ["/b/steps/verify.yml"])
+      message = "The step library verify of bundle:acme is now found before /b/steps/verify.yml, so your own workflows that import verify get it."
+      expect(check.shadowing(@dir, [])).to eq([{"code" => "shadowed", "message" => message}])
+
+      step["shadows"] = []
+      expect(check.shadowing(@dir, [])).to eq([])
+      step.merge!("layer" => "global", "shadows" => ["/b/steps/verify.yml"])
+      expect(check.shadowing(@dir, [])).to eq([])
     end
 
     it "says nothing for a definition that extends its own id" do

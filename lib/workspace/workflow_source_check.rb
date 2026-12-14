@@ -31,8 +31,15 @@ module Workspace
     # @param dir [String] a staged directory
     # @param ids [Array<String>] the ids of its definitions, as {#names} lists them
     # @return [Array<Hash{String=>String}>] "code" `shadowed` and "message" for each id that is hidden by, or hides, a definition of the same id
-    #   in another layer; an id that `extends:` itself on purpose is not reported
+    #   in another layer; an id that `extends:` itself on purpose is not reported. Then one for each file of the `steps/` library that
+    #   takes the place of another layer's for an `import:` outside this layer
     def shadowing(dir, ids)
+      hidden_by_ids(dir, ids) + hidden_by_steps(dir)
+    end
+
+    private
+
+    def hidden_by_ids(dir, ids)
       ids.filter_map do |id|
         found = @catalog.locate(id)
         text = File.read(File.join(dir, "#{id}.yml"), encoding: Encoding::UTF_8)
@@ -46,7 +53,15 @@ module Workspace
       end
     end
 
-    private
+    # A step library of this layer that is itself hidden needs no word: its own definitions still import it.
+    def hidden_by_steps(dir)
+      Dir.glob("*.yml", base: File.join(dir, "steps")).sort.filter_map do |file|
+        name = File.basename(file, ".yml")
+        found = @catalog.import_step(name, layer: nil)
+        next unless found["layer"] == @layer && found["shadows"].any?
+        {"code" => "shadowed", "message" => "The step library #{name} of #{@layer} is now found before #{found["shadows"].first}, so your own workflows that import #{name} get it."}
+      end
+    end
 
     def problems_of(id, dir)
       file = "#{id}.yml"

@@ -3,7 +3,8 @@ require "date"
 module Workspace
   # Says what a bundle holds that a bundle may never install: hooks, permission rules and settings that
   # loosen a permission, agent settings files and links. There is no way to turn these checks off.
-  # It also refuses files in places nothing reads, so no file is left out without a word.
+  # It also refuses what looks like a definition, setting or library entry in a place nothing reads. Any other
+  # file beside the workflows or the project defaults, such as a README, is left out without a word.
   #
   # It looks at one staged directory and never follows a link. Whether a definition, library entry
   # or setting is otherwise valid is for the checks of each part.
@@ -122,9 +123,16 @@ module Workspace
       known = (PARTS + [BundleManifest::FILE]).find { |each| each == fold(top) }
       return kind.nil? ? invalid(rel, "must be named #{known}") : nil if known && known != top
       return invalid(rel, "must be a directory") if kind.nil? && PARTS.include?(top) && !stat.directory?
-      return unless top == "library" && stat.directory? && kind && rest.nil?
+      return unless top == "library" && kind && rest.nil?
+      return library_file_problem(rel, kind, entry) unless stat.directory?
       return invalid(rel, "is not a kind of library entry (known: #{LibraryStore::KINDS.join(", ")})") if entry.nil? && !LibraryStore::KINDS.include?(kind)
       invalid(rel, "is a directory, and each #{kind} is one file: library/#{kind}/NAME.md") if entry && !LibraryStore::DIRECTORY_KINDS.key?(kind)
+    end
+
+    def library_file_problem(rel, kind, entry)
+      return invalid(rel, "is not read; library entries are in library/KIND/") if entry.nil? || !LibraryStore::KINDS.include?(kind)
+      return invalid(rel, "is a file, and each #{kind} is a directory: library/#{kind}/NAME/") if LibraryStore::DIRECTORY_KINDS.key?(kind)
+      invalid(rel, "is not read; each #{kind} is a Markdown file: library/#{kind}/NAME.md") unless entry.end_with?(".md")
     end
 
     def file_problems(file, path)

@@ -51,8 +51,9 @@ module Workspace
 
     # Tries each `[ref, path]` split of a `/tree/` URL in turn (shortest ref first) while GitHub
     # says the ref does not exist. For each split it first asks which commit the ref names (`HEAD`
-    # for no ref), so every later read of the source is at that one commit. Git can't hold both `a`
-    # and `a/b` as refs, so at most one split names a real one; any other failure stops at once.
+    # for no ref), so every later read of the source is at that one commit. Git can't hold
+    # both `a` and `a/b` as branches, or both as tags, so more than one split names a real ref only when a tag and
+    # a branch overlap that way; the shortest wins. Any other failure stops at once.
     #
     # @param entry [String] the source entry, for errors
     # @param parsed [WorkflowSource::Parsed]

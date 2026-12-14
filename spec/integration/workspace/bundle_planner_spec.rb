@@ -168,6 +168,13 @@ RSpec.describe Workspace::BundlePlanner do
       expect(refusal(working_dir: File.join(@root, "gone")).code).to eq("bundle_project_unknown")
     end
 
+    it "warns about a step library that the person's imports now find before a preset's" do
+      preset = Dir.glob("*.yml", base: File.join(PROJECT_ROOT, "lib/workflows/steps")).min
+      write_bundle("workflows/steps/#{preset}" => files["workflows/steps/lint.yml"])
+
+      expect(plan.warnings).to match([{"code" => "shadowed", "message" => a_string_including("step library #{File.basename(preset, ".yml")} of bundle:team", "lib/workflows/steps/#{preset}")}])
+    end
+
     it "warns about a definition of its own that hides a preset or is hidden" do
       write_bundle("workflows/rpiv.yml" => workflow("bin/test"))
       put(config_dir, "workflows/ship.yml" => workflow("mine"))

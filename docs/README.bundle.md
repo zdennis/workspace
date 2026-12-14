@@ -109,7 +109,8 @@ These are listed: a step's `status`, `guard`, `require` (`exec` and `command`) a
 **Skills, agents and plays are text you trust.** They can tell an agent to run anything. Read them before you install a bundle from someone else. In particular:
 
 - A script inside a skill is not listed, and neither is a change to it. A listed command that runs such a script looks the same after the script changed.
-- The prompts of a workflow are not listed.
+- The prompts of a workflow are not listed. Nor are the `handoff.*_prompt` settings, which are typed into an agent's pane; the install shows them with the other settings.
+- A step library of a bundle can take the place of a preset's for your own workflows that import that name. A warning says so.
 - A changed `import:` or `extends:` is not listed as a command. When it points at a preset or at a workflow outside the bundle, the commands that come in that way are not listed either.
 
 ### What is refused
@@ -122,7 +123,7 @@ One fault refuses the whole bundle, and the error names every fault found. No op
 | Permission rules, and settings that loosen a permission: `agent.permissions.rules`, a default other than `ask` or `deny`, a `hang_guard` other than `deny_with_hint`, `allowed-tools`, `permissionMode`, `mcpServers` and the like in a skill or agent | What an agent may do without asking is your choice |
 | `settings.json` and `settings.local.json` | Coding agents read hooks and permissions from them |
 | Links, git submodules and names that start with a dot | They can point outside the bundle, or go unseen |
-| Files in a place nothing reads, such as `workflows/ship.yaml` or an unknown kind in `library/` | You would think they were installed |
+| Files in a place nothing reads, such as `workflows/ship.yaml`, `library/play/notes.txt` or an unknown kind in `library/`. Files in `workflows/` and `project-defaults/` that aren't YAML, such as a README, are fine and do nothing | You would think they were installed |
 | A workflow, library entry or setting that is not valid | It would fail later, in a run |
 
 The first four rows are `bundle_forbidden`, the others `bundle_invalid`.
@@ -251,7 +252,7 @@ Each part's `outcome` is `removed`, `kept` (you changed it, or it can't be read)
 | `commands` | `place`, `change` (`new`, `changed` or `removed`), `old` and `new` |
 | `backups` | Paths of the settings files copied aside |
 
-Warnings are in the document's `warnings`, each with `code` and `message`: `bundle_setting_kept`, `bundle_source_changed` (the bundle was installed from another source before) and `shadowed` (two places have a workflow of the same id).
+Warnings are in the document's `warnings`, each with `code` and `message`: `bundle_setting_kept`, `bundle_source_changed` (the bundle was installed from another source before) and `shadowed` (two places have a workflow of the same id, or a step library of the same name).
 
 A refusal for commands is the error document, with `--yes` in `retry.flags`. Its `details` have `prompt` (the question to put to a person), `bundle` (the id), `source`, `ref`, `commit`, and `commands`, with every new and changed one.
 

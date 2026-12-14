@@ -301,6 +301,13 @@ RSpec.describe Workspace::BundleContents do
       expect(rows).to eq([invalid(nil)])
     end
 
+    it "refuses a file under library/ that no entry is read from" do
+      %w[library/notes.txt library/play/review.txt library/play/kickoff.MD library/play/run.sh library/skill/deploy.md].each do |file|
+        expect(rows_of(file, "x\n")).to eq([invalid(file)])
+      end
+      expect(rows_of("library/play/ok.md", "x\n")).to eq([])
+    end
+
     it "refuses an unknown directory under library/" do
       write("library/skills/a/SKILL.md")
       expect(rows).to eq([invalid("library/skills")])

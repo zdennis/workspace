@@ -292,7 +292,9 @@ module Workspace
     end
 
     def workflow_problems(check, dir, staged)
-      check.problems(dir).map { |each| problem("workflows/#{each["file"]}", nil, each["code"], each["message"].gsub("#{staged}/", "")) }
+      # The longer one first: the real path may hold the other one.
+      roots = [File.realpath(staged), staged].uniq.sort_by { |root| -root.size }.map { |root| "#{root}/" }
+      check.problems(dir).map { |each| problem("workflows/#{each["file"]}", nil, each["code"], roots.reduce(each["message"]) { |text, root| text.gsub(root, "") }) }
     end
 
     # @return [Array(Hash, Array<Hash>)] the bundle's settings, empty when it has none or they are not valid, and the problems

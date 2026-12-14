@@ -36,6 +36,8 @@ module Workspace
         return from_segments(text, segments(m[:rest].to_s), url: true)
       end
 
+      raise UsageError, "source #{text.inspect} is not a github.com URL" if text.include?("://")
+
       from_segments(text, segments(text), url: false)
     end
 
