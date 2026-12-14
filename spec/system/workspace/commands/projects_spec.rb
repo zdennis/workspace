@@ -708,7 +708,7 @@ RSpec.describe Workspace::Commands::Projects do
       it "counts only open asks" do
         add_ask("app")
         store = Workspace::AskStore.new(path: state_config.ask_state_path("app"))
-        store.answer(store.list.first["id"], answer: "yes")
+        store.answer(store.list.first["id"], "yes")
         add_ask("app", "second")
 
         command.show(name: "app", json: true)
