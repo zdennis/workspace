@@ -102,6 +102,23 @@ RSpec.describe Workspace::WorkflowDefaults do
     expect { defaults.id_for("bogus") }.to raise_error(KeyError)
   end
 
+  describe "#default" do
+    it "reads workflows.default and never by_ref" do
+      global["workflows"] = {"by_ref" => {"jira" => "investigate"}}
+      expect(defaults.default).to be_nil
+      global["workflows"]["default"] = "rpiv"
+      expect(defaults.default).to eq("rpiv")
+    end
+
+    it "reads the workspace's layers and skips a file that can't be parsed" do
+      global["workflows"] = {"default" => "rpiv"}
+      projects["app"] = {"workflows" => {"default" => "explore"}}
+      expect(defaults.default(workspace: "app")).to eq("explore")
+      allow(project_settings).to receive(:load).with("app").and_raise(bad_file("app"))
+      expect(defaults.default(workspace: "app")).to eq("rpiv")
+    end
+  end
+
   describe "#lookup" do
     it "says which layer set the key" do
       global["workflows"] = {"default" => "rpiv"}

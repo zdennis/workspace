@@ -30,6 +30,7 @@ New per-file detail goes there, never here.
 - `lib/workspace/workflow_lint.rb` — `workflow validate`'s checks that need the person's setup, as warnings.
 - `lib/workspace/workflow_needs.rb` — Lists every unmet `needs:` of a workflow: files, programs, remotes, packs and workspace features.
 - `lib/workspace/workflow_defaults.rb` — Reads which workflow id config names for a ref kind.
+- `lib/workspace/workflow_default_needs.rb` — Judges the `needs:` of the default workflow in the checkout `doctor` runs in.
 - `lib/workspace/workflow_router.rb` — Picks a workflow for `workflow start --ref` from the ref kind and config.
 - `lib/workspace/workflow_catalog.rb` — Finds workflow definitions by id across project, user and preset locations.
 - `lib/workspace/workflow_project.rb` — Answers which project's workflow definitions a command reads first.

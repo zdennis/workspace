@@ -35,18 +35,32 @@ module Workspace
       workspace.nil? ? read(kind, "", upto: "global") : read(kind, workspace, project: project)
     end
 
+    # The stored `workflows.default` alone, read as {#lookup} reads it: `workflows.by_ref.<kind>` never answers.
+    #
+    # @param workspace [String, nil] the workspace whose layers are read
+    # @param project [String, nil] the parent project, for a worktree whose name doesn't show it
+    # @return [String, nil] the stored workflow id, nil when the key is unset
+    def default(workspace: nil, project: nil)
+      keys = ["workflows.default"]
+      (workspace.nil? ? read_keys(keys, "", upto: "global") : read_keys(keys, workspace, project: project))&.fetch(:id)
+    end
+
     private
 
     def read(kind, workspace, project: nil, upto: nil)
+      read_keys(["workflows.by_ref.#{kind}", "workflows.default"], workspace, project: project, upto: upto)
+    end
+
+    def read_keys(keys, workspace, project: nil, upto: nil)
       view = @config_resolver.view(workspace: workspace, project: project, upto: upto)
-      ["workflows.by_ref.#{kind}", "workflows.default"].each do |key|
+      keys.each do |key|
         value = view.raw(key)
         return {id: value.to_s, key: key, scope: view.resolve(key).winner.layer.to_s} if value
       end
       nil
     rescue Workspace::ConfigParseError
       raise if upto
-      read(kind, workspace, project: project, upto: "global")
+      read_keys(keys, workspace, project: project, upto: "global")
     end
   end
 end
