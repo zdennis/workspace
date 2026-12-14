@@ -75,7 +75,8 @@ RSpec.describe "the code_review step of the rpiv auto presets in the simulator" 
       it "stops a check that always fails after three code_review attempts and opens no review round" do
         result = play(preset, "code_review" => Array.new(3) { {"check" => "fail", "log" => "still failing"} })
 
-        expect(result["outcome"]).not_to eq("completed")
+        expect(result["outcome"]).to eq("stopped")
+        expect(result["stopped"]).to include("step" => "code_review", "reason" => "failed_check")
         expect(attempts(result, "code_review").size).to eq(3)
         expect(result["transitions"].select { |each| each["step"] == "code_review" }.map { |each| each["type"] }).not_to include("review_started")
       end
@@ -83,7 +84,8 @@ RSpec.describe "the code_review step of the rpiv auto presets in the simulator" 
       it "does not complete the run while tracked_clean is never met" do
         result = play(preset, "code_review" => Array.new(3) { {"require" => {"tracked_clean" => "fail"}, "reviews" => approve} })
 
-        expect(result["outcome"]).not_to eq("completed")
+        expect(result["outcome"]).to eq("stopped")
+        expect(result["stopped"]).to include("step" => "code_review", "reason" => "failed_check")
         expect([dispatched(result, "implement"), attempts(result, "code_review").size]).to eq([3, 3])
         expect(result["transitions"].select { |each| each["step"] == "code_review" }.map { |each| each["type"] }).not_to include("review_started")
       end
