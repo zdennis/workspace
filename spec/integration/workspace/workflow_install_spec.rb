@@ -24,6 +24,7 @@ RSpec.describe "workflow install over a real cache directory" do
     ->(argv, chdir:, timeout:) do
       calls << argv
       next ["#{commit}\n", "", true] if argv.last.include?("/commits/")
+      next [JSON.generate(responses.fetch(:steps_listing)), "", true] if !argv.include?("-H") && argv.last.include?("contents/wf/steps?")
       next [JSON.generate(responses.fetch(:listing)), "", true] unless argv.include?("-H")
       [responses.fetch(:files).fetch(argv.last.split("/").last.sub(/\?.*/, "")), "", true]
     end
@@ -276,6 +277,56 @@ RSpec.describe "workflow install over a real cache directory" do
 
       expect(source).to include("installed" => ["new"], "changed" => ["ship"], "removed" => ["extra"])
       expect(Dir.children(cache).sort).to eq(%w[manifest.json new.yml ship.yml])
+    end
+
+    describe "with a steps/ library" do
+      let(:responses) do
+        {listing: [{"type" => "file", "name" => "ship.yml", "path" => "wf/ship.yml", "sha" => "s1"},
+          {"type" => "dir", "name" => "steps", "path" => "wf/steps", "sha" => "d1"}],
+         steps_listing: [{"type" => "file", "name" => "research.yml", "path" => "wf/steps/research.yml", "sha" => "r1"}],
+         files: {"ship.yml" => "title: T\nsteps:\n  research:\n    import: research\n",
+                 "research.yml" => "schema_version: 0.1\nsteps:\n  research:\n    prompt: R\n"}}
+      end
+
+      it "caches the step file, resolves the import and names the step apart from the workflows" do
+        source = command.install["sources"].first
+
+        expect(source).to include("outcome" => "installed", "problems" => [], "installed" => ["ship"], "steps_installed" => ["research"], "steps_changed" => [], "steps_removed" => [])
+        expect(File.read(File.join(cache, "steps", "research.yml"))).to include("prompt: R")
+        expect(JSON.parse(File.read(File.join(cache, "manifest.json")))["files"].keys.sort).to eq(%w[ship.yml steps/research.yml])
+        expect(out.string).to include("new step: research (source:1)")
+      end
+
+      it "counts a changed step file alone as a change and names no workflow" do
+        command.install
+        responses[:steps_listing] = [{"type" => "file", "name" => "research.yml", "path" => "wf/steps/research.yml", "sha" => "r2"}]
+        responses[:files] = responses[:files].merge("research.yml" => "schema_version: 0.1\nsteps:\n  research:\n    prompt: R2\n")
+
+        row = command.install
+
+        expect(row["outcome"]).to eq("installed")
+        expect(row["sources"].first).to include("installed" => [], "changed" => [], "removed" => [], "steps_changed" => ["research"])
+        expect(out.string).to include("changed step: research (source:1)")
+      end
+
+      it "drops a step file the source no longer has from the cache" do
+        command.install
+        responses[:steps_listing] = []
+        responses[:files] = responses[:files].merge("ship.yml" => step_yaml)
+
+        source = command.install["sources"].first
+
+        expect(source).to include("steps_removed" => ["research"], "problems" => [])
+        expect(File.exist?(File.join(cache, "steps", "research.yml"))).to be(false)
+      end
+
+      it "refuses a link in steps/ and keeps the previous cache" do
+        command.install
+        responses[:steps_listing] = [{"type" => "symlink", "name" => "research.yml", "path" => "wf/steps/research.yml", "sha" => "r3"}]
+
+        expect { command.install }.to raise_error(Workspace::Error, /is a link/)
+        expect(File.read(File.join(cache, "steps", "research.yml"))).to include("prompt: R")
+      end
     end
 
     it "keeps the previous cache when the new version has an invalid file" do

@@ -142,26 +142,56 @@ RSpec.describe Workspace::WorkflowSourceFetcher do
       expect(Dir.children(stage).sort).to eq(%w[a.yml b.yml manifest.json])
     end
 
-    it "refuses a source whose directory holds a steps/ directory, before fetching any file" do
-      with_steps = listing + [{"type" => "dir", "name" => "steps", "path" => "wf/steps", "sha" => "sha-s"}]
-      responses["repos/acme/widgets/contents/wf"] = [JSON.generate(with_steps), "", true]
+    describe "a steps/ directory" do
+      let(:steps_dir) { {"type" => "dir", "name" => "steps", "path" => "wf/steps", "sha" => "sha-s"} }
+      let(:steps_listing) do
+        [{"type" => "file", "name" => "z.yml", "path" => "wf/steps/z.yml", "sha" => "sha-z"},
+          {"type" => "file", "name" => "notes.md", "path" => "wf/steps/notes.md", "sha" => "sha-n"},
+          {"type" => "dir", "name" => "deep.yml", "path" => "wf/steps/deep.yml", "sha" => "sha-d"}]
+      end
 
-      expect { fetcher.fetch(entry, into: stage) }.to raise_error(Workspace::Error) { |e|
-        expect(e.code).to eq("workflow_source_failed")
-        expect(e.message).to include("cannot carry step libraries")
-      }
-      expect(calls.size).to eq(2)
-      expect(File.exist?(File.join(stage, "a.yml"))).to be(false)
+      before do
+        responses["repos/acme/widgets/contents/wf"] = [JSON.generate(listing + [steps_dir]), "", true]
+        responses["repos/acme/widgets/contents/wf/steps"] = [JSON.generate(steps_listing), "", true]
+      end
+
+      it "fetches the .yml files into steps/ at the one commit and keys the manifest by steps/NAME.yml" do
+        result = fetcher.fetch(entry, into: stage)
+
+        expect(Dir.children(File.join(stage, "steps"))).to eq(%w[z.yml])
+        expect(File.read(File.join(stage, "steps", "z.yml"))).to eq("body of repos/acme/widgets/contents/wf/steps/z.yml\n")
+        expect(result.manifest["files"]).to eq("a.yml" => "sha-a", "b.yml" => "sha-b", "steps/z.yml" => "sha-z")
+        reads = calls.reject { |argv| argv.last.include?("/commits/") }.map(&:last)
+        expect(reads).to all(end_with("?ref=#{sha("HEAD")}"))
+      end
+
+      it "refuses a steps entry that is a link, before fetching any file" do
+        responses["repos/acme/widgets/contents/wf"] = [JSON.generate(listing + [steps_dir.merge("type" => "symlink")]), "", true]
+
+        expect { fetcher.fetch(entry, into: stage) }.to raise_error(Workspace::Error) { |e|
+          expect(e.code).to eq("workflow_source_failed")
+          expect(e.message).to include("steps is a link")
+        }
+        expect(calls.size).to eq(2)
+        expect(File.exist?(File.join(stage, "a.yml"))).to be(false)
+      end
+
+      it "refuses a steps entry that is a file" do
+        responses["repos/acme/widgets/contents/wf"] = [JSON.generate(listing + [steps_dir.merge("type" => "file")]), "", true]
+
+        expect { fetcher.fetch(entry, into: stage) }.to raise_error(Workspace::Error, /steps is a file/)
+      end
+
+      it "refuses a .yml link inside steps/" do
+        responses["repos/acme/widgets/contents/wf/steps"] = [JSON.generate(steps_listing + [{"type" => "symlink", "name" => "l.yml", "path" => "wf/steps/l.yml", "sha" => "x"}]), "", true]
+
+        expect { fetcher.fetch(entry, into: stage) }.to raise_error(Workspace::Error, /steps\/l.yml is a link/)
+        expect(File.exist?(File.join(stage, "a.yml"))).to be(false)
+      end
     end
 
-    it "does not mind a file named steps" do
-      ok = listing + [{"type" => "file", "name" => "steps", "path" => "wf/steps", "sha" => "x"}]
-      responses["repos/acme/widgets/contents/wf"] = [JSON.generate(ok), "", true]
-
-      expect(fetcher.fetch(entry, into: stage).local).to be(false)
-    end
-
-    it "raises on a later file failure and leaves the staging directory to the caller" do
+    it "raises on a later file failure
+ and leaves the staging directory to the caller" do
       responses["repos/acme/widgets/contents/wf/b.yml"] = ["", "HTTP 404", false]
 
       expect { fetcher.fetch(entry, into: stage) }.to raise_error(Workspace::Error) { |e| expect(e.code).to eq("workflow_source_failed") }

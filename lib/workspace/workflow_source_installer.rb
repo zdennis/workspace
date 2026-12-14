@@ -29,7 +29,7 @@ module Workspace
 
     # @param only [Integer, nil] the 1-based position of the one source to install; nil installs every one
     # @return [Hash{String=>Object}] "sources" (a row per source: "index", "source", "kind", "ref" and "commit" (nil for a local source), "outcome"
-    #   `installed`, `unchanged`, `local` or `refused`, "path", "workflows", "installed", "changed", "removed", "problems"),
+    #   `installed`, `unchanged`, `local` or `refused`, "path", "workflows", "installed", "changed", "removed", "steps_installed", "steps_changed", "steps_removed", "problems"),
     #   "warnings" and "failed" (true when a source was refused)
     # @raise [Workspace::UsageError] when +only+ is not a position in the list
     # @raise [Workspace::Error] `workflow_source_invalid`, `workflow_source_local_missing`, `workflow_source_gh_missing`
@@ -133,7 +133,8 @@ module Workspace
       problems = names.flat_map { |id| problems_of(id, index, staged.dir, catalog) } + library_problems_of(staged.dir)
       row = {"index" => index, "source" => entry, "kind" => staged.local ? "local" : "github", "path" => staged.local ? staged.dir : staged.target,
              "ref" => staged.manifest&.fetch("ref", nil), "commit" => staged.manifest&.fetch("commit", nil),
-             "workflows" => names, "installed" => [], "changed" => [], "removed" => [], "problems" => problems, "outcome" => nil}
+             "workflows" => names, "installed" => [], "changed" => [], "removed" => [],
+             "steps_installed" => [], "steps_changed" => [], "steps_removed" => [], "problems" => problems, "outcome" => nil}
       return row.merge("outcome" => "refused") unless problems.empty?
       return row.merge("outcome" => "local") if staged.local
       diff(row, previous_files(staged.target), staged.manifest.fetch("files"))
@@ -214,12 +215,15 @@ module Workspace
     end
 
     def diff(row, before, after)
-      ids = ->(names) { names.map { |name| File.basename(name, ".yml") } }
-      installed = ids.call(after.keys - before.keys)
-      changed = ids.call((after.keys & before.keys).reject { |name| after[name] == before[name] })
-      removed = ids.call(before.keys - after.keys)
-      same = installed.empty? && changed.empty? && removed.empty?
-      row.merge("installed" => installed, "changed" => changed, "removed" => removed, "outcome" => same ? "unchanged" : "installed")
+      ids = ->(names) { names.reject { |name| name.start_with?("steps/") }.map { |name| File.basename(name, ".yml") } }
+      steps = ->(names) { names.select { |name| name.start_with?("steps/") }.map { |name| File.basename(name, ".yml") } }
+      added = after.keys - before.keys
+      altered = (after.keys & before.keys).reject { |name| after[name] == before[name] }
+      dropped = before.keys - after.keys
+      same = (added + altered + dropped).empty?
+      row.merge("installed" => ids.call(added), "changed" => ids.call(altered), "removed" => ids.call(dropped),
+        "steps_installed" => steps.call(added), "steps_changed" => steps.call(altered), "steps_removed" => steps.call(dropped),
+        "outcome" => same ? "unchanged" : "installed")
     end
 
     # The old cache is renamed aside first and the staging directory takes its place in one
