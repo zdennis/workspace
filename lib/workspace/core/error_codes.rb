@@ -276,7 +276,7 @@ module Workspace
       "path_tracked" => "library install or uninstall would touch a path the repo tracks; it is never overwritten or deleted.",
       "path_linked" => "library install or uninstall would act through a symlinked install directory (or one above it), where git can't tell what it tracks.",
       "unknown_workflow" => "No workflow definition has that id.",
-      "unknown_base" => "go: --base is not a branch, tag or commit of this repository, or starts with a dash. Nothing is made. details.base.",
+      "unknown_base" => "go or workflow start: --base is not a branch, tag or commit of this repository, or starts with a dash. workflow start checks it only for a new branch and a workflow whose needs list files, and then refuses a default branch git can't find too. Nothing is made. details.base (the base or default branch).",
       "unknown_ref" => "go: the word is no branch of this repository, ticket or pull request, or differs only in case from a branch, or names a branch as origin/NAME; --workflow does not change the last two. details.ref, details.known (workflow ids), details.did_you_mean (the real branch, for those two).",
       "unknown_project" => "go: --project named no project workspace knows (a project name, a member workspace name or a path, as `projects show` reads it). details.name is the name given.",
       "go_here_unavailable" => "go: --here was given where this checkout can't run in place (a main checkout, a worktree with no workspace of its own, a detached HEAD, or the default or main checkout's branch), so nothing ran. details.path is the checkout's root.",

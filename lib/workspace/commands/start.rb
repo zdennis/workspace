@@ -786,9 +786,7 @@ module Workspace
         # A worktree already made for this ticket (plain or slugged, even under an
         # older title) is reused, not duplicated under a new name.
         if %w[jira github_issue].include?(ref.kind)
-          existing = @git.worktree_branches(repo: root)
-          reuse = [slugged.branch, ref.branch].find { |branch| existing.include?(branch) } ||
-            existing.find { |branch| @start_ref.slug_branch?(branch, ref) }
+          reuse = @start_ref.reused_slug_branch(ref, @task_title, @git.worktree_branches(repo: root))
           return ref.dup.tap { |copy| copy.branch = reuse } if reuse
         end
         if slugged.branch == ref.branch

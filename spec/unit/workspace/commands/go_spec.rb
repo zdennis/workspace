@@ -388,7 +388,7 @@ RSpec.describe Workspace::Commands::Go do
   end
 
   describe "--base" do
-    before { allow(git).to receive(:commit_exists?) { |_path, ref| %w[origin/main abc123].include?(ref) } }
+    before { allow(git).to receive(:rev_parse) { |_path, ref| "a" * 40 if %w[origin/main abc123].include?(ref) } }
 
     it "goes to WorkflowStart for free text" do
       command.call(argument: "try the thing", base: "origin/main")
@@ -442,17 +442,17 @@ RSpec.describe Workspace::Commands::Go do
     end
 
     it "looks the base up in the checkout go runs in, where git worktree add runs" do
-      allow(git).to receive(:commit_exists?).and_return(true)
+      allow(git).to receive(:rev_parse).and_return("a" * 40)
       command.call(argument: "try the thing", base: "HEAD~1")
 
-      expect(git).to have_received(:commit_exists?).with(root, "HEAD~1")
-      expect(git).not_to have_received(:commit_exists?).with(project_root, anything)
+      expect(git).to have_received(:rev_parse).with(root, "HEAD~1")
+      expect(git).not_to have_received(:rev_parse).with(project_root, anything)
     end
 
     it "never asks git about a value starting with a dash" do
       refusal(argument: "try the thing", base: "-x")
 
-      expect(git).not_to have_received(:commit_exists?)
+      expect(git).not_to have_received(:rev_parse)
     end
   end
 

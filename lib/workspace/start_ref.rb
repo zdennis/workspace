@@ -112,6 +112,20 @@ module Workspace
       ref.dup.tap { |copy| copy.branch = "#{ref.branch}-#{suffix}" }
     end
 
+    # The branch of a worktree already made for the ref, which `--slug` reuses instead of making a second one: the
+    # slugged name, the plain one, or one with an older title's words.
+    #
+    # @param ref [Ref]
+    # @param title [String, nil]
+    # @param worktree_branches [Array<String>] the branches checked out in the project's worktrees
+    # @return [String, nil] nil when there is none, or the ref takes no slug
+    def reused_slug_branch(ref, title, worktree_branches)
+      return nil unless %w[jira github_issue].include?(ref.kind)
+
+      [slugged(ref, title).branch, ref.branch].find { |branch| worktree_branches.include?(branch) } ||
+        worktree_branches.find { |branch| slug_branch?(branch, ref) }
+    end
+
     # The project a worktree for the ref would be added to. Run from inside a
     # linked worktree, that is the parent repository, not the worktree.
     #

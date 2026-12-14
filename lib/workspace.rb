@@ -1347,7 +1347,8 @@ module Workspace
     workflow_start_command = Commands::WorkflowStart.new(
       catalog: workflow_catalog, workflow_defaults: workflow_defaults, engine: workflow_engine, start_ref: start_ref, ticket_source: ticket_source, git: git,
       project_config: project_config, workflow_project: workflow_project, start: start_command, workflow: workflow_command, readiness: agent_readiness, tmux: tmux, agent_commands: agent_commands,
-      excludes: GitExclude.new(git: git), repo_remote: repo_remote, ssh_hosts: ssh_host_resolver, router: WorkflowRouter.new(catalog: workflow_catalog, workflow_defaults: workflow_defaults), output: output
+      excludes: GitExclude.new(git: git), repo_remote: repo_remote, ssh_hosts: ssh_host_resolver, router: WorkflowRouter.new(catalog: workflow_catalog, workflow_defaults: workflow_defaults),
+      new_checkout_commit: NewCheckoutCommit.new(git: git, repo_remote: repo_remote), start_file_copies: start_file_copies, output: output
     )
     workspace_at = lambda do |path|
       real = CheckoutMove.real_path(path)

@@ -105,6 +105,13 @@ RSpec.describe Workspace::Commands::Go, "against a real repository" do
 
       expect(workflow_start).to have_received(:call).with(hash_including(base: "HEAD"))
     end
+
+    it "accepts a commit message search, and refuses one that finds nothing" do
+      go(@worktree, argument: "try the thing", base: ":/second")
+
+      expect(workflow_start).to have_received(:call).with(hash_including(base: ":/second"))
+      expect(refusal(@worktree, argument: "try the thing", base: ":/no such message").code).to eq("unknown_base")
+    end
   end
 
   describe "a sentence with a pull request URL" do

@@ -46,6 +46,8 @@ RSpec.describe Workspace::Commands::WorkflowStart do
   let(:excludes) { instance_double(Workspace::GitExclude, add: true) }
   let(:unrouted) { {"key" => "workflows.by_ref.jira", "reason" => "several", "candidates" => [{"id" => "rpiv", "use_when" => nil}], "broken" => []} }
   let(:router) { instance_double(Workspace::WorkflowRouter, unrouted: unrouted) }
+  let(:new_checkout_commit) { instance_double(Workspace::NewCheckoutCommit) }
+  let(:start_file_copies) { instance_double(Workspace::StartFileCopies) }
   let(:ready) { Workspace::AgentReadiness::Result.new(ready: true, pane: "0.0", pane_id: "%7", label: "Claude Code") }
   let(:project_detector) { instance_double(Workspace::ProjectDetector, detect_from_marker: nil, detect_from_roots: nil) }
   let(:workspace_config) { instance_double(Workspace::Config, project_workflows_dir: "/cfg/projects/app/workflows", workspace_projects_dir: "/cfg/projects") }
@@ -58,7 +60,7 @@ RSpec.describe Workspace::Commands::WorkflowStart do
 
   def build_command(engine)
     described_class.new(catalog: catalog, workflow_defaults: workflow_defaults, engine: engine, start_ref: start_ref, ticket_source: ticket_source, git: git, project_config: project_config, workflow_project: workflow_project, start: start,
-      workflow: workflow, readiness: readiness, tmux: tmux, agent_commands: agent_commands, excludes: excludes, ssh_hosts: ssh_hosts, router: router, output: output)
+      workflow: workflow, readiness: readiness, tmux: tmux, agent_commands: agent_commands, excludes: excludes, ssh_hosts: ssh_hosts, router: router, new_checkout_commit: new_checkout_commit, start_file_copies: start_file_copies, output: output)
   end
 
   def build_engine(store: instance_double(Workspace::WorkflowRunStore, going: []), commands_config: instance_double(Workspace::CommandsConfig, for_project: {test: "rspec", lint: "standardrb"}))
@@ -101,7 +103,7 @@ RSpec.describe Workspace::Commands::WorkflowStart do
     resolver = instance_double(Workspace::WorkflowProject)
     outside = described_class.new(catalog: catalog, workflow_defaults: workflow_defaults, engine: engine, start_ref: start_ref, ticket_source: ticket_source, git: git, project_config: project_config,
       workflow_project: resolver, start: start, workflow: workflow, readiness: readiness, tmux: tmux, agent_commands: agent_commands, excludes: excludes,
-      ssh_hosts: ssh_hosts, router: router, output: output)
+      ssh_hosts: ssh_hosts, router: router, new_checkout_commit: new_checkout_commit, start_file_copies: start_file_copies, output: output)
 
     expect(resolver).not_to receive(:for_directory)
 
@@ -850,6 +852,177 @@ RSpec.describe Workspace::Commands::WorkflowStart do
     end
   end
 
+  describe "where a workflow's needed files are judged" do
+    let(:yaml) { "needs:\n  files: [script/setup, .env]\nsteps:\n  plan:\n    prompt: Go.\n" }
+    let(:place) { Workspace::WorkflowNeeds::Place }
+    let(:places) { [] }
+    let(:id) { "a" * 40 }
+
+    before do
+      allow(start_file_copies).to receive(:available).with(project_name: "app", source_root: root).and_return([".env"])
+      allow(new_checkout_commit).to receive(:call).and_return(answer(commit: id, label: "origin/main"))
+      allow(engine).to receive(:preflight) do |inputs:, place: :none, **|
+        places << place
+        {"workflow" => "flow", "step" => "plan", "inputs" => inputs, "packs" => []}
+      end
+    end
+
+    def answer(commit: nil, label: nil, unreadable: nil)
+      Workspace::NewCheckoutCommit::Answer.new(commit: commit, label: label, unreadable: unreadable)
+    end
+
+    it "is the commit a new worktree will hold, read in the main checkout, plus the copied files" do
+      command.call(id: "flow", ref: "topic", base: "origin/main", dry_run: true)
+
+      expect(new_checkout_commit).to have_received(:call).with(root, branch: "topic", base: "origin/main", pull_request: nil).once
+      expect(places).to eq([place.in_commit(repo: root, commit: id, label: "origin/main", copied: [".env"])])
+    end
+
+    it "is the project's main checkout, not the linked worktree the command runs in" do
+      linked = "/src/app/.worktrees/other"
+      allow(git).to receive(:root).and_return(linked)
+      allow(start_ref).to receive(:project).and_return(Workspace::StartRef::Project.new(root: root, name: "app", from_worktree: true))
+
+      command.call(id: "flow", ref: "topic", dry_run: true)
+
+      expect(new_checkout_commit).to have_received(:call).with(root, branch: "topic", base: nil, pull_request: nil)
+      expect(places).to eq([place.in_commit(repo: root, commit: id, label: "origin/main", copied: [".env"])])
+    end
+
+    it "asks for the copied files by the project's workspace name, as start does" do
+      allow(project_config).to receive(:existing_name).with("app").and_return("team-app")
+      allow(start_file_copies).to receive(:available).with(project_name: "team-app", source_root: root).and_return(["config/x.yml"])
+
+      command.call(id: "flow", ref: "topic", dry_run: true)
+
+      expect(places.first.copied).to eq(["config/x.yml"])
+    end
+
+    it "names a bare #N's repository as the fork check read it" do
+      remotes["upstream"] = "https://github.com/up/r.git"
+      allow(ticket_source).to receive(:fetch).and_return(ticket.merge("url" => "https://github.com/up/r/pull/12", "cross_repository" => false))
+
+      command.call(id: "flow", ref: "#12", dry_run: true)
+
+      expect(new_checkout_commit).to have_received(:call) do |_root, branch:, pull_request:, **|
+        expect(branch).to eq("pr-12")
+        expect(pull_request[:number].to_s).to eq("12")
+        expect(pull_request[:repo]).to eq("github.com/up/r")
+      end
+    end
+
+    it "is unreadable, with the reason, when the commit can't be named" do
+      allow(new_checkout_commit).to receive(:call).and_return(answer(label: "pull request #12", unreadable: "pull request #12 could not be fetched from origin"))
+
+      command.call(id: "flow", ref: "topic", dry_run: true)
+
+      expect(places).to eq([place.unreadable("pull request #12 could not be fetched from origin", label: "pull request #12", copied: [".env"])])
+    end
+
+    it "is a reused worktree's directory plus the copied files" do
+      worktrees << "/src/app/.worktrees/topic"
+
+      command.call(id: "flow", ref: "topic", dry_run: true)
+
+      expect(places).to eq([place.in_directory("/src/app/.worktrees/topic", copied: [".env"])])
+      expect(new_checkout_commit).not_to have_received(:call)
+    end
+
+    {"PROJ-1" => "the plain key", "PROJ-1-old-title" => "an older title"}.each do |branch, what|
+      it "is the worktree --slug reuses when it is on #{what}, as start picks it" do
+        allow(git).to receive(:worktree_branches).with(repo: root).and_return(["main", branch])
+        allow(git).to receive(:find_worktree_by_branch).with("PROJ-1-fix-login", repo: root).and_return(nil)
+        allow(git).to receive(:find_worktree_by_branch).with(branch, repo: root).and_return("/src/app/.worktrees/#{branch}")
+
+        command.call(id: "flow", ref: "PROJ-1", slug: true, dry_run: true)
+
+        expect(places).to eq([place.in_directory("/src/app/.worktrees/#{branch}", copied: [".env"])])
+        expect(new_checkout_commit).not_to have_received(:call)
+      end
+    end
+
+    it "is the new commit with --slug when no worktree is the ticket's" do
+      allow(git).to receive(:worktree_branches).with(repo: root).and_return(["main", "PROJ-12"])
+
+      command.call(id: "flow", ref: "PROJ-1", slug: true, dry_run: true)
+
+      expect(new_checkout_commit).to have_received(:call).with(root, branch: "PROJ-1-fix-login", base: nil, pull_request: nil)
+    end
+
+    it "is an adopted worktree's directory plus the copied files" do
+      allow(git).to receive(:find_worktree_by_branch).with("topic", repo: root).and_return("/elsewhere/topic")
+
+      command.call(id: "flow", ref: "topic", dry_run: true)
+
+      expect(places).to eq([place.in_directory("/elsewhere/topic", copied: [".env"])])
+      expect(new_checkout_commit).not_to have_received(:call)
+    end
+
+    it "is the checkout alone when the workflow runs in place, where nothing is copied" do
+      Dir.mktmpdir do |dir|
+        checkout = File.join(dir, ".worktrees", "topic")
+        FileUtils.mkdir_p(checkout)
+        worktrees << checkout
+        allow(git).to receive(:root).and_return(dir)
+        allow(workflow).to receive(:run).and_return({})
+
+        command.call(id: "flow", ref: "topic", here: described_class::Here.new(workspace: "app.topic", path: checkout, caller_pane: nil), dry_run: true)
+
+        expect(places).to eq([place.in_directory(checkout)])
+        expect(start_file_copies).not_to have_received(:available)
+        expect(new_checkout_commit).not_to have_received(:call)
+      end
+    end
+
+    it "names no commit, so fetches nothing, for a fork's pull request or a branch that tracks another repository" do
+      allow(ticket_source).to receive(:fetch).and_return(ticket.merge("url" => "https://github.com/o/r/pull/12", "cross_repository" => true))
+      local_branches << "theirs"
+      allow(git).to receive(:branch_tracking).with(root, "theirs").and_return({"remote" => "alice", "merge" => "refs/heads/theirs"})
+
+      ["#12", "theirs"].each do |ref|
+        expect { command.call(id: "flow", ref: ref, dry_run: true) }.to raise_error(Workspace::Error) { |e| expect(e.code).to eq("fork_pull_request") }
+      end
+      expect(new_checkout_commit).not_to have_received(:call)
+    end
+
+    it "names no commit and passes no place when the workflow needs no files" do
+      ["", "needs:\n  programs: [git]\n"].each do |needs|
+        allow(catalog).to receive(:find).and_return(Workspace::WorkflowDefinition.parse("#{needs}steps:\n  plan:\n    prompt: Go.\n", id: "flow", source: "global", path: "/defs/flow.yml"))
+        command.call(id: "flow", ref: "topic", base: "nope", dry_run: true)
+      end
+
+      expect(places).to eq(%i[none none])
+      expect(new_checkout_commit).not_to have_received(:call)
+      expect(start_file_copies).not_to have_received(:available)
+    end
+
+    it "refuses an unknown base before anything is made, also in a dry run, and keeps the warnings" do
+      allow(workflow_defaults).to receive(:id_for).and_return("flow")
+      allow(new_checkout_commit).to receive(:call).and_raise(Workspace::Error.new("--base \"nope\" is not a branch", code: "unknown_base", details: {"base" => "nope"}))
+      expect(start).not_to receive(:payload)
+
+      [true, false].each do |dry_run|
+        expect { command.call(positional: "topic", base: "nope", dry_run: dry_run) }.to raise_error(Workspace::Error) do |e|
+          expect(e.code).to eq("unknown_base")
+          expect(e.details).to match("base" => "nope", "warnings" => [a_string_including("read as a branch")])
+        end
+      end
+      expect(engine).not_to have_received(:preflight)
+    end
+
+    it "keeps the warnings and the missing items when the needs are not met" do
+      missing = [{"kind" => "file", "name" => "script/setup"}]
+      allow(workflow_defaults).to receive(:id_for).and_return("flow")
+      allow(engine).to receive(:preflight).and_raise(Workspace::Error.new("flow needs things", code: "workflow_needs_unmet", details: {"missing" => missing}))
+      expect(start).not_to receive(:payload)
+
+      expect { command.call(positional: "topic") }.to raise_error(Workspace::Error) do |e|
+        expect(e.code).to eq("workflow_needs_unmet")
+        expect(e.details).to match("missing" => missing, "warnings" => [a_string_including("read as a branch")])
+      end
+    end
+  end
+
   describe "a pull request from a fork" do
     let(:pr_ticket) { ticket.merge("url" => "https://github.com/o/r/pull/12", "cross_repository" => true) }
 
@@ -930,7 +1103,7 @@ RSpec.describe Workspace::Commands::WorkflowStart do
     {"#12" => nil, "o/r#12" => "o/r", "https://github.com/o/r/pull/12" => "o/r"}.each do |ref, viewed_with|
       it "is the same for #{ref}" do
         command = described_class.new(catalog: catalog, workflow_defaults: workflow_defaults, engine: engine, start_ref: start_ref, ticket_source: real_source, git: git, project_config: project_config,
-          workflow_project: workflow_project, start: start, workflow: workflow, readiness: readiness, tmux: tmux, agent_commands: agent_commands, excludes: excludes, ssh_hosts: ssh_hosts, router: router, output: output)
+          workflow_project: workflow_project, start: start, workflow: workflow, readiness: readiness, tmux: tmux, agent_commands: agent_commands, excludes: excludes, ssh_hosts: ssh_hosts, router: router, new_checkout_commit: new_checkout_commit, start_file_copies: start_file_copies, output: output)
 
         expect { command.call(id: "flow", ref: ref) }.to raise_error(Workspace::Error, /stop here/)
 
