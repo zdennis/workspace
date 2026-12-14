@@ -393,6 +393,31 @@ module Workspace
         {"workspace" => workspace, "item" => doc, "next_actions" => item_actions(item, workspace), "warnings" => []}
       end
 
+      # The queue's items with the needs each has and how each need stands, read only. Prints the drawing. A history
+      # that can't be read makes only the needs that depend on it `unknown`, never removed or failed.
+      #
+      # @param project [nil, true, String] as {Workspace::StatusScope#resolve}: the project's own queue
+      # @return [Hash] `"graph"` (`nodes` and `edges` of {WorkQueueGraph}), `"workspace"` or, for a project's queue,
+      #   `"project"`, and `"warnings"`
+      def graph(name: nil, project: nil)
+        if project
+          proj, store = project_queue(project, "graph")
+          owner = {"project" => proj.name}
+        else
+          workspace = workspace_of(name)
+          store = @store_factory.call(workspace)
+          owner = {"workspace" => workspace}
+        end
+        finished = lambda do
+          read_history(store)
+        rescue UnreadableHistory
+          raise WorkQueueGraph::Unreadable
+        end
+        drawing = WorkQueueGraph.new(items: store.snapshot["items"], finished: finished)
+        drawing.lines.each { |line| @output.puts line }
+        owner.merge("graph" => {"nodes" => drawing.nodes, "edges" => drawing.edges}, "warnings" => [])
+      end
+
       # The current item and what it waits on.
       #
       # @return [Hash] `"workspace"`, `"item"` (nil when none), `"waiting_on"` (`on`, `reason`, `run_id`, `run_state`, `step`)

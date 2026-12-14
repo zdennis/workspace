@@ -14,6 +14,7 @@ RSpec.describe Workspace::CLI::WorkQueue do
       list: {"queues" => [{"workspace" => "app"}], "warnings" => []}, status: {"queues" => [], "warnings" => []},
       show: {"workspace" => "app", "item" => {"id" => "3fa9"}, "next_actions" => [], "warnings" => []},
       active: {"workspace" => "app", "item" => nil, "next_actions" => [], "warnings" => []},
+      graph: {"workspace" => "app", "graph" => {"nodes" => [], "edges" => []}, "warnings" => []},
       history_list: {"entries" => [], "next_actions" => [], "warnings" => []},
       history_show: {"workspace" => "app", "entry" => {"id" => "3fa9"}, "next_actions" => [], "warnings" => []})
   end
@@ -31,6 +32,30 @@ RSpec.describe Workspace::CLI::WorkQueue do
 
   def usage_error(*args)
     expect { run(*args) }.to raise_error(Workspace::UsageError) { |e| return e.message }
+  end
+
+  describe "graph" do
+    it "reads one workspace's queue, or a project's with --project" do
+      run("graph")
+      run("graph", "--project", "api")
+
+      expect(command).to have_received(:graph).with(name: nil, project: nil)
+      expect(command).to have_received(:graph).with(name: nil, project: "api")
+    end
+
+    it "gives one JSON document under graph" do
+      run("graph", "--json")
+
+      doc = JSON.parse(out.string)
+      expect(doc["graph"]).to eq("nodes" => [], "edges" => [])
+      expect(doc["workspace"]).to eq("app")
+    end
+
+    it "refuses an argument, a flag it does not take and both --name and --project" do
+      expect(usage_error("graph", "ab12")).to include("Unexpected argument: ab12")
+      expect(usage_error("graph", "--watch")).to include("--watch does not apply to 'work-queue graph'")
+      expect(usage_error("graph", "--name", "a", "--project")).to include("Give only one of --name and --project")
+    end
   end
 
   describe "add" do

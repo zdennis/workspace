@@ -11,6 +11,7 @@ workspace work-queue add (--from PATH | --from-run RUN) [--retry-failed] [--dry-
 workspace work-queue list [--name WORKSPACE | --project [NAME]] [--watch [--interval SECONDS]] [--json]
 workspace work-queue show ITEM [--name WORKSPACE] [--json]
 workspace work-queue active [--name WORKSPACE] [--watch [--interval SECONDS]] [--json]
+workspace work-queue graph [--name WORKSPACE | --project [NAME]] [--json]
 workspace work-queue rm ITEM... [--name WORKSPACE] [--json]
 workspace work-queue move ITEM (--before ID | --after ID | --top | --bottom) [--if-revision N] [--name WORKSPACE] [--json]
 workspace work-queue cancel [ITEM] [--and-continue] [--name WORKSPACE] [--json]
@@ -329,6 +330,8 @@ A list that is taken can still come with warnings, each with a [code](README.jso
 `move` takes exactly one of `--before`, `--after`, `--top` and `--bottom`. The running item cannot move (`item_active`), and moving an item to where it is says `unchanged`. `--if-revision N` guards against someone else changing the queue: it fails with `stale_revision` unless the queue is at revision N. `list --json` gives the revision.
 
 `history list` shows finished items oldest first; `history show` prints one with its spec, and its next action is the `work-queue add` that queues it again. `history clear` takes exactly one of `--before DATE` and `--all`, asks first unless `--yes`, and under `--json`, `--no-input` or without a terminal fails with `confirmation_required` instead of asking.
+
+`graph [--name WS | --project [NAME]]` draws the queue in order, with a line under each item for each need. An item that others need and that has finished or is gone comes first, once, marked `✓` or `✗`. A queued item that waits for a need is `◆` `need_waiting`, or `need_failed` when the need ended without succeeding. A `merged` need says it must be on the default branch, with the short commit while it is not; `graph` does no git check, so a commit not recorded as met reads as not there yet. When the history can't be read, only the needs that depend on it show as `unknown`. `--json` gives `nodes` and `edges` (see `docs/README.json.md`).
 
 ### Watching a queue
 

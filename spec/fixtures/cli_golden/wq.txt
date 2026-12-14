@@ -19,6 +19,7 @@ Usage: workspace work-queue add workflow ID [--ref REF] [--prompt TEXT] [--input
        workspace work-queue list [--name WORKSPACE | --project [NAME]] [--watch [--interval SECONDS]] [--json]
        workspace work-queue show ITEM [--name WORKSPACE] [--json]
        workspace work-queue active [--name WORKSPACE] [--watch [--interval SECONDS]] [--json]
+       workspace work-queue graph [--name WORKSPACE | --project [NAME]] [--json]
        workspace work-queue rm ITEM... [--name WORKSPACE] [--json]
        workspace work-queue move ITEM (--before ID | --after ID | --top | --bottom) [--if-revision N] [--name WORKSPACE] [--json]
        workspace work-queue cancel [ITEM] [--and-continue] [--name WORKSPACE] [--json]
@@ -41,6 +42,7 @@ Subcommands:
   list           Show the queue as a table
   show           Show one queued item in full
   active         Show the item that is running and what it waits on
+  graph          Draw the queue's items with what each needs
   rm             Remove queued items
   move           Move a queued item
   cancel         Cancel the running item and pause the queue
@@ -96,9 +98,9 @@ Examples:
   workspace work-queue list    # the queue of the workspace you are in
   workspace work-queue show 3fa9    # one item by the start of its id
   workspace work-queue active    # which item the queue is on, and what it waits for
+  workspace work-queue graph    # the items of this workspace's queue and their needs
   workspace work-queue rm 3fa9    # drop one queued item
   workspace work-queue move 3fa9 --top    # run this one next
   workspace work-queue cancel    # stop the running item and hold the queue
-  workspace work-queue enable    # turn the queue on; the agent daemon starts the first item
 --- stderr
 --- end

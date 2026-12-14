@@ -2305,6 +2305,26 @@ module Workspace
           ["workspace work-queue active --json", "one JSON document, for a script"]
         ]
       },
+      "graph" => {
+        usage: ["work-queue graph [--name WORKSPACE | --project [NAME]] [--json]"],
+        summary: "Draw the queue's items with what each needs",
+        about: [
+          "One line per item, the queued ones in queue order; an item another needs that has finished or is gone from the",
+          "queue comes first, once. Under an item, one line for each need. `✓` succeeded, `▶` running, `◆` waiting (a queued",
+          "item waiting for a need is `need_waiting`, or `need_failed` when the need ended without succeeding), `·` queued",
+          "and ready, `✗` ended without succeeding or removed. A need on `merged` says it must be on the default branch,",
+          "with the short commit while it is not there. Read only, and it does not look at git, so a merged need not",
+          "recorded as met reads as not there yet. --project draws the project's own queue.",
+          "--json gives `nodes` (id, title, state, mark) and `edges` (from, to, until, state, met, commit): `from` is the",
+          "item that waits. A history that can't be read makes the needs that depend on it `unknown`."
+        ],
+        options: [NAME_OPT, WQ_PROJECT_OPT, JSON_OPT],
+        examples: [
+          ["workspace work-queue graph", "the items of this workspace's queue and their needs"],
+          ["workspace work-queue graph --project", "the project's own queue"],
+          ["workspace work-queue graph --json", "one JSON document of nodes and edges"]
+        ]
+      },
       "rm" => {
         usage: ["work-queue rm ITEM... [--name WORKSPACE] [--json]"],
         summary: "Remove queued items",

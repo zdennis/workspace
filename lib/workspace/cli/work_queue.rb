@@ -16,6 +16,7 @@ module Workspace
         "list" => %i[name project json watch interval],
         "show" => %i[name json],
         "active" => %i[name json watch interval],
+        "graph" => %i[name project json],
         "rm" => %i[name json],
         "move" => %i[name json before after top bottom if_revision],
         "cancel" => %i[name json and_continue],
@@ -58,7 +59,7 @@ module Workspace
       DEFAULT_INTERVAL = 2.0
 
       # The key a read verb's payload goes under in its document.
-      PRIMARY_KEYS = {"list" => "queues", "status" => "queues", "show" => "item", "active" => "item",
+      PRIMARY_KEYS = {"graph" => "graph", "list" => "queues", "status" => "queues", "show" => "item", "active" => "item",
                       "history list" => "entries", "history show" => "entry"}.freeze
 
       # @param work_queue_command [Workspace::Commands::WorkQueue, nil] one method per verb; nil refuses `work-queue`
@@ -200,6 +201,9 @@ module Workspace
           else
             read(invocation, label, json) { @command.active(name: name) }
           end
+        when "graph"
+          no_args(args, label)
+          read(invocation, label, json) { @command.graph(name: name, project: options[:project]) }
         when "status"
           no_args(args, label)
           read(invocation, label, json) { @command.status(name: name, project: options[:project]) }
