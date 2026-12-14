@@ -472,9 +472,9 @@ module Workspace
         entries.each { |e| @output.puts "#{e["id"]} #{e["outcome"]} #{e["kind"]} #{e["finished_at"]} #{what(e)}" }
         @output.puts "No finished items." if entries.empty?
         # A project entry's id is findable through `history show --project`, so both kinds get a show action.
-        actions = entries.filter_map { |e| e["workspace"] }.uniq.map { |w| NextAction.build("work-queue history show", "ID", "--name", w, needs: [NextAction.need("id", nil)]) }
+        actions = entries.filter_map { |e| e["workspace"] }.uniq.map { |w| NextAction.build("work-queue history show", "--name", w, needs: [NextAction.need("id", nil)]) }
         projects = entries.filter_map { |e| e["project"] }.uniq
-        actions += projects.map { |p| NextAction.build("work-queue history show", "ID", "--project", p, needs: [NextAction.need("id", nil)]) }
+        actions += projects.map { |p| NextAction.build("work-queue history show", "--project", p, needs: [NextAction.need("id", nil)]) }
         {"entries" => entries, "next_actions" => actions, "warnings" => []}
       end
 
@@ -551,15 +551,15 @@ module Workspace
         when "succeeded" then "#{id} finished#{run}."
         when "held"
           note = WorkQueueItem.detail_text(r.merge("detail" => r["detail"] || held_detail(r, workspace, project)), flags: queue_flags(workspace, project))
-          look = project ? "`workspace work-queue status --project #{workspace}`" : "`workspace work-queue active`"
+          look = "`#{queue_command(project ? "status" : "active", workspace, project)}`"
           approve = (r["reason"] == "gate" && r["run_id"] && !note) ? " Approve it with `workspace workflow approve #{r["run_id"]}`." : ""
           "#{id} is held (#{r["reason"]})#{run}; see #{look}.#{approve}#{" #{note}" if note}"
         when "failed", "cancelled" then "#{id} ended #{r["outcome"]}#{run}."
-        when "launch_failed" then "#{id} could not start (#{r["reason"]}); see `workspace work-queue history show #{id}`."
-        when "claim_lost" then "#{id} was taken by another pass#{run}; check `workspace work-queue status`."
-        when "interrupted" then "#{id} was interrupted (#{r["reason"]}); see `workspace work-queue history show #{id}`."
+        when "launch_failed" then "#{id} could not start (#{r["reason"]}); see `#{queue_command("history show #{id}", workspace, project)}`."
+        when "claim_lost" then "#{id} was taken by another pass#{run}; check `#{queue_command("status", workspace, project)}`."
+        when "interrupted" then "#{id} was interrupted (#{r["reason"]}); see `#{queue_command("history show #{id}", workspace, project)}`."
         when "requeued" then "#{id} is back in the queue: its start was interrupted before it made a run."
-        when "unchanged" then unchanged_sentence(r, workspace)
+        when "unchanged" then unchanged_sentence(r, workspace, project: project)
         else "#{r["outcome"]}#{" #{id}" if id}#{" (#{r["reason"]})" if r["reason"]}"
         end
       end
@@ -574,6 +574,11 @@ module Workspace
           workspace = workspace_of(name)
           [{"workspace" => workspace}, "'#{workspace}'", @store_factory.call(workspace), @history_factory.call(workspace), queue_flags(workspace, false)]
         end
+      end
+
+      # A `workspace work-queue VERB` line that addresses the queue by its flags.
+      def queue_command(verb, name, project)
+        ["workspace work-queue", verb, *queue_flags(name, project)].join(" ")
       end
 
       # The flags that address a queue in a command: its project, or its workspace.
@@ -593,12 +598,12 @@ module Workspace
         factory.call(workspace).snapshot["items"].find { |i| i["id"] == r["id"] }&.dig("detail")
       end
 
-      def unchanged_sentence(r, workspace)
+      def unchanged_sentence(r, workspace, project: false)
         case r["reason"]
-        when "disabled" then "Queue is off; nothing started. #{run_enable(r, "workspace work-queue enable")}"
+        when "disabled" then "Queue is off; nothing started. #{run_enable(r, queue_command("enable", workspace, project))}"
         when "paused"
-          why = @store_factory.call(workspace).snapshot.dig("paused", "reason")
-          "Queue is paused#{" (#{why})" if why}; run `workspace work-queue resume`."
+          why = (project ? @project_store_factory : @store_factory).call(workspace).snapshot.dig("paused", "reason")
+          "Queue is paused#{" (#{why})" if why}; run `#{queue_command("resume", workspace, project)}`."
         when WorkQueueStore::LIMIT_REASON then "Queue is #{limit_sentence(r)}"
         when "empty" then "Queue is empty."
         when WorkQueueNeeds::WAITING, WorkQueueNeeds::FAILED then needs_sentence(r)

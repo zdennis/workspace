@@ -1424,7 +1424,7 @@ RSpec.describe Workspace::Commands::WorkQueue do
     end
 
     {
-      [row_of.call("unchanged", reason: "disabled", id: nil, run_id: nil)] => "Queue is off; nothing started.",
+      [row_of.call("unchanged", reason: "disabled", id: nil, run_id: nil)] => "Queue is off; nothing started. Run `workspace work-queue enable --name api-w`.",
       [row_of.call("unchanged", reason: "empty", id: nil, run_id: nil)] => "Queue is empty.",
       [row_of.call("unchanged", reason: "run_going", id: nil)] => "A run is going in this workspace (run r9); nothing started.",
       [row_of.call("unchanged", reason: "starting", run_id: nil)] => "aaaa1111 is being started by another pass",
@@ -1432,9 +1432,9 @@ RSpec.describe Workspace::Commands::WorkQueue do
       [row_of.call("succeeded")] => "aaaa1111 finished (run r9).",
       [row_of.call("held", reason: "gate")] => "Approve it with `workspace workflow approve r9`.",
       [row_of.call("failed", reason: "failed")] => "aaaa1111 ended failed (run r9).",
-      [row_of.call("launch_failed", reason: "agent_missing", run_id: nil)] => "aaaa1111 could not start (agent_missing)",
-      [row_of.call("claim_lost", reason: "claim_lost", run_id: nil)] => "aaaa1111 was taken by another pass",
-      [row_of.call("interrupted", reason: "unknown_run", run_id: nil)] => "aaaa1111 was interrupted (unknown_run)",
+      [row_of.call("launch_failed", reason: "agent_missing", run_id: nil)] => "aaaa1111 could not start (agent_missing); see `workspace work-queue history show aaaa1111 --name api-w`.",
+      [row_of.call("claim_lost", reason: "claim_lost", run_id: nil)] => "aaaa1111 was taken by another pass; check `workspace work-queue status --name api-w`.",
+      [row_of.call("interrupted", reason: "unknown_run", run_id: nil)] => "aaaa1111 was interrupted (unknown_run); see `workspace work-queue history show aaaa1111 --name api-w`.",
       [row_of.call("requeued", reason: "interrupted", run_id: nil)] => "aaaa1111 is back in the queue: its start was interrupted before it made a run."
     }.each do |rows, sentence|
       it "says #{rows.first["outcome"]}/#{rows.first["reason"]} as a sentence" do
@@ -1448,7 +1448,7 @@ RSpec.describe Workspace::Commands::WorkQueue do
       store.pause("failed_check")
       allow(advance).to receive(:call).and_return([row_of.call("unchanged", reason: "paused", id: nil, run_id: nil)])
       command.advance
-      expect(output.string).to include("Queue is paused (failed_check); run `workspace work-queue resume`.")
+      expect(output.string).to include("Queue is paused (failed_check); run `workspace work-queue resume --name api-w`.")
     end
 
     it "says the figures and the enable command for a queue at its limit" do
@@ -1956,7 +1956,7 @@ RSpec.describe Workspace::Commands::WorkQueue do
       expect(entries).to include(hash_including("id" => "p1", "project" => "api"))
       expect(entries.find { |e| e["id"] == "p1" }).not_to have_key("workspace")
       actions = command.history_list(project: true)["next_actions"]
-      expect(actions.map { |a| a["args"] }).to contain_exactly(["ID", "--name", "api-w"], ["ID", "--project", "api"])
+      expect(actions.map { |a| a["args"] }).to contain_exactly(["--name", "api-w"], ["--project", "api"])
       expect(command.history_list["entries"].map { |e| e["id"] }).not_to include("p1")
       expect(File.read(path)).to eq(before)
     end
