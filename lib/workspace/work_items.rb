@@ -10,7 +10,10 @@ module Workspace
   #
   # A workspace's goal and its newest going run are one item, `kind: "goal"`, id `goal:<workspace>`. Any
   # further going run is `kind: "run"`, id `run:<run id>`; a queue item is `kind: "queue"`, id
-  # `queue:<workspace>:<item id>`. `kind: "task"` is reserved for the backlog.
+  # `queue:<workspace>:<item id>`; a project's queue item (see {#project_items}) has id `queue:@<project>:<item id>`,
+  # `project` set and `workspace` nil. Every queue item also carries `queue` (`{"workspace" => name}` or
+  # `{"project" => name}`), `position` (1-based in the queue, the current item counted, as `work-queue list` counts it)
+  # and `queue_revision` (for `work-queue move --if-revision`). `kind: "task"` is reserved for the backlog.
   class WorkItems
     # What an item's `state` can be.
     STATES = %w[needs_you running waiting queued done dormant].freeze
@@ -54,8 +57,9 @@ module Workspace
     # @param listed_runs [Array<String>] ids of runs of other workspaces that the same list shows, so that an item
     #   whose run is in a worktree of its own is not shown twice
     # @param needs [WorkQueueNeeds, nil] judges the needs of queued items; nil says nothing about them
+    # @param queue_revision [Integer, nil] the revision of the workspace's queue
     # @return [Array<Hash>] the goal's item, the further runs' items, then the queue items
-    def items(workspace:, project:, tmux:, runs: [], goal: nil, queue_items: [], dots: {}, loops: {}, listed_runs: [], needs: nil)
+    def items(workspace:, project:, tmux:, runs: [], goal: nil, queue_items: [], dots: {}, loops: {}, listed_runs: [], needs: nil, queue_revision: nil)
       needing = @needs_me.rows(runs).group_by { |row| row["run"] }
       ordered = runs.sort_by { |run| run["created_at"].to_s }.reverse
       lead = goal && ordered.shift
@@ -63,10 +67,27 @@ module Workspace
       found << (lead ? goal_run_item(lead, goal, needing, dots, loops, workspace, project, tmux) : goal_item(goal, workspace, project, tmux)) if goal
       ordered.each { |run| found << run_item(run, "run", "run:#{run["id"]}", needing, dots, loops, workspace, project, tmux) }
       covered = runs.map { |run| run["id"] } + listed_runs
-      queue_items.each do |item|
+      queue_items.each_with_index do |item, index|
         run_id = item.dig("result", "run_id")
         next if %w[starting active].include?(item["state"]) && run_id && covered.include?(run_id)
-        found << queue_item(item, workspace, project, tmux, needs)
+        found << queue_item(item, workspace, project, tmux, needs, {"workspace" => workspace}, index + 1, queue_revision)
+      end
+      found
+    end
+
+    # The items of one project's work queue (the queue `work-queue --project` reads), which belongs to no workspace.
+    #
+    # @param project [String] the project's name
+    # @param queue_items [Array<Hash>] the project's {WorkQueueStore} items
+    # @param queue_revision [Integer, nil] the revision of the project's queue
+    # @param listed_runs [Array<String>] ids of runs the same list shows, so an item whose run is listed is not shown twice
+    # @return [Array<Hash>] one item per queue item, id `queue:@<project>:<item id>`, `workspace` nil
+    def project_items(project:, queue_items: [], queue_revision: nil, listed_runs: [])
+      found = []
+      queue_items.each_with_index do |item, index|
+        run_id = item.dig("result", "run_id")
+        next if %w[starting active].include?(item["state"]) && run_id && listed_runs.include?(run_id)
+        found << queue_item(item, nil, project, {"socket" => nil, "session" => nil}, nil, {"project" => project}, index + 1, queue_revision)
       end
       found
     end
@@ -134,7 +155,7 @@ module Workspace
         tmux.merge("pane" => nil), actions: WorkItems.actions([goal["action"]]))
     end
 
-    def queue_item(queue_item, workspace, project, tmux, needs)
+    def queue_item(queue_item, workspace, project, tmux, needs, queue, position, revision)
       state = QUEUE_STATES.fetch(queue_item["state"].to_s, "queued")
       text = queue_item["reason"] || QUEUE_TEXTS.fetch(queue_item["state"].to_s, "The item is in the work queue.")
       run_id = queue_item.dig("result", "run_id")
@@ -147,10 +168,11 @@ module Workspace
       elsif waiting then verdict.state
       else queue_item["state"].to_s
       end
-      item("queue:#{workspace}:#{queue_item["id"]}", "queue", workspace, project, WorkQueueItem.summary(queue_item), state,
+      item("queue:#{workspace || "@#{project}"}:#{queue_item["id"]}", "queue", workspace, project, WorkQueueItem.summary(queue_item), state,
         {"code" => code, "text" => text, "since" => hold ? hold["at"] : queue_item["started_at"] || queue_item["added_at"], "source" => "queue"},
         tmux.merge("pane" => nil), blocked_by: waiting ? verdict.blockers.map { |blocker| queue_blocker(blocker) } : [], run: run_id ? {"id" => run_id, "workflow" => nil, "node" => nil, "attempt" => nil, "loops" => {}, "dots" => nil} : nil,
-        actions: WorkItems.actions(WorkQueueItem.item_actions(queue_item, ["--name", workspace])))
+        actions: WorkItems.actions(WorkQueueItem.item_actions(queue_item, workspace ? ["--name", workspace] : ["--project", project])))
+        .merge("queue" => queue, "position" => position, "queue_revision" => revision)
     end
 
     def queue_blocker(blocker)

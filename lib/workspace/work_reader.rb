@@ -46,9 +46,13 @@ module Workspace
     # @param socket_block [#for] {TmuxSocketBlock}
     # @param project_of [#call, nil] given the workspace, gives its project's name (or nil); nil names no project
     # @param items [#items] {WorkItems}
+    # @param project_queue_names [#call, nil] gives the names of the projects that have a work queue file; nil reads none
+    # @param project_queue_store_for [#call, nil] given a project name, gives its {WorkQueueStore} (`#peek`)
     # @param marks [Boolean] when false, no run marks (dots, loops) are built and the going runs are not read for
     #   them; the daemon's `work_changed` watch compares only state and reason code
-    def initialize(status:, goal_reader_for:, queue_store_for:, run_store:, socket_block:, project_of: nil, items: WorkItems.new, marks: true, queue_history_for: nil)
+    def initialize(status:, goal_reader_for:, queue_store_for:, run_store:, socket_block:, project_of: nil, items: WorkItems.new, marks: true, queue_history_for: nil, project_queue_names: nil, project_queue_store_for: nil)
+      @project_queue_names = project_queue_names
+      @project_queue_store_for = project_queue_store_for
       @queue_history_for = queue_history_for
       @status = status
       @goal_reader_for = goal_reader_for
@@ -84,6 +88,23 @@ module Workspace
       end
     end
 
+    # Reads project work queues, each with {WorkQueueStore#peek}, so no lock and no lock file is made. A queue that
+    # cannot be read is skipped and named in its result.
+    #
+    # @param projects [Array<String>, nil] the projects to read; nil reads every project that has a queue file
+    # @param listed [Array<String>] ids of runs the same list shows, so a queue item whose run is listed is left out
+    # @return [Hash{String=>Result}] one result per project; its `skipped` is `["queue"]` or empty, and a name
+    #   whose queue file is not there gives no items
+    def project_items_for(projects = nil, listed: [])
+      return {} unless @project_queue_names && @project_queue_store_for
+      names = projects ? projects.uniq : Array(@project_queue_names.call)
+      names.sort.to_h do |project|
+        queue = guarded("queue") { @project_queue_store_for.call(project).peek }
+        built = queue.failed ? [] : @items.project_items(project: project, queue_items: Array(queue.value["items"]), queue_revision: queue.value["revision"], listed_runs: listed)
+        [project, Result.new(items: built, skipped: [queue.failed].compact)]
+      end
+    end
+
     private
 
     # A source read: its value, or the fallback and its name noted when it could not be read.
@@ -106,14 +127,15 @@ module Workspace
     def read(workspace, rows, stored, listed: [])
       failed = [rows.failed, stored.failed].compact
       goal = guarded("goal") { @goal_reader_for.call(workspace).read(runs: rows.value) }
-      queue = guarded("queue") { Array(@queue_store_for.call(workspace).snapshot["items"]) }
+      queue_snapshot = guarded("queue") { @queue_store_for.call(workspace).snapshot }
+      queue = Read.new(queue_snapshot.failed ? nil : Array(queue_snapshot.value["items"]), queue_snapshot.failed)
       tmux = guarded("tmux") { @socket_block.for(workspace) }
       project = guarded("project") { @project_of&.call(workspace) }
       history = needs_history(workspace, queue)
       failed += [goal, queue, tmux, project, history].filter_map(&:failed)
       marks = marks(stored.value || [])
       built = @items.items(workspace: workspace, project: project.value, tmux: tmux.value || {}, runs: rows.value || [], goal: goal.value,
-        queue_items: queue.value || [], needs: needs_for(queue, history), dots: marks[:dots], loops: marks[:loops], listed_runs: listed)
+        queue_items: queue.value || [], needs: needs_for(queue, history), queue_revision: queue_snapshot.value&.dig("revision"), dots: marks[:dots], loops: marks[:loops], listed_runs: listed)
       Result.new(items: built, skipped: failed)
     end
 

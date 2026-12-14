@@ -16,6 +16,7 @@ RSpec.describe Workspace::Commands::Work do
 
   before do
     allow(reader).to receive(:items_for) { |names| names.to_h { |name| [name, results.fetch(name, Workspace::WorkReader::Result.new(items: [], skipped: []))] } }
+    allow(reader).to receive(:project_items_for) { |_projects = nil, **| {} }
   end
 
   def command(queues: [], plans: [])
@@ -33,6 +34,35 @@ RSpec.describe Workspace::Commands::Work do
 
   def run(workspace)
     instance_double(Workspace::WorkflowRun, workspace: workspace)
+  end
+
+  describe "project queues" do
+    let(:project_item) { item("queue:@proj:q1", "queued").merge("workspace" => nil, "project" => "proj", "queue" => {"project" => "proj"}, "position" => 1) }
+    let(:found) { instance_double(Workspace::ProjectCatalog::Project, name: "proj", members: []) }
+
+    before { allow(scope).to receive(:resolve).and_return(Struct.new(:project).new(found)) }
+
+    it "lists every project's queue items when unscoped, with the ids of the listed runs to skip" do
+      results["alpha"] = result(item("goal:alpha", "running").merge("run" => {"id" => "wr_1"}))
+      allow(reader).to receive(:project_items_for).and_return({"proj" => result(project_item)})
+      document = command(queues: ["alpha"]).document
+      expect(reader).to have_received(:project_items_for).with(nil, listed: ["wr_1"])
+      expect(document["items"].map { |i| i["id"] }).to contain_exactly("goal:alpha", "queue:@proj:q1")
+    end
+
+    it "reads only the named project under --project" do
+      allow(reader).to receive(:project_items_for).and_return({"proj" => result(project_item)})
+      document = command.document(project: "proj")
+      expect(reader).to have_received(:project_items_for).with(["proj"], listed: [])
+      expect(document["items"].map { |i| i["id"] }).to eq(["queue:@proj:q1"])
+    end
+
+    it "warns about a project queue that could not be read" do
+      allow(reader).to receive(:project_items_for).and_return({"proj" => result(skipped: ["queue"])})
+      document = command.document
+      expect(document["warnings"]).to eq([{"project" => "proj", "source" => "queue"}])
+      expect(document["complete"]).to be(false)
+    end
   end
 
   describe ".parse_since" do
@@ -65,7 +95,7 @@ RSpec.describe Workspace::Commands::Work do
 
   describe "project scope" do
     let(:member) { Struct.new(:workspace) }
-    let(:project) { instance_double(Workspace::ProjectCatalog::Project, members: [member.new("p-main"), member.new(nil)]) }
+    let(:project) { instance_double(Workspace::ProjectCatalog::Project, name: "proj", members: [member.new("p-main"), member.new(nil)]) }
     let(:going) { [run("p-wt"), run("other")] }
 
     it "reads the project's members and the going runs that belong to it" do

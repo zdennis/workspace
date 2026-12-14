@@ -113,6 +113,38 @@ RSpec.describe Workspace::WorkReader do
     expect(ids(reader.items("alpha"))).to include("queue:alpha:q1")
   end
 
+  describe "#project_items_for" do
+    let(:project_store) { instance_double(Workspace::WorkQueueStore, peek: {"revision" => 4, "items" => [{"id" => "p1", "state" => "queued", "kind" => "go", "spec" => {"text" => "x"}, "added_at" => "2026-12-06T09:00:00Z"}]}) }
+
+    def project_reader(stores)
+      described_class.new(status: status, goal_reader_for: ->(_) { goal_reader }, queue_store_for: ->(_) { queue_store },
+        run_store: run_store, socket_block: socket_block, project_queue_names: -> { stores.keys }, project_queue_store_for: ->(name) { stores.fetch(name) })
+    end
+
+    it "reads each project's queue without a lock and gives position and revision" do
+      results = project_reader("proj" => project_store).project_items_for
+      expect(ids(results["proj"])).to eq(["queue:@proj:p1"])
+      expect(results["proj"].items.first).to include("position" => 1, "queue_revision" => 4, "workspace" => nil)
+      expect(results["proj"].skipped).to eq([])
+    end
+
+    it "skips a project whose queue cannot be read and names queue" do
+      broken = instance_double(Workspace::WorkQueueStore)
+      allow(broken).to receive(:peek).and_raise(Workspace::Error.new("bad", code: "state_corrupt"))
+      results = project_reader("good" => project_store, "bad" => broken).project_items_for
+      expect(results["bad"].skipped).to eq(["queue"])
+      expect(ids(results["good"])).to eq(["queue:@good:p1"])
+    end
+
+    it "reads only the projects it is given" do
+      expect(project_reader("a" => project_store, "b" => project_store).project_items_for(["b"]).keys).to eq(["b"])
+    end
+
+    it "reads nothing when no project queues are wired" do
+      expect(reader.project_items_for).to eq({})
+    end
+  end
+
   describe "queued items with needs" do
     let(:history) { instance_double(Workspace::WorkQueueHistory, entries: [{"id" => "aa11", "outcome" => "failed"}]) }
     let(:with_history) do
