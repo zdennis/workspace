@@ -38,3 +38,17 @@ RSpec.describe "Workspace.build_cli caller identity", :real_caller do
     expect(seen).to be_a(Workspace::Deferred)
   end
 end
+
+RSpec.describe "Workspace.build_cli under the spec suite's caller isolation" do
+  it "gets a fixed person, never the agent that runs rspec, when the spec gives no caller" do
+    seen = nil
+    allow(Workspace::Commands::Kill).to receive(:new) do |**kwargs|
+      seen = kwargs[:caller_identity]
+      double("command")
+    end
+
+    Workspace.build_cli(env: {}, exit_handler: FakeExitHandler, output: StringIO.new, error_output: StringIO.new, input: StringIO.new)
+
+    expect(seen.current).to equal(Workspace::CallerIdentity::PERSON)
+  end
+end
