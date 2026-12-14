@@ -35,7 +35,7 @@ The two excluded runs are demos. The cutoff is before the run that did this work
 The three questions:
 
 - **True:** the evidence files and check logs of at least three runs behind it (all, when there are fewer) bear out what the script says.
-- **New:** no note in the `Workflow Roadmap`, `Workflow Experiments` or `Agentic Control Roadmap` folders names the change. A note that gives only the measurement does not make the change old.
+- **New:** no note in the `Workflow Roadmap`, `Workflow Experiments` or `Agentic Control Roadmap` folders names the change. A note that gives only the measurement does not make the change old. These are the maintainer's planning notes, kept outside this repository, so the "new" answers can't be checked from here. The wordings searched are listed so that the search can be repeated.
 - **Worth doing:** the cause is still in the newest definition and code; the saving is at least 2% of the workflow's tokens, or 10 minutes a run in the runs affected; and what could be lost is known or cheap to check.
 
 The 94 runs used 257.8 million tokens (counted by hand, engine reviews included), so 2% is 5.16 million. The total is a minimum, since 14 attempts have no stored usage; filling them in moves no verdict. After the first judging, two other agents tried to overturn every "new" and the closest "worth doing" answers. No answer changed. Some figures did, and this page has the corrected ones.
@@ -128,7 +128,7 @@ Runs: `wr_261214090829h6va`, `wr_261214072123ej8g`, `wr_261214055520ljo3`, `wr_2
 
 - **True: no.** The 37 rejections fall into four kinds: 19 missed a case or a regression, 12 relied on something the code does not do, 3 had a commit that would leave the tests red, and 3 conflicted with the task. This is one reader's grouping, from the start of all 37 objections.
 - **New: no.** Searched: self-check, plan prompt, check each claim, commit order. Experiment S3 proposed a self-check in the plan prompt and dropped it.
-- **Worth doing: no.** The best single line fits at most 12 of the 37. If it prevented them all it would save about 2.1% of the tokens, but that is unlikely: `wr_261206175104sqtx` was rejected three times running for that same kind, with the earlier objections in hand.
+- **Worth doing: no.** The best single line fits at most 12 of the 37. Preventing all 12 would save about 2.1% of the tokens (by hand: 12/37 of the script's figure), but that is unlikely: `wr_261206175104sqtx` was rejected three times running for that same kind, with the earlier objections in hand.
 
 ### 9. The `research` line that was not delivered
 
