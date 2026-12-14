@@ -38,7 +38,32 @@ RSpec.describe Workspace::CLI::WorkQueue do
       run("add", "workflow", "rpiv", "--ref", "PROJ-1", "--prompt", "Do it", "--input", "a=1", "--input", "b=x=y")
 
       expect(command).to have_received(:add).with(kind: "workflow", spec: {"workflow" => "rpiv", "ref" => "PROJ-1", "prompt" => "Do it", "inputs" => {"a" => "1", "b" => "x=y"}},
-        name: nil, position: :bottom, headless: false, on_fail: "stop", dedupe_key: nil, project: nil, target: nil, worktree: false, base: nil)
+        name: nil, position: :bottom, headless: false, on_fail: "stop", dedupe_key: nil, project: nil, target: nil, worktree: false, base: nil, needs: [])
+    end
+
+    describe "--needs" do
+      it "passes each need with its level, completed by default, for both kinds and on a project queue" do
+        run("add", "workflow", "rpiv", "--needs", "ab12", "--needs", "cd34:merged", "--needs", "ef56:completed")
+        run("add", "go", "PROJ-1", "--needs", "ab12:merged", "--project", "api")
+
+        expect(command).to have_received(:add).with(hash_including(kind: "workflow",
+          needs: [{"item" => "ab12", "until" => "completed"}, {"item" => "cd34", "until" => "merged"}, {"item" => "ef56", "until" => "completed"}]))
+        expect(command).to have_received(:add).with(hash_including(kind: "go", project: "api", needs: [{"item" => "ab12", "until" => "merged"}]))
+      end
+
+      it "refuses an empty id and any other word after the colon" do
+        expect(usage_error("add", "workflow", "rpiv", "--needs", ":merged")).to include("with an item id first")
+        expect(usage_error("add", "workflow", "rpiv", "--needs", "")).to include("with an item id first")
+        expect(usage_error("add", "workflow", "rpiv", "--needs", "ab12:done")).to include("give completed or merged")
+        expect(usage_error("add", "workflow", "rpiv", "--needs", "ab12:")).to include("give completed or merged")
+        expect(command).not_to have_received(:add)
+      end
+
+      it "refuses it with --from and --from-run, and on another verb" do
+        expect(usage_error("add", "--from", "t.json", "--needs", "ab12")).to include("--needs can't be used with --from: the list gives each task's needs")
+        expect(usage_error("add", "--from-run", "wr_1", "--needs", "ab12")).to include("--needs can't be used with --from-run")
+        expect(usage_error("list", "--needs", "ab12")).to include("--needs does not apply to 'work-queue list'")
+      end
     end
 
     it "passes --worktree and --base for both kinds" do

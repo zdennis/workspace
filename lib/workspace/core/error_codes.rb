@@ -231,6 +231,8 @@ module Workspace
       "task_list_unavailable" => "work-queue add --from-run: the run has no task list, or does not stand by the one it has, so nothing was queued. details.run_id, details.reason, details.step (or details.steps), details.copy (a good copy to read and queue with --from), details.file.",
       # `work-queue` warnings (`warnings[].code`); never an error envelope's code.
       "daemon_not_started" => "work-queue add or enable: the workspace's agent daemon, which advances the queue, could not be started. workspace, message.",
+      "need_failed" => "work-queue add --needs: a need of the new item has already failed (the item it needs ended badly, was removed or has no recorded commit), so the item stays queued and never starts until a person acts. id (the new item), need (the id of the item it needs), message.",
+      "needed_item_removed" => "work-queue rm: queued items that stay need an item that was just removed, so their need fails and they never start. The items are removed all the same. items (the ids that stay), removed (the ids they need), message.",
       "daemon_not_running" => "work-queue add --project: no member of the project has an agent daemon answering, and a project add starts none. project, message.",
       "run_not_completed" => "work-queue add --from-run: the list was taken from a run that is not completed, so a later step may still turn it down or never checked it. run_id, step, state, message, and turned_down_by when later steps turned it down and have not accepted it since.",
       "failed_step_passed_over" => "work-queue add --from-run: the run went on past a step that failed, after the list's step or beside it. run_id, step, failed_steps, message.",
@@ -244,7 +246,7 @@ module Workspace
       "queue_limit_reached" => "work-queue resume: the queue is paused at its run or token limit, which resume does not lift, so nothing changed; set new limits with work-queue enable and --max-runs or --max-tokens. details.limits (used against allowed; absent when the queue file holds no figures), details.next_actions.",
       "claim_lost" => "work-queue advance: another process took a work-queue item with its own worktree over before its checkout was stored, so nothing was started. details.id.",
       "run_going" => "work-queue advance: go took the task route because a run is going, so nothing was started and the item is launch_failed. details.workspace.",
-      "unknown_queue_item" => "No work queue item (finished, for history show; pending, for the others) has an id starting with the given text. details.id.",
+      "unknown_queue_item" => "No work queue item (finished, for history show and for an `add --needs` id; pending, for the others) has an id starting with the given text. details.id.",
       "ambiguous_queue_item" => "The given text starts the id of more than one work queue item; give more of the id. details.id, details.matches.",
       "queue_needs_cycle" => "work-queue add: the new item's needs lead back to it through queued items, so none of them could ever start, and nothing was queued. details.items (the ids along the cycle, the first one last again).",
       "unknown_id" => "agent-run queue cancel: no prompt with that id is queued (it was typed, dropped or never made), or its text may already be in the pane (details.state: delivering).",

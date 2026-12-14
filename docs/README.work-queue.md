@@ -5,8 +5,8 @@ Keep a queue of work for a workspace: items that run one at a time, each a workf
 ## Usage
 
 ```sh
-workspace work-queue add workflow ID [--ref REF] [--prompt TEXT] [--input K=V]... [OPTIONS]
-workspace work-queue add go ARG [--text] [--workflow ID] [--input K=V]... [OPTIONS]
+workspace work-queue add workflow ID [--ref REF] [--prompt TEXT] [--input K=V]... [--needs ID[:completed|:merged]]... [OPTIONS]
+workspace work-queue add go ARG [--text] [--workflow ID] [--input K=V]... [--needs ID[:completed|:merged]]... [OPTIONS]
 workspace work-queue add (--from PATH | --from-run RUN) [--retry-failed] [--dry-run] [--headless] [--on-fail MODE] [--worktree [--base REF]] [--name WORKSPACE | --project [NAME] [--target WS]] [--json]
 workspace work-queue list [--name WORKSPACE | --project [NAME]] [--watch [--interval SECONDS]] [--json]
 workspace work-queue show ITEM [--name WORKSPACE] [--json]
@@ -50,6 +50,7 @@ A verb takes only the flags its own usage line and the table name; a flag it doe
 | `--ref REF` | `add workflow`: the ticket, pull request or branch to start from |
 | `--prompt TEXT` | `add workflow`: the task text |
 | `--input K=V` | `add`: a workflow input (repeatable) |
+| `--needs SPEC` | `add workflow` and `add go`: SPEC is `ID`, `ID:completed` or `ID:merged`; start the item only after that queued or finished item has succeeded (`completed`, the default) or its commit is also on the default branch (`merged`); repeatable; not with `--from` or `--from-run`, whose list gives each task's needs |
 | `--text` | `add go`: ARG is free text, not a ticket, pull request or branch |
 | `--workflow ID` | `add go`: the workflow to run instead of the one config picks |
 | `--from PATH` | `add`: queue the tasks of this [task list](#task-lists) file, all or none |

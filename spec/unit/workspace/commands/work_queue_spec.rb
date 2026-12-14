@@ -651,6 +651,127 @@ RSpec.describe Workspace::Commands::WorkQueue do
     end
   end
 
+  describe "#add with needs" do
+    def finish_item(id, outcome, **options)
+      store.transaction { |queue| queue.finish(id, outcome: outcome, **options) }
+    end
+
+    it "says what a queued need is, stores it and warns of nothing" do
+      first = queue_item
+      rows = command.add(kind: "workflow", spec: {}, needs: [{"item" => first[0, 4], "until" => "completed"}])
+
+      expect(rows.first).to include("outcome" => "added", "needs" => [{"item" => first, "until" => "completed"}])
+      expect(rows.first).not_to have_key("warnings")
+      expect(output.string).to include("Item bbbb2222 needs #{first} (rpiv) to succeed; it is queued.")
+      expect(error_output.string).to eq("")
+    end
+
+    it "says a need on a succeeded item is already met" do
+      first = queue_item
+      finish_item(first, "succeeded")
+      rows = command.add(kind: "workflow", spec: {}, needs: [{"item" => first, "until" => "completed"}])
+
+      expect(output.string).to include("Item bbbb2222 needs #{first}; that is already met.")
+      expect(rows.first).not_to have_key("warnings")
+    end
+
+    it "warns at once, in text and in the row, of a need on a finished item that failed" do
+      first = queue_item
+      finish_item(first, "failed")
+      rows = command.add(kind: "workflow", spec: {}, needs: [{"item" => first, "until" => "completed"}])
+
+      warning = rows.first["warnings"].first
+      expect(warning).to include("code" => "need_failed", "id" => "bbbb2222", "need" => first)
+      expect(warning["message"]).to include("ended as failed")
+      expect(error_output.string).to include("Warning: #{warning["message"]}")
+      expect(store.snapshot["items"].map { |item| item["id"] }).to eq(["bbbb2222"])
+    end
+
+    it "keeps the warning of a failed need beside the daemon's" do
+      first = queue_item
+      finish_item(first, "failed")
+      store.set_enabled(true)
+      failing = ->(name:) { raise Workspace::Error, "no tmux" }
+      cmd = described_class.new(store_factory: ->(name) { stores[name] }, history_factory: ->(name) { histories[name] },
+        advance: advance, decisions: decisions, run_store: run_store, checkout: checkout, go: go, status_scope: status_scope,
+        agent_ensurer: failing, agent_running: agent_running, clock: clock, working_dir: "/repo/api-w", output: output, error_output: error_output, input: input)
+      rows = cmd.add(kind: "workflow", spec: {}, needs: [{"item" => first, "until" => "completed"}])
+
+      expect(rows.first["warnings"].map { |w| w["code"] }).to eq(%w[need_failed daemon_not_started])
+    end
+
+    it "is added again with its needs when it ended before it ever started, and without them once it had started" do
+      first = queue_item
+      unstarted = queue_item(needs: [{"item" => first, "until" => "merged"}])
+      finish_item(unstarted, "cancelled", reason: "gone")
+
+      expect(command.history_show(id: unstarted)["next_actions"].first["args"]).to eq(["workflow", "rpiv", "--on-fail", "stop", "--needs", "#{first}:merged", "--name", "api-w"])
+
+      finish_item(first, "succeeded")
+      started = queue_item(needs: [{"item" => first, "until" => "completed"}])
+      store.transaction { |queue| queue.claim_next(claimed_by: {"pid" => 1, "started" => nil}) }
+      finish_item(started, "failed")
+
+      expect(command.history_show(id: started)["next_actions"].first["args"]).not_to include("--needs")
+    end
+
+    it "refuses an unknown need and queues nothing" do
+      expect { command.add(kind: "workflow", spec: {}, needs: [{"item" => "zzzz", "until" => "completed"}]) }
+        .to raise_error(Workspace::Error) { |e| expect(e.code).to eq("unknown_queue_item") }
+      expect(store.snapshot["items"]).to be_empty
+    end
+
+    it "puts the needs on a project queue's item, and warns of a failed one" do
+      first = project_stores["api"].add(kind: "workflow", spec: {})[1]["id"]
+      project_stores["api"].transaction { |queue| queue.finish(first, outcome: "failed") }
+      rows = command.add(kind: "workflow", spec: {}, project: "api", needs: [{"item" => first, "until" => "merged"}])
+
+      expect(rows.first["needs"]).to eq([{"item" => first, "until" => "merged"}])
+      expect(rows.first["warnings"].first).to include("code" => "need_failed", "need" => first)
+    end
+  end
+
+  describe "#rm of a needed item" do
+    it "warns, in the row and on the error stream, of a queued item that stays and needs a removed one, and still removes" do
+      first = queue_item
+      follower = queue_item(needs: [{"item" => first, "until" => "completed"}])
+      rows = command.rm(ids: [first])
+
+      expect(rows.map { |r| r["id"] }).to eq([first])
+      expect(rows.first["warnings"]).to match([include("code" => "needed_item_removed", "items" => [follower], "removed" => [first])])
+      expect(error_output.string).to include("Warning: #{follower} stays queued but needs #{first}")
+      expect(store.snapshot["items"].map { |item| item["id"] }).to eq([follower])
+    end
+
+    it "gives no warning when the need is removed together with its follower" do
+      first = queue_item
+      follower = queue_item(needs: [{"item" => first, "until" => "completed"}])
+      rows = command.rm(ids: [first, follower])
+
+      expect(rows.map { |r| r["warnings"] }).to all(be_nil)
+      expect(error_output.string).to eq("")
+    end
+
+    it "gives no warning for an item that merely waits for one that stays" do
+      first = queue_item
+      queue_item(needs: [{"item" => first, "until" => "completed"}])
+      other = queue_item
+
+      expect(command.rm(ids: [other]).first).not_to have_key("warnings")
+    end
+
+    it "follows a task's need to its list and task, so a retry that stays means no warning" do
+      source = {"type" => "file", "list" => "export", "task" => "T1"}
+      first = queue_item(source: source)
+      retry_task = queue_item(source: source)
+      follower = queue_item(needs: [{"item" => first, "until" => "completed", "list" => "export", "task" => "T1"}])
+
+      expect(command.rm(ids: [first]).first).not_to have_key("warnings")
+      rows = command.rm(ids: [retry_task])
+      expect(rows.first["warnings"].first).to include("code" => "needed_item_removed", "items" => [follower])
+    end
+  end
+
   describe "#rm and #move" do
     it "removes queued items" do
       first = queue_item

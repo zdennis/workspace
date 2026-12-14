@@ -2197,8 +2197,8 @@ module Workspace
     WORK_QUEUE = {
       "add" => {
         usage: [
-          "work-queue add workflow ID [--ref REF] [--prompt TEXT] [--input K=V]... [OPTIONS]",
-          "work-queue add go ARG [--text] [--workflow ID] [--input K=V]... [OPTIONS]",
+          "work-queue add workflow ID [--ref REF] [--prompt TEXT] [--input K=V]... [--needs ID[:completed|:merged]]... [OPTIONS]",
+          "work-queue add go ARG [--text] [--workflow ID] [--input K=V]... [--needs ID[:completed|:merged]]... [OPTIONS]",
           "work-queue add (--from PATH | --from-run RUN) [--retry-failed] [--dry-run] [--headless] [--on-fail MODE] [--worktree [--base REF]] [--name WORKSPACE | --project [NAME] [--target WS]] [--json]"
         ],
         summary: "Add an item, or the tasks of a task list, to a workspace's or project's queue",
@@ -2222,6 +2222,10 @@ module Workspace
           "be repeated; one that ended without succeeding is named, and queued again only with --retry-failed.",
           "--headless, --on-fail, --worktree, --base and --target apply to every task; the other item flags can't be used",
           "with a list.",
+          "--needs ID[:completed|:merged] holds the item back until the queued or finished item ID has succeeded",
+          "(`completed`, the default) or its commit is also on the default branch (`merged`). Give it more than once",
+          "for more needs. A need that has already failed or was removed is warned about at once; the item stays queued",
+          "and does not start. A task list gives each task's needs itself, so --needs can't be used with one.",
           "The format and the refusals are under \"Task lists\" in docs/README.work-queue.md."
         ],
         options: [NAME_OPT,
@@ -2239,6 +2243,7 @@ module Workspace
           ["--ref REF", "workflow: the ticket, pull request or branch to start from"],
           ["--prompt TEXT", "workflow: the task text"],
           ["--input K=V", "A workflow input (repeatable)"],
+          ["--needs SPEC", "SPEC is ID, ID:completed or ID:merged: start the item only after that queued or finished item has succeeded (completed, the default) or is also on the default branch (merged); repeatable; not with a task list"],
           ["--text", "go: ARG is free text, not a ticket, pull request or branch"],
           ["--workflow ID", "go: the workflow to run instead of the one config picks"],
           ["--from PATH", "Queue the tasks of this task list file, all or none"],
