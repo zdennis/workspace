@@ -1398,6 +1398,16 @@ module Workspace
         definition.parents.each { |parent| @output.puts "Extends: #{parent["id"]} (#{parent["source"]}, #{parent["path"]})" }
         print_imports(definition.imports)
         @output.puts "Applies to: #{data["applies_to"].join(", ")}" if data["applies_to"].any?
+        needs = WorkflowDefinition.needs(data)
+        @output.puts "Needs: #{TerminalText.escape(needs_summary(needs))}" if needs.any?
+      end
+
+      # One line of what a definition needs: each kind and its entries.
+      def needs_summary(needs)
+        needs.map { |kind, wanted|
+          entries = wanted.is_a?(Hash) ? wanted.map { |name, revision| "#{name} #{revision}" } : wanted
+          "#{kind} #{entries.join(", ")}"
+        }.join("; ")
       end
 
       # The `Inputs` section: the names in one column sized to the longest visible name (a

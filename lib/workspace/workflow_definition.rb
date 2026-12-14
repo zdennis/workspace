@@ -36,7 +36,10 @@ module Workspace
     # Input names, as written in `{{inputs.NAME}}`.
     INPUT_PATTERN = /\A[a-z][a-z0-9_]*\z/
 
-    TOP_KEYS = %w[schema_version id title description version use_when applies_to extends replace inputs include instructions max_attempts stall redeliver budget timeout timeout_action deny permissions hang_guard reviewers steps].freeze
+    TOP_KEYS = %w[schema_version id title description version use_when applies_to extends replace inputs include instructions max_attempts stall redeliver budget timeout timeout_action deny permissions hang_guard needs reviewers steps].freeze
+    NEEDS_LISTS = %w[files programs remotes packs].freeze
+    NEEDS_KEYS = (NEEDS_LISTS + ["workspace"]).freeze
+
     STEP_KEYS = %w[title prompt prompt_file include produces status gate guard require uses on_fail context timeout on_timeout max_attempts review after execution_mode skip_when skip_reason].freeze
 
     # What a `fan_out` group step may hold. A group has no body of its own: its `fan_out:` is a mapping of sibling
@@ -378,6 +381,20 @@ module Workspace
       value = definition.is_a?(Hash) ? definition["deny"] : nil
       return [] unless value.is_a?(Array) && value.size <= MAX_DENY
       (value.all? { |pattern| pattern.is_a?(String) && !pattern.strip.empty? }) ? value : []
+    end
+
+    # The `needs` of a definition hash: what the project and this machine must have before a run starts.
+    #
+    # @param definition [Hash] {#to_h}, or a stored run's definition
+    # @return [Hash] the declared kinds (`files`, `programs`, `remotes`, `packs` lists, `workspace` feature revisions); empty in a definition stored before the key existed or holding a bad value
+    def self.needs(definition)
+      value = definition.is_a?(Hash) ? definition["needs"] : nil
+      return {} unless value.is_a?(Hash) && value.any?
+      return {} unless value.keys.all? { |key| NEEDS_KEYS.include?(key) }
+      lists_ok = NEEDS_LISTS.all? { |key| !value.key?(key) || (value[key].is_a?(Array) && value[key].all? { |item| item.is_a?(String) }) }
+      features = value["workspace"]
+      features_ok = features.nil? || (features.is_a?(Hash) && features.all? { |name, rev| name.is_a?(String) && rev.is_a?(Integer) && rev >= 1 })
+      (lists_ok && features_ok) ? value : {}
     end
 
     # The `permissions` of a definition hash: rules that only narrow what a run's agent may do (`deny` or `ask`, never `allow`).
@@ -754,6 +771,7 @@ module Workspace
       timeout_action = raw.fetch("timeout_action", TIMEOUT_ACTIONS.first)
       problem "timeout_action must be #{TIMEOUT_ACTIONS.join(" or ")}, got #{timeout_action.inspect[0, 40]}" unless TIMEOUT_ACTIONS.include?(timeout_action)
       hang_guard = hang_guard_from(raw)
+      needs = needs_from(raw["needs"])
       reviewers = review_spec.reviewers(raw["reviewers"], inputs)
       steps = steps_from(raw["steps"], inputs)
       steps.each { |step| for_step(step["id"]) { review_spec.check([step], reviewers) } }
@@ -776,6 +794,7 @@ module Workspace
       }.merge(version ? {"version" => version} : {})
         .merge(budget ? {"budget" => budget} : {})
         .merge(hang_guard.nil? ? {} : {"hang_guard" => hang_guard})
+        .merge(needs.empty? ? {} : {"needs" => needs})
         .merge(reviewers.any? ? {"reviewers" => reviewers} : {})
         .merge(@groups.any? ? {"groups" => @groups} : {})
         .merge(timeout ? {"timeout" => timeout} : {})
@@ -867,6 +886,69 @@ module Workspace
       return value if PermissionRules::HANG_GUARD_MODES.include?(value)
       problem "hang_guard must be one of #{PermissionRules::HANG_GUARD_MODES.join(", ")}, got #{value.inspect[0, 40]}"
       nil
+    end
+
+    def needs_from(value)
+      return {} if value.nil?
+      unless value.is_a?(Hash)
+        problem "needs must be a mapping, got #{value.inspect[0, 60]}"
+        return {}
+      end
+      unknown_keys(value, NEEDS_KEYS, "needs")
+      needs = {}
+      NEEDS_LISTS.each do |key|
+        next unless value.key?(key)
+        list = needs_list(key, value[key])
+        needs[key] = list if list.any?
+      end
+      features = needs_features(value["workspace"]) if value.key?("workspace")
+      needs["workspace"] = features if features&.any?
+      needs
+    end
+
+    def needs_list(key, value)
+      return [] if value.nil?
+      unless value.is_a?(Array)
+        problem "needs #{key} must be a list, got #{value.inspect[0, 60]}"
+        return []
+      end
+      value.select { |item|
+        reason = needs_item_problem(key, item)
+        problem "needs #{key} entry #{item.inspect[0, 60]} #{reason}" if reason
+        reason.nil?
+      }.uniq
+    end
+
+    def needs_item_problem(key, item)
+      return "must be text" unless item.is_a?(String) && !item.empty?
+      case key
+      when "files"
+        return "must not hold {{ (placeholders are not filled here)" if item.include?("{{")
+        "must be a plain relative path" unless plain_relative_path?(item)
+      when "programs"
+        "must be a bare program name (no slash, space, or leading ~ or -)" if item.match?(%r{[/\s]|\A[~-]}) || item.match?(/[[:cntrl:]]/)
+      when "remotes"
+        "must be a remote name (no leading -, space or control character)" if item.start_with?("-") || item.match?(/[\s[:cntrl:]]/)
+      when "packs"
+        "must be a library name (lowercase letters, digits and single hyphens)" unless IdPatterns::LIBRARY_NAME.match?(item)
+      end
+    end
+
+    def needs_features(value)
+      return {} if value.nil?
+      unless value.is_a?(Hash)
+        problem "needs workspace must be a mapping of feature name to revision, got #{value.inspect[0, 60]}"
+        return {}
+      end
+      value.each_with_object({}) do |(name, revision), features|
+        if !name.is_a?(String) || name.strip.empty?
+          problem "needs workspace feature name #{name.inspect[0, 40]} must be text"
+        elsif revision.is_a?(Integer) && revision >= 1
+          features[name] = revision
+        else
+          problem "needs workspace #{name.to_s[0, 40]} must be a whole number of 1 or more, got #{revision.inspect[0, 40]}"
+        end
+      end
     end
 
     def text_or_nil(value, where)

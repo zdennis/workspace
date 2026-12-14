@@ -129,6 +129,50 @@ RSpec.describe Workspace::WorkflowDefinition do
     end
   end
 
+  describe "needs" do
+    def needs_of(yaml)
+      parse("needs:\n#{yaml.lines.map { |l| "  #{l}" }.join}#{minimal}").to_h["needs"]
+    end
+
+    it "is absent from to_h when not set, nil or empty" do
+      expect(parse(minimal).to_h).not_to have_key("needs")
+      expect(parse("needs:\n#{minimal}").to_h).not_to have_key("needs")
+      expect(parse("needs: {}\n#{minimal}").to_h).not_to have_key("needs")
+      expect(parse("needs: {files: []}\n#{minimal}").to_h).not_to have_key("needs")
+      expect(parse("needs: {programs: null, workspace: null}\n#{minimal}").to_h).not_to have_key("needs")
+    end
+
+    it "keeps each kind and drops duplicates" do
+      needs = needs_of("files: [a/b.txt, a/b.txt]\nprograms: [gh]\nremotes: [origin]\npacks: [my-pack]\nworkspace:\n  workflow: 70\n")
+      expect(needs).to eq("files" => ["a/b.txt"], "programs" => ["gh"], "remotes" => ["origin"], "packs" => ["my-pack"], "workspace" => {"workflow" => 70})
+    end
+
+    it "refuses a wrong shape or a bad entry, one problem each" do
+      expect(problems("needs: x\n#{minimal}")).to include(a_string_matching(/needs must be a mapping/))
+      expect(problems("needs: {bogus: [a]}\n#{minimal}")).to include(a_string_matching(/needs has unknown key bogus/))
+      expect(problems("needs: {programs: gh}\n#{minimal}")).to include(a_string_matching(/needs programs must be a list/))
+      expect(problems("needs: {files: ['/abs', '{{x}}/y', '../z']}\n#{minimal}").grep(/needs files entry/).size).to eq(3)
+      expect(problems("needs: {programs: ['bin/x', 'a b', '~x', '-x', 5]}\n#{minimal}").grep(/needs programs entry/).size).to eq(5)
+      expect(problems("needs: {remotes: ['-o', 'a b']}\n#{minimal}").grep(/needs remotes entry/).size).to eq(2)
+      expect(problems("needs: {packs: ['Bad_Name']}\n#{minimal}")).to include(a_string_matching(/needs packs entry "Bad_Name"/))
+      expect(problems("needs: {workspace: {a: 0, b: x, c: 1.5}}\n#{minimal}").grep(/needs workspace/).size).to eq(3)
+      expect(problems("needs: {workspace: [a]}\n#{minimal}")).to include(a_string_matching(/needs workspace must be a mapping/))
+      expect(problems("needs: {files: [5], programs: [\"g\\u0007h\"], remotes: [\"o\\u0007\"]}\n#{minimal}").grep(/needs (files|programs|remotes) entry/).size).to eq(3)
+      expect(problems("needs: {workspace: {7: 5}}\n#{minimal}")).to include(a_string_matching(/needs workspace feature name 7 must be text/))
+    end
+
+    it "reads a stored definition through .needs, giving {} when absent or bad" do
+      expect(described_class.needs("needs" => {"programs" => ["gh"], "workspace" => {"workflow" => 2}})).to eq("programs" => ["gh"], "workspace" => {"workflow" => 2})
+      expect(described_class.needs({})).to eq({})
+      expect(described_class.needs("needs" => "x")).to eq({})
+      expect(described_class.needs("needs" => {"programs" => "gh"})).to eq({})
+      expect(described_class.needs("needs" => {"programs" => [5]})).to eq({})
+      expect(described_class.needs("needs" => {"workspace" => {"a" => 0}})).to eq({})
+      expect(described_class.needs("needs" => {"bogus" => []})).to eq({})
+      expect(described_class.needs(nil)).to eq({})
+    end
+  end
+
   describe "permissions" do
     let(:rule) { {"tool" => "Bash", "pattern" => "git push*", "action" => "ask"} }
 
@@ -762,7 +806,7 @@ RSpec.describe Workspace::WorkflowDefinition do
     YAML
 
     expect(found).to include(
-      "the workflow has unknown key colour (known: schema_version, id, title, description, version, use_when, applies_to, extends, replace, inputs, include, instructions, max_attempts, stall, redeliver, budget, timeout, timeout_action, deny, permissions, hang_guard, reviewers, steps)",
+      "the workflow has unknown key colour (known: schema_version, id, title, description, version, use_when, applies_to, extends, replace, inputs, include, instructions, max_attempts, stall, redeliver, budget, timeout, timeout_action, deny, permissions, hang_guard, needs, reviewers, steps)",
       "schema_version must be one of 0.1, got 2",
       "id must be \"demo\", the name of its file, got \"other\"",
       "max_attempts must be a whole number of 1 or more, got 0",
