@@ -1052,6 +1052,17 @@ RSpec.describe Workspace::WorkflowGuard do
           expect(count_from(before)).to eq(2)
         end
 
+        it "counts commits on both its upstream and a second remote's copy" do
+          add_remote
+          git("remote", "add", "second", remote)
+          git("checkout", "-q", "-b", "topic")
+          before = guard.head(repo)
+          two_commits
+          git("push", "-q", "-u", "origin", "topic")
+          git("push", "-q", "second", "topic")
+          expect(count_from(before)).to eq(2)
+        end
+
         it "does not count a fast-forward onto origin/main for a branch also on origin" do
           add_remote
           git("checkout", "-q", "-b", "topic")

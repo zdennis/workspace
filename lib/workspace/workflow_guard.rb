@@ -257,7 +257,8 @@ module Workspace
       return nil unless upstream
       copies = own_remote_copies(worktree, name, upstream)
       return nil unless copies
-      {branches: ["--exclude=#{name}"], remotes: (upstream.empty? ? [] : [upstream]).concat(copies).map { |each| "--exclude=#{each}" }}
+      own = [upstream, *copies].reject(&:empty?)
+      {branches: ["--exclude=#{name}"], remotes: own.map { |remote_branch| "--exclude=#{remote_branch}" }}
     end
     private :own_ref_excludes
 
