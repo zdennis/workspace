@@ -33,7 +33,7 @@ A step that fails does not stop the next one. A step counts as failed when:
 - `daemons`: any daemon's restart failed.
 - `library`: any source was refused, or the install reported a failure.
 - `workflows`: the install failed.
-- `summaries`: some archived runs could not be summarised (an unreadable run file, or a line that could not be built or written), or the summary file could not be written. The reason names how many runs.
+- `summaries`: some archived runs could not be summarised (an unreadable run file, or a line that could not be built or written), or the summary file could not be written. The reason names how many runs. An unreadable file fails this step every time until you delete or repair it in `archive/`, and a damaged summary line does until you delete that line from `runs-summary.jsonl`; `workspace workflow learn backfill` names the runs.
 
 ## Output
 

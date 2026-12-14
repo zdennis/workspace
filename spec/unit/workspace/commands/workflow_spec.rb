@@ -6349,8 +6349,8 @@ RSpec.describe Workspace::Commands::Workflow do
 
       result = backfill_command.backfill_summaries
 
-      expect(output.string).to include("2 finished runs could not be read, so they have no summary line.")
-      expect(output.string).to include("1 finished run could not be summarised: the line could not be built, or only a damaged line is in the file.")
+      expect(output.string).to include("2 finished runs could not be read, so they have no summary line. Delete or repair their files in archive/ next to that file.")
+      expect(output.string).to include("1 finished run could not be summarised: the line could not be built, or only a damaged line is in the file (delete that line, then run this again).")
       expect(output.string).to include("Not summarised: wr_1, wr_2, wr_3\n")
       expect(result).to include(exit_code: 3, status: "partial")
     end

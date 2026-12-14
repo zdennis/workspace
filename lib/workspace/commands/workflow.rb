@@ -2297,8 +2297,8 @@ module Workspace
       def print_backfill(counts, path)
         runs = ->(count) { "#{count} finished #{(count == 1) ? "run" : "runs"}" }
         @output.puts "Run summaries: #{counts[:added]} added, #{counts[:present]} already there. File: #{TerminalText.escape(path)}"
-        @output.puts "#{runs.call(counts[:unreadable]).capitalize} could not be read, so #{(counts[:unreadable] == 1) ? "it has" : "they have"} no summary line." if counts[:unreadable].positive?
-        @output.puts "#{runs.call(counts[:failed]).capitalize} could not be summarised: the line could not be built, or only a damaged line is in the file." if counts[:failed].positive?
+        @output.puts "#{runs.call(counts[:unreadable]).capitalize} could not be read, so #{(counts[:unreadable] == 1) ? "it has" : "they have"} no summary line. Delete or repair #{(counts[:unreadable] == 1) ? "its file" : "their files"} in archive/ next to that file." if counts[:unreadable].positive?
+        @output.puts "#{runs.call(counts[:failed]).capitalize} could not be summarised: the line could not be built, or only a damaged line is in the file (delete that line, then run this again)." if counts[:failed].positive?
         @output.puts "Not summarised: #{some_ids(counts[:unsummarised])}" if counts[:unsummarised].any?
       end
 

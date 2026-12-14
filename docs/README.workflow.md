@@ -1030,7 +1030,7 @@ A finished run leaves three things behind: its run file and event history in `ar
 | `workflows.archive.keep_runs` | 2000 | the newest finished runs, by the time of their file in `archive/` |
 | `workflows.archive.keep_evidence` | 500 | the evidence of the newest finished runs. Evidence never outlives its run, so a value above `keep_runs` adds nothing |
 
-Both are whole numbers of 1 or more. Pruning runs when a run finishes, after the run's lock is released, and goes by file time without reading any run. The run that just finished is never pruned by its own pass. One pass at a time prunes; one that finds another running does nothing.
+Both are whole numbers of 1 or more. Pruning runs when a run finishes, after the run's lock is released, and goes by file time without reading any run. The run that just finished is never pruned by its own pass. One pass at a time prunes; one that finds another running does nothing. A lowered limit takes effect when the next run finishes, and that pass prunes everything past it.
 
 **At `keep_evidence`.** A run past it loses its evidence copies and keeps its run file and history. An empty file, `archive/RUN.evidence-pruned`, marks it; its file time is the time shown as pruned. `reflection.md` and `reflection.prompt.md` stay in the evidence directory. [`audit`](#auditing-a-runs-evidence) reports an entry whose copy is gone as `pruned`, which is not a mismatch; [`trace`](#tracing-a-run) and [`insights`](#insights) say the evidence was pruned; [`learn reflect`](#reflecting-on-a-finished-run) and `work-queue add --from-run` say so too.
 

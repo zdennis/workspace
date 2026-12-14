@@ -70,6 +70,22 @@ RSpec.describe Workspace::WorkflowRunSummaryLog do
     expect(File.read(path)).to eq(%({"id":"wr_1","outcome":"completed"}\n{"id":"wr_2","outcome":"completed"}\n))
   end
 
+  it "syncs the newline it adds to disk, since the run can be deleted on that line" do
+    FileUtils.mkdir_p(File.dirname(path))
+    File.write(path, %({"id":"wr_1","outcome":"completed"}))
+    synced = 0
+    allow(File).to receive(:open).and_wrap_original do |original, *args, &block|
+      original.call(*args) do |file|
+        allow(file).to receive(:fsync) { synced += 1 } if args.first == path
+        block.call(file)
+      end
+    end
+
+    expect(log.add([line("wr_1")])).to eq([])
+
+    expect(synced).to eq(1)
+  end
+
   it "cuts a file that holds only an unfinished line" do
     FileUtils.mkdir_p(File.dirname(path))
     File.write(path, %({"id":"wr_1","ou))

@@ -81,6 +81,7 @@ module Workspace
         else
           file.truncate(start)
         end
+        file.fsync
       end
     end
 
