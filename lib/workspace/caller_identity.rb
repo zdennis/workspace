@@ -45,7 +45,7 @@ module Workspace
     def resolve
       process = @lock_holder.ancestor_agent
       return Caller.new(actor: "person", via: nil) unless process
-      pane = @env["TMUX_PANE"]
+      pane = @env["TMUX_PANE"].to_s.empty? ? nil : @env["TMUX_PANE"]
       Caller.new(actor: "agent", via: {"kind" => kind_of(process), "pane" => pane, "session" => session_in(pane)}.freeze)
     rescue Workspace::Error, SystemCallError
       Caller.new(actor: "person", via: nil)

@@ -43,6 +43,13 @@ RSpec.describe Workspace::CallerIdentity do
       .to eq("kind" => "claude", "pane" => nil, "session" => nil)
   end
 
+  it "has no pane when TMUX_PANE is empty" do
+    allow(lock_holder).to receive(:ancestor_agent).and_return(claude)
+
+    expect(described_class.new(lock_holder: lock_holder, session_ledger: ledger, tmux: tmux, env: {"TMUX_PANE" => ""}).current.via)
+      .to eq("kind" => "claude", "pane" => nil, "session" => nil)
+  end
+
   it "reads the kind of a codex ancestor from its command" do
     allow(lock_holder).to receive(:ancestor_agent).and_return({pid: 11, lstart: "x", command: "codex", args: "codex"})
     allow(tmux).to receive(:server_pid_for_pane)
