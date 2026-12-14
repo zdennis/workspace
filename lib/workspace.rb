@@ -501,9 +501,9 @@ require_relative "workspace/work_coordinator_client"
 require_relative "workspace/pipeline_config"
 require_relative "workspace/pipeline_state"
 require_relative "workspace/sentinel_poller"
+require_relative "workspace/turn_interrupt_desk"
 require_relative "workspace/agentd_parts"
 require_relative "workspace/agentd_restart_desk"
-require_relative "workspace/turn_interrupt_desk"
 require_relative "workspace/pipeline_desk"
 require_relative "workspace/hook_fanout"
 require_relative "workspace/workflow_nudge"
@@ -816,11 +816,11 @@ module Workspace
       restarting = ->(pane_id) { registry.held?(pane_id) }
       status_desk = agent_status_desk_factory.call(workspace: workspace, session_name: session_name,
         session_monitor: monitor, hook_event_log: hook_event_log, delivery_lock: delivery_lock, restarting: restarting)
-      # A --clear-first delivery holds the pane in the registry from its clear
-      # until its text is typed, so restart_agent and status requests keep out.
       turn_interrupt_desk = TurnInterruptDesk.new(panes: PaneFactory.new(tmux: tmux, session_name: session_name), session_name: session_name,
         monitor: monitor, registry: registry, delivery_lock: delivery_lock, idle_prompt_check: idle_prompt_check, logger: logger,
         run_of: ->(pane_id) { pane_bindings && BoundRun.new(pane_bindings: pane_bindings, tmux: tmux, env: {"TMUX_PANE" => pane_id}).author_run_id })
+      # A --clear-first delivery holds the pane in the registry from its clear
+      # until its text is typed, so restart_agent and status requests keep out.
       queue_desk = prompt_queue_desk_factory.call(workspace: workspace, session_name: session_name,
         session_monitor: monitor, delivery_lock: delivery_lock, restarting: restarting,
         claim_restart: ->(pane_id) { registry.claim_for_queue(pane_id) },
