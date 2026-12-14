@@ -746,4 +746,117 @@ RSpec.describe Workspace::WorkQueueAdvance do
       expect(pass.first).to include("outcome" => "launch_failed", "reason" => "unknown_kind")
     end
   end
+
+  describe "a queue's limits" do
+    let(:finished_step) { ->(tokens) { {"state" => "passed", "attempts" => [{"n" => 1, "outcome" => "passed", "usage" => {"input_tokens" => tokens}}]} } }
+
+    def limit(max_runs: nil, max_tokens: nil)
+      store.transaction { |q| q.set_limits(max_runs: max_runs, max_tokens: max_tokens) }
+    end
+
+    def finish_run(id, tokens = 100)
+      with_run(id, state: "completed", step: finished_step.call(tokens))
+    end
+
+    it "pauses after the run that reaches max_runs, leaving the next item queued" do
+      ids = enabled_queue(3)
+      limit(max_runs: 2)
+      pass
+      finish_run("run-1")
+      expect(pass.last).to include("outcome" => "started", "run_id" => "run-2")
+      finish_run("run-2")
+      rows = pass
+      expect(rows.map { |r| r["outcome"] }).to eq(%w[succeeded unchanged])
+      expect(rows.last).to include("id" => nil, "reason" => "queue_limit_reached",
+        "limits" => include("reached" => true, "runs" => {"used" => 2, "allowed" => 2}))
+      expect(actions(rows.last)).to eq([["work-queue enable", "--name", "api-w"]])
+      expect(rows.last["next_actions"].first["needs"].map { |n| n["name"] }).to eq(["max_runs"])
+      expect(item(ids[2])["state"]).to eq("queued")
+      expect(store.snapshot["paused"]).to include("reason" => "queue_limit_reached", "detail" => include("reached" => true))
+      expect(started.size).to eq(2)
+    end
+
+    it "gives the same row and writes nothing on a repeat pass" do
+      enabled_queue(2)
+      limit(max_runs: 1)
+      pass
+      finish_run("run-1")
+      first = pass.last
+      revision = store.snapshot["revision"]
+      expect(pass).to eq([first])
+      expect(store.snapshot["revision"]).to eq(revision)
+    end
+
+    it "pauses at the token total and starts one token below it" do
+      enabled_queue(2)
+      limit(max_tokens: 100)
+      pass
+      finish_run("run-1", 99)
+      expect(pass.map { |r| r["outcome"] }).to eq(%w[succeeded started])
+
+      store.transaction { |q| q.finish(q.current["id"], outcome: "succeeded", reason: nil, error: nil) }
+      finish_run("run-2", 1)
+      store.add(kind: "workflow", spec: {"workflow" => "rpiv"})
+      expect(pass.last).to include("reason" => "queue_limit_reached", "limits" => include("tokens" => include("used" => 100, "allowed" => 100)))
+    end
+
+    it "does not check the limit while a run is going" do
+      enabled_queue
+      limit(max_runs: 1)
+      pass
+      store.transaction { |q| q.finish(q.current["id"], outcome: "succeeded", reason: nil, error: nil) }
+      add
+      row = pass.first
+      expect(row).to include("reason" => "run_going")
+      expect(row).not_to have_key("limits")
+      expect(store.snapshot["paused"]).to be_nil
+    end
+
+    it "calls an empty queue empty at its limit and does not pause it" do
+      store.set_enabled(true)
+      limit(max_runs: 1)
+      store.transaction { |q| q.count_run("run-x", started_at: nil) }
+      expect(pass.first["reason"]).to eq("empty")
+      expect(store.snapshot["paused"]).to be_nil
+    end
+
+    it "counts a run whose claim was lost" do
+      enabled_queue
+      limit(max_runs: 5)
+      starters["workflow"] = lambda do |_item, **|
+        store.transaction { |q| q.items.clear }
+        "run-7"
+      end
+      pass
+      expect(store.snapshot["limits"]["runs"]).to eq([{"run_id" => "run-7"}])
+    end
+
+    it "stores no limits and adds no keys to a queue without limits" do
+      enabled_queue
+      pass
+      finish_run("run-1")
+      expect(pass.first.keys).to eq(%w[outcome id kind reason run_id next_actions])
+      expect(store.snapshot).not_to have_key("limits")
+    end
+
+    it "offers one enable action with needs for an off queue with limits, reached or not" do
+      enabled_queue
+      limit(max_runs: 3)
+      store.set_enabled(false)
+      store.transaction { |q| q.set_limits(max_runs: 3, max_tokens: 50) }
+      row = pass.first
+      expect(row["reason"]).to eq("disabled")
+      expect(row["next_actions"].size).to eq(1)
+      expect(row["next_actions"].first).to include("action" => "work-queue enable", "why" => "queue_off_with_limits")
+      expect(row["next_actions"].first["needs"].map { |n| n["flag"] }).to eq(%w[--max-runs --max-tokens])
+      store.transaction { |q| q.pause("queue_limit_reached") }
+      expect(pass.first["next_actions"].size).to eq(1)
+      expect(pass.first["next_actions"].first["why"]).to eq("queue_off_with_limits")
+    end
+
+    it "keeps the plain enable action for an off queue without limits" do
+      add
+      expect(actions(pass.first)).to eq([["work-queue enable", "--name", "api-w"]])
+    end
+  end
 end
