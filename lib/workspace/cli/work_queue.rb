@@ -12,7 +12,7 @@ module Workspace
     class WorkQueue
       # The flags each verb takes, besides the positional words. `history` has its own table.
       SUBCOMMANDS = {
-        "add" => %i[name project target json top after_current before after headless on_fail dedupe_key ref prompt input text workflow],
+        "add" => %i[name project target json top after_current before after headless on_fail dedupe_key ref prompt input text workflow from from_run retry_failed dry_run],
         "list" => %i[name project json watch interval],
         "show" => %i[name json],
         "active" => %i[name json watch interval],
@@ -37,6 +37,12 @@ module Workspace
 
       # The kinds `add` takes.
       KINDS = %w[workflow go].freeze
+
+      # The flags `add` does not take with a task list, each with why.
+      NOT_WITH_A_LIST = {
+        **%i[top after_current before after].to_h { |key| [key, "each task of a list is placed after the ones it needs; use 'work-queue move' afterwards"] },
+        **%i[dedupe_key ref prompt input text workflow].to_h { |key| [key, "the list says what each task runs"] }
+      }.freeze
 
       # The advance outcomes that mean something went wrong (a held item is not one).
       FAILURE_OUTCOMES = %w[launch_failed claim_lost interrupted failed cancelled].freeze
@@ -84,7 +90,7 @@ module Workspace
         flags = sub ? HISTORY_SUBCOMMANDS.fetch(sub) : SUBCOMMANDS.fetch(verb)
         label = sub ? "history #{sub}" : verb
         options[:given].uniq.each do |key|
-          raise UsageError, "--#{key.to_s.tr("_", "-")} does not apply to 'work-queue #{label}'. Run 'workspace work-queue #{label} --help'." unless flags.include?(key)
+          raise UsageError, "#{flag(key)} does not apply to 'work-queue #{label}'. Run 'workspace work-queue #{label} --help'." unless flags.include?(key)
         end
         raise UsageError, "Give only one of --name and --project." if options[:name] && options[:project]
         raise Error, "work-queue is not available: no work-queue command was wired" unless @command
@@ -148,6 +154,10 @@ module Workspace
           opts.on("--input K=V", "add: a workflow input (repeatable)") { |v| options[:inputs] << v && options[:given] << :input }
           opts.on("--text", "add go: ARG is free text, not a ticket, pull request or branch") { take(options, :text, true) }
           opts.on("--workflow ID", "add go: the workflow to run instead of the one config picks") { |v| take(options, :workflow, v) }
+          opts.on("--from PATH", "add: queue the tasks of this task list file, all or none") { |v| take(options, :from, v) }
+          opts.on("--from-run RUN", "add: queue the tasks of the task list a step of this workflow run wrote") { |v| take(options, :from_run, v) }
+          opts.on("--retry-failed", "add with a task list: also queue again the tasks that ended without succeeding") { take(options, :retry_failed, true) }
+          opts.on("--dry-run", "add with a task list: check the list and print what would be queued; queue nothing") { take(options, :dry_run, true) }
           opts.on("--max-runs N", "enable: pause the queue after N runs; replaces both limits and starts a new count") { |v| take(options, :max_runs, v) }
           opts.on("--max-tokens N", "enable: pause the queue once its runs have used N tokens (checked between runs); replaces both limits and starts a new count") { |v| take(options, :max_tokens, v) }
           opts.on("--and-continue", "cancel: go on to the next item instead of pausing the queue") { take(options, :and_continue, true) }
@@ -229,10 +239,15 @@ module Workspace
       end
 
       def add(args, options, invocation)
+        return add_list(args, options, invocation) if options[:from] || options[:from_run]
+        %i[retry_failed dry_run].each do |key|
+          raise UsageError, "#{flag(key)} needs a task list: give --from PATH or --from-run RUN." if options[key]
+        end
+
         kind = args.shift
-        raise UsageError, "Missing kind: one of #{KINDS.join(", ")}. Run 'workspace work-queue add --help'." unless kind
+        raise UsageError, "Missing kind: one of #{KINDS.join(", ")}, or give a task list with --from PATH or --from-run RUN. Run 'workspace work-queue add --help'." unless kind
         raise UsageError, "Unknown kind: #{kind}. One of #{KINDS.join(", ")}. Run 'workspace work-queue add --help'." unless KINDS.include?(kind)
-        raise UsageError, "--target needs --project: a workspace's own queue runs every item in its workspace." if options[:given].include?(:target) && !options[:project]
+        check_target(options)
 
         positions = {top: options[:top], after_current: options[:after_current], before: options[:before], after: options[:after]}.select { |_, v| v }
         raise UsageError, "Give only one of --top, --after-current, --before and --after." if positions.size > 1
@@ -250,9 +265,7 @@ module Workspace
         spec = spec.compact
         inputs = parse_inputs(options[:inputs])
         spec["inputs"] = inputs unless inputs.empty?
-        if options[:on_fail] && !%w[stop continue].include?(options[:on_fail])
-          raise UsageError, "Unknown --on-fail: #{options[:on_fail]}. One of stop, continue."
-        end
+        check_on_fail(options)
         position = if options[:top] then :top
         elsif options[:after_current] then :after_current
         elsif options[:before] then {before: options[:before]}
@@ -264,6 +277,34 @@ module Workspace
             on_fail: options[:on_fail] || "stop", dedupe_key: options[:dedupe_key], project: options[:project], target: options[:target])
         end
       end
+
+      # `add --from` and `add --from-run`: the list names each task's workflow and inputs, so no kind word is taken.
+      def add_list(args, options, invocation)
+        raise UsageError, "Give only one of --from and --from-run." if options[:from] && options[:from_run]
+        list_flag = options[:from] ? "--from" : "--from-run"
+        raise UsageError, "Unexpected argument: #{args.first}. #{list_flag} takes no kind or ID: the list names each task's workflow." if args.any?
+        key = options[:given].find { |each| NOT_WITH_A_LIST.key?(each) }
+        raise UsageError, "#{flag(key)} can't be used with #{list_flag}: #{NOT_WITH_A_LIST[key]}." if key
+        check_target(options)
+        check_on_fail(options)
+
+        dry_run = options[:dry_run] || false
+        action(invocation, "add", options, status: dry_run ? "dry_run" : nil) do
+          @command.add_list(from: options[:from], from_run: options[:from_run], name: options[:name], project: options[:project], target: options[:target],
+            headless: options[:headless] || false, on_fail: options[:on_fail] || "stop", retry_failed: options[:retry_failed] || false, dry_run: dry_run)
+        end
+      end
+
+      def check_target(options)
+        raise UsageError, "--target needs --project: a workspace's own queue runs every item in its workspace." if options[:given].include?(:target) && !options[:project]
+      end
+
+      def check_on_fail(options)
+        return if [nil, "stop", "continue"].include?(options[:on_fail])
+        raise UsageError, "Unknown --on-fail: #{options[:on_fail]}. One of stop, continue."
+      end
+
+      def flag(key) = "--#{key.to_s.tr("_", "-")}"
 
       def move(args, options, invocation)
         id = one_id(args, "move")
@@ -303,7 +344,7 @@ module Workspace
       def limits_of(options)
         options.slice(:max_runs, :max_tokens).to_h do |key, text|
           unless text.match?(/\A[1-9]\d{0,11}\z/)
-            raise UsageError, "--#{key.to_s.tr("_", "-")} must be a whole number from 1 up, at most 12 digits, got #{text[0, 20].inspect}."
+            raise UsageError, "#{flag(key)} must be a whole number from 1 up, at most 12 digits, got #{text[0, 20].inspect}."
           end
           [key, text.to_i]
         end
@@ -328,12 +369,13 @@ module Workspace
       # An action verb: the command's rows go through run_action, with the queue and revision beside them.
       # With +judge_from+, rows from that index on that ended badly make the status `failed` (all of
       # them) or `partial`, as {JsonEnvelope} does, and the exit code follows it with or without --json.
-      def action(invocation, label, options, judge_from: nil)
+      # +status+ is the document's status when the caller knows it, as for a dry run.
+      def action(invocation, label, options, judge_from: nil, status: nil)
         json = options[:json]
         @common.run_action(invocation, "work-queue #{label}", json: json) do
           rows = yield
           extra = json ? @command.action_extra(name: options[:name], project: options[:project]) : {}
-          status = judge_from && (failure_status(rows, judge_from) || "ok")
+          status ||= judge_from && (failure_status(rows, judge_from) || "ok")
           {exit_code: JsonEnvelope::ACTION_EXIT_CODES.fetch(status || "ok"), status: status,
            results: rows.map { |row| {"workspace" => extra["queue"]}.merge(row) },
            warnings: rows.flat_map { |row| row["warnings"] || [] }, extra: extra}.compact

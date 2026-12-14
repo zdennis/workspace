@@ -2170,18 +2170,25 @@ module Workspace
       "add" => {
         usage: [
           "work-queue add workflow ID [--ref REF] [--prompt TEXT] [--input K=V]... [OPTIONS]",
-          "work-queue add go ARG [--text] [--workflow ID] [--input K=V]... [OPTIONS]"
+          "work-queue add go ARG [--text] [--workflow ID] [--input K=V]... [OPTIONS]",
+          "work-queue add (--from PATH | --from-run RUN) [--retry-failed] [--dry-run] [--headless] [--on-fail MODE] [--name WORKSPACE | --project [NAME] [--target WS]] [--json]"
         ],
-        summary: "Add an item to the end of a workspace's or project's queue",
+        summary: "Add an item, or the tasks of a task list, to a workspace's or project's queue",
         about: [
           "A `workflow` item starts a workflow run in the workspace's checkout; a `go` item runs `workspace go",
           "--here` there. It prints the item's id and position. #{WQ_POSITION}",
           "The queue runs items only once it is on (`workspace work-queue enable`); add starts the workspace's agent",
           "daemon if none runs, since the daemon is what advances the queue. Adding the same --dedupe-key",
-          "again changes nothing and says `unchanged`. Anything but `workflow` or `go` is a usage error.",
+          "again changes nothing and says `unchanged`. Any other kind is a usage error.",
           "With --project the item goes to the project's own queue, which `work-queue advance --project` and a",
           "member's agent daemon deliver: a member workspace picks the item when it can take it. --target pins it",
-          "to one member; no daemon is started, and a warning says when none of the member daemons answers."
+          "to one member; no daemon is started, and a warning says when none of the member daemons answers.",
+          "With --from or --from-run it queues the tasks of a task list (a JSON file), each after the tasks it needs.",
+          "The whole list is checked first: any problem queues nothing, prints every problem and exits 1, with",
+          "--dry-run too. --from-run reads the `tasks.json` a step of the run wrote, also after its worktree is gone,",
+          "and refuses one the run does not stand by. A task already queued or done is left alone, so the same add can",
+          "be repeated; one that ended without succeeding is named, and queued again only with --retry-failed.",
+          "--headless, --on-fail and --target apply to every task; the other item flags can't be used with a list."
         ],
         options: [NAME_OPT,
           ["--project NAME", "The project's own queue (NAME, a member workspace or a path; bare: the project of the current workspace)"],
@@ -2198,6 +2205,10 @@ module Workspace
           ["--input K=V", "A workflow input (repeatable)"],
           ["--text", "go: ARG is free text, not a ticket, pull request or branch"],
           ["--workflow ID", "go: the workflow to run instead of the one config picks"],
+          ["--from PATH", "Queue the tasks of this task list file, all or none"],
+          ["--from-run RUN", "Queue the tasks of the task list a step of this workflow run wrote"],
+          ["--retry-failed", "With a task list: also queue again the tasks that ended without succeeding"],
+          ["--dry-run", "With a task list: check it and print what would be queued; queue nothing"],
           JSON_OPT],
         examples: [
           ["workspace work-queue add workflow rpiv --prompt \"Add SSO login\"", "queue an rpiv run for that task"],
@@ -2205,14 +2216,17 @@ module Workspace
           ["workspace work-queue add go PROJ-42 --top", "queue `go` for a ticket and run it before the others"],
           ["workspace work-queue add go --text \"Fix the flaky login spec\" --on-fail continue", "queue free text; go on past a failed run that left the checkout untouched"],
           ["workspace work-queue add go PROJ-43 --dedupe-key PROJ-43 --json", "for a script: adding it twice answers `unchanged`"],
-          ["workspace work-queue add workflow rpiv --project api --target api.wt", "queue a run on the project queue, pinned to one member"]
+          ["workspace work-queue add workflow rpiv --project api --target api.wt", "queue a run on the project queue, pinned to one member"],
+          ["workspace work-queue add --from tasks.json --dry-run", "check a task list and see what it would queue"],
+          ["workspace work-queue add --from-run wr_261120120000abcd", "queue the tasks a workflow run planned"]
         ]
       },
       "list" => {
         usage: ["work-queue list [--name WORKSPACE | --project [NAME]] [--watch [--interval SECONDS]] [--json]"],
         summary: "Show the queue as a table",
         about: [
-          "One row per item: position, id, state, kind, what it runs, headless and age. A footer says whether the",
+          "One row per item: position, id, state, kind, what it runs, headless and age. A TASK column (LIST/TASK)",
+          "shows when an item came from a task list (`work-queue add --from`). A footer says whether the",
           "queue is on, off or paused (and why) and whether the workspace's agent daemon is up; an off queue says",
           "how to turn it on, and an enabled one whose daemon is down gets a warning (`daemon_not_running`). --project",
           "reads every workspace of a project and writes nothing. --watch redraws the table until Ctrl-C (exit 0); a",
