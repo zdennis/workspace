@@ -79,7 +79,7 @@ module Workspace
         end
         candidate = queue.items.find { |item| item["state"] == "queued" && claimable?(item, members) }
         if candidate
-          destination = destination_for(candidate, project, members)
+          destination = destination_for(candidate, project, members, queue.items + rows + store.history.entries(prune: false))
           if destination
             item = queue.claim_next(claimed_by: {"pid" => Process.pid, "started" => @reconcile.own_start_time},
               where: ->(each) { each["id"] == candidate["id"] })
@@ -116,12 +116,22 @@ module Workspace
     # The first member in pick order that has no going run, no lock the item's workflow needs,
     # and a daemon that answers; a pinned item only ever sees its own member. One read of the
     # project's lock store serves every candidate of the pick.
-    def destination_for(item, project, members)
+    def destination_for(item, project, members, known)
       pinned = pinned_target(item)
-      candidates = pinned ? members.select { |member| member.workspace == pinned } : members
+      candidates = pinned ? members.select { |member| member.workspace == pinned } : members - item_worktree_members(known, members)
       names = lock_names_for(item, project)
       locks = names.empty? ? {} : lock_store(project).status
       candidates.find { |member| qualifies?(member, item, project, names, locks) }
+    end
+
+    # The members that are a worktree made for an item of this queue. An item not pinned to one by name
+    # stays out of them, off the commits their item left.
+    #
+    # +known+ is the queue's items, this pass's rows and the history's entries: an item this pass finished
+    # reaches the history only after the transaction, so only its row names its checkout until then.
+    def item_worktree_members(known, members)
+      names = known.filter_map { |each| each.dig("checkout", "workspace") }
+      members.select { |member| names.include?(member.workspace) }
     end
 
     def qualifies?(member, item, project, names, locks)

@@ -659,6 +659,63 @@ RSpec.describe Workspace::WorkQueueProjectAdvance do
     end
   end
 
+  describe "a worktree made for an item" do
+    let(:kept) { {"branch" => "fix-it-aaaa1111", "workspace" => "app.wt", "path" => "/repo/app.wt", "base" => "origin/main", "workflow" => "rpiv", "ref" => nil} }
+    let(:agent_up) { %w[app app.wt] }
+
+    # The first item, claimed and given the checkout, then either put back in the queue or finished into the history.
+    def keep_checkout(finish: false)
+      store.set_enabled(true)
+      add(worktree: true, target: "gone")
+      store.transaction do |q|
+        claim = q.claim_next(claimed_by: {"pid" => Process.pid, "started" => "then"})["claim"]
+        q.record_checkout("aaaa1111", claim: claim, checkout: kept)
+        finish ? q.finish("aaaa1111", outcome: "failed", reason: "failed_check", claim: claim) : q.requeue("aaaa1111")
+      end
+    end
+
+    [["a queued item", false], ["a finished item", true]].each do |name, finish|
+      it "keeps an ordinary item out of the checkout of #{name}" do
+        keep_checkout(finish: finish)
+        add
+        members.replace([worktree, main])
+        rows = pass.select { |r| r["outcome"] == "started" }
+        expect(rows.map { |r| r["workspace"] }).to eq(["app"])
+      end
+
+      it "leaves it queued as with no free member when only #{name}'s checkout is left" do
+        keep_checkout(finish: finish)
+        add
+        members.replace([worktree])
+        rows = pass.reject { |r| r["id"] == "aaaa1111" }
+        expect(rows.map { |r| r.values_at("outcome", "reason") }).to include(["unchanged", "no_destination"])
+        expect(started).to be_empty
+      end
+
+      it "still starts an item pinned to the checkout of #{name} by name" do
+        keep_checkout(finish: finish)
+        add(target: "app.wt")
+        members.replace([main, worktree])
+        expect(pass.select { |r| r["outcome"] == "started" }.map { |r| r["workspace"] }).to eq(["app.wt"])
+      end
+    end
+
+    it "keeps the next item out of the checkout of one that fails in the same pass" do
+      store.set_enabled(true)
+      add(worktree: true, on_fail: "continue")
+      add
+      store.transaction do |q|
+        claim = q.claim_next(claimed_by: {"pid" => Process.pid, "started" => "then"})["claim"]
+        q.record_checkout("aaaa1111", claim: claim, checkout: kept)
+        q.record_run("aaaa1111", claim: claim, run_id: "run-1")
+      end
+      run_store.add("id" => "run-1", "state" => "failed", "workspace" => "app.wt")
+      members.replace([worktree, main])
+
+      expect(pass.map { |r| r.values_at("outcome", "id", "workspace") }).to eq([["failed", "aaaa1111", nil], ["started", "bbbb2222", "app"]])
+    end
+  end
+
   it "leaves the per-workspace pass's rows without a workspace key" do
     ws_store = Workspace::WorkQueueStore.new(path: File.join(dir, "ws-queue.json"), history: history, clock: clock, id_generator: -> { ids.next })
     ws_store.set_enabled(true)
