@@ -25,6 +25,25 @@ A bundle is one directory of workflow definitions, library entries and project d
   - In the frontmatter of any Markdown file of a skill or agent: `hooks`, `allowed-tools`, `permissionMode` and `mcpServers` (Claude Code), `permission`, `permissions` and a `tools` that is a mapping (OpenCode), and `approval_policy` and `sandbox_mode` (Codex's names), in any letter case and with or without `-` and `_`. `tools` as text or a list passes: it only names the tools an agent has. Dates may stand unquoted. Frontmatter that can't be read for certain is refused too, with the line in the file and what to do; a byte order mark or blank lines before it don't hide it.
   - In a skill's `agents/openai.yaml` (Codex): the same keys, and `dependencies`, which names MCP servers.
   - `bundle_invalid`: a YAML file in a place nothing reads (`.yaml`, `workflows/lib/x.yml`), since an `import:` could reach it without its commands being listed; an unknown kind under `library/`; a directory inside a kind stored as files; a part whose name has other letter case; and a bundle with none of the three parts.
+- `lib/workspace/bundle_commands.rb` — `BundleCommands#call(dir)` answers every command of a staged bundle that `BundleContents` passed, as place to text, sorted: the record's `commands`. `.changes(before, after)` answers rows of `place`, `change` (`new`, `changed` or `removed`), `old` and `new`; the first two kinds need the person's `--yes`.
+  - It reads the bundle's own files as written, unused `steps/` files included. What an `extends:` or a bare `import:` brings in from a preset or another workflow isn't listed, so a new workspace version doesn't look like a changed bundle. A changed `import:` or `extends:` is no row of its own.
+  - In a workflow or step library, under `steps`, `replace` and a group's `fan_out`:
+
+    | Written as | Place after the file |
+    |---|---|
+    | `status: CMD` or `status: {run: CMD}` | `steps.ID.status` |
+    | `status: {command: test}` | `steps.ID.status.command` |
+    | `require: - exec: CMD` | `steps.ID.require.exec`, then `.exec.2` |
+    | `require: - command: test` | `steps.ID.require.command` |
+    | `review: {revision: CMD}` | `steps.ID.review.revision` |
+    | `guard: VALUE` | `steps.ID.guard` |
+
+    A step of a group is at `steps.GROUP.fan_out.ID`, and one under `replace:` at `replace.ID`. A place holds the step's id and not its position, so moving a step changes nothing. Only `exec` entries of one step are told apart by their order.
+  - In the project defaults: every `ConfigSchema` key of type `command`, `tmuxinator.template` and `tmuxinator.worktree_template`, at `project-defaults/project.yml KEY`.
+  - Each entry under `library/template/` is one place with its `LibraryStore.digest` as the text, since its tmuxinator files hold shell text that isn't taken apart.
+  - The text is the command as written. A number or boolean is its printed form, which is what the settings' readers run. No command is written as a list or a mapping, so one raises.
+  - `bundle_invalid` for whatever it can't list for certain: a file that can't be read, steps of another shape, a step id that isn't one, text that isn't UTF-8, or two commands at one place. It never leaves such a thing out.
+  - Not listed: prompts, plays, skills and agents, with the scripts in a skill. They are text the person trusts. A listed command that runs such a script doesn't change when the script does.
 
 ## On disk
 
