@@ -30,7 +30,7 @@ Every suite ran 25,919 examples with 0 failures and 7 pending. Load is the 1-min
 ## Limits
 
 - Five pairs miss rare failures. A spec that fails in 1 pair of 20 would get through five pairs about three times in four.
-- One run alone is a small baseline. The 22 earlier `verify` runs of this suite from 2026-12-06 to 2026-12-13 took 15m27s to 17m46s, which agrees with it. One of them failed, in `spec/system/workspace/step_expect_fail_cli_spec.rb:51`, so the suite can fail now and then without a second one beside it.
+- One run alone is a small baseline. The 23 earlier `verify` runs of this suite from 2026-12-05 to 2026-12-13 took 15m27s to 17m46s, which agrees with it. Two of them failed, one example each, in `spec/system/workspace/dev_runner_spec.rb:777` and `spec/system/workspace/step_expect_fail_cli_spec.rb:51`, so the suite can fail now and then without a second one beside it.
 - Other work was running on the machine throughout, as the load before pair 1 shows.
 - This measured two serial suites. Three at once, and two runs of `script/parallel-spec` at once, were not tried.
 
@@ -41,5 +41,7 @@ script/side-by-side-specs --alone 1 --pairs 5
 ```
 
 It takes about 1h40m. Results and logs go to `tmp/side-by-side-specs`; `script/side-by-side-specs --report` prints them again, and a later call adds to them.
+
+The exit code and `ok` judge everything in the results directory, so an old failure there still counts: after a fix, give a new `--out`. Keep at least one run alone at each commit. Without one, every spec that fails in a pair is listed as failing only side by side.
 
 Two suites can run side by side: yes, because all five pairs passed at one commit and no spec file failed only side by side.
