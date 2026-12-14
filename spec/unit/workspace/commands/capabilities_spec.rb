@@ -182,10 +182,16 @@ RSpec.describe Workspace::Commands::Capabilities do
       expect(document["features"]["go"]).to be >= 3
     end
 
-    it "reports go 6 once go takes --[no-]headless" do
+    it "reports go 6 or later once go takes --[no-]headless" do
       command.call(json: true)
 
-      expect(document["features"]).to include("go" => 6)
+      expect(document["features"]["go"]).to be >= 6
+    end
+
+    it "reports go 7 once go's decision names the ref it settled on" do
+      command.call(json: true)
+
+      expect(document["features"]).to include("go" => 7)
     end
 
     it "reports template 1 once template list, show and path exist" do

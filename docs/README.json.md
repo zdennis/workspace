@@ -203,7 +203,7 @@ A `work-queue enable` action never lifts or removes a limit by itself. For an of
 | `failed`, `cancelled` | the run's state; the queue paused unless the item had `--on-fail continue` |
 | `unchanged` | `disabled`, `paused`, `empty`, `run_going`, `starting` or `queue_limit_reached` (the queue is paused at its limit; the row adds `limits`, as on an `enable` row) |
 | `launch_failed` | `unknown_kind`, `usage_error`, `start_failed`, or the error code of the failed start |
-| `interrupted` | `interrupted` (a start whose process died, with no run found) or `unknown_run` (the item's run is gone) |
+| `interrupted` | `interrupted` (a start whose process died, with no run found; an item with `worktree` ends so only at its third, and is `requeued` before that) or `unknown_run` (the item's run is gone) |
 | `requeued` | `interrupted`: the start of an item with `worktree` died with no run found, so the item is `queued` again. Not a failure. The same pass may start the item, which adds a second row; when that start fails, the status is `partial` (3), not `failed` |
 | `claim_lost` | `claim_lost` |
 
