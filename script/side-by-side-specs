@@ -1,0 +1,537 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+# Measures whether two runs of the test suite can go at once. It makes two detached worktrees of one commit in a short
+# temporary directory under /tmp, runs the suite alone in the first, then runs pairs: one suite in each worktree, both
+# started together. Each finished run is one line in DIR/runs.jsonl beside its log, so a later call with the same --out
+# adds to what is there. It ends with a report: wall times, load, and the spec files that failed only side by side.
+# The worktrees and the suites' processes are gone when it ends, also after INT, TERM or HUP.
+#
+#   script/side-by-side-specs [--alone N] [--pairs N] [--commit REF] [--out DIR] [--timeout DURATION] [--json] [-- COMMAND...]
+#   script/side-by-side-specs --report [--out DIR] [--json]
+#
+# Exit 0 when every run finished, no spec file failed only side by side, no signal came and nothing was left behind;
+# 1 otherwise; 2 for bad usage. `ok` in the --json document says the same, and `cut_short` whether a signal came.
+
+require "fileutils"
+require "json"
+require "open3"
+require "optparse"
+require "securerandom"
+require "time"
+
+module SideBySideSpecs
+  class UsageError < StandardError; end
+
+  class Failed < StandardError; end
+
+  class Interrupted < StandardError; end
+
+  # What one suite's log says. state is :passed, :failed or :unfinished; reason says why it is unfinished; listed is how
+  # many failed examples the log names, files the spec files they are in.
+  Result = Struct.new(:state, :reason, :examples, :failures, :listed, :files, keyword_init: true) do
+    def finished? = state != :unfinished
+
+    def passed? = state == :passed
+
+    # The summary counts other failures than the log names, so the list of files can't be trusted to be whole.
+    def mismatch? = finished? && failures != listed
+  end
+
+  COLOR = /\e\[[0-9;]*[A-Za-z]/
+  # rspec prints "3 examples, 1 failure, 1 error occurred outside of examples"; parallel_tests puts the errors first.
+  SUMMARY = /\A(?:(\d+) errors?, )?(\d+) examples?, (\d+) failures?(?:, \d+ pendings?)?(?:, (\d+) errors?\b.*)?\s*\z/
+  FAILED_LINE = /\Arspec (['"]?)(\.\/.+?)(?:\[[\d:]+\]|:\d+)\1(?:\s|\z)/
+
+  # @param text [String, nil] the log, nil when it is missing
+  # @param exit_status [Integer, nil] nil when a signal ended the suite
+  # @return [Result]
+  def self.read_log(text, exit_status:, signal: nil, timed_out: false)
+    lines = text.to_s.dup.force_encoding(Encoding::UTF_8).scrub.gsub(COLOR, "").lines(chomp: true)
+    summary = lines.filter_map { |line| SUMMARY.match(line) }.last
+    heading = lines.index("Failed examples:")
+    failed = heading ? lines[heading..].filter_map { |line| FAILED_LINE.match(line)&.[](2) } : []
+    examples = summary && summary[2].to_i
+    failures = summary && summary[3].to_i
+    reason = unfinished_reason(text, summary, exit_status, signal, timed_out)
+    state = if reason then :unfinished
+    else
+      (exit_status.zero? && failures.zero?) ? :passed : :failed
+    end
+    Result.new(state: state, reason: reason, examples: examples, failures: failures, listed: failed.size, files: failed.uniq.sort)
+  end
+
+  def self.unfinished_reason(text, summary, exit_status, signal, timed_out)
+    return "timed out" if timed_out
+    return "ended by signal #{signal || "unknown"}" if exit_status.nil?
+    return "its log is missing" if text.nil?
+    return "no summary, exit #{exit_status}" unless summary
+    return "errors outside of examples" if summary[1].to_i + summary[4].to_i > 0
+    return "ran no examples" if summary[2].to_i.zero?
+    "exit #{exit_status} with no failure reported" if exit_status != 0 && summary[3].to_i.zero?
+  end
+  private_class_method :unfinished_reason
+
+  def self.median(values)
+    return nil if values.empty?
+    sorted = values.sort
+    mid = sorted.size / 2
+    sorted.size.odd? ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2.0
+  end
+
+  def self.clock(seconds)
+    return "-" unless seconds
+    return format("%.1fs", seconds) if seconds < 60
+    format("%dm%02ds", *seconds.round.divmod(60))
+  end
+
+  # The inherited variables a suite, or git, must not see, each set to nil: every GIT_*, what turns on the suite's
+  # private HOME or adds rspec options, and what `bundle exec` leaves behind (it would name another checkout's Gemfile).
+  def self.clean_env(env = ENV)
+    names = %w[TEST_ENV_NUMBER SPEC_OPTS BUNDLE_GEMFILE BUNDLE_BIN_PATH RUBYOPT RUBYLIB]
+    env.keys.select { |name| names.include?(name) || name.start_with?("GIT_", "BUNDLER_") }.to_h { |name| [name, nil] }
+  end
+
+  # The runs recorded in one directory: runs.jsonl and the logs it names.
+  class Records
+    attr_reader :dir
+
+    def initialize(dir)
+      @dir = File.expand_path(dir)
+    end
+
+    def path = File.join(@dir, "runs.jsonl")
+
+    def all
+      return [] unless File.file?(path)
+      File.readlines(path).filter_map do |line|
+        record = JSON.parse(line)
+        record if record.is_a?(Hash)
+      rescue JSON::ParserError
+        nil
+      end
+    end
+
+    def next_number(kind) = (all.select { |r| r["kind"] == kind }.map { |r| r["number"].to_i }.max || 0) + 1
+
+    def append(records)
+      File.write(path, records.map { |r| JSON.generate(r) + "\n" }.join, mode: "a")
+    end
+
+    def log_path(record) = File.expand_path(record["log"].to_s, @dir)
+
+    def result(record)
+      log = log_path(record)
+      SideBySideSpecs.read_log(File.file?(log) ? File.binread(log) : nil,
+        exit_status: record["exit_status"], signal: record["signal"], timed_out: record["timed_out"])
+    end
+  end
+
+  # One running suite in its own process group. #poll moves it on and never waits: it notes when the suite ended, stops
+  # one that is past its time limit, and ends whatever the suite left running in its group.
+  class Suite
+    KILL_GRACE = 5
+    GIVE_UP = 10
+
+    attr_reader :side, :log, :started_at, :wall, :load_end
+
+    def initialize(command:, dir:, log:, side:, timeout:)
+      @command = command
+      @dir = dir
+      @log = log
+      @side = side
+      @timeout = timeout
+    end
+
+    def start
+      @started_at = Time.now
+      @start = now
+      File.open(@log, "w") do |io|
+        @pid = Process.spawn(SideBySideSpecs.clean_env, [@command[0], @command[0]], *@command[1..],
+          chdir: @dir, pgroup: true, in: File::NULL, out: io, err: [:child, :out])
+      end
+      self
+    end
+
+    def poll
+      reap
+      if !@status && !@term_at && now - @start >= @timeout
+        @timed_out = true
+        stop
+      end
+      stop if @status && group_alive?
+      return unless @term_at && !@kill_at && now - @term_at >= KILL_GRACE
+      @kill_at = now
+      signal("KILL")
+    end
+
+    def stop
+      return if @term_at
+      @term_at = now
+      signal("TERM")
+    end
+
+    # The suite has ended and so has everything in its group. A group that outlives KILL is given up after a while.
+    def over?
+      return true if @status && !group_alive?
+      !!@kill_at && now - @kill_at >= GIVE_UP
+    end
+
+    def outcome
+      {"exit_status" => @status&.exitstatus, "signal" => @status&.termsig, "timed_out" => !!@timed_out}
+    end
+
+    private
+
+    def now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+
+    def reap
+      return if @status
+      _, @status = Process.wait2(@pid, Process::WNOHANG)
+      return unless @status
+      @wall = (now - @start).round(1)
+      @load_end = SideBySideSpecs.load_average
+    end
+
+    # Once the group is seen empty its id may be used again, so it is never asked about or signalled after that.
+    def group_alive? = !@gone && signal(0)
+
+    def signal(name)
+      return false if @gone
+      Process.kill(name, -@pid)
+      true
+    rescue Errno::ESRCH, Errno::EPERM
+      # macOS answers EPERM for a group of nothing but zombies. The suite itself is one until it is reaped.
+      @gone = true if @status
+      false
+    end
+  end
+
+  # @return [Array<Float>, nil] the load averages over 1, 5 and 15 minutes
+  def self.load_average
+    out, = Open3.capture2e({"LC_ALL" => "C"}, "uptime")
+    averages = out[/load averages?:(.*)/, 1].to_s.scan(/\d+\.\d+/).map(&:to_f)
+    averages unless averages.empty?
+  rescue SystemCallError
+    nil
+  end
+
+  # Runs git in a repository, in its own process group so that Ctrl-C reaches this script and not git.
+  class Git
+    def initialize(root)
+      @root = root
+    end
+
+    def call(*args)
+      out, status = Open3.capture2e(SideBySideSpecs.clean_env, "git", "-C", @root, "-c", "core.hooksPath=/dev/null", *args, pgroup: true)
+      [out.strip, status.success?]
+    end
+
+    def resolve(ref)
+      out, ok = call("rev-parse", "--verify", "--quiet", "--end-of-options", "#{ref}^{commit}")
+      raise UsageError, "--commit #{ref}: no such commit" unless ok
+      out
+    end
+
+    # @return [Boolean] whether git still knows the worktree; true when git can't say
+    def worktree?(path)
+      out, ok = call("worktree", "list", "--porcelain")
+      !ok || out.lines(chomp: true).include?("worktree #{path}")
+    end
+  end
+
+  # Makes the two worktrees, runs the suites in them and takes everything away again.
+  class Measurement
+    POLL = 0.05
+    SIDES = %w[a b].freeze
+
+    def initialize(git:, records:, commit:, command:, timeout:, err:)
+      @git = git
+      @records = records
+      @commit = commit
+      @command = command
+      @timeout = timeout
+      @err = err
+      @live = []
+      @worktrees = []
+    end
+
+    # @return [Hash] :clean, false when a signal came at any point or something could not be removed, and :cut_short,
+    #   true when a signal came
+    # @raise [Failed] when the worktrees or a suite could not be made or started
+    def call(alone:, pairs:)
+      stopped = removed = false
+      with_signals do
+        prepare
+        alone.times { measure("alone", SIDES.take(1)) }
+        pairs.times { measure("pair", SIDES) }
+      rescue Interrupted => e
+        stopped = true
+        say "stopped by #{e.message}; the runs that had ended are kept, the one under way is not"
+      ensure
+        removed = clean_up
+      end
+      say "SIG#{@signal} came after the last run had ended; every run is kept" if @signal && !stopped
+      {clean: removed && !@signal, cut_short: !!@signal}
+    end
+
+    private
+
+    # The handlers only note the signal; the loop that waits for the suites sees it. A signal the caller had ignored
+    # (nohup) stays ignored.
+    def with_signals
+      previous = %w[INT TERM HUP].to_h { |name| [name, trap(name) { @signal ||= name }] }
+      previous.each { |name, old| trap(name, old) if %w[IGNORE SIG_IGN].include?(old) }
+      yield
+    ensure
+      previous&.each { |name, old| trap(name, old || "DEFAULT") }
+    end
+
+    def check_signal
+      raise Interrupted, "SIG#{@signal}" if @signal
+    end
+
+    def prepare
+      FileUtils.mkdir_p(@records.dir)
+      temp = File.join(File.realpath("/tmp"), "sbs-#{SecureRandom.hex(3)}")
+      Dir.mkdir(temp, 0o700)
+      @temp = temp # only now, so that clean_up never removes a directory this script did not make
+      paths = SIDES.map { |side| File.join(@temp, side) }
+      say "worktrees of #{@commit[0, 12]}: #{paths.join(" and ")}"
+      paths.each do |path|
+        check_signal
+        @worktrees << path
+        out, ok = @git.call("worktree", "add", "--detach", "--quiet", path, @commit)
+        raise Failed, "could not make the worktree #{path}: #{out}" unless ok
+      end
+    end
+
+    def measure(kind, sides)
+      check_signal
+      number = @records.next_number(kind)
+      load_start = SideBySideSpecs.load_average
+      suites = sides.map do |side|
+        name = (kind == "pair") ? "pair-#{number}-#{side}.log" : "alone-#{number}.log"
+        Suite.new(command: @command, dir: File.join(@temp, side), log: File.join(@records.dir, name), side: side, timeout: @timeout)
+      end
+      suites.each do |suite|
+        suite.start
+        @live << suite
+      end
+      wait(suites) { check_signal }
+      @live.clear
+      records = suites.map { |suite| record(suite, kind, number, load_start) }
+      @records.append(records)
+      records.each { |r| say "#{kind} #{number}#{" #{r["side"]}" if kind == "pair"}: #{SideBySideSpecs.clock(r["wall_seconds"])}, #{Report.describe(@records.result(r))}" }
+    end
+
+    def wait(suites)
+      loop do
+        suites.each(&:poll)
+        yield if block_given?
+        break if suites.all?(&:over?)
+        sleep POLL
+      end
+    end
+
+    def record(suite, kind, number, load_start)
+      {"commit" => @commit, "command" => @command, "kind" => kind, "number" => number, "side" => suite.side,
+       "started_at" => suite.started_at.iso8601, "wall_seconds" => suite.wall, **suite.outcome,
+       "load_start" => load_start, "load_end" => suite.load_end, "log" => File.basename(suite.log)}
+    end
+
+    # @return [Boolean] whether nothing is left
+    def clean_up
+      begin
+        @live.each(&:stop)
+        wait(@live)
+      ensure
+        left = @worktrees.reject { |path| remove_worktree(path) }
+      end
+      return false if left.any?
+      return true unless @temp
+      FileUtils.rm_rf(@temp)
+      return true unless File.exist?(@temp)
+      say "could not remove #{@temp}; finish by hand: rm -rf #{@temp}"
+      false
+    end
+
+    # --force twice: a worktree whose making was cut short is still locked.
+    def remove_worktree(path)
+      out, ok = @git.call("worktree", "remove", "--force", "--force", path)
+      return true if ok || !@git.worktree?(path)
+      say "could not remove the worktree #{path} (#{out}); finish by hand: git worktree remove --force --force #{path}"
+      false
+    end
+
+    # Never raises: after HUP the terminal is gone, and the cleaning up must go on.
+    def say(message)
+      @err.puts "side-by-side-specs: #{message}"
+    rescue SystemCallError, IOError
+      nil
+    end
+  end
+
+  # What the recorded runs say, one section per commit and command.
+  class Report
+    def self.describe(result)
+      return "did not finish (#{result.reason})" unless result.finished?
+      "#{result.examples} examples, #{result.failures} failures"
+    end
+
+    # @param runs [Array<Array(Hash, Result)>] each record with what its log says
+    # @param clean [Boolean] false when this call was cut short or left something behind
+    # @param cut_short [Boolean] whether a signal came during this call
+    def initialize(runs, clean: true, cut_short: false)
+      @clean = clean
+      @cut_short = cut_short
+      @sections = runs.group_by { |record, _| [record["commit"], record["command"]] }.map { |key, list| section(*key, list) }
+    end
+
+    # @return [Boolean] this call was clean, every run finished, its failures are all known, and no file failed only
+    #   side by side
+    def ok?
+      @clean && @sections.any? && @sections.all? do |s|
+        s[:did_not_finish].empty? && s[:count_mismatches].empty? && s[:pairs][:recorded] == s[:pairs][:finished] && s[:only_side_by_side].empty?
+      end
+    end
+
+    def to_h = {ok: ok?, cut_short: @cut_short, sections: @sections}
+
+    def render
+      return "no runs recorded" if @sections.empty?
+      @sections.map { |s| render_section(s) }.join("\n\n")
+    end
+
+    private
+
+    def section(commit, command, runs)
+      alone, paired = runs.partition { |record, _| record["kind"] == "alone" }
+      pairs = paired.group_by { |record, _| record["number"] }.values
+      files = files_table(alone, paired)
+      {
+        commit: commit, command: command,
+        alone: counts(alone.zip, 1).merge(times(alone)),
+        pairs: counts(pairs, 2).merge(times(paired)),
+        runs: runs.map { |record, result| run_row(record, result) },
+        files: files,
+        only_side_by_side: files.select { |f| f[:alone].zero? }.map { |f| f[:file] },
+        did_not_finish: runs.reject { |_, r| r.finished? }.map { |record, r| {run: name(record), reason: r.reason, log: record["log"]} },
+        count_mismatches: runs.select { |_, r| r.mismatch? }.map { |record, r| {run: name(record), failures: r.failures, listed: r.listed, log: record["log"]} }
+      }
+    end
+
+    def counts(groups, size)
+      whole = groups.select { |group| group.size == size }
+      {recorded: groups.size, finished: whole.count { |g| g.all? { |_, r| r.finished? } }, passed: whole.count { |g| g.all? { |_, r| r.passed? } }}
+    end
+
+    def times(runs)
+      walls = runs.select { |_, r| r.finished? }.map { |record, _| record["wall_seconds"] }
+      {wall_seconds: walls, median_wall_seconds: SideBySideSpecs.median(walls)}
+    end
+
+    def files_table(alone, paired)
+      failed = ->(runs) { runs.select { |_, r| r.finished? }.flat_map { |_, r| r.files }.tally }
+      in_alone = failed.call(alone)
+      in_pairs = failed.call(paired)
+      (in_alone.keys | in_pairs.keys).sort.map { |file| {file: file, alone: in_alone.fetch(file, 0), pairs: in_pairs.fetch(file, 0)} }
+    end
+
+    def run_row(record, result)
+      {run: name(record), started_at: record["started_at"], wall_seconds: record["wall_seconds"], load_start: record["load_start"],
+       load_end: record["load_end"], state: result.state, examples: result.examples, failures: result.failures, log: record["log"]}
+    end
+
+    def name(record)
+      (record["kind"] == "pair") ? "pair #{record["number"]} #{record["side"]}" : "alone #{record["number"]}"
+    end
+
+    def render_section(s)
+      out = ["commit #{s[:commit]}", "command #{s[:command].join(" ")}", ""]
+      out << summary_line("alone", s[:alone], "runs") << summary_line("side by side", s[:pairs], "pairs") << ""
+      out << "run          started                       wall load start load end  result"
+      s[:runs].each do |run|
+        unfinished = s[:did_not_finish].find { |row| row[:run] == run[:run] }
+        result = unfinished ? "did not finish: #{unfinished[:reason]}" : "#{run[:state]}, #{run[:examples]} examples, #{run[:failures]} failures"
+        out << format("%-12s %-25s %8s %10s %8s  %s (%s)", run[:run], run[:started_at], SideBySideSpecs.clock(run[:wall_seconds]),
+          run[:load_start]&.first || "-", run[:load_end]&.first || "-", result, run[:log])
+      end
+      if s[:files].any?
+        out << "" << "suites each spec file failed in:" << "alone pairs  file"
+        s[:files].each { |f| out << format("%5d %5d  %s", f[:alone], f[:pairs], f[:file]) }
+      end
+      s[:count_mismatches].each do |m|
+        out << "" << "#{m[:run]}: the summary counts #{m[:failures]} failures but the log lists #{m[:listed]}; read #{m[:log]}"
+      end
+      out << "" << "failed only side by side: #{s[:only_side_by_side].empty? ? "none" : s[:only_side_by_side].join(", ")}"
+      out.join("\n")
+    end
+
+    def summary_line(label, part, unit)
+      walls = part[:wall_seconds].map { |w| SideBySideSpecs.clock(w) }
+      times = walls.empty? ? "" : "; wall #{walls.join(" ")}, median #{SideBySideSpecs.clock(part[:median_wall_seconds])}"
+      "#{label}: #{part[:recorded]} #{unit}, #{part[:finished]} finished, #{part[:passed]} passed#{times}"
+    end
+  end
+
+  def self.parse_duration(text)
+    match = /\A(\d+(?:\.\d+)?)([smh]?)\z/.match(text)
+    seconds = match ? match[1].to_f * {"" => 1, "s" => 1, "m" => 60, "h" => 3600}.fetch(match[2]) : 0
+    raise UsageError, "--timeout #{text}: expected a duration like 90s, 60m or 1h" unless seconds.positive?
+    seconds
+  end
+
+  # @return [Hash, String] the options, or the help text when it was asked for
+  def self.parse_options(argv, root:)
+    split = argv.index("--")
+    command = split ? argv[(split + 1)..] : %w[bundle exec rspec]
+    opts = {alone: 1, pairs: 5, commit: "HEAD", out: File.join(root, "tmp", "side-by-side-specs"), timeout: 3600.0, command: command}
+    parser = OptionParser.new do |o|
+      o.banner = "Usage: side-by-side-specs [options] [-- COMMAND...]   (default command: bundle exec rspec)"
+      o.on("--alone N", Integer, "runs of the suite alone (default 1)") { |v| opts[:alone] = v }
+      o.on("--pairs N", Integer, "pairs of suites side by side (default 5)") { |v| opts[:pairs] = v }
+      o.on("--commit REF", "the commit to measure (default HEAD)") { |v| opts[:commit] = v }
+      o.on("--out DIR", "where runs.jsonl and the logs go (default tmp/side-by-side-specs)") { |v| opts[:out] = v }
+      o.on("--timeout DURATION", "time limit of one suite (default 60m)") { |v| opts[:timeout] = parse_duration(v) }
+      o.on("--report", "only print what --out holds; starts nothing") { opts[:report] = true }
+      o.on("--json", "print the report as one JSON document") { opts[:json] = true }
+      o.on("-h", "--help", "print this help") { opts[:help] = true }
+    end
+    stray = parser.parse(split ? argv[0, split] : argv)
+    return parser.help if opts[:help]
+    raise UsageError, "unexpected argument #{stray.first}; the command goes after --" if stray.any?
+    raise UsageError, "no command after --" if command.empty?
+    raise UsageError, "--alone and --pairs can't be negative" if opts[:alone].negative? || opts[:pairs].negative?
+    raise UsageError, "nothing to run: --alone and --pairs are both 0" if !opts[:report] && (opts[:alone] + opts[:pairs]).zero?
+    opts
+  rescue OptionParser::ParseError => e
+    raise UsageError, e.message
+  end
+
+  def self.main(argv, out: $stdout, err: $stderr, root: File.expand_path("..", __dir__))
+    opts = parse_options(argv, root: root)
+    if opts.is_a?(String)
+      out.puts opts
+      return 0
+    end
+    records = Records.new(opts[:out])
+    outcome = {}
+    unless opts[:report]
+      git = Git.new(root)
+      outcome = Measurement.new(git: git, records: records, commit: git.resolve(opts[:commit]), command: opts[:command], timeout: opts[:timeout], err: err)
+        .call(alone: opts[:alone], pairs: opts[:pairs])
+    end
+    report = Report.new(records.all.map { |record| [record, records.result(record)] }, **outcome)
+    out.puts opts[:json] ? JSON.pretty_generate(report.to_h) : report.render
+    report.ok? ? 0 : 1
+  rescue UsageError => e
+    err.puts "side-by-side-specs: #{e.message}", "Usage: side-by-side-specs [--alone N] [--pairs N] [--commit REF] [--out DIR] [--timeout DURATION] [--report] [--json] [-- COMMAND...]"
+    2
+  rescue Failed, SystemCallError => e
+    err.puts "side-by-side-specs: #{e.message}"
+    1
+  end
+end
+
+exit SideBySideSpecs.main(ARGV) if $PROGRAM_NAME == __FILE__

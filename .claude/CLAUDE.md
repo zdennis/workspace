@@ -492,6 +492,7 @@ New per-file detail goes there, never here.
 - `script/permission-replay` — Replays logged Bash permission dialogs through `PermissionPolicy` offline, under today's config and an optional `--rules` candidate, to measure what a rule set would auto-allow.
 - `script/r4-damaged-run` — Applies damaged-run-file and stale-lock faults to a run holding a lock in a throwaway HOME and prints how each `bin/workspace` command met them, as a Markdown table or `--json`.
 - `script/r2-reboot-drill` — Runs the R2 reboot drill in a throwaway HOME under `/tmp`: a no-remote clone, a headless lab workspace, calculator2 runs killed at research, plan review or verify and then recovered, and a per-kill table.
+- `script/side-by-side-specs` — Runs the suite alone and in pairs in two throwaway worktrees of one commit, records each run, and reports wall times, load and the spec files that failed only side by side, as text or `--json`.
 
 - State tracked in `~/.workspace-state.json`
 - Configs installed to `~/.config/tmuxinator/`
@@ -633,7 +634,7 @@ init, doctor, launch, start, add, stop, kill, finish, relaunch, restore, focus, 
 - IO injection: classes accept `output:`, `error_output:`, `input:` for testability
 - YARD docs on all public classes and methods
 - Tests use RSpec, run with `bundle exec rspec`. Serial is the default. CI runs the whole suite on every push; locally, a change runs only the specs it can break (see "Running specs for a change").
-- `script/parallel-spec [ARGS...]` runs the suite in parallel with parallel_tests (one process per performance core; about 44s against 232s serial). Each process gets its own short `HOME` and `XDG_*` directory under `/tmp`, and SimpleCov results merge into `coverage/`. Only a whole-suite run (no arguments) uses and refreshes the timings in `tmp/parallel_runtime_rspec.log` (untracked); with arguments, or before a log exists, files are grouped by size. Extra arguments go to `parallel_rspec`.
+- `script/parallel-spec [ARGS...]` runs the suite in parallel with parallel_tests (one process per performance core; about 44s against about 16 minutes serial; two serial suites can run at once, see `docs/parallel-test-runs.md`). Each process gets its own short `HOME` and `XDG_*` directory under `/tmp`, and SimpleCov results merge into `coverage/`. Only a whole-suite run (no arguments) uses and refreshes the timings in `tmp/parallel_runtime_rspec.log` (untracked); with arguments, or before a log exists, files are grouped by size. Extra arguments go to `parallel_rspec`.
 - Lint with `bundle exec standardrb lib/ spec/`
 - `bin/` is for project executables (the public interface) — only `bin/workspace` belongs here
 - `script/` is for project-specific dev scripts and tooling (e.g., test helpers, one-off utilities)
