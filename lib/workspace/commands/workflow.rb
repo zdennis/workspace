@@ -1798,6 +1798,10 @@ module Workspace
         section("Single observations", result["observations"]) { |row| rejection_line(row) }
         section("Failures", result["failures"]) { |row| coded_line(row) }
         section("Holds", result["holds"]) { |row| coded_line(row) }
+        section("Resumes by actor", result["resumes_by_actor"] || []) do |row|
+          who = (row["actor"] == "reboot_recovery") ? "reboot recovery" : TerminalText.escape(row["actor"])
+          "#{who}: #{row["count"]} #{(row["count"] == 1) ? "resume" : "resumes"} in #{ids(row["run_ids"])}"
+        end
         section("Effects of definition and pack changes", result["effects"].flat_map { |by, each| each["groups"].map { |group| [by, group] } }) do |(by, group)|
           key = TerminalText.escape(by.start_with?("pack:") ? "#{by}=#{group["key"]}" : "#{by} #{group["key"].to_s[0, 8]}")
           percent = group["pass_first_percent"] ? "#{group["pass_first_percent"]}% first try" : "no settled runs"

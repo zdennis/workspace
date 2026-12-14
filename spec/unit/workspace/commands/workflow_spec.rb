@@ -5908,6 +5908,21 @@ RSpec.describe Workspace::Commands::Workflow do
       expect(output.string.lines.first).to start_with("Insights for flow: 4 runs read (in the last 1h), of 9 matching runs stored.")
     end
 
+    it "prints resumes by actor, one line each, reboot recovery spelled out" do
+      rows = [{"actor" => "person", "count" => 2, "run_ids" => %w[wr_2 wr_1]}, {"actor" => "agent", "count" => 1, "run_ids" => %w[wr_2]},
+        {"actor" => "reboot_recovery", "count" => 3, "run_ids" => %w[wr_1]}, {"actor" => "da\e[2Jemon", "count" => 1, "run_ids" => %w[wr_3]}]
+      allow(reader).to receive(:read).and_return(result.merge("resumes_by_actor" => rows))
+      insights_command.insights(workflow: "flow", runs: 20)
+      text = output.string
+      expect(text).to include("Resumes by actor:\n  person: 2 resumes in 2 runs: wr_2, wr_1\n  agent: 1 resume in 1 run: wr_2\n  reboot recovery: 3 resumes in 1 run: wr_1\n")
+      expect(text).not_to include("\e")
+    end
+
+    it "prints no resumes section when nothing was resumed" do
+      insights_command.insights(workflow: "flow", runs: 20)
+      expect(output.string).not_to include("Resumes by actor")
+    end
+
     it "names the effects section by what it shows" do
       insights_command.insights(workflow: "flow", runs: 20)
       expect(output.string).to include("Effects of definition and pack changes:")

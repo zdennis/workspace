@@ -289,4 +289,25 @@ RSpec.describe Workspace::WorkflowInsights do
     read
     expect(snapshot.call).to eq(before)
   end
+
+  describe "resumes_by_actor" do
+    it "counts old and new resumes by actor, reboot recovery apart, with the runs behind each" do
+      put("run-1", events: [{"type" => "run_resumed", "actor" => "person", "step" => "plan"}, {"type" => "run_resumed", "actor" => "agent", "step" => "plan"}])
+      put("run-2", events: [{"type" => "reboot_recovered", "workspace" => "app"}, {"type" => "run_resumed", "actor" => "person", "step" => "plan"},
+        {"type" => "run_resumed", "actor" => "person", "step" => "plan"}])
+      put("run-3", events: [{"type" => "run_resumed", "actor" => "person", "reboot_recovery" => true}, {"type" => "run_resumed", "actor" => "daemon", "infra_retry" => 1}])
+      put("run-4", events: [{"type" => "run_resumed", "step" => "plan"}])
+
+      rows = read["resumes_by_actor"]
+
+      expect(rows.map { |row| [row["actor"], row["count"], row["run_ids"].sort] }).to eq([
+        ["person", 2, %w[run-1 run-2]], ["agent", 1, %w[run-1]], ["reboot_recovery", 2, %w[run-2 run-3]], ["daemon", 1, %w[run-3]], ["unknown", 1, %w[run-4]]
+      ])
+    end
+
+    it "is empty when no run was resumed" do
+      %w[run-1 run-2 run-3].each { |id| put(id) }
+      expect(read["resumes_by_actor"]).to eq([])
+    end
+  end
 end

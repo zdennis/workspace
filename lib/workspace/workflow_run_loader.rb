@@ -38,18 +38,33 @@ module Workspace
     # @return [Hash{String,nil=>Integer}] step id => `run_resumed` count, from `resume --from`'s `from` else the
     #   event's `step`; the key nil holds resumes that name no step
     def resumes(run)
-      id = WorkflowRun.from_h(run).id
       counts = Hash.new(0)
-      since = 0
-      loop do
-        page = @store.events(id, since: since)
-        page["events"].each do |event|
-          next unless event["type"] == "run_resumed"
-          step = [event["from"], event["step"]].find { |value| value.is_a?(String) && !value.empty? }
-          counts[step] += 1
+      each_event(run) do |event, _previous|
+        next unless event["type"] == "run_resumed"
+        step = [event["from"], event["step"]].find { |value| value.is_a?(String) && !value.empty? }
+        counts[step] += 1
+      end
+      counts
+    end
+
+    # Counts a run's `run_resumed` events by who made them: the event's `actor` (`person`, `agent`, `daemon`, ...;
+    # "unknown" for an event that records none). A resume that carries `reboot_recovery: true`, or that an older
+    # `workflow recover` made (it follows a `reboot_recovered` event at once, see {WorkflowTrace}), counts as
+    # "reboot_recovery" whatever its actor.
+    #
+    # @param run [WorkflowRun, Hash{String=>Object}]
+    # @return [Hash{String=>Integer}] actor => count
+    def resumes_by_actor(run)
+      counts = Hash.new(0)
+      each_event(run) do |event, previous|
+        next unless event["type"] == "run_resumed"
+        actor = event["actor"]
+        key = if event["reboot_recovery"] == true || previous == "reboot_recovered" then "reboot_recovery"
+        elsif actor.is_a?(String) && !actor.empty? then actor
+        else
+          "unknown"
         end
-        break unless page["truncated"]
-        since = page["next_since"]
+        counts[key] += 1
       end
       counts
     end
@@ -72,6 +87,24 @@ module Workspace
       text.is_a?(String) ? Time.iso8601(text) : nil
     rescue ArgumentError
       nil
+    end
+
+    private
+
+    # Yields each event of the run's history, oldest first, with the type of the event before it (nil for the first).
+    def each_event(run)
+      id = WorkflowRun.from_h(run).id
+      since = 0
+      previous = nil
+      loop do
+        page = @store.events(id, since: since)
+        page["events"].each do |event|
+          yield event, previous
+          previous = event["type"]
+        end
+        break unless page["truncated"]
+        since = page["next_since"]
+      end
     end
   end
 end
