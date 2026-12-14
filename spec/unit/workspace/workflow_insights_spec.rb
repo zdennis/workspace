@@ -305,6 +305,24 @@ RSpec.describe Workspace::WorkflowInsights do
       ])
     end
 
+    it "counts an agent's resume marked reboot_recovery only under reboot recovery" do
+      put("run-1", events: [{"type" => "run_resumed", "actor" => "agent", "reboot_recovery" => true, "step" => "plan"}])
+
+      rows = read["resumes_by_actor"]
+
+      expect(rows.map { |row| [row["actor"], row["count"]] }).to eq([["reboot_recovery", 1]])
+    end
+
+    it "counts a person's resume as a person's when another event sits between it and reboot_recovered" do
+      put("run-1", events: [{"type" => "reboot_recovered", "workspace" => "app"}, {"type" => "step_dispatched", "step" => "plan"},
+        {"type" => "run_resumed", "actor" => "person", "step" => "plan"}])
+      put("run-2", events: [{"type" => "run_resumed", "actor" => "person", "step" => "plan"}, {"type" => "reboot_recovered", "workspace" => "app"}])
+
+      rows = read["resumes_by_actor"]
+
+      expect(rows.map { |row| [row["actor"], row["count"], row["run_ids"].sort] }).to eq([["person", 2, %w[run-1 run-2]]])
+    end
+
     it "is empty when no run was resumed" do
       %w[run-1 run-2 run-3].each { |id| put(id) }
       expect(read["resumes_by_actor"]).to eq([])
