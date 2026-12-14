@@ -118,7 +118,7 @@ RSpec.describe "the next actions of the work queue" do
     allow(engine).to receive(:fail_run) do |id, step:, attempt:, **|
       edit_run(runs, id) { |run| run.merge!("state" => "failed", "reason" => nil, "ended_at" => WorkQueueNextActionsSpec::NOW.iso8601, "failure" => {"step" => step, "attempt" => attempt, "cause" => "check"}) }
     end
-    @checkout_git = instance_double(Workspace::Git, rev_parse: "a" * 40, head_name: "feature/x", status_entries: {}, commits_since: [])
+    @checkout_git = instance_double(Workspace::Git, rev_parse: "a" * 40, head_name: "feature/x", worktree_branch: "feature/x", status_entries: {}, commits_since: [])
     guard = instance_double(Workspace::WorkflowGuard, operation_state: :none)
     look = Workspace::WorkQueueLook.new(run_store: @run_store, status: status, needs_me: Workspace::WorkflowNeedsMe.new(clock: clock), engine: engine,
       branch_check: Workspace::WorkQueueBranchCheck.new(git: @checkout_git, guard: guard), daemon_running: ->(_name) { true }, default_stall: -> { 600 }, downtime: nil, clock: clock)
@@ -133,9 +133,10 @@ RSpec.describe "the next actions of the work queue" do
     lock_namespace = instance_double(Workspace::LockNamespace, resolve: {key: "ns", display: "api", dir: File.join(@root, "locks")})
     @project_advance = Workspace::WorkQueueProjectAdvance.new(store_factory: ->(name) { @project_stores[name] }, run_store: @run_store, starters: starters, worktrees: worktrees,
       lock_holder: lock_holder, status: status, look: look, catalog: instance_double(Workspace::ProjectCatalog, member_at: nil), lock_namespace: lock_namespace,
+      member_rule: Workspace::WorkQueueMemberRule.new(git: @checkout_git, protected_branch: instance_double(Workspace::ProtectedBranch, call: nil)),
       workflow_catalog: nil, agent_running: ->(_name) { true }, here: here, lock_names: ->(_item, _project) { [] }, branch_of: branch_of, clock: @queue_clock)
-    @member = Workspace::ProjectCatalog::Member.new(workspace: "api-w", path: @work_path, kind: "main", configured: true, exists: true)
-    @project = Workspace::ProjectCatalog::Project.new(name: "api", id: @root, path: @work_path, vcs: "git", members: [@member])
+    @member = Workspace::ProjectCatalog::Member.new(workspace: "api-w", path: @work_path, kind: "worktree", configured: true, exists: true)
+    @project = Workspace::ProjectCatalog::Project.new(name: "api", id: @root, path: File.join(@root, "main"), vcs: "git", members: [@member])
     @command = Workspace::Commands::WorkQueue.new(store_factory: ->(name) { @stores[name] }, history_factory: ->(name) { @histories[name] },
       advance: @advance, project_advance: @project_advance, project_store_factory: ->(name) { @project_stores[name] },
       decisions: double("decisions", cancel: nil), run_store: @run_store,

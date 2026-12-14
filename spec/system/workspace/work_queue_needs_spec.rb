@@ -76,8 +76,12 @@ RSpec.describe "a work queue whose items need others" do
     Workspace::WorkflowStatus.new(store: runs, panes: panes, snapshot_client: client, ask_store_for: ->(_) { instance_double(Workspace::AskStore, open: [], list: []) }, gate_note: gate_note, clock: clock)
   end
   let(:here) { Workspace::Commands::WorkflowStart::Here.new(workspace: "api", path: repo, caller_pane: nil) }
-  let(:member) { Workspace::ProjectCatalog::Member.new(workspace: "api", path: repo, kind: "main", configured: true, exists: true) }
-  let(:project) { Workspace::ProjectCatalog::Project.new(name: "api", id: @dir, path: repo, vcs: "git", members: [member]) }
+  # A project's item that runs in place needs a linked worktree off the default branch: there `repo` is one.
+  let(:linked) { |example| kind == "project" && example.metadata[:in_place] }
+  let(:main_path) { File.join(@dir, "api") }
+  let(:repo) { linked ? File.join(@dir, "linked") : main_path }
+  let(:member) { Workspace::ProjectCatalog::Member.new(workspace: "api", path: repo, kind: linked ? "worktree" : "main", configured: true, exists: true) }
+  let(:project) { Workspace::ProjectCatalog::Project.new(name: "api", id: @dir, path: main_path, vcs: "git", members: [member]) }
   let(:shared) do
     look = Workspace::WorkQueueLook.new(run_store: runs, status: status, needs_me: Workspace::WorkflowNeedsMe.new(clock: clock), engine: engine,
       branch_check: Workspace::WorkQueueBranchCheck.new(git: git, guard: guard), daemon_running: ->(_) { true }, default_stall: -> { 600 }, downtime: nil, clock: clock)
@@ -98,13 +102,15 @@ RSpec.describe "a work queue whose items need others" do
       next -> { advance.call(workspace: "api", checkout: here) }
     end
     advance = Workspace::WorkQueueProjectAdvance.new(**shared, catalog: instance_double(Workspace::ProjectCatalog, member_at: nil), lock_namespace: lock_namespace,
+      member_rule: Workspace::WorkQueueMemberRule.new(git: git, protected_branch: Workspace::ProtectedBranch.new(git: git)),
       workflow_catalog: nil, agent_running: ->(_) { true }, here: ->(_member) { here }, lock_names: ->(*) { [] })
     -> { advance.call(project: project, members: [member]) }
   end
 
   before do
+    sh("worktree", "add", "-q", "-b", "topic", repo, dir: main_path) if linked
     Workspace::ProjectConfig.new(config: config, git: git, output: StringIO.new).create("api", repo)
-    File.write(File.join(repo, ".git", "info", "exclude"), ".worktrees\n", mode: "a")
+    File.write(File.join(main_path, ".git", "info", "exclude"), ".worktrees\n", mode: "a")
     FileUtils.mkdir_p(File.dirname(paths.first))
     store.set_enabled(true)
   end
@@ -201,7 +207,7 @@ RSpec.describe "a work queue whose items need others" do
     context "in a #{kind}'s queue" do
       let(:kind) { kind }
 
-      it "leaves an item queued as need_failed and runs the next when its need failed with the checkout untouched" do
+      it "leaves an item queued as need_failed and runs the next when its need failed with the checkout untouched", :in_place do
         # The run keeps its own files in `.workflow`, which git ignores; nothing else may change.
         skip = %w[.worktrees .workflow]
         before = fingerprint(skip: skip)
@@ -211,7 +217,7 @@ RSpec.describe "a work queue whose items need others" do
         expect(fingerprint(skip: skip)).to eq(before)
       end
 
-      it "runs items without needs in the queue's order" do
+      it "runs items without needs in the queue's order", :in_place do
         first = add
         last = add
         top = add(position: :top)

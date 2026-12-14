@@ -36,16 +36,34 @@ RSpec.describe Workspace::WorkQueueProjectAdvance do
   let(:catalog) { double("catalog", member_at: nil) }
   let(:lock_namespace) { double("lock_namespace", resolve: {key: "ns", display: "app", dir: File.join(dir, "locks", "ns")}) }
   let(:workflow_catalog) { double("workflow_catalog") }
-  let(:agent_up) { %w[app app.wt] }
+  # The main checkout is always there and free; only an item with a worktree of its own starts from it.
+  let(:agent_up) { %w[app.main app app.wt] }
   let(:agent_running) { ->(name) { agent_up.include?(name) } }
   let(:lock_names) { ->(_item, _project) { [] } }
-  let(:main) { member("app", "/repo/app", "main") }
+  let(:root) { member("app.main", "/repo/main", "main") }
+  let(:main) { member("app", "/repo/app", "worktree") }
   let(:worktree) { member("app.wt", "/repo/app.wt", "worktree") }
-  let(:members) { [main, worktree] }
-  let(:project) { Workspace::ProjectCatalog::Project.new(name: "app", id: "/repo/.git", path: "/repo/app", vcs: "git", members: members) }
+  let(:members) { [root, main, worktree] }
+  let(:project) { Workspace::ProjectCatalog::Project.new(name: "app", id: "/repo/main/.git", path: root.path, vcs: "git", members: members) }
+  # What is checked out in each member, and each read of one with whether the queue's lock was free then.
+  let(:branches) { {"/repo/main" => "main", "/repo/app" => "topic", "/repo/app.wt" => "topic-wt"} }
+  let(:branch_reads) { [] }
+  # What happens right after a branch was read, once each.
+  let(:after_read) { [] }
+  let(:member_rule) do
+    git = instance_double(Workspace::Git)
+    allow(git).to receive(:worktree_branch) do |path|
+      branch_reads << [path, lock_free?]
+      after_read.shift&.call
+      branches[path]
+    end
+    protected_branch = instance_double(Workspace::ProtectedBranch)
+    allow(protected_branch).to receive(:call) { |branch, _project| {reason: "default_branch", path: nil} if branch == "main" }
+    Workspace::WorkQueueMemberRule.new(git: git, protected_branch: protected_branch)
+  end
   let(:advance) do
     described_class.new(store_factory: ->(_name) { store }, run_store: run_store, starters: starters, worktrees: worktrees, lock_holder: lock_holder, status: status, look: look,
-      catalog: catalog, lock_namespace: lock_namespace, workflow_catalog: workflow_catalog, agent_running: agent_running,
+      catalog: catalog, member_rule: member_rule, lock_namespace: lock_namespace, workflow_catalog: workflow_catalog, agent_running: agent_running,
       here: ->(member) { Workspace::Commands::WorkflowStart::Here.new(workspace: member.workspace, path: member.path, caller_pane: nil) },
       lock_names: lock_names, clock: clock)
   end
@@ -84,6 +102,10 @@ RSpec.describe Workspace::WorkQueueProjectAdvance do
 
   def member(workspace, path, kind)
     Workspace::ProjectCatalog::Member.new(workspace: workspace, path: path, kind: kind, configured: true, exists: true)
+  end
+
+  def lock_free?
+    File.open("#{store.path}.lock", File::RDWR | File::CREAT) { |file| file.flock(File::LOCK_EX | File::LOCK_NB) == 0 }
   end
 
   def pass
@@ -265,7 +287,7 @@ RSpec.describe Workspace::WorkQueueProjectAdvance do
       project_store.transaction { |q| q.count_run("run-1", started_at: nil) }
       finished_run("run-1", 10)
       advance_over = described_class.new(store_factory: ->(_name) { project_store }, run_store: run_store, starters: starters, worktrees: worktrees, lock_holder: lock_holder,
-        status: status, look: look, catalog: catalog, lock_namespace: lock_namespace, workflow_catalog: workflow_catalog, agent_running: agent_running,
+        status: status, look: look, catalog: catalog, member_rule: member_rule, lock_namespace: lock_namespace, workflow_catalog: workflow_catalog, agent_running: agent_running,
         here: ->(member) { Workspace::Commands::WorkflowStart::Here.new(workspace: member.workspace, path: member.path, caller_pane: nil) },
         lock_names: lock_names, clock: clock)
       advance_over.call(project: project, members: members)
@@ -331,7 +353,7 @@ RSpec.describe Workspace::WorkQueueProjectAdvance do
       YAML
       allow(workflow_catalog).to receive(:find).with("rpiv", project: "app").and_return(definition)
       collectorless = described_class.new(store_factory: ->(_name) { store }, run_store: run_store, starters: starters, worktrees: worktrees, lock_holder: lock_holder,
-        status: status, look: look, catalog: catalog, lock_namespace: lock_namespace, workflow_catalog: workflow_catalog, agent_running: agent_running,
+        status: status, look: look, catalog: catalog, member_rule: member_rule, lock_namespace: lock_namespace, workflow_catalog: workflow_catalog, agent_running: agent_running,
         here: ->(member) { Workspace::Commands::WorkflowStart::Here.new(workspace: member.workspace, path: member.path, caller_pane: nil) },
         lock_names: nil, clock: clock)
       enabled_queue
@@ -448,8 +470,8 @@ RSpec.describe Workspace::WorkQueueProjectAdvance do
 
   describe "the start's failure paths" do
     it "records launch_failed when the picked member's checkout is gone between pick and start" do
-      flaky = double("member", workspace: "app", path: "/repo/app", kind: "main")
-      allow(flaky).to receive(:exists).and_return(true, false)
+      flaky = double("member", workspace: "app", path: "/repo/app", kind: "worktree")
+      allow(flaky).to receive(:exists).and_return(true, true, false)
       members.replace([flaky, worktree])
       first = enabled_queue.first
       rows = pass
@@ -501,7 +523,7 @@ RSpec.describe Workspace::WorkQueueProjectAdvance do
     let(:reads) { [] }
     let(:advance) do
       described_class.new(store_factory: ->(_name) { store }, run_store: run_store, starters: starters, worktrees: worktrees, lock_holder: lock_holder, status: status, look: look,
-        catalog: catalog, lock_namespace: lock_namespace, workflow_catalog: workflow_catalog, agent_running: agent_running,
+        catalog: catalog, member_rule: member_rule, lock_namespace: lock_namespace, workflow_catalog: workflow_catalog, agent_running: agent_running,
         here: ->(member) { Workspace::Commands::WorkflowStart::Here.new(workspace: member.workspace, path: member.path, caller_pane: nil) },
         lock_names: lock_names, branch_of: ->(path) { store.snapshot && reads << path && "topic" }, clock: clock)
     end
@@ -529,7 +551,7 @@ RSpec.describe Workspace::WorkQueueProjectAdvance do
     it "gives no start_branch when no reader is injected" do
       first = enabled_queue.first
       advance_without = described_class.new(store_factory: ->(_name) { store }, run_store: run_store, starters: starters, worktrees: worktrees, lock_holder: lock_holder,
-        status: status, look: look, catalog: catalog, lock_namespace: lock_namespace, workflow_catalog: workflow_catalog, agent_running: agent_running,
+        status: status, look: look, catalog: catalog, member_rule: member_rule, lock_namespace: lock_namespace, workflow_catalog: workflow_catalog, agent_running: agent_running,
         here: ->(member) { Workspace::Commands::WorkflowStart::Here.new(workspace: member.workspace, path: member.path, caller_pane: nil) },
         lock_names: lock_names, clock: clock)
       advance_without.call(project: project, members: members)
@@ -538,6 +560,8 @@ RSpec.describe Workspace::WorkQueueProjectAdvance do
   end
 
   describe "an item with its own worktree" do
+    let(:root) { member("app", "/repo/app", "main") }
+    let(:members) { [root, worktree] }
     let(:chosen) { {"branch" => "fix-it-aaaa1111", "workspace" => "app.fix-it-aaaa1111", "path" => "/repo/app.fix-it-aaaa1111", "base" => "origin/main", "workflow" => "rpiv", "ref" => nil} }
     let(:made) { [] }
 
@@ -571,7 +595,7 @@ RSpec.describe Workspace::WorkQueueProjectAdvance do
         first = add(kind, worktree: true, target: "app.wt")
         branches = []
         rows = described_class.new(store_factory: ->(_name) { store }, run_store: run_store, starters: starters, worktrees: worktrees, lock_holder: lock_holder, status: status, look: look,
-          catalog: catalog, lock_namespace: lock_namespace, workflow_catalog: workflow_catalog, agent_running: agent_running,
+          catalog: catalog, member_rule: member_rule, lock_namespace: lock_namespace, workflow_catalog: workflow_catalog, agent_running: agent_running,
           here: ->(member) { Workspace::Commands::WorkflowStart::Here.new(workspace: member.workspace, path: member.path, caller_pane: nil) },
           lock_names: lock_names, branch_of: ->(path) { branches << path && "topic" }, clock: clock).call(project: project, members: members)
 
@@ -685,6 +709,7 @@ RSpec.describe Workspace::WorkQueueProjectAdvance do
 
       it "leaves it queued as with no free member when only #{name}'s checkout is left" do
         keep_checkout(finish: finish)
+        store.put_on_hold("aaaa1111") unless finish
         add
         members.replace([worktree])
         rows = pass.reject { |r| r["id"] == "aaaa1111" }
@@ -732,6 +757,10 @@ RSpec.describe Workspace::WorkQueueProjectAdvance do
     let(:between) { [] }
     let(:on_base) { [commit] }
     let(:problem) { nil }
+    # The commits are looked for in the main checkout.
+    let(:root) { member("app.main", "/repo/app", "main") }
+    let(:main) { member("app", "/repo/app.topic", "worktree") }
+    let(:branches) { {"/repo/app" => "main", "/repo/app.topic" => "topic", "/repo/app.wt" => "topic-wt"} }
     # Says what is on the default branch, after calling what +between+ holds.
     let(:merged_check) do
       lambda do |commits, path:, stamp:|
@@ -742,7 +771,7 @@ RSpec.describe Workspace::WorkQueueProjectAdvance do
     end
     let(:advance) do
       described_class.new(store_factory: ->(_name) { store }, run_store: run_store, starters: starters, worktrees: worktrees, lock_holder: lock_holder, status: status, look: look,
-        catalog: catalog, lock_namespace: lock_namespace, workflow_catalog: workflow_catalog, agent_running: agent_running,
+        catalog: catalog, member_rule: member_rule, lock_namespace: lock_namespace, workflow_catalog: workflow_catalog, agent_running: agent_running,
         here: ->(member) { Workspace::Commands::WorkflowStart::Here.new(workspace: member.workspace, path: member.path, caller_pane: nil) },
         lock_names: lock_names, merged_check: merged_check, clock: clock)
     end
@@ -938,6 +967,139 @@ RSpec.describe Workspace::WorkQueueProjectAdvance do
         reads.clear
         expect(told(pass)).to eq([["started", second, "app", nil]])
         expect(reads).to eq([{prune: false}])
+      end
+    end
+  end
+
+  describe "the members an item may run in" do
+    def told(rows) = rows.map { |row| row.values_at("outcome", "id", "workspace", "reason") }
+
+    def worktree_starts
+      allow(worktrees).to receive(:call) do |_queue, item, note:, **|
+        run_store.add("id" => "wt-1", "state" => "running", "workspace" => "app.own-#{item["id"]}", "note" => note)
+        "wt-1"
+      end
+    end
+
+    # Finishes a first item that was given +workspace+ as the worktree of its own.
+    def leave_worktree(workspace)
+      add(worktree: true)
+      store.transaction do |q|
+        claim = q.claim_next(claimed_by: {"pid" => Process.pid, "started" => "then"})["claim"]
+        q.record_checkout("aaaa1111", claim: claim, checkout: {"workspace" => workspace, "path" => "/repo/#{workspace}", "branch" => "fix-it"})
+        q.finish("aaaa1111", outcome: "succeeded", claim: claim)
+      end
+    end
+
+    before { store.set_enabled(true) }
+
+    it "passes over the main checkout though it is free" do
+      members.replace([root, worktree])
+      first = add
+      expect(told(pass)).to eq([["started", first, "app.wt", nil]])
+    end
+
+    it "passes over a member on the default branch and one with no branch" do
+      branches["/repo/app"] = "main"
+      first = add
+      expect(told(pass)).to eq([["started", first, "app.wt", nil]])
+
+      store.transaction { |q| q.finish(first, outcome: "cancelled") }
+      run_store.archive("run-1")
+      branches.delete("/repo/app.wt")
+      second = add
+      expect(told(pass)).to eq([["unchanged", second, nil, "no_destination"]])
+    end
+
+    it "still starts an item with a worktree of its own from the main checkout, and reads no branch for it" do
+      worktree_starts
+      first = add(worktree: true)
+      expect(told(pass)).to eq([["started", first, "app.main", nil]])
+      expect(branch_reads).to be_empty
+    end
+
+    it "still starts an item with a worktree of its own when the first one can run in no member" do
+      worktree_starts
+      leave_worktree("app.wt")
+      members.replace([root, worktree])
+      add
+      third = add(worktree: true)
+      expect(told(pass)).to eq([["started", third, "app.main", nil]])
+    end
+
+    it "starts the next item when one is pinned to a member that moved to the default branch" do
+      branches["/repo/app"] = "main"
+      add(target: "app")
+      second = add
+      expect(told(pass)).to eq([["started", second, "app.wt", nil]])
+    end
+
+    [false, true].each do |own|
+      it "starts the next item when one #{"with a worktree of its own " if own}is pinned to a member whose directory is gone" do
+        main.exists = false
+        add(target: "app", worktree: own)
+        second = add
+        expect(told(pass)).to eq([["started", second, "app.wt", nil]])
+      end
+    end
+
+    it "ends the pass at an item whose one member has no daemon, though a later item could start" do
+      agent_up.delete("app")
+      first = add(target: "app")
+      add
+      expect(told(pass)).to eq([["unchanged", first, nil, "no_destination"]])
+    end
+
+    describe "reading the branches" do
+      it "reads each linked member once, with the queue's lock free" do
+        add(target: "gone")
+        add
+        add
+        expect(pass.last).to include("outcome" => "started")
+        expect(branch_reads).to eq([["/repo/app", true], ["/repo/app.wt", true]])
+      end
+
+      it "reads only the member that a pinned item names" do
+        add(target: "app.wt")
+        pass
+        expect(branch_reads).to eq([["/repo/app.wt", true]])
+      end
+
+      it "reads none while the queue is off, paused, on hold or busy with a going run" do
+        first = add
+        store.set_enabled(false)
+        pass
+        store.set_enabled(true)
+        store.pause("failed_check")
+        pass
+        store.resume
+        store.put_on_hold(first)
+        pass
+        expect(branch_reads).to be_empty
+
+        store.release(first)
+        add
+        pass
+        branch_reads.clear
+        expect(pass.first).to include("outcome" => "active")
+        expect(branch_reads).to be_empty
+      end
+
+      it "reads them before the lock in the pass after a run that ended, and starts the next item" do
+        decisions[0] = Workspace::WorkQueueLook::Decision.new(outcome: :unknown)
+        first, second = [add, add]
+        pass
+        run_store.add("id" => "run-1", "state" => "completed", "workspace" => "app")
+        branch_reads.clear
+        expect(told(pass)).to eq([["succeeded", first, nil, nil], ["started", second, "app", nil]])
+        expect(branch_reads).to eq([["/repo/app", true], ["/repo/app.wt", true]])
+      end
+
+      it "reads under the lock only what an item added meanwhile needs" do
+        add(target: "app.wt")
+        after_read << -> { add(position: :top) }
+        expect(pass.last).to include("outcome" => "started", "id" => "bbbb2222", "workspace" => "app")
+        expect(branch_reads).to eq([["/repo/app.wt", true], ["/repo/app", false]])
       end
     end
   end

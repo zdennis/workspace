@@ -2519,7 +2519,8 @@ module Workspace
           "is printed as a sentence; the exit code is 1 when the pass hit a failure (a start that failed, a lost claim, an",
           "interrupted, failed or cancelled run), 3 when only some rows did, and 0 when an item is just held.",
           "With --project the pass runs the project's own queue instead of a member's: a claimed item starts in the first",
-          "member workspace that can take it — no going run, no lock its workflow needs, a daemon that answers."
+          "member workspace that can take it — no going run, no lock its workflow needs, a daemon that answers. An item",
+          "without --worktree starts only in a linked worktree on a branch of its own, never in the main checkout."
         ],
         options: [NAME_OPT,
           ["--project [NAME]", "The project's own queue (NAME, a member workspace or a path; bare: the project of the current workspace)"],

@@ -217,6 +217,7 @@ require_relative "workspace/work_queue_worktree"
 require_relative "workspace/work_queue_rounds"
 require_relative "workspace/work_queue_advance"
 require_relative "workspace/work_queue_branch_check"
+require_relative "workspace/work_queue_member_rule"
 require_relative "workspace/work_queue_project_advance"
 require_relative "workspace/work_queue_desk"
 require_relative "workspace/work_queue_project_desk"
@@ -1685,9 +1686,10 @@ module Workspace
     work_queue_advance = WorkQueueAdvance.new(store_factory: work_queue_store_for, run_store: workflow_store, starters: work_queue_starters.to_h,
       worktrees: work_queue_worktree, lock_holder: lock_holder, status: workflow_status, look: work_queue_look, branch_of: git.method(:head_name),
       merged_check: work_queue_merged_check)
+    work_queue_member_rule = WorkQueueMemberRule.new(git: git, protected_branch: protected_branch)
     work_queue_project_advance = WorkQueueProjectAdvance.new(store_factory: project_work_queue_store_for, run_store: workflow_store,
       starters: work_queue_starters.to_h, worktrees: work_queue_worktree, lock_holder: lock_holder, status: workflow_status, look: work_queue_look, catalog: project_catalog,
-      lock_namespace: lock_namespace, workflow_catalog: workflow_catalog, agent_running: config.method(:agent_running?),
+      member_rule: work_queue_member_rule, lock_namespace: lock_namespace, workflow_catalog: workflow_catalog, agent_running: config.method(:agent_running?),
       here: ->(member) { Commands::WorkflowStart::Here.new(workspace: member.workspace, path: member.path, caller_pane: nil) },
       branch_of: git.method(:head_name), merged_check: work_queue_merged_check)
     work_queue_command = Commands::WorkQueue.new(store_factory: work_queue_store_for, history_factory: work_queue_history_for, advance: work_queue_advance,

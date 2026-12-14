@@ -113,9 +113,27 @@ Giving either flag replaces both limits: `enable --max-runs 5` on a queue that a
 
 `--project NAME` (or `--project` alone, for the project of the current workspace) reaches a queue that belongs to the whole project instead of one workspace: one document per project, kept next to the per-workspace ones in the state directory. `add --project` queues into it, `--target WS` pins the item to one member, and the default `target` is `any` — the pass picks. `rm`, `enable`, `disable`, `resume` and `history show` take the project queue the same way; the action verbs still carry `--name WS` for the workspace whose queue they act on.
 
-`work-queue advance --project` reconciles its current item through the same rules a workspace pass uses, then claims the first queued item whose target is `any` (or a named member) and whose [needs](#items-that-need-others) are met, and starts it in the first member, in project order, that exists, has no workflow run going, holds no lock the item's workflow needs, and whose agent daemon answers; none qualifies and the item stays queued, with the reason on the pass's row. A project row names the member an item landed in. Without `--project` nothing changes: a workspace's queue still runs its own items in its own checkout. An item added with `--worktree` is different in both: the member or workspace is only where its start is made from, and it runs in [a worktree of its own](#an-item-with-its-own-worktree). Every member's daemon starts the project's pass the way it starts its own — after a turn ends, and on its scan when what a pass reads changed — and the queue file's lock lets exactly one pass claim at a time; a person's `advance --project` is one more runner over the same pass.
+`work-queue advance --project` reconciles its current item through the same rules a workspace pass uses, then claims the first queued item whose target is `any` (or a named member) and whose [needs](#items-that-need-others) are met, and starts it in the first member, in project order, that it [may run in](#which-members-an-item-may-run-in) and that has no workflow run going, holds no lock the item's workflow needs, and whose agent daemon answers; none qualifies and the item stays queued, with the reason on the pass's row. A project row names the member an item landed in. Without `--project` nothing changes: a workspace's queue still runs its own items in its own checkout. An item added with `--worktree` is different in both: the member or workspace is only where its start is made from, and it runs in [a worktree of its own](#an-item-with-its-own-worktree). Every member's daemon starts the project's pass the way it starts its own — after a turn ends, and on its scan when what a pass reads changed — and the queue file's lock lets exactly one pass claim at a time; a person's `advance --project` is one more runner over the same pass.
 
-A pass that cannot start anything says why: the queue is `disabled`, `paused`, `empty` or at its limit (`queue_limit_reached`), a workflow run is going (`run_going`), or every queued item it could start [waits for another](#items-that-need-others) (`need_waiting` or `need_failed`).
+#### Which members an item may run in
+
+An item without `--worktree` runs in the member's own checkout, so a project's queue starts it only in a linked worktree that is on a branch of its own. It never starts in:
+
+- the main checkout, whatever branch that is on;
+- a member on the default branch, or on the branch the main checkout has;
+- a member with no branch to work on: a detached HEAD, or a branch with no commit yet;
+- a worktree this queue made for another item, unless `--target` names it;
+- a member whose directory is gone.
+
+`--target` does not change this, except for the worktree of another item. An item with `--worktree` only needs the directory to exist, and is started from the main checkout when that is free. In a project that is not a git repository only the last two points apply.
+
+A pass looks past an item that no member may run, and starts the next one that can start. The item stays queued. Switching a member's branch or making a worktree workspace can make it startable, but neither starts a pass by itself: it waits for the next pass, which the end of a turn, a change to the queue or `work-queue advance --project NAME` starts.
+
+An item that does have such a member, when each of them is busy with a run, held by a lock or without an agent daemon, ends the pass instead (`no_destination`), and the items behind it wait too. A run or a lock ends by itself. A stopped workspace does not start by itself: until someone launches it, or runs `workspace agentd --ensure` in it, an item pinned to it keeps the items behind it waiting. `work-queue hold ITEM --project NAME` puts such an item aside.
+
+A pass reads the branches just before it takes the queue's lock. A branch switched between that and the start is not noticed. That is usually a moment, but up to a minute when the pass has to fetch for a need on `merged`.
+
+A pass that cannot start anything says why: the queue is `disabled`, `paused`, `empty` or at its limit (`queue_limit_reached`), a workflow run is going (`run_going`), no member can take the item of a project's queue (`no_destination`), or every queued item it could start [waits for another](#items-that-need-others) (`need_waiting` or `need_failed`).
 
 ### Restarts and reboots
 
@@ -211,7 +229,7 @@ None of this applies with `--worktree`, which runs nothing in place: `add go ARG
 
 **The worktree stays** when the item ends, with its branch and its agent session, and so does one a failed start had made. The output says where it is. Remove it with `workspace finish` or `workspace kill`, or with `workspace prune` once its pull request is merged or closed. Making a worktree also adds `.worktrees` to the main checkout's `.gitignore` when that file exists without it, which leaves an uncommitted change there.
 
-In a project's queue, the member that is picked or named by `--target` is only where the start is made from. An item without `--worktree` is never put in a worktree this queue made for another item, unless `--target` names it. The queue knows those worktrees from its items and its history, so one is an ordinary member again once its item's history is gone, after 365 days. It does not know the ones a member's own queue made.
+In a project's queue, the member that is picked or named by `--target` is only where the start is made from. An item without `--worktree` is never put in a worktree this queue made for another item, unless `--target` names it ([all the rules](#which-members-an-item-may-run-in)). The queue knows those worktrees from its items and its history, so one is an ordinary member again once its item's history is gone, after 365 days. It does not know the ones a member's own queue made.
 
 The run's turns end in another workspace, so a workspace's queue starts the next item on its daemon's next scan, not right after the turn.
 

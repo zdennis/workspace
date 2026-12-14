@@ -30,11 +30,13 @@ RSpec.describe "Workspace.build_cli work queue wiring" do
       merged_check = instance_double(Workspace::WorkQueueMergedCheck)
       expect(Workspace::WorkQueueMergedCheck).to receive(:new).with(git: an_instance_of(Workspace::Git)).once.and_return(merged_check)
       expect(Workspace::WorkQueueAdvance).to receive(:new).with(hash_including(look: look, worktrees: worktrees, merged_check: merged_check)).and_return(instance_double(Workspace::WorkQueueAdvance))
+      member_rule = instance_double(Workspace::WorkQueueMemberRule)
+      expect(Workspace::WorkQueueMemberRule).to receive(:new).with(git: an_instance_of(Workspace::Git), protected_branch: an_instance_of(Workspace::ProtectedBranch)).once.and_return(member_rule)
       expect(Workspace::WorkQueueProjectAdvance).to receive(:new).with(
         store_factory: instance_of(Proc), run_store: an_instance_of(Workspace::WorkflowRunStore), starters: {}, worktrees: worktrees,
         lock_holder: an_instance_of(Workspace::LockHolder), status: an_instance_of(Workspace::WorkflowStatus),
         look: look,
-        catalog: an_instance_of(Workspace::ProjectCatalog), lock_namespace: an_instance_of(Workspace::LockNamespace),
+        catalog: an_instance_of(Workspace::ProjectCatalog), member_rule: member_rule, lock_namespace: an_instance_of(Workspace::LockNamespace),
         workflow_catalog: an_instance_of(Workspace::WorkflowCatalog), agent_running: an_instance_of(Method),
         here: instance_of(Proc), branch_of: an_instance_of(Method), merged_check: merged_check
       ).and_return(instance_double(Workspace::WorkQueueProjectAdvance, call: []))

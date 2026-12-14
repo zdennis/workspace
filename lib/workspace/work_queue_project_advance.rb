@@ -6,10 +6,10 @@ require_relative "work_queue_rounds"
 module Workspace
   # One pass of a project's work queue: like {WorkQueueAdvance} over the project's own store
   # (`Config#project_work_queue_path`), but a claimed item starts in the first member of the
-  # project that can take it — no going run, no conflicting `uses:` lock, a daemon that
-  # answers — instead of in one fixed workspace. The item is the first one whose needs are met, chosen in the
-  # same {WorkQueueRounds}. A start is claimed under the store's lock, run
-  # outside it, and recorded under it again, so two passes never start the same item. Rows carry
+  # project that {WorkQueueMemberRule} lets it run in and that can take it now — no going run, no conflicting `uses:`
+  # lock, a daemon that answers — instead of in one fixed workspace. The item is the first one whose needs are met,
+  # chosen in the same {WorkQueueRounds}. A start is claimed under the store's lock, run outside it, and recorded
+  # under it again, so two passes never start the same item. Rows carry
   # a `workspace` key naming where an item landed (nil on the rows that name no destination); an item
   # with `worktree` runs in the workspace its row's `checkout` names, started from that member.
   class WorkQueueProjectAdvance
@@ -21,6 +21,7 @@ module Workspace
     # @param status [WorkflowStatus] a parked run's actions
     # @param look [WorkQueueLook] whether the current item's run waits for a person, asked before the queue's lock is taken
     # @param catalog [ProjectCatalog] maps a lock holder's worktree to the member working on it
+    # @param member_rule [WorkQueueMemberRule] which members an item may ever start in
     # @param lock_namespace [LockNamespace] resolves the project's shared lock store
     # @param workflow_catalog [WorkflowCatalog] reads an item's workflow definition, project-aware
     # @param agent_running [#call] workspace name to whether its daemon answers
@@ -34,7 +35,7 @@ module Workspace
     # @param merged_check [WorkQueueMergedCheck, nil] finds the commits on the default branch for a need that asks for the
     #   merge, asked in the project's path with the queue's lock free; with nil such a need is never met
     # @param clock [#now]
-    def initialize(store_factory:, run_store:, starters:, worktrees:, lock_holder:, status:, look:, catalog:, lock_namespace:,
+    def initialize(store_factory:, run_store:, starters:, worktrees:, lock_holder:, status:, look:, catalog:, member_rule:, lock_namespace:,
       workflow_catalog:, agent_running:, here:, lock_names: nil, branch_of: nil, merged_check: nil, clock: Time)
       @branch_of = branch_of
       @look = look
@@ -43,6 +44,7 @@ module Workspace
       @starters = starters
       @worktrees = worktrees
       @catalog = catalog
+      @member_rule = member_rule
       @lock_holder = lock_holder
       @lock_namespace = lock_namespace
       @workflow_catalog = workflow_catalog
@@ -59,10 +61,13 @@ module Workspace
 
     # Runs one pass. The current item is reconciled whatever the toggle or pause; only a new start
     # is refused (`disabled`, `paused`, `empty`) or left queued when no member can take it
-    # (`no_destination`, the queue not paused — a member may qualify by the next pass). An item whose needs are met
-    # but that has no free member ends the pass. When no item's needs are met, the first one that waits has the row
-    # `unchanged` with the reason `need_waiting` or `need_failed`, and the queue is not paused either. Only items
-    # that may start in one of +members+ are looked at.
+    # (`no_destination`, the queue not paused — a member may qualify by the next pass). Only items
+    # that the member rule lets start in one of +members+ are looked at. The branches it goes by are read before the
+    # queue's lock is taken; under the lock only for an item this could not foresee, such as one added meanwhile.
+    #
+    # An item whose needs are met but whose members are all busy, locked or without a daemon ends the pass, for as long
+    # as they stay so. When no item's needs are met, the first one that waits has the row `unchanged` with the reason
+    # `need_waiting` or `need_failed`, and the queue is not paused either.
     #
     # @param project [ProjectCatalog::Project] the project whose queue runs
     # @param members [Array<ProjectCatalog::Member>] where an item may start, in pick order
@@ -75,6 +80,8 @@ module Workspace
       rows = []
       picked = nil
       seen = @look.call(store)
+      reading = @member_rule.for(project, members)
+      read_ahead(store, reading, seen)
       claimed = @rounds.call(store, path: project.path) do |queue, round|
         if round.first?
           @reconcile.reconcile(queue, project.name, rows, seen: seen)
@@ -89,7 +96,10 @@ module Workspace
           next nil
         end
         queued = queue.items.select { |item| WorkQueueItem.startable?(item) }
-        candidates = queued.select { |item| claimable?(item, members) }
+        made = nil
+        names = -> { made ||= item_worktrees(queue) }
+        standing = queued.to_h { |item| [item["id"], reading.standing(item, made: names)] }
+        candidates = queued.reject { |item| standing[item["id"]].empty? }
         if candidates.empty?
           rows << row("unchanged", queued.first, reason: "no_destination")
           next nil
@@ -97,7 +107,7 @@ module Workspace
         pick = round.pick(queue, candidates)
         rows << row("unchanged", pick.waiting).merge(round.waiting_fields(pick)) if pick.waiting
         next nil unless pick.item
-        picked = destination_for(pick.item, project, members, queue)
+        picked = destination_for(pick.item, project, standing[pick.item["id"]])
         unless picked
           rows << row("unchanged", pick.item, reason: "no_destination")
           next nil
@@ -117,39 +127,31 @@ module Workspace
       claimed && JSON.parse(JSON.generate(claimed))
     end
 
-    # The member workspace an item is pinned to, or nil for one that may run anywhere
-    # (no target, blank, or "any" — an item of a project queue has no own workspace).
-    def pinned_target(item)
-      target = item["target"].to_s.strip
-      (target.empty? || target == "any") ? nil : target
+    # Reads the members' branches with the queue's lock free, when this pass may start an item. A queue that is off or
+    # paused starts none, and neither does one whose current run goes on.
+    def read_ahead(store, reading, seen)
+      return if seen&.decision&.outcome == :going
+      queue = store.snapshot
+      return if queue["enabled"] != true || queue["paused"]
+      reading.read_ahead(queue["items"].select { |item| WorkQueueItem.startable?(item) })
     end
 
-    def claimable?(item, members)
-      pinned = pinned_target(item)
-      pinned.nil? || members.any? { |member| member.workspace == pinned }
-    end
-
-    # The first member in pick order that has no going run, no lock the item's workflow needs,
-    # and a daemon that answers; a pinned item only ever sees its own member. One read of the
-    # project's lock store serves every candidate of the pick.
-    def destination_for(item, project, members, queue)
-      pinned = pinned_target(item)
-      candidates = pinned ? members.select { |member| member.workspace == pinned } : members
-      candidates -= item_worktree_members(queue, members) unless pinned || item["worktree"]
+    # The first member in pick order, of those the item may run in, that has no going run, no lock the item's
+    # workflow needs, and a daemon that answers. One read of the project's lock store serves every candidate of the pick.
+    def destination_for(item, project, standing)
       names = lock_names_for(item, project)
       locks = names.empty? ? {} : lock_store(project).status
-      candidates.find { |member| qualifies?(member, item, project, names, locks) }
+      standing.find { |member| qualifies?(member, project, names, locks) }
     end
 
-    # The members that are a worktree made for an item of this queue. An item that runs in place and is
+    # The workspaces of the worktrees made for items of this queue. An item that runs in place and is
     # not pinned to one by name stays out of them, off the commits their item left.
-    def item_worktree_members(queue, members)
-      names = (queue.items + queue.finished).filter_map { |each| each.dig("checkout", "workspace") }
-      members.select { |member| names.include?(member.workspace) }
+    def item_worktrees(queue)
+      (queue.items + queue.finished).filter_map { |each| each.dig("checkout", "workspace") }
     end
 
-    def qualifies?(member, item, project, names, locks)
-      return false unless member.workspace && member.exists
+    def qualifies?(member, project, names, locks)
+      return false unless member.workspace
       return false if @run_store.going.any? { |run| run.workspace == member.workspace }
       return false if lock_conflict?(member, project, names, locks)
       @agent_running.call(member.workspace)

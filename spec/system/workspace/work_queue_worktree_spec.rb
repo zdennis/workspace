@@ -139,6 +139,10 @@ RSpec.describe "a work queue's items with worktrees of their own" do
     end
   end
 
+  # A project's item that runs in place needs a linked worktree off the default branch: there `repo` is one.
+  let(:kind) { "workspace" }
+  let(:linked) { |example| kind == "project" && example.metadata[:in_place] }
+  let(:repo) { File.join(@dir, linked ? "linked" : "api") }
   let(:state) { File.join(@dir, "state") }
   let(:quiet) { StringIO.new }
   # What a pass in a child process does when it comes to a point: the pass that is killed stops there.
@@ -240,12 +244,13 @@ RSpec.describe "a work queue's items with worktrees of their own" do
      "project" => lambda {
        # A catalog reads the projects once, so each pass has its own, as each `work-queue advance` does.
        project = new_project_catalog.find("api")
-       Workspace::WorkQueueProjectAdvance.new(**shared, catalog: project_catalog, lock_namespace: lock_namespace, workflow_catalog: catalog, agent_running: ->(_) { true },
+       Workspace::WorkQueueProjectAdvance.new(**shared, catalog: project_catalog, member_rule: Workspace::WorkQueueMemberRule.new(git: git, protected_branch: protected_branch), lock_namespace: lock_namespace, workflow_catalog: catalog, agent_running: ->(_) { true },
          here: ->(member) { here.call(member.workspace, member.path) }).call(project: project, members: project.members)
      }}
   end
 
   before do
+    sh("worktree", "add", "-q", "-b", "topic", repo, dir: File.join(@dir, "api")) if linked
     commit_file(".gitignore", "*.log\n.env\n.worktrees\n", "ignore worktrees")
     sh("push", "-q", "origin", "main")
     sh("clone", "-q", remote, other, dir: @dir)
@@ -338,6 +343,7 @@ RSpec.describe "a work queue's items with worktrees of their own" do
 
   %w[workspace project].each do |kind|
     context "in a #{kind} pass" do
+      let(:kind) { kind }
       let(:pass) { passes.fetch(kind) }
 
       it "starts two items in turn, each on a branch and worktree of its own from origin's default branch as it is then" do
@@ -415,7 +421,7 @@ RSpec.describe "a work queue's items with worktrees of their own" do
           expect(sh("status", "--porcelain", dir: run_of(rows.last).worktree)).not_to match(/app\.rb|notes\.txt/)
         end
 
-        it "still holds and pauses the queue with commits made in a shared checkout" do
+        it "still holds and pauses the queue with commits made in a shared checkout", :in_place do
           failing, following, worktree, rows = fail_first(worktree: false) { |path| commit_file("half.rb", "x\n", "half the task", dir: path) }
 
           expect(worktree).to eq(repo)

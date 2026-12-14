@@ -18,7 +18,8 @@ RSpec.describe Workspace::WorkQueueProjectAdvance do
   let(:state_dir) { File.join(@dir, "state") }
   let(:runs_dir) { File.join(state_dir, ".workflows", "runs") }
   let(:archive_dir) { File.join(state_dir, ".workflows", "archive") }
-  let(:main_path) { File.join(@dir, "app") }
+  let(:main_path) { File.join(@dir, "main") }
+  let(:app_path) { File.join(@dir, "app") }
   let(:worktree_path) { File.join(@dir, "app.wt") }
   let(:now) { [Time.utc(2026, 11, 20, 12, 0, 0)] }
   let(:clock) { -> { now.first } }
@@ -33,7 +34,8 @@ RSpec.describe Workspace::WorkQueueProjectAdvance do
   end
   let(:members) do
     [
-      Workspace::ProjectCatalog::Member.new(workspace: "app", path: main_path, kind: "main", configured: true, exists: true),
+      Workspace::ProjectCatalog::Member.new(workspace: "app.main", path: main_path, kind: "main", configured: true, exists: true),
+      Workspace::ProjectCatalog::Member.new(workspace: "app", path: app_path, kind: "worktree", configured: true, exists: true),
       Workspace::ProjectCatalog::Member.new(workspace: "app.wt", path: worktree_path, kind: "worktree", configured: true, exists: true)
     ]
   end
@@ -47,7 +49,7 @@ RSpec.describe Workspace::WorkQueueProjectAdvance do
   let(:notes) { instance_double(Workspace::Commands::Notes, info: {"dir" => File.join(@dir, "notes")}) }
   let(:engine) { instance_double(Workspace::WorkflowEngine) }
   # The checkout each run's worktree is in, untouched since its run began unless a spec changes it.
-  let(:checkout_git) { instance_double(Workspace::Git, rev_parse: "a" * 40, head_name: "feature/x", status_entries: {}, commits_since: []) }
+  let(:checkout_git) { instance_double(Workspace::Git, rev_parse: "a" * 40, head_name: "feature/x", worktree_branch: "feature/x", status_entries: {}, commits_since: []) }
   let(:look) do
     real = Workspace::WorkflowStatus.new(store: run_store, panes: panes, snapshot_client: snapshot_client, ask_store_for: ->(_) { raise "the look reads no questions" },
       gate_note: Workspace::WorkflowGateNote.new(notes: notes), clock: clock)
@@ -55,7 +57,7 @@ RSpec.describe Workspace::WorkQueueProjectAdvance do
       engine: engine, branch_check: Workspace::WorkQueueBranchCheck.new(git: checkout_git, guard: instance_double(Workspace::WorkflowGuard, operation_state: :none)),
       daemon_running: ->(name) { daemons_up.include?(name) }, default_stall: -> { 600 }, downtime: nil, clock: clock)
   end
-  let(:daemons_up) { %w[app app.wt] }
+  let(:daemons_up) { %w[app.main app app.wt] }
   let(:started) { [] }
   let(:starter) do
     runs = run_store
@@ -67,15 +69,16 @@ RSpec.describe Workspace::WorkQueueProjectAdvance do
   end
   let(:starters) { {"workflow" => starter, "go" => starter} }
   let(:worktrees) { instance_double(Workspace::WorkQueueWorktree) }
+  let(:member_rule) { Workspace::WorkQueueMemberRule.new(git: checkout_git, protected_branch: instance_double(Workspace::ProtectedBranch, call: nil)) }
   let(:lock_names) { ->(_item, _project) { [] } }
   let(:advance) do
     described_class.new(store_factory: ->(_name) { store }, run_store: run_store, starters: starters, worktrees: worktrees, lock_holder: lock_holder, status: status, look: look,
-      catalog: catalog, lock_namespace: lock_namespace, workflow_catalog: nil, agent_running: ->(name) { daemons_up.include?(name) },
+      catalog: catalog, member_rule: member_rule, lock_namespace: lock_namespace, workflow_catalog: nil, agent_running: ->(name) { daemons_up.include?(name) },
       here: ->(member) { Workspace::Commands::WorkflowStart::Here.new(workspace: member.workspace, path: member.path, caller_pane: nil) },
       lock_names: lock_names, branch_of: ->(path) { checkout_git.head_name(path) }, clock: queue_clock)
   end
 
-  before { FileUtils.mkdir_p([main_path, worktree_path, state_dir]) }
+  before { FileUtils.mkdir_p([main_path, app_path, worktree_path, state_dir]) }
 
   # A run hash `WorkflowRunStore` reads back as whole: every definition step has a state with attempts.
   def run_hash(workspace:, worktree:, note:, state: "running", current: "build")
@@ -97,7 +100,7 @@ RSpec.describe Workspace::WorkQueueProjectAdvance do
     store.snapshot["items"].find { |i| i["id"] == id }
   end
 
-  it "claims an any-target item, starts it in the main member and records the run" do
+  it "claims an any-target item, starts it in the first linked member, past the free main checkout, and records the run" do
     first = add
     store.set_enabled(true)
     rows = pass
@@ -105,7 +108,7 @@ RSpec.describe Workspace::WorkQueueProjectAdvance do
                          "next_actions" => [{"action" => "workflow status", "args" => ["wr_1"], "needs" => []}]}])
     call = started.first
     expect(call[:workspace]).to eq("app")
-    expect(call[:checkout]).to eq(Workspace::Commands::WorkflowStart::Here.new(workspace: "app", path: main_path, caller_pane: nil))
+    expect(call[:checkout]).to eq(Workspace::Commands::WorkflowStart::Here.new(workspace: "app", path: app_path, caller_pane: nil))
     expect(call[:note]).to eq("Started by work-queue item #{first} (claim #{call[:item]["claim"]}) in app")
     expect(item(first)).to include("state" => "active", "result" => include("run_id" => "wr_1"))
     expect(item(first).keys).not_to include("claim", "claimed_at", "claimed_by")
@@ -185,7 +188,7 @@ RSpec.describe Workspace::WorkQueueProjectAdvance do
     end
 
     it "reads the run's own worktree, ends the run and starts the next item in the same pass" do
-      allow(checkout_git).to receive(:head_name).with(main_path).and_return("main")
+      allow(checkout_git).to receive(:head_name).with(app_path).and_return("main")
 
       expect(pass.map { |row| row.values_at("outcome", "id", "reason") }).to eq([%w[failed aaaa1111 failed], ["started", "bbbb2222", nil]])
       expect(checkout_git).to have_received(:rev_parse).with(worktree_path, "HEAD").once
