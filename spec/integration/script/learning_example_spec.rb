@@ -23,11 +23,12 @@ RSpec.describe LearningExample do
     {"n" => n, "outcome" => outcome, "started_at" => "2026-12-01T09:00:00Z", "ended_at" => "2026-12-01T09:10:00Z"}.merge(rest.transform_keys(&:to_s))
   end
 
-  # `steps` maps a step id to its attempts; `groups` maps a step id to its group.
-  def put(id, steps:, groups: {}, state: "completed", workflow: "flow", ended: "2026-12-01T10:00:00Z", definition: "d1")
+  # `steps` maps a step id to its attempts; `groups` maps a step id to its group and `on_fail` to its `on_fail`; `reasons`
+  # are the run's own.
+  def put(id, steps:, groups: {}, on_fail: {}, reasons: nil, state: "completed", workflow: "flow", ended: "2026-12-01T10:00:00Z", definition: "d1")
     run = {"id" => id, "workflow" => workflow, "state" => state, "current" => steps.keys.first, "created_at" => "2026-12-01T09:00:00Z",
            "started_at" => "2026-12-01T09:00:00Z", "ended_at" => ended, "definition_sha256" => Digest::SHA256.hexdigest(definition),
-           "definition" => {"steps" => steps.keys.map { |step| {"id" => step, "group" => groups[step]}.compact }},
+           "definition" => {"steps" => steps.keys.map { |step| {"id" => step, "group" => groups[step], "on_fail" => on_fail[step]}.compact }}, "reasons" => reasons,
            "steps" => steps.transform_values { |attempts| {"state" => "passed", "attempts" => attempts} }}
     target = File.join(dir, (state == "completed") ? "archive" : "runs")
     File.write(File.join(target, "#{id}.json"), JSON.generate(run.compact))
@@ -151,11 +152,12 @@ RSpec.describe LearningExample do
       expect(candidates.first["runs"]).to eq((1..20).map { |n| "run-%02d" % n }.reverse)
     end
 
-    it "prints the first five runs and the total as text, and ends by saying it gives no verdict" do
+    it "prints the first five runs and the total as text, and ends by saying it gives no verdict and that savings can overlap" do
       panel_runs(20)
       text = main[1]
       expect(text).to include("runs: 20 (run-20, run-19, run-18, run-17, run-16, ...)", "saving: 3,000 tokens, minutes unknown (estimated)")
-      expect(text.lines.last).to include("gives no verdict")
+      expect(text.lines.last).to include("gives no verdict", "Do not add up the savings")
+      expect(document["note"]).to eq(text.lines.last.chomp)
     end
 
     it "leaves out a reviewer that rejected once" do
@@ -523,6 +525,213 @@ RSpec.describe LearningExample do
       1.upto(2) { |n| put("run-#{n}", steps: {"build" => [checked("abc", 1, 5)], "recheck" => [checked("abc", 2, 6)]}) }
       expect(candidates("repeated_check")).to eq([])
     end
+  end
+
+  describe "the repeated_failure rule" do
+    def worked(n, outcome, from, to, tokens: 100, **rest) = attempt(n, outcome, usage: tokens && usage(tokens), **span(from, to), **rest)
+
+    # A build that a failed check sends back once: the rework is build 2 and check 2.
+    def looped_run(n, code: "check_failed", goto: "build")
+      put("run-#{n}", on_fail: {"check" => goto && {"goto" => goto, "max" => 1}}, steps: {
+        "build" => [worked(1, "passed", 0, 10), worked(2, "passed", 12, 15)],
+        "check" => [worked(1, "failed", 10, 12, code: code), worked(2, "passed", 15, 16)],
+        "last" => [worked(1, "passed", 16, 30)]
+      })
+    end
+
+    it "lists a code that failed a step in 2 runs, aimed at the step it goes back to, with the rework as an estimate" do
+      looped_run(1)
+      looped_run(2)
+
+      expect(candidates("repeated_failure")).to match([include(
+        "kind" => "prompt line", "title" => "Add a line to the prompt of step build against check_failed failures of step check", "runs" => %w[run-2 run-1],
+        "seen" => {"step" => "check", "outcome" => "failed", "code" => "check_failed", "failures" => 2, "failures_with_no_later_attempt" => 0, "prompt_of_step" => "build"},
+        "saving" => {"tokens" => 400, "minutes" => 8.0, "basis" => "estimated", "missing_usage" => 0, "missing_times" => 0}
+      )])
+    end
+
+    it "leaves out a code that failed a step in 1 run, however often" do
+      put("run-1", steps: {"check" => [worked(1, "failed", 0, 1, code: "a"), worked(2, "failed", 1, 2, code: "a"), worked(3, "passed", 2, 3)]})
+      looped_run(2, code: "b")
+      expect(candidates("repeated_failure")).to eq([])
+    end
+
+    it "aims at the failing step itself when the newest definition goes back to no step" do
+      looped_run(1)
+      looped_run(2, goto: nil)
+      expect(candidates("repeated_failure").first["seen"]).to include("prompt_of_step" => "check")
+    end
+
+    it "counts each attempt once when failures follow each other" do
+      1.upto(2) do |n|
+        put("run-#{n}", steps: {"check" => [worked(1, "failed", 0, 1), worked(2, "failed", 2, 4), worked(3, "passed", 5, 9), worked(4, "passed", 9, 20)]})
+      end
+      found = candidates("repeated_failure").first
+      expect(found["seen"]).to include("code" => "no code", "failures" => 4)
+      expect(found["saving"]).to include("tokens" => 400, "minutes" => 12.0)
+    end
+
+    def undelivered(n, from, to, **rest) = worked(n, "not_delivered", from, to, tokens: nil, code: "busy", **rest)
+
+    it "lists a line that was not delivered as a check, whose saving is its own time and not the attempt delivered next" do
+      1.upto(2) { |n| put("run-#{n}", steps: {"check" => [undelivered(1, 0, 1), worked(2, "passed", 2, 9)], "last" => [worked(1, "passed", 9, 20)]}) }
+
+      expect(candidates("repeated_failure")).to match([include(
+        "kind" => "check", "title" => "Check for busy before the line of step check is typed",
+        "seen" => {"step" => "check", "outcome" => "not_delivered", "code" => "busy", "failures" => 2, "failures_with_no_later_attempt" => 0,
+                   "note" => "the saving leaves out the attempt delivered next, whose work was needed anyway"},
+        "saving" => {"tokens" => 0, "minutes" => 2.0, "basis" => "estimated", "missing_usage" => 0, "missing_times" => 0}
+      )])
+    end
+
+    it "counts another step's work between undelivered attempts and the next delivered one, once" do
+      1.upto(2) do |n|
+        put("run-#{n}", steps: {
+          "check" => [undelivered(1, 0, 1), undelivered(2, 2, 3), worked(3, "passed", 8, 15)],
+          "build" => [worked(1, "passed", 4, 8, tokens: 30), worked(2, "passed", 8, 20, tokens: 5_000)]
+        })
+      end
+      expect(candidates("repeated_failure").first["saving"]).to include("tokens" => 60, "minutes" => 12.0)
+    end
+
+    it "counts an undelivered attempt with no readable end once, and the own time of one never followed" do
+      put("run-1", steps: {"check" => [undelivered(1, 0, 1, ended_at: nil), worked(2, "passed", 2, 9)]})
+      put("run-2", steps: {"check" => [undelivered(1, 0, 3)], "last" => [worked(1, "passed", 4, 9)]})
+      found = candidates("repeated_failure").first
+      expect(found["seen"]).to include("failures" => 2, "failures_with_no_later_attempt" => 1)
+      expect(found["saving"]).to include("tokens" => 0, "minutes" => 3.0, "missing_times" => 1)
+    end
+
+    it "saves nothing for a failure whose step was not delivered again, whatever ran after it" do
+      1.upto(2) do |n|
+        put("run-#{n}", steps: {"check" => [worked(1, "failed", 0, 1), worked(2, "not_delivered", 2, 3)], "last" => [worked(1, "passed", 4, 9)]})
+      end
+      found = candidates("repeated_failure").find { |each| each["seen"]["outcome"] == "failed" }
+      expect(found["seen"]).to include("failures" => 2, "failures_with_no_later_attempt" => 2)
+      expect(found["saving"]).to eq("tokens" => 0, "minutes" => 0, "basis" => "estimated", "missing_usage" => 0, "missing_times" => 0)
+    end
+
+    it "counts rework with no usage or no end, and a failure with no readable end" do
+      put("run-1", steps: {"check" => [worked(1, "failed", 0, 1), worked(2, "passed", 2, 4, tokens: nil, ended_at: nil)]})
+      put("run-2", steps: {"check" => [worked(1, "failed", 0, 1, ended_at: "soon"), worked(2, "passed", 2, 4)]})
+      found = candidates("repeated_failure").first
+      expect(found["seen"]).to include("failures" => 2, "failures_with_no_later_attempt" => 0)
+      expect(found["saving"]).to include("tokens" => nil, "minutes" => nil, "missing_usage" => 1, "missing_times" => 2)
+    end
+  end
+
+  describe "the long_wait rule" do
+    def reason(code, from, to, **rest) = {"code" => code, "since" => at(from), "until" => to && at(to)}.compact.merge(rest.transform_keys(&:to_s))
+
+    def waiting_run(n, *own, unowned: []) = put("run-#{n}", steps: {"build" => [attempt(reasons: own, **span(0, 60))]}, reasons: unowned)
+
+    it "lists a wait of 30 minutes over 2 runs, from attempts and from the run's own reasons" do
+      waiting_run(1, reason("lock", 0, 10))
+      waiting_run(2, unowned: [reason("lock", 70, 90, step: "build")])
+
+      expect(candidates("long_wait")).to match([include(
+        "kind" => "check", "title" => "Shorten the lock wait of step build", "runs" => %w[run-2 run-1],
+        "seen" => {"step" => "build", "code" => "lock", "waits" => 2, "longest_minutes" => 20.0},
+        "saving" => {"tokens" => 0, "minutes" => 30.0, "basis" => "measured", "missing_usage" => 0, "missing_times" => 0}
+      )])
+    end
+
+    it "leaves out a wait one second short of 30 minutes, and one of 1 run" do
+      waiting_run(1, reason("lock", 0, 10), reason("person", 0, 50))
+      waiting_run(2, reason("lock", 0, 20 - 1 / 60.0))
+      expect(candidates("long_wait")).to eq([])
+    end
+
+    it "does not add up different codes, or the same code of different steps" do
+      waiting_run(1, reason("lock", 0, 20), reason("person", 0, 20))
+      waiting_run(2, reason("person", 0, 5), unowned: [reason("lock", 0, 20, step: "ship")])
+      expect(candidates("long_wait")).to eq([])
+    end
+
+    it "leaves out an agent's wait for its own sub-agents" do
+      1.upto(2) { |n| waiting_run(n, reason("turn_ended_background", 0, 50)) }
+      expect(candidates("long_wait")).to eq([])
+    end
+
+    it "counts time that reasons of one attempt share once" do
+      waiting_run(1, reason("lock", 0, 15), reason("lock", 5, 15))
+      waiting_run(2, reason("lock", 0, 10))
+      expect(candidates("long_wait")).to eq([])
+
+      waiting_run(2, reason("lock", 0, 15))
+      expect(candidates("long_wait").first["saving"]).to include("minutes" => 30.0)
+    end
+
+    it "ends an open wait at the attempt's end, and skips and counts one that has no end" do
+      waiting_run(1, reason("lock", 20, nil))
+      waiting_run(2, reason("lock", 0, 5), unowned: [reason("lock", 70, nil, step: "build")])
+      found = candidates("long_wait").first
+      expect(found["seen"]).to include("waits" => 3, "longest_minutes" => 40.0)
+      expect(found["saving"]).to include("minutes" => 45.0, "missing_times" => 1)
+
+      waiting_run(2, unowned: [reason("lock", 70, nil, step: "build")])
+      expect(candidates("long_wait")).to eq([])
+    end
+  end
+
+  describe "the unused_limit rule" do
+    # A run whose step `check` failed so many times before it passed.
+    def limited_run(n, failures: 0, max: 5)
+      attempts = (1..failures).map { |each| attempt(each, "failed", code: "code #{n}") } + [attempt(failures + 1)]
+      put("run-%02d" % n, steps: {"build" => [attempt], "check" => attempts}, on_fail: {"build" => "stop", "check" => {"goto" => "build", "max" => max}})
+    end
+
+    it "lists a limit more than twice the most failures of any of 20 runs, with a saving of nothing" do
+      1.upto(20) { |n| limited_run(n, failures: (n == 3) ? 2 : 0) }
+
+      expect(candidates("unused_limit")).to match([include(
+        "kind" => "limit", "title" => "Lower on_fail.max of step check from 5 to 2", "runs" => (1..20).map { |n| "run-%02d" % n }.reverse,
+        "seen" => {"step" => "check", "max" => 5, "most_failures_in_a_run" => 2, "runs_with_a_failure" => 1, "note" => "no stored run would have stopped sooner"},
+        "saving" => {"tokens" => 0, "minutes" => 0, "basis" => "measured", "missing_usage" => 0, "missing_times" => 0}
+      )])
+    end
+
+    it "leaves out a limit of exactly twice the most failures" do
+      1.upto(20) { |n| limited_run(n, failures: (n == 3) ? 2 : 0, max: 4) }
+      expect(candidates("unused_limit")).to eq([])
+    end
+
+    it "suggests no limit under 1 for a step that never failed, so one of 1 or 2 is left out and one of 3 is listed" do
+      [1, 2].each do |max|
+        1.upto(20) { |n| limited_run(n, max: max) }
+        expect(candidates("unused_limit")).to eq([])
+      end
+
+      1.upto(20) { |n| limited_run(n, max: 3) }
+      expect(candidates("unused_limit").map { |each| each["title"] }).to eq(["Lower on_fail.max of step check from 3 to 1"])
+    end
+
+    it "leaves out a step that 19 runs reached" do
+      1.upto(19) { |n| limited_run(n) }
+      put("run-20", steps: {"build" => [attempt], "check" => [attempt(1, "not_delivered")]}, on_fail: {"check" => {"goto" => "build", "max" => 5}})
+      expect(candidates("unused_limit")).to eq([])
+    end
+
+    it "reads the limit of the newest run's definition" do
+      1.upto(19) { |n| limited_run(n, failures: 1, max: 9) }
+      limited_run(20, failures: 1, max: 2)
+      expect(candidates("unused_limit")).to eq([])
+    end
+  end
+
+  it "keeps the keys of the JSON document and of each candidate" do
+    panel_runs(20)
+    1.upto(2) do |n|
+      put("run-x#{n}", steps: {"build" => [attempt(1, "failed", reasons: [{"code" => "lock", "since" => at(0), "until" => at(20)}]), attempt(2, **span(10, 20))]})
+    end
+
+    result = document
+
+    expect(result.keys).to eq(%w[header candidates note])
+    expect(result["header"].keys).to eq(%w[workflow until runs first_start last_start excluded unfinished after_until other_workflows unreadable evidence_problems definitions])
+    expect(result["candidates"].map { |each| each["rule"] }).to eq(%w[quiet_reviewer repeated_failure long_wait])
+    expect(result["candidates"].map(&:keys).uniq).to eq([%w[rule kind title seen runs suggestion saving]])
+    expect(result["candidates"].map { |each| each["saving"].keys }.uniq).to eq([%w[tokens minutes basis missing_usage missing_times]])
   end
 
   describe "bad input" do

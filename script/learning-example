@@ -7,8 +7,9 @@
 #
 # DIR holds `runs/`, `archive/` and `evidence/` (default ~/.local/state/workspace/.workflows), so a copy of the archive
 # is one path. Only finished runs count; the header says what was left out and why. Tokens are input, output and cache
-# creation, as a workflow budget counts them. A saving is `measured` when the stored figures give it and `estimated`
-# when they had to be split. Exit 2 for a bad option, a bad DIR, or a workflow with no finished run to read.
+# creation, as a workflow budget counts them. A saving is `measured` when the stored figures give it, and `estimated`
+# when they had to be split or when a change would not prevent every failure behind it. Savings of different candidates
+# can overlap, so they can't be added up. Exit 2 for a bad option, a bad DIR, or a workflow with no finished run to read.
 #
 #   script/learning-example WORKFLOW [--workflows-dir DIR] [--until 2026-12-14T16:00:00Z] [--exclude RUN]... [--json]
 
@@ -18,7 +19,8 @@ require "time"
 require_relative "../lib/workspace"
 
 module LearningExample
-  NOTE = "These are candidates only. This script gives no verdict: whether one is true, new or worth doing is for a person to judge."
+  NOTE = "These are candidates only. This script gives no verdict: whether one is true, new or worth doing is for a person to judge. " \
+    "Do not add up the savings of different candidates: they can overlap, since the same attempt or wait can sit behind two."
   MAX_TEXT = 80
   RUNS_SHOWN = 5
   # The fewest runs behind a candidate, for a rule that sets no higher number.
@@ -27,13 +29,18 @@ module LearningExample
   # Text from a run file or an evidence copy, made safe for a terminal and short.
   def self.shown(text) = Workspace::TerminalText.escape(text)[0, MAX_TEXT]
 
+  # @return [Time, nil] a stored time; nil when there is none or it can't be read
+  def self.moment(text)
+    Time.iso8601(text) if text.is_a?(String)
+  rescue ArgumentError
+    nil
+  end
+
   # A stretch of one run's time; nil from {.read} unless both ends are readable and in order.
   Span = Struct.new(:run_id, :from, :to) do
     def self.read(run_id, from, to)
-      from, to = [from, to].map { |text| Time.iso8601(text) if text.is_a?(String) }
+      from, to = [from, to].map { |text| LearningExample.moment(text) }
       new(run_id, from, to) if from && to && from <= to
-    rescue ArgumentError
-      nil
     end
 
     def seconds = to - from
@@ -55,6 +62,12 @@ module LearningExample
 
     def span = Span.read(run_id, row["started_at"], row["ended_at"])
 
+    def start = LearningExample.moment(row["started_at"])
+
+    def finish = LearningExample.moment(row["ended_at"])
+
+    def code = row["code"] || "no code"
+
     def check_span = Span.read(run_id, *row["check"].to_h.values_at("started_at", "ended_at"))
 
     # The verdict header of each output that has one, in order.
@@ -68,7 +81,9 @@ module LearningExample
     end
   end
 
-  Run = Struct.new(:id, :attempts, keyword_init: true)
+  # `on_fail` maps each step of the run's definition to its own `on_fail` as stored; `unowned_reasons` are the waits that
+  # no attempt owns, each with a "step".
+  Run = Struct.new(:id, :attempts, :on_fail, :unowned_reasons, keyword_init: true)
 
   class BadInput < StandardError; end
 
@@ -90,7 +105,7 @@ module LearningExample
       finished, unfinished = rest.partition { |run| Workspace::WorkflowRunStore::TERMINAL_STATES.include?(run.state) && @loader.time_of(run.ended_at) }
       kept, late = finished.partition { |run| before.nil? || @loader.time_of(run.ended_at) < before }
       problems = Hash.new(0)
-      runs = kept.map { |run| Run.new(id: run.id, attempts: attempts_of(run, problems)) }
+      runs = kept.map { |run| read_run(run, problems) }
       starts = kept.map { |run| run.started_at || run.created_at }.select { |text| @loader.time_of(text) }.sort_by { |text| @loader.time_of(text) }
       header = {
         "workflow" => workflow, "until" => before&.utc&.iso8601, "runs" => runs.size,
@@ -109,13 +124,16 @@ module LearningExample
       (@store.unarchived + @store.finished).uniq(&:id).count { |run| run.workflow != workflow }
     end
 
-    def attempts_of(run, problems)
-      groups = run.definition["steps"].to_h { |step| [step["id"], step["group"]] }
-      @attempts.read(run)["attempts"].map do |row|
+    def read_run(run, problems)
+      steps = run.definition["steps"]
+      groups = steps.to_h { |step| [step["id"], step["group"]] }
+      read = @attempts.read(run)
+      attempts = read["attempts"].map do |row|
         stored = run.step(row["step"]).attempts.find { |attempt| attempt.n == row["attempt"] }
         Attempt.new(run_id: run.id, step: row["step"], group: groups[row["step"]], row: row, stored: stored,
           outputs: outputs_of(run, row, problems))
       end
+      Run.new(id: run.id, attempts: attempts, on_fail: steps.to_h { |step| [step["id"], step["on_fail"]] }, unowned_reasons: read["unowned_reasons"])
     end
 
     def outputs_of(run, row, problems)
@@ -129,27 +147,40 @@ module LearningExample
 
   # What attempts cost, for a candidate's `saving`.
   module Saving
-    # @param attempts [Array<Attempt>] the attempts that would not have run; the ones never delivered cost nothing
+    # @param attempts [Array<Attempt>] the attempts that would not have run; the ones never delivered cost nothing, so
+    #   with no delivered one the saving is 0
     # @param runs [Array<Run>] holds every run of those attempts, to find the sibling a shared usage is stored on
-    def self.of(attempts, runs, basis: "measured")
+    # @param idle [Array<Span, nil>] time that would also have been saved, with no tokens
+    def self.of(attempts, runs, basis: "measured", idle: [])
       siblings = runs.to_h { |run| [run.id, run.attempts] }
       delivered = attempts.select(&:delivered?)
       shares = delivered.map { |attempt| share(attempt, siblings.fetch(attempt.run_id)) }
       known = shares.compact
-      spans = delivered.map(&:span)
-      {"tokens" => known.empty? ? nil : known.sum(&:first).round, "minutes" => minutes(spans),
+      spans = delivered.map(&:span) + idle
+      {"tokens" => (known.empty? && !delivered.empty?) ? nil : known.sum(&:first).round, "minutes" => spans.empty? ? 0 : minutes(spans),
        "basis" => (known.any? { |_, sharers| sharers > 1 }) ? "estimated" : basis, "missing_usage" => shares.count(nil),
        "missing_times" => spans.count(nil)}
     end
 
-    # Time that spans of one run have in common counts once.
+    # A saving of time alone, as stored. An empty +spans+ saves nothing.
     #
+    # @param spans [Array<Span, nil>]
+    def self.of_time(spans)
+      {"tokens" => 0, "minutes" => spans.empty? ? 0 : minutes(spans), "basis" => "measured", "missing_usage" => 0, "missing_times" => spans.count(nil)}
+    end
+
     # @param spans [Array<Span, nil>]
     # @return [Float, nil] nil when no span is readable
     def self.minutes(spans)
       spans = spans.compact
-      return if spans.empty?
-      seconds = spans.group_by(&:run_id).values.sum do |own|
+      seconds(spans).fdiv(60).round(1) unless spans.empty?
+    end
+
+    # Time that spans of one run have in common counts once.
+    #
+    # @param spans [Array<Span>]
+    def self.seconds(spans)
+      spans.group_by(&:run_id).values.sum do |own|
         reached = own.map(&:from).min
         own.sort_by(&:from).sum do |span|
           added = [span.to - [span.from, reached].max, 0].max
@@ -157,7 +188,6 @@ module LearningExample
           added
         end
       end
-      seconds.fdiv(60).round(1)
     end
 
     # An even split of a usage that siblings share, since it can't be told apart.
@@ -261,7 +291,7 @@ module LearningExample
   end
 
   # How often each failure code ended one of these attempts.
-  def self.failures(attempts) = attempts.select { |each| each.row["outcome"] == "failed" }.map { |each| each.row["code"] || "no code" }.tally
+  def self.failures(attempts) = attempts.select { |each| each.row["outcome"] == "failed" }.map(&:code).tally
 
   # A step whose output opens with the same line every time. A step that writes a reviewer's file is left to
   # {QuietReviewer}.
@@ -406,12 +436,144 @@ module LearningExample
                    "note" => "the same commit does not prove the same working tree"},
         "runs" => run_ids,
         "suggestion" => "Keep the earlier result, and run the check again only when the commit or the working tree has changed.",
-        "saving" => {"tokens" => 0, "minutes" => Saving.minutes(later.map(&:check_span)), "basis" => "measured", "missing_usage" => 0, "missing_times" => 0}
+        "saving" => Saving.of_time(later.map(&:check_span))
       }
     end
   end
 
-  RULES = [QuietReviewer.new, ConstantOutput.new, RestatedVerdicts.new, RepeatedCheck.new].freeze
+  # A step that fails, or whose line is not delivered, with the same code in more than one run.
+  class RepeatedFailure
+    OUTCOMES = %w[failed not_delivered].freeze
+
+    def call(runs)
+      attempts = runs.to_h { |run| [run.id, run.attempts] }
+      failures = runs.flat_map(&:attempts).select { |attempt| OUTCOMES.include?(attempt.row["outcome"]) }
+      failures.group_by { |attempt| [attempt.step, attempt.row["outcome"], attempt.code] }.filter_map do |key, own|
+        run_ids = own.map(&:run_id).uniq
+        next if run_ids.size < LearningExample::MIN_RUNS
+        candidate(key, own, own.map { |failure| rework(failure, attempts[failure.run_id]) }, run_ids, runs)
+      end
+    end
+
+    private
+
+    # What ran after +failure+, up to and including its step's next delivered attempt. After an attempt that was not
+    # delivered, the step's next one is no rework, since its work was still to do: only other steps' attempts count.
+    #
+    # @return [Array<Attempt>, Symbol] `:no_later_attempt` when the step was not delivered again, whatever else ran, as
+    #   nothing then says where the rework ended; `:no_end` when the failure has no readable end
+    def rework(failure, siblings)
+      ended = failure.finish or return :no_end
+      later = siblings.select { |each| !each.equal?(failure) && each.start && each.start >= ended }
+      following = later.select { |each| each.step == failure.step && each.delivered? }.min_by(&:start) or return :no_later_attempt
+      return later.select { |each| each.start <= following.start } if failure.delivered?
+      later.select { |each| each.start < following.start }
+    end
+
+    def candidate((step, outcome, code), failures, reworks, run_ids, runs)
+      # Work that followed two undelivered attempts counts once.
+      again = reworks.grep(Array).flatten(1).uniq { |attempt| [attempt.run_id, attempt.step, attempt.stored.n] }
+      saving = Saving.of(again, runs, basis: "estimated", idle: failures.reject(&:delivered?).map(&:span))
+      saving["missing_times"] += reworks.count(:no_end) if outcome == "failed"
+      seen = {"step" => step, "outcome" => outcome, "code" => code, "failures" => failures.size, "failures_with_no_later_attempt" => reworks.count(:no_later_attempt)}
+      change = (outcome == "failed") ? prompt_line(step, code, runs) : delivery_check(step, code)
+      {"rule" => "repeated_failure", "kind" => change[:kind], "title" => change[:title], "seen" => seen.merge(change[:seen]),
+       "runs" => run_ids, "suggestion" => change[:suggestion], "saving" => saving}
+    end
+
+    # The line belongs in the step that does the work again, as the newest definition that has the failing step names it.
+    def prompt_line(step, code, runs)
+      on_fail = runs.find { |run| run.on_fail.key?(step) }&.on_fail&.fetch(step)
+      target = (on_fail.is_a?(Hash) && on_fail["goto"]) || step
+      {kind: "prompt line", seen: {"prompt_of_step" => target},
+       title: "Add a line to the prompt of step #{LearningExample.shown(target)} against #{LearningExample.shown(code)} failures of step #{LearningExample.shown(step)}",
+       suggestion: "Read what caused these failures. If they have one cause, say in the prompt how to avoid it."}
+    end
+
+    def delivery_check(step, code)
+      {kind: "check", seen: {"note" => "the saving leaves out the attempt delivered next, whose work was needed anyway"},
+       title: "Check for #{LearningExample.shown(code)} before the line of step #{LearningExample.shown(step)} is typed",
+       suggestion: "Read what kept the line from being delivered, and check for it before typing."}
+    end
+  end
+
+  # A step that a stored reason held up for long. An agent's wait for its own sub-agents is work, not a wait, so
+  # `turn_ended_background` is left out. A `turn_ended_incomplete` wait is listed, though it can cover the same thing: a
+  # turn that ended while a sub-agent ran that the agent had not listed is stored with that code.
+  class LongWait
+    MIN_SECONDS = 30 * 60
+    WORKING = "turn_ended_background"
+
+    # `span` is nil when the wait's times can't be read, or when it has no end.
+    Wait = Struct.new(:run_id, :step, :code, :span)
+
+    def call(runs)
+      waits = runs.flat_map { |run| waits_of(run) }.select { |wait| wait.step && wait.code && wait.code != WORKING }
+      waits.group_by { |wait| [wait.step, wait.code] }.filter_map do |(step, code), own|
+        spans = own.filter_map(&:span)
+        run_ids = spans.map(&:run_id).uniq
+        next unless run_ids.size >= LearningExample::MIN_RUNS && Saving.seconds(spans) >= MIN_SECONDS
+        candidate(step, code, own, run_ids)
+      end
+    end
+
+    private
+
+    def waits_of(run)
+      owned = run.attempts.flat_map { |attempt| Array(attempt.row["reasons"]).grep(Hash).map { |reason| wait(run, attempt.step, reason, attempt.row["ended_at"]) } }
+      owned + run.unowned_reasons.map { |reason| wait(run, reason["step"], reason, nil) }
+    end
+
+    def wait(run, step, reason, ended) = Wait.new(run.id, step, reason["code"], Span.read(run.id, reason["since"], reason["until"] || ended))
+
+    def candidate(step, code, waits, run_ids)
+      spans = waits.map(&:span)
+      {
+        "rule" => "long_wait", "kind" => "check",
+        "title" => "Shorten the #{LearningExample.shown(code)} wait of step #{LearningExample.shown(step)}",
+        "seen" => {"step" => step, "code" => code, "waits" => waits.size, "longest_minutes" => spans.compact.map(&:seconds).max.fdiv(60).round(1)},
+        "runs" => run_ids,
+        "suggestion" => "Read what the step waited for, and check for it earlier or stop needing it.",
+        "saving" => Saving.of_time(spans)
+      }
+    end
+  end
+
+  # A step whose own `on_fail.max` is far above what any run used. A limit that a group's `on_fail` sets is not read.
+  class UnusedLimit
+    MIN_LIMIT_RUNS = 20
+    TIMES = 2
+
+    def call(runs)
+      runs.first.on_fail.filter_map do |step, on_fail|
+        max = on_fail["max"] if on_fail.is_a?(Hash)
+        next unless max.is_a?(Integer)
+        failures = runs.to_h { |run| [run.id, run.attempts.select { |attempt| attempt.step == step && attempt.delivered? }] }
+          .reject { |_, own| own.empty? }.transform_values { |own| own.count { |attempt| attempt.row["outcome"] == "failed" } }
+        next unless failures.size >= MIN_LIMIT_RUNS && max > TIMES * enough(failures)
+        candidate(step, max, failures)
+      end
+    end
+
+    private
+
+    # The lowest limit to suggest: what the run that failed most used, and never under 1.
+    def enough(failures) = [failures.values.max, 1].max
+
+    def candidate(step, max, failures)
+      {
+        "rule" => "unused_limit", "kind" => "limit",
+        "title" => "Lower on_fail.max of step #{LearningExample.shown(step)} from #{max} to #{enough(failures)}",
+        "seen" => {"step" => step, "max" => max, "most_failures_in_a_run" => failures.values.max, "runs_with_a_failure" => failures.values.count(&:positive?),
+                   "note" => "no stored run would have stopped sooner"},
+        "runs" => failures.keys,
+        "suggestion" => "Lower the limit, so that a run that keeps failing reaches a person sooner.",
+        "saving" => Saving.of_time([])
+      }
+    end
+  end
+
+  RULES = [QuietReviewer.new, ConstantOutput.new, RestatedVerdicts.new, RepeatedCheck.new, RepeatedFailure.new, LongWait.new, UnusedLimit.new].freeze
 
   # The report as text.
   module Text
