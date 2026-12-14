@@ -59,6 +59,12 @@ A bundle is one directory of workflow definitions, library entries and project d
   - `Plan#change?` is false when every file and setting is as the bundle has it. `#record_change?` may still be true then, for a new commit of the same files; `installed_at` stays as it was. `#installing_record` and `#installed_record(at:)` are the two records to save, whole. `#commands_to_accept` has the new and changed commands.
   - To apply a plan: write the library before the snapshot is swapped in, since the library rows read the staged files, and compare a project's settings with `ProjectPlan#current` under the settings lock, since the plan was made without it. `LibrarySourceInstaller#install` doesn't take the install lock, so a listed `library install` may change an entry after the plan was made; `#apply_directory` looks at each one again and stops.
   - Warnings: `bundle_source_changed`, and `shadowed` for a definition that hides, or is hidden by, one of the same id in another layer. A project's own definitions aren't looked at for that.
+- `lib/workspace/bundle_status.rb` — `BundleStatus.new(store:, library_store:, project_settings:)#call` compares each recorded bundle with the disk and answers `Row`s sorted by id: `id`, `version`, `source`, `ref`, `commit`, `state`, `missing`, `changed` and `unreadable`. It needs no network and writes nothing. It raises only `bundle_record_unreadable`, from the store.
+  - `state` is `interrupted` for a record still `installing`, `incomplete` for an `installed` one with something missing, else `installed`. `Row#clean?` is true when all three lists are empty.
+  - Names in the lists: `snapshot`, `workflow ID`, `library KIND/NAME`, `setting PROJECT KEY` and `settings PROJECT`. A library entry or workflow that isn't there is `missing`; one whose digest is none of the listed ones is `changed`. A missing snapshot is one `snapshot` entry, not one per workflow.
+  - A snapshot whose digest differs from the record while no workflow does is `workflows`: a step library file changed. It isn't checked for an `installing` record, whose digest is the new one's.
+  - A setting is `missing` when the key isn't in the project's settings, and `changed` when its value is none of the listed ones. A `shared` entry or setting counts the same way. A project whose settings file is gone is skipped, since `kill` removes it.
+  - A file that can't be read goes to `unreadable` and is neither missing nor changed; the other entries are still checked.
 
 ## On disk
 

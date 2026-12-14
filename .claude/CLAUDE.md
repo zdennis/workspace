@@ -310,6 +310,7 @@ New per-file detail goes there, never here.
 - `lib/workspace/bundle_commands.rb` — Lists every command a bundle holds, by place, and what changed between two lists.
 - `lib/workspace/bundle_settings.rb` — Pure merge and undo of a bundle's settings in one project's settings.
 - `lib/workspace/bundle_planner.rb` — Stages a bundle, checks it whole and plans what an install changes, without installing.
+- `lib/workspace/bundle_status.rb` — Compares each recorded bundle with the disk, offline: what is missing, changed or unreadable.
 
 ### Locks, plan, spine, inbox (`docs/architecture/locks-plan-spine-inbox.md`)
 
