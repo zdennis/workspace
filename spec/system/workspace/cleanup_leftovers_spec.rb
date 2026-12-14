@@ -173,4 +173,20 @@ RSpec.describe "workspace cleanup --leftovers (bin/workspace in a throwaway HOME
     expect(outcomes(document)).to eq("app.worktree-old" => "closed")
     expect(tree(home)).not_to eq(before)
   end
+
+  it "keeps a workspace whose directory exists when run from a git alias or hook of another repository's worktree" do
+    name, = add(worktree("elsewhere/kept"))
+    FileUtils.rm([config_path(name), File.join(home, ".config/workspace/projects/#{name}.yml")])
+    open_inbox(name)
+    other = File.join(base, "other")
+    run("git", "init", "-q", other)
+    run("git", "-C", other, "commit", "-q", "--allow-empty", "-m", "first")
+    run("git", "-C", other, "worktree", "add", "-q", File.join(base, "other-linked"))
+    sandbox["GIT_DIR"] = File.join(other, ".git/worktrees/other-linked")
+
+    document, code = json("cleanup", "--leftovers", "--force")
+
+    expect([code, document["kept"], document["results"]]).to eq([0, 1, []])
+    expect(inbox(name).peek.map { |item| item["state"] }).to eq(["open"])
+  end
 end

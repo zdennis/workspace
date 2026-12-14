@@ -52,7 +52,7 @@ RSpec.describe Workspace::Commands::CleanupLeftovers do
   def closed_names = log.filter_map { |entry| entry[1] if entry.first == :clear }
 
   describe "what it prints" do
-    it "lists the gone names with their counts, then the skipped ones with the reason, then how many were kept" do
+    it "lists the gone names with their counts, then the skipped and the kept ones with the reason" do
       found.push(unjudged("busy"), kept("app"), kept("lib"))
 
       command.call(dry_run: true)
@@ -67,7 +67,10 @@ RSpec.describe Workspace::Commands::CleanupLeftovers do
 
           busy: a rename that involves it isn't finished
 
-        Kept 2 workspaces that still exist.
+        Kept 2 workspaces of which something is left:
+
+          app: it has a tmuxinator config
+          lib: it has a tmuxinator config
 
         Dry run: nothing was changed.
       TEXT

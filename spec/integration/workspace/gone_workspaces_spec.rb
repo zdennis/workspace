@@ -5,7 +5,7 @@ require "fileutils"
 # The judge over real stores, configs and worktree names; only git and tmux are doubles.
 RSpec.describe Workspace::GoneWorkspaces, "over real files" do
   let(:base) { File.realpath(Dir.mktmpdir("ws-gone", "/tmp")) }
-  let(:repo) { mkdir("src/app") }
+  let(:repo) { File.dirname(mkdir("src/app/.git")) }
   let(:worktrees) { {} }
   let(:config) { Workspace::Config.new }
   let(:git) do
@@ -78,6 +78,7 @@ RSpec.describe Workspace::GoneWorkspaces, "over real files" do
       end
 
       it "keeps an adopted worktree of a bare name while its directory exists and finds it gone after" do
+        mkdir("elsewhere/other")
         dir = mkdir("elsewhere/feat")
         worktrees[repo] = [dir]
         open.call(self, "feat")

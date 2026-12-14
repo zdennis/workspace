@@ -19,7 +19,7 @@ module Workspace
       Row = Data.define(:name, :outcome, :reason, :message, :path_unknown, :inbox, :asks, :queue)
 
       # @!attribute rows [Array<Row>] the gone workspaces, then the ones that could not be judged
-      # @!attribute kept [Integer] how many workspaces with open records still exist
+      # @!attribute kept [Integer] how many workspaces with open records have something else left
       # @!attribute declined [Boolean] whether the prompt was declined
       Result = Data.define(:rows, :kept, :declined)
 
@@ -44,8 +44,8 @@ module Workspace
         verdicts = @judge.call.group_by(&:status)
         gone = verdicts.fetch("gone", [])
         unjudged = verdicts.fetch("unjudged", [])
+        list(gone, unjudged, verdicts.fetch("kept", []))
         kept = verdicts.fetch("kept", []).size
-        list(gone, unjudged, kept)
         skipped = unjudged.map { |verdict| skip(verdict) }
 
         if gone.empty?
@@ -76,7 +76,7 @@ module Workspace
           counted([verdict]) + (verdict.path_unknown ? " (path unknown)" : "")
         end
         section("Skipped #{workspaces(unjudged.size)} that can't be judged:", unjudged) { |verdict| text(verdict.message) }
-        @output.puts "Kept #{workspaces(kept)} that still #{(kept == 1) ? "exists" : "exist"}.\n\n" if kept > 0
+        section("Kept #{workspaces(kept.size)} of which something is left:", kept) { |verdict| text(verdict.message) }
       end
 
       def section(heading, verdicts)

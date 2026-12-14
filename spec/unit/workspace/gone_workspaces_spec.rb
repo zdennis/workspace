@@ -5,9 +5,9 @@ require "fileutils"
 RSpec.describe Workspace::GoneWorkspaces do
   let(:base) { File.realpath(Dir.mktmpdir("ws-gone", "/tmp")) }
   let(:name) { "app.worktree-feat" }
-  let(:repo) { mkdir("src/app") }
+  let(:repo) { File.dirname(mkdir("src/app/.git")) }
   let(:config) do
-    instance_double(Workspace::Config, inbox_dir: File.join(base, "state/.inbox"), tmuxinator_dir: mkdir("tmuxinator"),
+    instance_double(Workspace::Config, state_dir: File.join(base, "state"), inbox_dir: File.join(base, "state/.inbox"), tmuxinator_dir: mkdir("tmuxinator"),
       workflow_runs_dir: File.join(base, "state/.workflows/runs")).tap do |double|
       allow(double).to receive(:ask_state_path) { |name| File.join(base, "state", name, "asks.json") }
       allow(double).to receive(:work_queue_path) { |name| File.join(base, "state", name, "work-queue.json") }
@@ -340,12 +340,12 @@ RSpec.describe Workspace::GoneWorkspaces do
     end
 
     it "doesn't keep it for the main checkout" do
-      mkdir("src/app/.git")
       ask(worktree: File.join(repo, ".worktrees/feat/demo"))
       expect(verdict).to have_attributes(status: "gone", path_unknown: false, paths: [File.join(repo, ".worktrees/feat/demo")])
     end
 
     it "doesn't keep it for a main checkout that is itself a linked worktree or a submodule" do
+      FileUtils.rmdir(File.join(repo, ".git"))
       File.write(File.join(repo, ".git"), "gitdir: x")
       ask(worktree: File.join(repo, ".worktrees/feat/demo"))
       expect(verdict).to have_attributes(status: "gone")
@@ -395,6 +395,16 @@ RSpec.describe Workspace::GoneWorkspaces do
     end
   end
 
+  %w[state state/.inbox/workspace].each do |dir|
+    it "raises rather than find nothing open when #{dir} can't be listed" do
+      ask
+      note
+      FileUtils.chmod(0o000, File.join(base, dir))
+
+      expect { judge.call }.to raise_error(Workspace::Error, /the open records can't be listed: Permission denied/)
+    end
+  end
+
   describe "the surroundings of a missing directory" do
     def expect_unjudged
       expect(verdict).to have_attributes(status: "unjudged", reason: "surroundings_missing")
@@ -407,6 +417,18 @@ RSpec.describe Workspace::GoneWorkspaces do
 
     it "leaves it unjudged when the parent of one elsewhere is missing" do
       ask(worktree: File.join(base, "lost/feat"))
+      expect_unjudged
+    end
+
+    it "leaves it unjudged when the parent is empty, as a mount point with nothing mounted is" do
+      mkdir("mnt")
+      ask(worktree: File.join(base, "mnt/feat"))
+      expect_unjudged
+    end
+
+    it "leaves it unjudged when the repository of one in .worktrees is an empty directory" do
+      mkdir("mnt/app")
+      ask(worktree: File.join(base, "mnt/app/.worktrees/feat"))
       expect_unjudged
     end
 
@@ -434,7 +456,7 @@ RSpec.describe Workspace::GoneWorkspaces do
     end
 
     it "covers a path inside another of its paths by the outer one" do
-      mkdir("elsewhere")
+      mkdir("elsewhere/other")
       ask(worktree: File.join(base, "elsewhere/feat/demo/deep"))
       ask(worktree: File.join(base, "elsewhere/feat"))
       expect(verdict.status).to eq("gone")
@@ -448,7 +470,7 @@ RSpec.describe Workspace::GoneWorkspaces do
     end
 
     it "gives the paths its questions and the projects named" do
-      mkdir("elsewhere")
+      mkdir("elsewhere/other")
       question = File.join(repo, ".worktrees/feat")
       listed = File.join(base, "elsewhere/feat")
       ask(worktree: question)

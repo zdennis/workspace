@@ -48,13 +48,15 @@ A workspace whose worktree and config were deleted by hand leaves its records be
 
 A workspace is **kept** when anything of it is left: a tmuxinator config, an entry in the state file or event log, a tmux session, a workflow run that is going, or its worktree directory. So a stopped workspace is kept, and so is one that has only its directory.
 
-A workspace is **skipped**, with the reason, when that can't be told. Examples: a read fails, a rename of it isn't finished, a process is starting one of its queue items, or the place that held its directory is missing too, as with a volume that isn't mounted. Some reads decide for every workspace, such as tmux or the run files. When one of those fails, all are skipped. A skipped workspace does not change the exit status, nor does one skipped later because its lock can't be taken, so a script reads the rows.
+A workspace is **skipped**, with the reason, when that can't be told. Examples: a read fails, a rename of it isn't finished, a process is starting one of its queue items, or the place that held its directory is missing or empty, as with a volume that isn't mounted. Some reads decide for every workspace, such as tmux or the run files. When one of those fails, all are skipped. When the records themselves can't be listed, the command fails. A skipped workspace does not change the exit status, nor does one skipped later because its lock can't be taken, so a script reads the rows.
+
+A worktree that was the only thing in its folder leaves that folder empty, which looks the same as a volume that isn't mounted, so its workspace is skipped each time. If you know the worktree was deleted, put any file in the folder (make the folder again if it is gone too) and run the command again.
 
 All others are **gone**, even one whose agent daemon still runs, since a daemon can outlive its workspace. `cleanup` leaves that daemon running. `path unknown` marks one for which no question and no known project says where it was. Check that you know the name before you close its records.
 
 A worktree is found through the configs of its repository. With no readable config left for the repository, no name under its `.worktrees/` can be found either. A workspace that still has its directory there is then judged gone, with `path unknown`, unless one of its questions names the directory.
 
-Only the default tmux server is asked. A session on a custom tmux socket isn't seen, so such a workspace is kept by its config, state entry or directory alone.
+Only one tmux server is asked: the one you run the command in or, outside tmux, the default one. A session on another server isn't seen, so such a workspace is kept by its config, state entry or directory alone.
 
 ### Example output
 
@@ -68,7 +70,9 @@ Skipped 1 workspace that can't be judged:
 
   app.worktree-search: a rename that involves it isn't finished
 
-Kept 4 workspaces that still exist.
+Kept 1 workspace of which something is left:
+
+  app: it has a tmuxinator config
 
 Close these 9 records? No command undoes this. [y/N] y
 Closed 3 questions, 1 inbox item, 5 queue items.
@@ -127,10 +131,10 @@ With `--dry-run` the status is `dry_run` and the rows' outcome is `would_remove`
 
 ### With `--leftovers`
 
-One row per gone or skipped workspace. `kept` counts the workspaces with open records that still exist:
+One row per gone or skipped workspace. `kept` counts the workspaces with open records that aren't gone; the text output, on stderr here, names them with the reason:
 
 ```json
-{"schema_version":1,"ok":true,"action":"cleanup","status":"ok","kept":4,"results":[
+{"schema_version":1,"ok":true,"action":"cleanup","status":"ok","kept":1,"results":[
   {"workspace":"app.worktree-old-login","outcome":"closed","reason":null,"message":null,"asks_withdrawn":3,"inbox_resolved":1,"queue_cancelled":0,"path_unknown":false},
   {"workspace":"app.worktree-search","outcome":"skipped","reason":"rename_in_progress","message":"a rename that involves it isn't finished","asks_withdrawn":0,"inbox_resolved":0,"queue_cancelled":0,"path_unknown":false}],
  "warnings":[{"code":"rename_in_progress","workspace":"app.worktree-search","message":"app.worktree-search was skipped: a rename that involves it isn't finished"}],

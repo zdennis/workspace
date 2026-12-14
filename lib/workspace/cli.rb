@@ -4785,13 +4785,14 @@ module Workspace
           "does not make an entry a zombie)") { tmux_dead_only = true }
         opts.on("--leftovers", "Close the questions, inbox items and queue items of workspaces that are gone,",
           "and leave the state file alone. 'path unknown' marks a workspace when nothing",
-          "says where it was. Exit 3 when some of them could not be closed, 1 when none could") { leftovers = true }
+          "says where it was. Exit 3 when the records of some could not be closed, 1 when",
+          "those of none could; a skipped workspace doesn't change the exit status") { leftovers = true }
         opts.on("--json", "Print one action document (see docs/README.json.md) instead of text, which goes",
           "to stderr; without --force the prompt still asks (or fails under --no-input).",
           "Rows carry tmux_alive and window_alive (null: headless, or iTerm's windows",
           "could not be listed; a window that could not be read is never called gone).",
           "With --leftovers they carry asks_withdrawn, inbox_resolved, queue_cancelled",
-          "and path_unknown, and kept counts the workspaces with open records that exist") { json = true }
+          "and path_unknown, and kept counts the workspaces that aren't gone") { json = true }
         opts.separator ""
         opts.separator "Examples:"
         opts.separator "  workspace cleanup    # list zombie sessions and ask before removing them from state"

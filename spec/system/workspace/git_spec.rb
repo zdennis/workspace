@@ -1513,7 +1513,7 @@ RSpec.describe Workspace::Git, "checkout layout" do
       common = File.join(@root, "real", ".git")
       FileUtils.mkdir_p(common)
       ok = instance_double(Process::Status, success?: true)
-      allow(git).to receive(:capture_git).with("-C", odd, "rev-parse", "--show-toplevel", "--git-common-dir", "--absolute-git-dir")
+      allow(git).to receive(:capture_git).with("-C", odd, "rev-parse", "--show-toplevel", "--git-common-dir", "--absolute-git-dir", env: described_class::NO_INHERITED_REPO)
         .and_return(["#{odd}\n#{common}\n#{common}\n", "", ok])
 
       expect(git.checkout_layout(odd)).to eq(toplevel: odd, common_dir: common, linked: false)

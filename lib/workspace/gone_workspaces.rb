@@ -65,6 +65,7 @@ module Workspace
 
     # @param names [Array<String>, nil] judge only these workspaces, in any case; nil judges every one
     # @return [Array<Verdict>] frozen, by name; a workspace with nothing open has none
+    # @raise [Workspace::Error] when the directories that hold the records can't be listed
     def call(names: nil)
       records = candidates(names).map { |name| read_records(name) }.reject(&:none?)
       return [].freeze if records.empty?
@@ -76,6 +77,7 @@ module Workspace
     private
 
     def candidates(names)
+      [@config.state_dir, File.join(@config.inbox_dir, "workspace")].each { |dir| ensure_listable(dir) }
       filed = [@config.ask_state_path("*"), @config.work_queue_path("*")].flat_map { |pattern| Dir.glob(pattern) }
         .map { |path| File.basename(File.dirname(path)) }
       noted = InboxStore.scope_files(@config.inbox_dir).map { |scope| scope[:label] }
@@ -83,6 +85,15 @@ module Workspace
       found = (filed + noted).uniq { |name| key(name) }
       wanted = names&.map { |name| key(name) }
       found.select { |name| wanted.nil? || wanted.include?(key(name)) }.sort
+    end
+
+    # A glob reads a directory it may not open as empty, which would pass for "nothing open".
+    def ensure_listable(dir)
+      entries(dir)
+    rescue Errno::ENOENT
+      nil
+    rescue SystemCallError => error
+      raise Workspace::Error, "the open records can't be listed: #{detail(error)}"
     end
 
     # Scrubbed, as a file name that isn't valid UTF-8 can't be compared ignoring case.
@@ -162,7 +173,7 @@ module Workspace
 
       paths = records.worktrees | lookup.missing
       stranded = outermost(paths).find { |path| !surroundings?(path) }
-      return unjudged(records, "surroundings_missing", "what held #{stranded} isn't there either", paths: paths) if stranded
+      return unjudged(records, "surroundings_missing", "what held #{stranded} is missing or empty", paths: paths) if stranded
 
       verdict(records, "gone", "no_trace", "nothing of it is left but these records", paths: paths, path_unknown: paths.empty?)
     rescue => error
@@ -225,16 +236,20 @@ module Workspace
     end
 
     # Whether the place that held a missing directory is there, so that the directory itself was
-    # deleted and isn't just on a volume that isn't mounted.
+    # deleted and isn't just on a volume that isn't mounted. An empty one may be a bare mount point.
     def surroundings?(path)
       if (root = worktree_root(path))
         worktrees = File.dirname(root)
         type_at(worktrees) # may be missing, but raises when it links to nowhere
-        directory?(File.dirname(worktrees))
+        occupied?(File.dirname(worktrees))
       else
         parent = File.dirname(path)
-        !parent.casecmp?("/Volumes") && directory?(parent)
+        !parent.casecmp?("/Volumes") && occupied?(parent)
       end
+    end
+
+    def occupied?(path)
+      directory?(path) && !Dir.empty?(path)
     end
 
     def directory?(path)
