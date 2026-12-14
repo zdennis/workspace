@@ -19,10 +19,11 @@ module Workspace
     # @param registry [Workspace::RestartRegistry] holds the pane against a restart meanwhile
     # @param delivery_lock [Mutex] held while checking and pressing, shared with the daemon's deliveries
     # @param run_of [#call] given a pane id, the id of the workflow run whose step that pane works on, or nil
+    # @param run_store [Workspace::WorkflowRunStore] says whether that run is paused or over
     # @param idle_prompt_check [Workspace::IdlePromptCheck] reads a running turn off the screen
     # @param providers [Array<Workspace::AgentProvider>] the known agents
     # @param logger [Workspace::Logger] debug logger
-    def initialize(panes:, session_name:, monitor:, registry:, delivery_lock:, run_of:,
+    def initialize(panes:, session_name:, monitor:, registry:, delivery_lock:, run_of:, run_store:,
       idle_prompt_check: IdlePromptCheck.new, providers: AgentProvider.all, logger: Workspace::Logger.new)
       @panes = panes
       @session_name = session_name
@@ -30,6 +31,7 @@ module Workspace
       @registry = registry
       @delivery_lock = delivery_lock
       @run_of = run_of
+      @run_store = run_store
       @idle_prompt_check = idle_prompt_check
       @providers = providers
       @logger = logger
@@ -73,6 +75,9 @@ module Workspace
         return refusal(pane_id, "run_unbound", "pane #{pane_id} is not bound to a step of run #{run_id}")
       end
 
+      refused = run_refusal(pane_id, run_id)
+      return refused if refused
+
       screen = pane.capture_styled
       facts = @monitor.typing_facts(pane_id)
       return not_marked(pane_id) unless facts && @monitor.turn_stuck?(pane_id)
@@ -83,6 +88,18 @@ module Workspace
       keys = @providers.find { |provider| provider.key == facts[:kind] }&.interrupt_keys.to_a
       return refusal(pane_id, "no_interrupt_key", "workspace knows no interrupt key for #{facts[:kind]}") if keys.empty?
       press(pane, keys)
+    end
+
+    # A person may have paused the run, or ended it, while the message waited for the lock.
+    def run_refusal(pane_id, run_id)
+      run = @run_store.run(run_id)
+      if WorkflowRunStore::TERMINAL_STATES.include?(run.state)
+        refusal(pane_id, "run_not_active", "run #{run_id} has ended (#{run.state})")
+      elsif run.paused
+        refusal(pane_id, "run_paused", "run #{run_id} is paused")
+      end
+    rescue Workspace::Error, SystemCallError => e
+      refusal(pane_id, "unknown_run", "run #{run_id} can't be read (#{e.message.lines.first.to_s.strip})")
     end
 
     def waiting_refusal(pane_id, facts)

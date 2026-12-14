@@ -4,6 +4,7 @@ module Workspace
     DEFAULT_STALL = 600
     DEFAULT_TURN_FAILED_AFTER = 1800
     DEFAULT_TURN_STUCK_AFTER = 1800
+    DEFAULT_TURN_STUCK = "ask"
     DEFAULT_PERMISSION_WAIT_LIMIT = 3600
     DEFAULT_DOWNTIME_AFTER = 120
     DEFAULT_INFRA_RETRY_MAX = 2
@@ -71,6 +72,19 @@ module Workspace
       value.nil? ? DEFAULT_TURN_STUCK_AFTER : ConfigSchema.parse("workflows.turn_stuck_after", value)
     rescue ArgumentError, Workspace::ConfigParseError
       DEFAULT_TURN_STUCK_AFTER
+    end
+
+    # What the sweep does for a step whose agent turn is hung:
+    # `workflows.turn_stuck` from the global file. `ask` (record it and press
+    # nothing) when it is unset, when it holds a value `config set` would
+    # refuse, or when the file can not be parsed.
+    #
+    # @return [String] `ask` or `interrupt`
+    def turn_stuck
+      value = read("", upto: "global", key: "workflows.turn_stuck")
+      value.nil? ? DEFAULT_TURN_STUCK : ConfigSchema.parse("workflows.turn_stuck", value)
+    rescue ArgumentError, Workspace::ConfigParseError
+      DEFAULT_TURN_STUCK
     end
 
     # How long a step may wait at an agent permission dialog before the sweep

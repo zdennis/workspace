@@ -91,12 +91,32 @@ RSpec.describe Workspace::WorkflowSweepActions do
       expect(call([row("already_recorded", "cause" => "turn_stuck")])).to eq(three)
     end
 
+    it "gives the same for a pane the daemon was asked to press and did not, and none once it pressed" do
+      allow(store).to receive(:run).and_return(Workspace::WorkflowRun.from_h(running))
+
+      %w[no_interrupt_key interrupt_refused interrupt_unconfirmed refused].each do |reason|
+        expect(call([row(reason, "cause" => "turn_stuck")])).to eq(three)
+      end
+      expect(call([row(nil, "outcome" => "interrupted", "cause" => "turn_stuck", "action" => "interrupt")])).to eq([])
+      expect(call([row("no_interrupt_key", "cause" => "timed_out"), row("refused", "cause" => "timed_out")])).to eq([])
+    end
+
     it "focuses the pane an undelivered line could not be typed into" do
       undelivered = running.merge("state" => "waiting", "pane" => "%7", "steps" => {"plan" => {"state" => "waiting"}},
         "reason" => {"code" => "waiting_you", "details" => {"kind" => "dispatch", "error" => "clear_not_confirmed", "pane" => "%5"}})
       allow(store).to receive(:run).and_return(Workspace::WorkflowRun.from_h(undelivered))
 
       expect(call([row(nil, "outcome" => "recorded", "cause" => "turn_stuck")])).to eq(three)
+    end
+
+    it "offers no resume while a live park waits on the pane, and the three again past the park's limit" do
+      parked = ->(expires) { Workspace::WorkflowRun.from_h(running.merge("parked" => {"id" => "p1", "from" => "plan", "pane" => "%5", "requested_at" => "2026-10-04T12:00:00Z", "expires_at" => expires})) }
+      rows = [row(nil, "outcome" => "recorded", "cause" => "turn_stuck")]
+
+      allow(store).to receive(:run).and_return(parked.call((Time.now + 3600).utc.iso8601))
+      expect(call(rows)).to eq([three.first, three.last])
+      allow(store).to receive(:run).and_return(parked.call("2026-10-04T13:00:00Z"))
+      expect(call(rows)).to eq(three)
     end
 
     it "gives no focus for a run that can't be read" do

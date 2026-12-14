@@ -295,7 +295,7 @@ An `interrupt_turn` message asks the agent to press the coding agent's interrupt
 {"type": "interrupt_turn", "workspace": "myapp", "pane_id": "%18", "run_id": "wr_261204120000ab12"}
 ```
 
-A worker thread answers it, so hook events are still served meanwhile. It claims the pane as a restart does, so a restart and a press never overlap, and waits for any text being typed. Then, just before pressing, it checks again that the pane is still marked, is still bound to the run as its step's own pane (not a review pane), waits on nobody, and shows a running turn on a fresh read of its screen. It types no text, never presses twice for one message and signals no process. `ok` says the key was pressed, not that the agent came back.
+A worker thread answers it, so hook events are still served meanwhile. It claims the pane as a restart does, so a restart and a press never overlap, and waits for any text being typed. Then, just before pressing, it checks again that the pane is still marked, is still bound to the run as its step's own pane (not a review pane), that the run is neither paused nor over, and that the pane waits on nobody and shows a running turn on a fresh read of its screen. It types no text, never presses twice for one message and signals no process. `ok` says the key was pressed, not that the agent came back.
 
 | Reply | Meaning |
 |-------|---------|
@@ -303,6 +303,7 @@ A worker thread answers it, so hook events are still served meanwhile. It claims
 | `error: "turn_not_stuck"`, `reason` | `not_marked`: the pane isn't marked, or its mark went away before the press. `no_running_turn`: the screen shows no running turn |
 | `error: "restart_in_progress"` | A restart, a recovery or a `--clear-first` prompt holds the pane |
 | `error: "run_unbound"` | The pane isn't bound to `run_id` as its step's own pane |
+| `error: "run_paused"` / `"run_not_active"` / `"unknown_run"` | The run is paused, has ended, or can't be read |
 | `error: "pane_waiting"`, `reason` | The agent waits on a person (`waiting`, `question_open`); Escape would answer the dialog |
 | `error: "pane_not_ready"`, `reason` | `no_input_prompt`: the input box isn't on screen, so a dialog may be open. `unknown`: tmux listed no panes, so nothing is known of this one |
 | `error: "no_such_pane"` / `"no_interrupt_key"` / `"usage"` | The pane closed, its agent has no known interrupt key, or `pane_id` or `run_id` is missing |

@@ -703,8 +703,10 @@ module Workspace
     end
 
     # The sweep mark each cause of an attempt's interrupt keeps its claim under, so each presses once: the step's
-    # `timeout:`, the run's `timeout_action: interrupt` and the run's spent token budget.
-    INTERRUPT_MARK_KEYS = {"timed_out" => "interrupt", "run_timed_out" => "run_interrupt", "budget_spent" => "budget_interrupt"}.freeze
+    # `timeout:`, the run's `timeout_action: interrupt`, the run's spent token budget and a hung turn
+    # (`workflows.turn_stuck: interrupt`).
+    INTERRUPT_MARK_KEYS = {"timed_out" => "interrupt", "run_timed_out" => "run_interrupt", "budget_spent" => "budget_interrupt",
+                           "turn_stuck" => "turn_interrupt"}.freeze
 
     # The sweep's interrupt causes a review round's own marks (`review.sweep`) keep apart, each pressed once for the
     # round: its `review.timeout` and the run's `timeout_action: interrupt`.
@@ -748,6 +750,14 @@ module Workspace
       marks = sweep_marks(run)
       INTERRUPT_MARK_KEYS.values.any? { |key| interrupt_mark_live?(marks[key], now) }
     end
+
+    # Whether the run's current attempt has any mark of {INTERRUPT_MARK_KEYS}, whatever its state and age. A `pending`
+    # one too old for {.attempt_interrupt_held?} may be a press its sweep died before it confirmed, so a hung turn's own
+    # press is not made after one.
+    #
+    # @param run [Hash{String=>Object}] a stored run
+    # @return [Boolean]
+    def self.attempt_interrupt_marked?(run) = sweep_marks(run).values_at(*INTERRUPT_MARK_KEYS.values).any?
 
     # A mark that stands for a press: `sent`, or `pending` and younger than {INTERRUPT_CLAIM_SECONDS}.
     def self.interrupt_mark_live?(mark, now)

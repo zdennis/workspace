@@ -17,11 +17,13 @@ RSpec.describe Workspace::TurnInterruptDesk do
   let(:registry) { Workspace::RestartRegistry.new }
   let(:delivery_lock) { Mutex.new }
   let(:bound) { {"%5" => "wr_1"} }
+  let(:run) { {"id" => "wr_1", "state" => "running"} }
+  let(:run_store) { instance_double(Workspace::WorkflowRunStore).tap { |store| allow(store).to receive(:run).with("wr_1") { Workspace::WorkflowRun.from_h(run) } } }
   let(:message) { {"pane_id" => "%5", "run_id" => "wr_1"} }
 
   subject(:desk) do
     described_class.new(panes: panes, session_name: "app", monitor: monitor, registry: registry, delivery_lock: delivery_lock,
-      run_of: ->(id) { bound[id] })
+      run_of: ->(id) { bound[id] }, run_store: run_store)
   end
 
   def expect_refusal(reply, code, reason: nil)
@@ -100,6 +102,25 @@ RSpec.describe Workspace::TurnInterruptDesk do
     expect_refusal(desk.interrupt(message), "run_unbound")
   end
 
+  it "refuses for a run a person paused or ended while the message waited for the delivery lock" do
+    {"run_paused" => {"paused" => {"by" => "me"}}, "run_not_active" => {"state" => "cancelled"}}.each do |code, change|
+      delivery_lock.lock
+      reply = Thread.new { desk.interrupt(message) }
+      Thread.pass until registry.held?("%5")
+      before = run.dup
+      run.merge!(change)
+      delivery_lock.unlock
+
+      expect_refusal(reply.value, code)
+      run.replace(before)
+    end
+  end
+
+  it "refuses for a run that can't be read" do
+    allow(run_store).to receive(:run).and_raise(Workspace::Error.new("No run wr_1", code: "unknown_run"))
+    expect_refusal(desk.interrupt(message), "unknown_run")
+  end
+
   it "refuses a pane with an open dialog the monitor knows of, though its spinner shows" do
     facts[:state] = "waiting"
     expect_refusal(desk.interrupt(message), "pane_waiting", reason: "waiting")
@@ -147,7 +168,7 @@ RSpec.describe Workspace::TurnInterruptDesk do
   it "refuses an agent with no known interrupt key" do
     silent = instance_double(Workspace::AgentProvider, key: "claude", interrupt_keys: [])
     keyless = described_class.new(panes: panes, session_name: "app", monitor: monitor, registry: registry, delivery_lock: delivery_lock,
-      run_of: ->(id) { bound[id] }, providers: [silent])
+      run_of: ->(id) { bound[id] }, run_store: run_store, providers: [silent])
 
     expect_refusal(keyless.interrupt(message), "no_interrupt_key")
   end

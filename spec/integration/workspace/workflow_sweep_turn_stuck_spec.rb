@@ -13,7 +13,11 @@ RSpec.describe Workspace::WorkflowSweep, "a hung turn" do
     end
   end
 
-  after { EventKeysCheck.verify!(runs_dir, archive_dir) }
+  # With the default `ask` no example may reach the daemon.
+  after do
+    expect(asked).to be_empty if mode == "ask"
+    EventKeysCheck.verify!(runs_dir, archive_dir)
+  end
 
   let(:worktree) { File.join(@dir, "app") }
   let(:runs_dir) { File.join(@dir, "state", ".workflows", "runs") }
@@ -41,11 +45,23 @@ RSpec.describe Workspace::WorkflowSweep, "a hung turn" do
   end
   let(:pressed) { [] }
   let(:live) { double("live usage", prune: nil, reading: 0) }
+  let(:mode) { "ask" }
+  # The agent daemon: each message it is sent, and what it answers (a reply, or a proc that makes one).
+  let(:asked) { [] }
+  let(:reply) { [{"ok" => true, "status" => "interrupted", "pane_id" => "%5", "keys" => ["Escape"]}] }
+  let(:daemon) do
+    instance_double(Workspace::AgentSnapshotClient).tap do |client|
+      allow(client).to receive(:exchange_message) do |workspace, message, timeout:|
+        asked << [workspace, message, timeout]
+        reply.first.respond_to?(:call) ? reply.first.call : reply.first
+      end
+    end
+  end
   let(:sweep) do
     interrupter = ->(*args) { pressed << args }
     reviews = Workspace::WorkflowReviewSweep.new(engine: engine, panes: panes, interrupter: interrupter, clock: -> { now.first })
     described_class.new(store: store, engine: engine, panes: panes, interrupter: interrupter, reviews: reviews,
-      stuck: Workspace::WorkflowStuckSweep.new(engine: engine), default_stall: -> { 600 }, live_usage: live, clock: -> { now.first })
+      stuck: Workspace::WorkflowStuckSweep.new(engine: engine, mode: -> { mode }, client: daemon, panes: panes, clock: -> { now.first }), default_stall: -> { 600 }, live_usage: live, clock: -> { now.first })
   end
 
   before do
@@ -146,7 +162,7 @@ RSpec.describe Workspace::WorkflowSweep, "a hung turn" do
       }
 
       expect(first).to include("outcome" => "recorded", "cause" => "turn_stuck", "action" => "record", "step" => "build", "attempt" => 1)
-      expect(first["message"]).to include("pane %5 looks hung since #{since}", "Nothing was pressed", "press Escape in pane %5 or stop its agent", "workspace workflow resume wr_1")
+      expect(first["message"]).to include("pane %5 looks hung since #{since}", "Nothing was pressed", Workspace::WorkflowStatus::HUNG_FIX.sub("Try", "try"), "workspace workflow resume wr_1")
       expect(later).to all(include("outcome" => "nothing", "reason" => "already_recorded", "cause" => "turn_stuck"))
       expect(run["hung_panes"]).to eq("%5" => {"since" => since, "last_event_at" => at(Time.iso8601(since) - 1800), "step" => "build", "attempt" => 1})
       expect(stalls).to contain_exactly(include("step" => "build", "attempt" => 1, "pane" => "%5", "since" => since, "last_event_at" => at(Time.iso8601(since) - 1800)))
@@ -784,6 +800,446 @@ RSpec.describe Workspace::WorkflowSweep, "a hung turn" do
       expect(run).not_to have_key("hung_panes")
       expect(recoveries.size).to eq(1)
       expect(%w[lint test].map { |id| run["steps"][id]["sweep"]["recovered"].keys }).to all(eq(["turn_stuck"]))
+    end
+  end
+
+  describe "with workflows.turn_stuck set to interrupt" do
+    let(:mode) { "interrupt" }
+
+    # The current attempt's own claim.
+    def mark = Workspace::WorkflowEngine.sweep_marks(run)["turn_interrupt"]
+
+    # Sweeps +times+ more, five minutes apart, the daemon marking the pane all along.
+    def sweep_on(times = 4)
+      Array.new(times) do
+        advance(300)
+        swept
+      end
+    end
+
+    def refuse(code, **extra) = reply[0] = {"ok" => false, "error" => code, "message" => "why; nothing was pressed"}.merge(extra.transform_keys(&:to_s))
+
+    it "asks the daemon once for the attempt over many sweeps, having written the claim and the hang first" do
+      begin_run
+      hung
+      since = at
+      before = nil
+      reply[0] = -> {
+        before = [mark, run["hung_panes"], stalls.size]
+        {"ok" => true, "keys" => ["Escape"]}
+      }
+
+      first = swept
+      later = sweep_on
+
+      expect(first).to include("outcome" => "interrupted", "reason" => nil, "cause" => "turn_stuck", "action" => "interrupt", "attempt" => 1)
+      expect(first["message"]).to include("Its interrupt key was pressed once. If the agent stays hung, try Escape in that pane")
+      expect(asked).to eq([["app.worktree-x", {"type" => "interrupt_turn", "pane_id" => "%5", "run_id" => "wr_1"}, 30]])
+      expect(before).to match([include("state" => "sent"), {"%5" => include("since" => since)}, 1])
+      expect(stalls).to contain_exactly(include("pane" => "%5", "since" => since, "last_event_at" => at(Time.iso8601(since) - 1800)))
+      expect(later).to all(include("outcome" => "nothing", "reason" => "already_recorded", "cause" => "turn_stuck"))
+      expect(later.last["message"]).to include("This attempt's one interrupt was used already")
+      expect(alerted).to eq(["turn_stuck"])
+      expect(pressed).to be_empty
+    end
+
+    it "leaves the hang recorded and the step undecided after a press that changes nothing" do
+      begin_run
+      hung("done", "idle_seconds" => 700)
+
+      swept
+      sweep_on
+
+      expect(asked.size).to eq(1)
+      expect(run["hung_panes"]).to have_key("%5")
+      expect(recoveries).to be_empty
+      expect(attempts.first).not_to have_key("ended_at")
+    end
+
+    it "decides the running step as interrupted once the press worked, with no check of its files when it names none" do
+      begin_run
+      hung
+      swept
+      advance(60)
+      moved("idle", idle: 30, ago: 20)
+
+      expect(swept).to include("outcome" => "evaluated", "cause" => "interrupted")
+
+      expect(recoveries).to contain_exactly(include("action" => "unstuck", "pane" => "%5"))
+      expect(run["steps"]["build"]["state"]).to eq("passed")
+    end
+
+    it "presses no second time for a second hang in the attempt, also after a new daemon marks the pane" do
+      begin_run
+      hung
+      swept
+      advance(60)
+      moved
+      swept
+      advance(1900)
+      new_daemon
+      swept
+      hung
+
+      expect(swept).to include("outcome" => "recorded", "cause" => "turn_stuck")
+      sweep_on(2)
+
+      expect(stalls.size).to eq(2)
+      expect(asked.size).to eq(1)
+    end
+
+    it "never asks for a hang that only stands, and asks once the new daemon marks the pane itself" do
+      reply[0] = -> { raise "asked too early" }
+      begin_run
+      engine.note_hung_pane("wr_1", actor: "sweep", step: "build", attempt: 1, pane: "%5", since: at)
+      advance(60)
+      new_daemon("done", idle: 700)
+      sweep_on
+      expect(asked).to be_empty
+
+      reply[0] = {"ok" => true}
+      row("working", "turn_stuck" => true, "turn_stuck_since" => at)
+      expect(swept).to include("outcome" => "interrupted")
+      expect(asked.size).to eq(1)
+    end
+
+    it "says what it would do on a dry run, and writes and asks nothing" do
+      begin_run
+      hung
+      before = run
+
+      expect(swept(dry_run: true)).to include("outcome" => "dry_run", "cause" => "turn_stuck", "action" => "interrupt")
+
+      expect(run).to eq(before)
+      expect(asked).to be_empty
+    end
+
+    it "asks nothing for a run the caller may not move, and says why" do
+      begin_run
+      hung
+
+      expect(swept(allow: ->(_run) { "this is the run's own pane" })).to include("outcome" => "recorded", "reason" => "refused", "message" => include("Nothing was pressed (this is the run's own pane)"))
+
+      expect(asked).to be_empty
+      expect(mark).to be_nil
+      expect(swept).to include("outcome" => "interrupted")
+    end
+
+    it "asks nothing for an agent with no interrupt key" do
+      begin_run
+      hung("working", "kind" => "mystery")
+
+      expect(swept).to include("outcome" => "recorded", "reason" => "no_interrupt_key", "message" => include("no interrupt key for mystery"))
+      expect(asked).to be_empty
+      expect(mark).to be_nil
+    end
+
+    {"turn_not_stuck" => {}, "restart_in_progress" => {}, "run_unbound" => {}, "pane_waiting" => {}, "usage" => {}, "not_delivered" => {keys_sent: 0}}.each do |code, extra|
+      it "leaves the attempt free after a #{code} refusal, so the next sweep asks again" do
+        begin_run
+        hung
+        refuse(code, **extra)
+
+        expect(swept).to include("outcome" => "recorded", "reason" => "interrupt_refused", "message" => include("Nothing was pressed (#{code}: why), and the next pass asks again"))
+        expect(mark).to be_nil
+        expect(sweep_on(1)).to all(include("outcome" => "nothing", "reason" => "interrupt_refused"))
+
+        reply[0] = {"ok" => true}
+        expect(sweep_on(3).map { |each| each["outcome"] }).to eq(%w[interrupted nothing nothing])
+        expect(asked.size).to eq(3)
+        expect(stalls.size).to eq(1)
+        expect(alerted).to eq(["turn_stuck"])
+      end
+    end
+
+    it "takes a daemon from before the message as a refusal, and says to restart it" do
+      begin_run
+      hung
+      reply[0] = {"ok" => false, "error" => "unknown_type"}
+
+      expect(swept).to include("reason" => "interrupt_refused", "message" => include("restart it with `workspace daemon restart app.worktree-x`"))
+      expect(mark).to be_nil
+    end
+
+    unavailable = ->(reason) { -> { raise Workspace::AgentSnapshotClient::Unavailable.new("It did not answer.\nmore", reason: reason) } }
+    {"no reply in time" => unavailable.call(:timeout), "no daemon on the socket" => unavailable.call(:no_daemon),
+     "a closed connection" => -> { raise Workspace::Error, "closed" }, "a reply that can't be read" => nil, "a reply of another shape" => {"ok" => false},
+     "internal_error" => {"ok" => false, "error" => "internal_error", "message" => "boom"},
+     "not_delivered after a key" => {"ok" => false, "error" => "not_delivered", "keys_sent" => 1},
+     "not_delivered with no count" => {"ok" => false, "error" => "not_delivered"}}.each do |name, answer|
+      it "never asks again for the attempt after #{name}, since the key may have been pressed" do
+        begin_run
+        hung
+        reply[0] = answer
+
+        expect(swept).to include("outcome" => "recorded", "reason" => "interrupt_unconfirmed", "message" => include("did not say whether it did", "not asked again for this attempt"))
+        reply[0] = {"ok" => true}
+        expect(sweep_on).to all(include("reason" => "already_recorded"))
+
+        expect(asked.size).to eq(1)
+        expect(mark).to include("state" => "sent")
+      end
+    end
+
+    it "never asks again when the sweep died between the claim and the answer" do
+      begin_run
+      hung
+      reply[0] = -> { raise Interrupt }
+      expect { sweep.call }.to raise_error(Interrupt)
+      reply[0] = {"ok" => true}
+
+      sweep_on
+
+      expect(asked.size).to eq(1)
+    end
+
+    it "presses nothing when the run moved on between the record and the claim" do
+      begin_run
+      hung
+      pausing = ->(_run) {
+        engine.pause("wr_1", actor: "person")
+        nil
+      }
+
+      expect(swept(allow: pausing)).to include("outcome" => "recorded", "reason" => nil)
+      expect(mark).to be_nil
+      expect(asked).to be_empty
+    end
+
+    %w[pane_busy clear_not_confirmed].each do |code|
+      it "asks once for an undelivered step (#{code}), whose line is typed again once the press worked" do
+        begin_undelivered(code)
+        hung
+        expect(swept).to include("outcome" => "interrupted", "cause" => "turn_stuck")
+        sweep_on
+        expect(asked.map { |each| each[1]["pane_id"] }).to eq(["%5"])
+        expect(panes.kicks.size).to eq(1)
+
+        moved("idle", idle: 30, ago: 5)
+        panes.kick_result = {ok: true}
+        expect(swept).to include("outcome" => "redelivered")
+        expect(mark).to be_nil
+      end
+    end
+
+    it "presses once for the new attempt a resume starts in the pane that is still hung" do
+      begin_undelivered
+      hung
+      swept
+      engine.resume("wr_1", actor: "person")
+
+      expect(swept).to include("outcome" => "interrupted", "attempt" => 2)
+      sweep_on
+
+      expect(asked.size).to eq(2)
+    end
+
+    it "presses once for the attempt, not once for each pane it waits on" do
+      begin_run
+      hung
+      swept
+      engine.park("wr_1", actor: "person", from: "verify", pane: "%9")
+      advance(60)
+      hung(pane: "%9")
+
+      expect(swept).to include("outcome" => "recorded", "attempt" => 1, "message" => include("one interrupt was used already"))
+      sweep_on
+
+      expect(run["hung_panes"].keys).to eq(%w[%5 %9])
+      expect(asked.size).to eq(1)
+    end
+
+    it "says a live park is carried out by itself, and names the resume only past the park's limit" do
+      begin_run
+      engine.park("wr_1", actor: "person", from: "verify")
+      hung
+      live = swept["message"]
+
+      expect(live).to include("so nothing is typed for step build", Workspace::WorkflowStatus::PARKED_HUNG_FIX.sub("Try", "try"))
+      expect(live).not_to include("workflow resume", "uses up an attempt")
+
+      advance(7 * 86_400)
+      expect(swept["message"]).to include(Workspace::WorkflowStatus::HUNG_FIX.sub("Try", "try"), "workspace workflow resume wr_1", "uses up an attempt")
+    end
+
+    it "asks once for a resume parked in the step's own pane" do
+      begin_run
+      engine.park("wr_1", actor: "person", from: "verify")
+      hung
+
+      expect(swept).to include("outcome" => "interrupted")
+      sweep_on
+
+      expect(asked.map { |each| each[1]["pane_id"] }).to eq(["%5"])
+    end
+
+    it "tells about a hang in a pane a resume is parked on that is not bound to the step, and never asks" do
+      begin_run
+      panes.rows.clear
+      engine.park("wr_1", actor: "person", from: "verify", pane: "%9")
+      hung(pane: "%9")
+
+      expect(swept(dry_run: true)).to include("outcome" => "dry_run", "action" => "record")
+      rows = [swept, *sweep_on]
+
+      expect(rows.first).to include("outcome" => "recorded", "reason" => nil)
+      expect(rows.drop(1)).to all(include("outcome" => "nothing", "reason" => "already_recorded"))
+      expect(rows.map { |each| each["message"] }).to all(include("Nothing was pressed, since that pane is not bound to this step: try Escape in that pane"))
+      expect(rows.map { |each| each["message"] }.join).not_to include("asks again")
+      expect(asked).to be_empty
+      expect(mark).to be_nil
+    end
+
+    it "asks once, for the sibling whose own pane it is, when a resume of the group is parked there" do
+      begin_run(fan_out_group("process_separation"))
+      expect(%w[lint test].map { |id| run["steps"][id]["pane"] }).to eq(%w[%5 %101])
+      engine.park("wr_1", actor: "person", pane: "%5")
+      hung
+      row("working", pane: "%101")
+
+      rows = sweep.call
+      expect(rows.map { |each| each.values_at("step", "outcome") }).to contain_exactly(%w[lint interrupted], %w[test recorded])
+      advance(300)
+      sweep.call
+
+      expect(asked.map { |each| each[1]["pane_id"] }).to eq(["%5"])
+      expect(run["steps"].transform_values { |step| step.dig("sweep", "turn_interrupt", "state") }).to include("lint" => "sent", "test" => nil)
+    end
+
+    # The sweep that claimed a limit's press died before it confirmed, so the key may have gone out.
+    {"timed_out" => "interrupt", "run_timed_out" => "run_interrupt", "budget_spent" => "budget_interrupt"}.each do |cause, key|
+      it "asks nothing after a sweep died in a #{cause} press, however long ago" do
+        begin_run
+        engine.claim_interrupt("wr_1", actor: "sweep", step: "build", attempt: 1, elapsed: 1, timeout: 1, cause: cause)
+        expect(run["sweep"][key]).to include("state" => "pending")
+        advance(7200)
+        hung
+
+        expect([swept, *sweep_on]).to all(include("cause" => "turn_stuck", "message" => include("one interrupt was used already")))
+
+        expect(asked).to be_empty
+      end
+    end
+
+    it "lets no limit press after a sweep died as it asked the daemon, however long ago" do
+      begin_run(flow(timeout: "1h", on_timeout: "interrupt", top: "timeout: 1h\ntimeout_action: interrupt\nbudget: {tokens: 1000, action: interrupt}"))
+      hung
+      reply[0] = -> { raise Interrupt }
+      expect { sweep.call }.to raise_error(Interrupt)
+      advance(7200)
+      allow(live).to receive(:reading).and_return(2000)
+
+      expect(swept).to include("outcome" => "nothing", "reason" => "already_interrupted", "cause" => "timed_out")
+      expect(Workspace::WorkflowTransitions::INTERRUPT_MARK_KEYS.keys.map { |cause| engine.claim_interrupt("wr_1", actor: "sweep", step: "build", attempt: 1, elapsed: 1, timeout: 1, cause: cause) }).to all(eq(:repeat))
+
+      expect(pressed).to be_empty
+      expect(asked.size).to eq(1)
+    end
+
+    it "asks nothing after a timeout's press in the attempt" do
+      begin_run(flow(timeout: "1h", on_timeout: "interrupt"))
+      advance(3700)
+      row("working")
+      expect(swept).to include("outcome" => "interrupted", "cause" => "timed_out")
+      hung("done", "idle_seconds" => 7)
+
+      expect(swept).to include("outcome" => "recorded", "cause" => "turn_stuck", "message" => include("one interrupt was used already"))
+      sweep_on
+
+      expect(asked).to be_empty
+      expect(pressed.size).to eq(1)
+    end
+
+    it "lets a limit that is due press a working row itself, in place of the daemon" do
+      begin_run(flow(timeout: "1h", on_timeout: "interrupt"))
+      advance(3700)
+      hung
+
+      expect(swept).to include("outcome" => "interrupted", "cause" => "timed_out")
+      sweep_on
+
+      expect(pressed.size).to eq(1)
+      expect(asked).to be_empty
+    end
+
+    it "asks for a marked done row that a due interrupt limit would not press" do
+      begin_run(flow(timeout: "1h", on_timeout: "interrupt"))
+      advance(3700)
+      hung("done", "idle_seconds" => 7)
+
+      expect(swept).to include("outcome" => "interrupted", "cause" => "turn_stuck")
+      expect(asked.size).to eq(1)
+      expect(pressed).to be_empty
+    end
+
+    it "asks nothing for a step that its timeout fails" do
+      begin_run(flow(timeout: "1h", on_timeout: "fail"))
+      advance(3700)
+      hung("done", "idle_seconds" => 7)
+
+      expect(swept).to include("outcome" => "timed_out")
+      expect(asked).to be_empty
+    end
+
+    it "fails the step at its timeout after a spent press, with no second one" do
+      begin_run(flow(timeout: "1h", on_timeout: "fail"))
+      hung
+      swept
+      advance(3700)
+
+      expect(swept).to include("outcome" => "timed_out", "cause" => "timed_out")
+      expect(asked.size).to eq(1)
+      expect(pressed).to be_empty
+    end
+
+    # One press serves every cause, so the budget gets none and writes no `budget_interrupt` on the attempt, as after a
+    # timeout's press.
+    it "counts as the budget's press too, when the budget runs out later in the attempt" do
+      begin_run(flow(top: "budget: {tokens: 1000, action: interrupt}"))
+      hung
+      swept
+      allow(live).to receive(:reading).and_return(2000)
+
+      expect(swept).to include("outcome" => "nothing", "reason" => "already_interrupted", "cause" => "budget_spent")
+      expect(pressed).to be_empty
+      expect(attempts.first).not_to have_key("budget_interrupt")
+    end
+
+    it "asks nothing for siblings that run as sub-agents of the run's own pane" do
+      begin_run(fan_out_group("subagents"))
+      hung
+
+      rows = Array.new(3) { sweep.call }.flatten
+
+      expect(rows.size).to eq(6)
+      expect(rows).to all(include("cause" => "turn_stuck", "message" => include("the group's subagent steps share that pane")))
+      expect(asked).to be_empty
+    end
+
+    it "asks nothing for a step in review" do
+      begin_run
+      edit_run(store, "wr_1") { |stored| stored["steps"]["build"]["state"] = "reviewing" }
+      hung
+
+      sweep.call
+
+      expect(asked).to be_empty
+    end
+
+    def fan_out_group(mode)
+      Workspace::WorkflowDefinition.parse(<<~YAML, id: "flow", source: "global", path: "/defs/flow.yml")
+        steps:
+          checks:
+            checkout: shared
+            execution_mode: #{mode}
+            fan_out:
+              lint:
+                prompt: Do lint.
+                produces: [lint.md]
+              test:
+                prompt: Do test.
+                produces: [test.md]
+      YAML
     end
   end
 end

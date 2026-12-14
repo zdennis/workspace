@@ -733,9 +733,11 @@ RSpec.describe Workspace::WorkflowTransitions do
   end
 
   describe "INTERRUPT_MARK_KEYS" do
-    it "gives each interrupt cause its own mark, and the budget's does not pause the clock" do
-      expect(described_class::INTERRUPT_MARK_KEYS).to eq("timed_out" => "interrupt", "run_timed_out" => "run_interrupt", "budget_spent" => "budget_interrupt")
+    it "gives each interrupt cause its own mark, and neither the budget's nor a hung turn's pauses the clock" do
+      expect(described_class::INTERRUPT_MARK_KEYS).to eq("timed_out" => "interrupt", "run_timed_out" => "run_interrupt", "budget_spent" => "budget_interrupt",
+        Workspace::WorkflowTurnStuck::CAUSE => "turn_interrupt")
       expect(described_class::STALL_CAUSES).not_to include("budget_spent")
+      expect(described_class::STALL_CAUSES).not_to include(Workspace::WorkflowTurnStuck::CAUSE)
     end
   end
 

@@ -691,7 +691,7 @@ module Workspace
   #   {Workspace::SentinelPoller} that watches a pipeline stage; nil builds the real one
   # @param workflow_nudger [Workspace::WorkflowNudger, nil] the shared nudger, wrapped per workspace in a {Workspace::WorkflowNudge}
   #   subscriber of the {Workspace::HookFanout}, that wakes a workflow run when a turn ends in its pane; nil wakes none
-  # @param workflow_store [Workspace::WorkflowRunStore, nil] the runs the work queue desks read; nil builds one over the config's run dirs
+  # @param workflow_store [Workspace::WorkflowRunStore, nil] the runs the work queue desks and the turn interrupt desk read; nil builds one over the config's run dirs
   # @param work_queue_desk_factory [#call, nil] given +workspace:+, builds the {Workspace::WorkQueueDesk} that starts the
   #   work queue's pass; nil builds the real one
   # @param work_queue_project_desk_factory [#call, nil] given +workspace:+, builds the {Workspace::WorkQueueProjectDesk}
@@ -819,6 +819,7 @@ module Workspace
       status_desk = agent_status_desk_factory.call(workspace: workspace, session_name: session_name,
         session_monitor: monitor, hook_event_log: hook_event_log, delivery_lock: delivery_lock, restarting: restarting)
       turn_interrupt_desk = TurnInterruptDesk.new(panes: PaneFactory.new(tmux: tmux, session_name: session_name), session_name: session_name,
+        run_store: workflow_store || WorkflowRunStore.new(dir: config.workflow_runs_dir, archive_dir: config.workflow_archive_dir),
         monitor: monitor, registry: registry, delivery_lock: delivery_lock, idle_prompt_check: idle_prompt_check, logger: logger,
         run_of: ->(pane_id) { pane_bindings && BoundRun.new(pane_bindings: pane_bindings, tmux: tmux, env: {"TMUX_PANE" => pane_id}).author_run_id })
       # A --clear-first delivery holds the pane in the registry from its clear
@@ -1238,8 +1239,9 @@ module Workspace
     sweep_default_stall = -> { workflow_config.default_stall }
     workflow_review_sweep = WorkflowReviewSweep.new(engine: workflow_engine, panes: workflow_panes, interrupter: workflow_interrupter,
       orphans: workflow_review_orphans, holder_alive: round_holder.method(:alive?))
+    workflow_stuck_sweep = WorkflowStuckSweep.new(engine: workflow_engine, client: agent_snapshot_client, panes: workflow_panes, mode: -> { workflow_config.turn_stuck })
     workflow_sweep = WorkflowSweep.new(store: workflow_store, engine: workflow_engine, panes: workflow_panes,
-      interrupter: workflow_interrupter, reviews: workflow_review_sweep, stuck: WorkflowStuckSweep.new(engine: workflow_engine), default_stall: sweep_default_stall,
+      interrupter: workflow_interrupter, reviews: workflow_review_sweep, stuck: workflow_stuck_sweep, default_stall: sweep_default_stall,
       turn_failed_after: -> { workflow_config.turn_failed_after }, infra_retry_max: -> { workflow_config.infra_retry_max },
       permission_wait_limit: -> { workflow_config.permission_wait_limit }, recovery_entry: workflow_recovery_entry, downtime: workflow_downtime, live_usage: workflow_live_usage,
       log_path: config.sweep_log_path, last_path: config.workflow_sweep_last_path, alerts: workflow_alerts,

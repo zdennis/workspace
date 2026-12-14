@@ -282,11 +282,12 @@ module Workspace
     # @return [Symbol] :retried, :blocked, :held, :moved_on or :busy
     def retry_backoff(run_id, actor:, step:, attempt:) = @recovery.retry_backoff(run_id, actor: actor, step: step, attempt: attempt)
 
-    # Takes the right to interrupt a step past its `timeout:`. See {WorkflowRecovery#claim_interrupt}.
+    # Takes the right to interrupt a step past its `timeout:`, or one whose agent turn is hung. See {WorkflowRecovery#claim_interrupt}.
     # @param actor [String] who makes the change, one of {WorkflowRunChange::ACTORS}
     # @return [Array(Symbol, String), Symbol] [:claimed, the claim's `at`]; or :repeat, :moved_on or :busy
-    def claim_interrupt(run_id, actor:, step:, attempt:, elapsed:, timeout:, cause: "timed_out", details: nil, budget: nil)
-      @recovery.claim_interrupt(run_id, actor: actor, step: step, attempt: attempt, elapsed: elapsed, timeout: timeout, cause: cause, details: details, budget: budget)
+    def claim_interrupt(run_id, actor:, step:, attempt:, elapsed: nil, timeout: nil, cause: "timed_out", details: nil, budget: nil, running: true, pane: nil)
+      @recovery.claim_interrupt(run_id, actor: actor, step: step, attempt: attempt, elapsed: elapsed, timeout: timeout, cause: cause, details: details, budget: budget,
+        running: running, pane: pane)
     end
 
     # Ends a {#claim_interrupt}. See {WorkflowRecovery#interrupt_sent}.

@@ -1108,6 +1108,101 @@ RSpec.describe Workspace::WorkflowRecovery do
       expect(event_types.map(&:first)).to eq(%w[step_stalled step_recovered])
     end
 
+    describe "for a hung turn" do
+      let(:details) { {"pane" => "%3", "since" => "2026-11-10T11:30:00.000Z", "last_event_at" => "2026-11-10T11:00:00.000Z"} }
+
+      def claim(cause: "turn_stuck", **options)
+        recovery.claim_interrupt("wr_1", actor: "sweep", step: "build", attempt: 1, cause: cause, details: details, **options)
+      end
+
+      def confirm(claim_at, sent)
+        recovery.interrupt_sent("wr_1", actor: "sweep", step: "build", attempt: 1, claim_at: claim_at, sent: sent, record: false, cause: "turn_stuck")
+      end
+
+      def mark = store.runs["wr_1"].dig("sweep", "turn_interrupt")
+
+      it "is spent as soon as it is claimed, however long ago, and the press ends no stall" do
+        stored
+        outcome = claim
+        expect(outcome).to eq([:claimed, "2026-11-10T12:00:00Z"])
+        expect(mark).to include("state" => "sent")
+
+        clock_at.replace([Time.utc(2026, 11, 10, 14, 0, 0)])
+        expect(claim).to eq(:repeat)
+        expect(confirm(outcome.last, true)).to eq(:recorded)
+
+        expect(mark).to include("state" => "sent")
+        expect(event_types).to eq([["step_stalled", {"step" => "build", "attempt" => 1, "cause" => "turn_stuck"}.merge(details)]])
+      end
+
+      it "is given back when nothing was pressed" do
+        stored
+        expect(confirm(claim.last, false)).to eq(:released)
+
+        expect(mark).to be_nil
+        expect(claim.first).to eq(:claimed)
+      end
+
+      it "writes no second step_stalled for a hang that is on the record" do
+        stored
+        recovery.note_hung_pane("wr_1", actor: "sweep", step: "build", attempt: 1, pane: "%3", since: details["since"])
+        claim
+
+        expect(event_types.map(&:first)).to eq(["step_stalled"])
+      end
+
+      %w[timed_out run_timed_out budget_spent].each do |other|
+        it "is refused while a #{other} interrupt stands, and stands for one" do
+          stored
+          _, at = claim(cause: other)
+          expect(claim).to eq(:repeat)
+          recovery.interrupt_sent("wr_1", actor: "sweep", step: "build", attempt: 1, claim_at: at, sent: false, cause: other)
+
+          expect(claim.first).to eq(:claimed)
+          expect(claim(cause: other, budget: {tokens: 1, used: 2, allowance: 3})).to eq(:repeat)
+          expect(store.runs["wr_1"]["steps"]["build"]["attempts"].last).not_to have_key("budget_interrupt")
+        end
+      end
+
+      it "is refused by a limit's claim no sweep confirmed, however old, though the limit itself may take that over" do
+        stored
+        claim(cause: "timed_out")
+        clock_at.replace([Time.utc(2026, 11, 10, 14, 0, 0)])
+
+        expect(claim).to eq(:repeat)
+        expect(claim(cause: "timed_out").first).to eq(:claimed)
+      end
+
+      describe "in the pane a parked step waits on" do
+        let(:bound) { {"wr_1" => {"build" => "%9"}} }
+        let(:runs_on) { {"%9" => "wr_1"} }
+        let(:recovery) do
+          described_class.new(change: change, store: store, dispatch: dispatch, progress: progress, evaluation: evaluation,
+            panes: RecordingWorkflowPanes.new(bound: bound, runs_on: runs_on), clock: -> { clock_at.first })
+        end
+
+        before { stored(run_hash(extra: {"parked" => {"pane" => "%9"}})) }
+
+        it "is taken only when asked for a step that is not running, and only for that pane" do
+          expect(claim).to eq(:moved_on)
+          expect(claim(running: false, pane: "%3")).to eq(:moved_on)
+          expect(claim(running: false, pane: "%9").first).to eq(:claimed)
+        end
+
+        it "is refused when the pane is bound to another step, to another run or to none" do
+          bound["wr_1"] = {"verify" => "%9"}
+          expect(claim(running: false, pane: "%9")).to eq(:moved_on)
+
+          bound["wr_1"] = {"build" => "%9"}
+          runs_on["%9"] = "wr_2"
+          expect(claim(running: false, pane: "%9")).to eq(:moved_on)
+          runs_on.clear
+          expect(claim(running: false, pane: "%9")).to eq(:moved_on)
+          expect(mark).to be_nil
+        end
+      end
+    end
+
     it "keeps the run's own cause apart from the step's" do
       stored
       step_claim = recovery.claim_interrupt("wr_1", actor: "sweep", step: "build", attempt: 1, elapsed: 700, timeout: 600)

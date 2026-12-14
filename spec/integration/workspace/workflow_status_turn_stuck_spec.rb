@@ -35,7 +35,7 @@ RSpec.describe Workspace::WorkflowStatus, "a hung turn" do
     interrupter = ->(*) { raise "nothing is pressed" }
     Workspace::WorkflowSweep.new(store: store, engine: engine, panes: panes, interrupter: interrupter,
       reviews: Workspace::WorkflowReviewSweep.new(engine: engine, panes: panes, interrupter: interrupter, clock: -> { now.first }),
-      stuck: Workspace::WorkflowStuckSweep.new(engine: engine), clock: -> { now.first })
+      stuck: Workspace::WorkflowStuckSweep.new(engine: engine, clock: -> { now.first }), clock: -> { now.first })
   end
   let(:daemon_answers) { [true] }
   let(:snapshot_client) do

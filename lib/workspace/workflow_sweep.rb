@@ -61,7 +61,9 @@ module Workspace
   #   age is from the row's `turn_failed_since` (else the entry's `failed_at`)
   # - the agent's turn is hung ({WorkflowTurnStuck}: the daemon marks the pane `turn_stuck`, or the run recorded a hang
   #   there that nothing has proven over, as after a daemon restart): records it on the run by pane, with cause
-  #   `turn_stuck` once for each attempt while the daemon marks it, and presses nothing for it. The step is not decided,
+  #   `turn_stuck` once for each attempt while the daemon marks it. It presses nothing for it, unless
+  #   `workflows.turn_stuck` is `interrupt`: then, with no limit below due that presses or fails the step, the daemon is
+  #   asked to press the interrupt keys, once for the attempt ({WorkflowStuckSweep#interrupt}). The step is not decided,
   #   even when the row reads `done` or `idle` (a hung `/clear` follows a turn's end). Its limits still apply: a
   #   `working` row past one is pressed as below; any other row past its `timeout` with `on_timeout: fail` is failed with
   #   no press, and else the row only says the pane is hung. A record the daemon has proof against is removed before any
@@ -72,7 +74,7 @@ module Workspace
   #   `on_timeout` `interrupt` or `fail`, or the run has used its `timeout:` (either
   #   `timeout_action`, since the hold only comes at the next attempt's start), or
   #   the run's `budget` with `action: interrupt` is used counting the running attempt's live figure, or
-  #   the sweep interrupted it earlier (any of its three marks sent):
+  #   the sweep interrupted it earlier (any of {WorkflowTransitions::INTERRUPT_MARK_KEYS} sent):
   #   decides the step as {WorkflowEngine#resume} does when given the same proof
   #   (`step_stalled` cause `idle_turn_over`, `step_recovered` action
   #   `evaluated`); with `on_timeout: fail`, a decision that is a
@@ -106,7 +108,7 @@ module Workspace
   # `turn_failed` stall, a review round's and the `pane_gone` of a line never delivered schedule nothing.
   #
   # One press serves every interrupt cause of an attempt, whichever came due first: a press of the step timeout,
-  # the run timeout or the budget whose mark stands for this attempt ({WorkflowTransitions.attempt_interrupt_held?})
+  # the run timeout, the budget or a hung turn whose mark stands for this attempt ({WorkflowTransitions.attempt_interrupt_held?})
   # makes any other's row `already_interrupted`, and an `on_timeout: fail` step after any sent press is failed
   # without pressing again
   #
@@ -512,7 +514,8 @@ module Workspace
         fresh = reread(run)
         return [fresh, (moved_on_row(fresh) unless same_attempt?(run, fresh))]
       end
-      [run, (@stuck.row(run, shown, pass) if @stuck.hung?(run, shown) && !turn && shown["state"] != "waiting")]
+      return [run, nil] if turn || shown["state"] == "waiting" || !@stuck.hung?(run, shown)
+      [run, @stuck.interrupt(run, shown, pass, @stuck.row(run, shown, pass))]
     end
 
     # The row of a run whose look raised.
@@ -686,13 +689,16 @@ module Workspace
         return WorkflowSweepRows.row(run, "nothing", reason: "idle", message: idle_message(defined_stall, pass[:default_stall])) unless cause
         return evaluate(run, attempt, pass, pane, shown, cause, idle_for, (timed_out && on_timeout == "fail") ? {"elapsed" => elapsed, "timeout" => timeout} : nil)
       end
-      return hung || WorkflowSweepRows.row(run, "nothing", reason: "healthy", message: nil) unless timed_out || run_due || budget_due
-      if timed_out && on_timeout == "warn" && !run_due && !budget_due
-        return hung || WorkflowSweepRows.row(run, "nothing", reason: "timed_out", message: "step #{run.current} is past its #{timeout} second timeout (on_timeout: warn)")
+      # With no limit due that acts on the step, a hung turn may be interrupted for itself.
+      limit_due = (timed_out && on_timeout != "warn") || run_due || budget_due
+      unless limit_due
+        return @stuck.interrupt(run, shown, pass, hung) if hung
+        return WorkflowSweepRows.row(run, "nothing", reason: "healthy", message: nil) unless timed_out
+        return WorkflowSweepRows.row(run, "nothing", reason: "timed_out", message: "step #{run.current} is past its #{timeout} second timeout (on_timeout: warn)")
       end
-      # Only a working agent is pressed, so a hung one that reads otherwise can only be failed.
+      # Only a working agent is pressed for a limit, so a hung one that reads otherwise is failed or pressed as hung.
       if hung && shown["state"] != "working"
-        return (timed_out && on_timeout == "fail") ? time_out(run, attempt, pass, elapsed, timeout, "the agent's turn looks hung") : hung
+        return (timed_out && on_timeout == "fail") ? time_out(run, attempt, pass, elapsed, timeout, "the agent's turn looks hung") : @stuck.interrupt(run, shown, pass, hung)
       end
       # A step timeout with an action of its own presses first, then the run's timeout, then the budget: one press serves all.
       unless timed_out && on_timeout != "warn"

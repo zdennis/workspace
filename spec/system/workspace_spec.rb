@@ -229,6 +229,20 @@ RSpec.describe Workspace do
       expect(given[:stuck]).to be_a(Workspace::WorkflowStuckSweep)
     end
 
+    it "gives the rows of a hung turn workflows.turn_stuck of the global config, as it is when asked" do
+      given = nil
+      allow(Workspace::WorkflowStuckSweep).to receive(:new) do |**options|
+        given = options
+        instance_double(Workspace::WorkflowStuckSweep)
+      end
+      cli
+      expect(given).to include(client: be_a(Workspace::AgentSnapshotClient), panes: be_a(Workspace::WorkflowPanes))
+      expect(given[:mode].call).to eq("ask")
+
+      expect(run_cli("config", "set", "workflows.turn_stuck", "interrupt")).to eq(0), err.string
+      expect(given[:mode].call).to eq("interrupt")
+    end
+
     describe "the agent daemon's scan slots" do
       let(:slot_dir) { File.join(config.state_dir, "scan-slots") }
       let(:ws) { "slotws" }

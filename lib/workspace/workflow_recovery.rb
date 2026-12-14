@@ -564,31 +564,46 @@ module Workspace
     # keys once. A pending mark older than {INTERRUPT_CLAIM_SECONDS} can be taken over. Follow it with
     # {#interrupt_sent}, with the lock given up while the keys are pressed.
     #
+    # A `turn_stuck` claim is written as `sent` at once. The agent daemon makes that press, perhaps after the sweep has
+    # stopped waiting for its answer, so a sweep that dies or hears nothing must not press again; only
+    # {#interrupt_sent} with +sent+ false, for a daemon that says it pressed nothing, gives it back. It is refused once
+    # the attempt has any cause's mark, however old: a limit's `pending` claim past {INTERRUPT_CLAIM_SECONDS} may be a press
+    # whose sweep died before it confirmed. It stands for every other cause: the budget's too, which then
+    # writes no `budget_interrupt` on the attempt.
+    #
     # @param run_id [String]
     # @param step [String]
     # @param attempt [Integer, nil]
-    # @param elapsed [Numeric] seconds since the attempt began
-    # @param timeout [Numeric] the step's `timeout:`
-    # @param cause [String] `timed_out` (the step's `timeout:`), `run_timed_out` (the run's `timeout_action: interrupt`) or
-    #   `budget_spent` (the run's token budget); each keeps its own mark ({WorkflowTransitions::INTERRUPT_MARK_KEYS}), so
-    #   all may be due on one attempt; the sweep presses once per attempt, and that press serves every cause
+    # @param elapsed [Numeric, nil] seconds since the attempt began; needed only without +details+
+    # @param timeout [Numeric, nil] the step's `timeout:`; needed only without +details+
+    # @param cause [String] `timed_out` (the step's `timeout:`), `run_timed_out` (the run's `timeout_action: interrupt`),
+    #   `budget_spent` (the run's token budget) or `turn_stuck` (a hung turn); each keeps its own mark
+    #   ({WorkflowTransitions::INTERRUPT_MARK_KEYS}), so all may be due on one attempt; the sweep presses once per attempt,
+    #   and that press serves every cause
     # @param details [Hash{String=>Object}, nil] what the `step_stalled` event carries besides the cause; by default
     #   `elapsed` and `timeout`, and `budget_spent` gives `used`, `allowance` and `live`
     # @param budget [Hash{Symbol=>Integer}, nil] for `budget_spent` only: `tokens` (the attempt's live figure), `used` and
     #   `allowance`, written on the attempt as `budget_interrupt` in the same change as the claim, so a retry that a
     #   hook-driven advance starts before {#interrupt_sent} is still held when the transcript tail cannot give the
     #   attempt's `usage` ({WorkflowBudget.reading}); other causes ignore it
+    # @param running [Boolean] only while the step reads `running` and undecided; false for a hung pane that an
+    #   undelivered line or a parked resume waits on
+    # @param pane [String, nil] only while the step still waits on this pane ({WorkflowTurnStuck.waiting_pane}) and the pane
+    #   is bound to the step ({WorkflowPanes#step_on}); nil: not asked
     # @param actor [String] who makes the change, one of {WorkflowRunChange::ACTORS}
     # @return [Array(Symbol, String), Symbol] [:claimed, the claim's `at`] to hand to {#interrupt_sent}; or :repeat, :moved_on or :busy
-    def claim_interrupt(run_id, actor:, step:, attempt:, elapsed:, timeout:, cause: "timed_out", details: nil, budget: nil)
+    def claim_interrupt(run_id, actor:, step:, attempt:, elapsed: nil, timeout: nil, cause: "timed_out", details: nil, budget: nil, running: true, pane: nil)
       at = nil
       details ||= {"elapsed" => elapsed.round, "timeout" => timeout}
       key = interrupt_key(cause)
-      outcome = sweep_change(run_id, actor: actor, cause: cause, step: step, attempt: attempt, running: true) do |stored|
+      stuck = cause == WorkflowTurnStuck::CAUSE
+      outcome = sweep_change(run_id, actor: actor, cause: cause, step: step, attempt: attempt, running: running) do |stored|
+        next :moved_on if pane && !(WorkflowTurnStuck.waiting_pane(stored) == pane && bound_to_step?(run_id, step, pane))
         marks = sweep_marks_for(stored)
-        next :repeat if interrupt_held?(marks[key])
+        taken = stuck ? WorkflowTransitions.attempt_interrupt_marked?(stored) : [key, interrupt_key(WorkflowTurnStuck::CAUSE)].any? { |each| interrupt_held?(marks[each]) }
+        next :repeat if taken
         at = now_iso
-        marks[key] = {"state" => "pending", "at" => at}
+        marks[key] = {"state" => stuck ? "sent" : "pending", "at" => at}
         mark_stall(stored, cause, details)
         record_budget_interrupt(stored, budget, at) if cause == "budget_spent" && budget
         :claimed
@@ -1032,6 +1047,8 @@ module Workspace
     end
 
     def interrupt_key(cause) = WorkflowTransitions::INTERRUPT_MARK_KEYS.fetch(cause, "interrupt")
+
+    def bound_to_step?(run_id, step, pane) = !@panes.nil? && @panes.run_on(pane) == run_id && @panes.step_on(pane) == step
 
     def interrupt_held?(claim)
       return false unless claim

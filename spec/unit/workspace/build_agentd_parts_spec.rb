@@ -98,7 +98,8 @@ RSpec.describe "Workspace.build_agentd_parts" do
     let(:bindings) { instance_double(Workspace::PaneBindings, binding_for: entry, stale?: false) }
     let(:typing) { {kind: "claude", state: "working", open_tools: []} }
     let(:message) { {"pane_id" => "%5", "run_id" => "wr_1"} }
-    let(:parts) { build(pane_bindings: bindings, ai_restart_worker_factory: ->(**) { Object.new }) }
+    let(:run_store) { instance_double(Workspace::WorkflowRunStore, run: Workspace::WorkflowRun.from_h("id" => "wr_1", "state" => "running")) }
+    let(:parts) { build(workflow_store: run_store, pane_bindings: bindings, ai_restart_worker_factory: ->(**) { Object.new }) }
 
     before do
       tmux.screens = ["✶ Thinking… (40m 2s)\n────────\n❯ \n────────\n"]
