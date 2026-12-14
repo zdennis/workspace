@@ -29,6 +29,13 @@ RSpec.describe Workspace::Commands::SelfUpdate do
     }
   end
 
+  let(:summaries_impl) do
+    -> {
+      output.puts "summaries detail"
+      {exit_code: 0, unreadable: 0, failed: 0}
+    }
+  end
+
   let(:daemon) { double("daemon") }
   let(:library) { double("library") }
   let(:workflow) { double("workflow") }
@@ -42,18 +49,19 @@ RSpec.describe Workspace::Commands::SelfUpdate do
     allow(daemon).to receive(:restart_all) { calls << :daemon && daemon_impl.call }
     allow(library).to receive(:install_sources) { calls << :library && library_impl.call }
     allow(workflow).to receive(:install) { calls << :workflow && workflow_impl.call }
+    allow(workflow).to receive(:backfill_summaries) { calls << :summaries && summaries_impl.call }
   end
 
-  it "runs daemon, library, then workflow" do
+  it "runs daemon, library, workflow, then summaries" do
     command.call
-    expect(calls).to eq(%i[daemon library workflow])
+    expect(calls).to eq(%i[daemon library workflow summaries])
   end
 
   it "reports ok when every step passes" do
     result = command.call
     expect(result["status"]).to eq("ok")
     expect(result["steps"].map { |s| [s["id"], s["outcome"]] }).to eq(
-      [["daemons", "ok"], ["library", "ok"], ["workflows", "ok"]]
+      [["daemons", "ok"], ["library", "ok"], ["workflows", "ok"], ["summaries", "ok"]]
     )
   end
 
@@ -69,6 +77,9 @@ RSpec.describe Workspace::Commands::SelfUpdate do
       ==> Workflow sources: workspace workflow install
       workflow detail
       ✓ Workflow sources ok
+      ==> Run summaries: workspace workflow learn backfill
+      summaries detail
+      ✓ Run summaries ok
     TEXT
   end
 
@@ -77,7 +88,7 @@ RSpec.describe Workspace::Commands::SelfUpdate do
 
     it "still runs the later steps and reports partial" do
       result = command.call
-      expect(calls).to eq(%i[daemon library workflow])
+      expect(calls).to eq(%i[daemon library workflow summaries])
       expect(result["status"]).to eq("partial")
       expect(result["steps"].first).to include("outcome" => "failed", "reason" => "no socket")
       expect(output.string).to include("✗ Agent daemons failed: no socket")
@@ -89,6 +100,7 @@ RSpec.describe Workspace::Commands::SelfUpdate do
     let(:daemon_impl) { -> { raise Workspace::Error, "a" } }
     let(:library_impl) { -> { raise Workspace::Error, "b" } }
     let(:workflow_impl) { -> { raise Workspace::Error, "c" } }
+    let(:summaries_impl) { -> { raise Workspace::Error, "d" } }
 
     it "reports failed" do
       expect(command.call["status"]).to eq("failed")
@@ -109,10 +121,10 @@ RSpec.describe Workspace::Commands::SelfUpdate do
   context "when the library report has a refused source" do
     let(:library_impl) { -> { {"sources" => [{"outcome" => "added"}, {"outcome" => "refused"}], "failed" => false} } }
 
-    it "fails the library step and runs the workflow step" do
+    it "fails the library step and runs the later steps" do
       result = command.call
       expect(result["steps"][1]).to include("outcome" => "failed", "reason" => "1 source(s) refused")
-      expect(calls.last).to eq(:workflow)
+      expect(calls).to eq(%i[daemon library workflow summaries])
     end
   end
 
@@ -131,6 +143,32 @@ RSpec.describe Workspace::Commands::SelfUpdate do
       result = command.call
       expect(result["steps"][2]["outcome"]).to eq("failed")
       expect(result["status"]).to eq("partial")
+    end
+  end
+
+  context "when some archived runs could not be summarised" do
+    let(:summaries_impl) { -> { {exit_code: 3, unreadable: 1, failed: 2} } }
+
+    it "fails the summaries step with the number of runs, and the status is partial" do
+      result = command.call
+      expect(result["steps"].last).to include("id" => "summaries", "outcome" => "failed", "reason" => a_string_starting_with("3 archived runs could not be summarised (see"))
+      expect(result["status"]).to eq("partial")
+      expect(output.string).to include("✗ Run summaries failed: 3 archived runs could not be summarised")
+    end
+
+    it "says run, not runs, for one" do
+      allow(workflow).to receive(:backfill_summaries).and_return({exit_code: 3, unreadable: 0, failed: 1})
+      expect(command.call["steps"].last["reason"]).to start_with("1 archived run could not be summarised (see")
+    end
+  end
+
+  context "when the summary file can't be written" do
+    let(:summaries_impl) { -> { raise Workspace::Error, "could not write /s/runs-summary.jsonl (No space left on device)" } }
+
+    it "fails the step with that reason and keeps the earlier steps' results" do
+      result = command.call
+      expect(result["steps"].last).to include("outcome" => "failed", "reason" => "could not write /s/runs-summary.jsonl (No space left on device)")
+      expect(result["steps"].first(3).map { |step| step["outcome"] }).to eq(%w[ok ok ok])
     end
   end
 

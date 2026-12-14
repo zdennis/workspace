@@ -290,11 +290,25 @@ module Workspace
     end
 
     # Copies of each attempt's prompt, check log and outputs, one directory per run, kept while the run's
-    # archive entry is (see {WorkflowEvidence}).
+    # archive entry is, unless `workflows.archive.keep_evidence` prunes it first (see {WorkflowEvidence}).
     #
     # @return [String] path to the directory holding workflow evidence
     def workflow_evidence_dir
       File.join(state_dir, ".workflows", "evidence")
+    end
+
+    # One summary line per finished run, appended and never rewritten (see {WorkflowRunSummaryLog}).
+    #
+    # @return [String] path to `runs-summary.jsonl`
+    def workflow_runs_summary_path
+      File.join(state_dir, ".workflows", "runs-summary.jsonl")
+    end
+
+    # The lock the keeper takes, without waiting, while it prunes the archive (see {WorkflowArchiveKeeper}).
+    #
+    # @return [String] path to `archive-prune.lock`
+    def workflow_archive_prune_lock_path
+      File.join(state_dir, ".workflows", "archive-prune.lock")
     end
 
     # The record of the last sweep pass and the last unfiltered one.

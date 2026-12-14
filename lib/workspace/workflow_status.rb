@@ -125,8 +125,8 @@ module Workspace
     # @return [Hash] "runs" (see {#run}) and "warnings" (strings): a run file that can't
     #   be read or shown is left out of "runs" and named in a warning
     def runs(workspace: nil, all: false, going: false, since: nil)
-      finished = (all || since) ? @store.finished : []
-      stored = @store.going + finished_within(finished, going: going, since: since)
+      finished = (!going && (all || since)) ? @store.finished : []
+      stored = @store.going + finished_within(finished, since: since)
       stored = stored.select { |run| run.workspace == workspace } if workspace
       present_all(stored)
     end
@@ -144,7 +144,7 @@ module Workspace
     # @param since [Time, nil] as {#runs}
     # @return [Hash] "runs" and "warnings", as {#runs}
     def in_project(project, going: false, since: nil)
-      stored = @store.going + finished_within(@store.finished, going: going, since: since)
+      stored = @store.going + (going ? [] : finished_within(@store.finished, since: since))
       present_all(stored.select { |run| in_project?(run, project) })
     end
 
@@ -316,9 +316,8 @@ module Workspace
       @downtime&.spans(@clock.call) || []
     end
 
-    # The finished runs that `going:` and `since:` keep, chosen before any run is presented.
-    def finished_within(finished, going:, since:)
-      return [] if going
+    # The finished runs that `since:` keeps, chosen before any run is presented.
+    def finished_within(finished, since:)
       return finished unless since
 
       finished.select { |run| ended_since?(run, since) }

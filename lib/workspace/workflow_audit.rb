@@ -18,7 +18,11 @@ module Workspace
   # check log or review verdict's source in the checkout is also compared with the copy (`source`: `same`, `differs`,
   # `gone`, `outside`); that is a note, because a cancelled check can legitimately keep writing its log.
   # The run file is the trust root: an edit to both a copy and its recorded hash is not detected.
+  # So is the marker that says the evidence was pruned: with it, a copy that is gone is not a mismatch.
   class WorkflowAudit
+    # Status of an entry whose copy is gone because the run's evidence was pruned; it is not a mismatch.
+    PRUNED = "pruned"
+
     # Statuses meaning the copy no longer holds what was recorded.
     MISMATCHES = %w[changed missing replaced].freeze
 
@@ -35,25 +39,27 @@ module Workspace
 
     # @param run [WorkflowRun, Hash{String=>Object}] a stored run, going or finished
     # @param step [String, nil] only this step's attempts
+    # @param evidence_pruned_at [String, nil] when the run's evidence was pruned (ISO 8601); an entry whose copy
+    #   is gone is then `pruned` (reason `evidence_pruned`), not `missing`
     # @return [Hash{String=>Object}] `"files"`, one row per recorded entry (`step`, `attempt`, `name`, `kind`,
     #   `source`, `status`, `reason`, `recorded_sha256`, `now_sha256`, `bytes`, `source_status`), `"without_evidence"`
     #   (`{step, attempt}` of each attempt with no `evidence` key, as in a run stored before it existed),
-    #   `"counts"` (rows per status), `"clean"` (no copy mismatched) and `"directory"`
+    #   `"counts"` (rows per status), `"clean"` (no copy mismatched), `"directory"` and `"evidence_pruned_at"`
     # @raise [Workspace::Error] code `unknown_step` when +step+ is not one of the run's steps
-    def read(run, step: nil)
+    def read(run, step: nil, evidence_pruned_at: nil)
       run = WorkflowRun.from_h(run)
       rows = @attempts.read(run, step: step)["attempts"]
       files = []
       without = []
       rows.each do |row|
         if row["evidence"].is_a?(Array)
-          row["evidence"].grep(Hash).each { |entry| files << check(run, row, entry) }
+          row["evidence"].grep(Hash).each { |entry| files << check(run, row, entry, evidence_pruned_at) }
         else
           without << {"step" => row["step"], "attempt" => row["attempt"]}
         end
       end
       counts = files.map { |each| each["status"] }.tally
-      {"directory" => directory(run), "files" => files, "without_evidence" => without, "counts" => counts,
+      {"directory" => directory(run), "evidence_pruned_at" => evidence_pruned_at, "files" => files, "without_evidence" => without, "counts" => counts,
        "clean" => (counts.keys & MISMATCHES).empty?}
     end
 
@@ -64,7 +70,7 @@ module Workspace
       RunLiveness::ID_PATTERN.match?(id) ? File.join(@dir, id) : nil
     end
 
-    def check(run, row, entry)
+    def check(run, row, entry, pruned_at)
       result = {"step" => row["step"], "attempt" => row["attempt"], "name" => entry["name"], "kind" => entry["kind"],
                 "source" => entry["source"], "status" => nil, "reason" => nil, "recorded_sha256" => entry["sha256"],
                 "now_sha256" => nil, "bytes" => nil, "source_status" => nil}
@@ -80,7 +86,9 @@ module Workspace
             result.merge("status" => "too_large", "reason" => entry["budget"] ? "budget" : "size", "bytes" => entry["bytes"])
       end
       return result.merge("status" => "changed", "reason" => "no_recorded_hash") unless entry["sha256"].is_a?(String)
-      result.merge(compare(run, entry)).tap { |each| each["source_status"] = source_status(run, entry) }
+      found = compare(run, entry)
+      found = {"status" => PRUNED, "reason" => "evidence_pruned"} if found["status"] == "missing" && pruned_at
+      result.merge(found).tap { |each| each["source_status"] = source_status(run, entry) }
     end
 
     # An entry that says nothing was kept, yet a copy is there: {WorkflowEvidence} renames a copy into place only

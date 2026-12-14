@@ -160,6 +160,14 @@ RSpec.describe Workspace::Config do
     end
   end
 
+  describe "#workflow_runs_summary_path" do
+    it "sits in the dotted .workflows directory of the state dir" do
+      config = described_class.new
+
+      expect(config.workflow_runs_summary_path).to eq(File.join(config.state_dir, ".workflows", "runs-summary.jsonl"))
+    end
+  end
+
   describe "#workflow_runs_dir" do
     it "sits under a dotted directory of the state dir, where no workspace name can be" do
       config = described_class.new

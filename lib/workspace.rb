@@ -374,6 +374,9 @@ require_relative "workspace/workflow_status"
 require_relative "workspace/workflow_needs_me"
 require_relative "workspace/workflow_run_loader"
 require_relative "workspace/workflow_stats"
+require_relative "workspace/workflow_run_summary"
+require_relative "workspace/workflow_run_summary_log"
+require_relative "workspace/workflow_archive_keeper"
 require_relative "workspace/workflow_trace"
 require_relative "workspace/workflow_graph"
 require_relative "workspace/workflow_graph_text"
@@ -991,7 +994,9 @@ module Workspace
     pane_locator = PaneLocator.new(tmux: tmux)
     pane_bindings = PaneBindings.new(path: config.pane_bindings_path, logger: logger, error_output: error_output)
     workflow_evidence = WorkflowEvidence.new(dir: config.workflow_evidence_dir)
-    workflow_store = WorkflowRunStore.new(dir: config.workflow_runs_dir, archive_dir: config.workflow_archive_dir, evidence: workflow_evidence, event_errors_path: config.workflow_event_errors_path)
+    workflow_archive_keeper = nil # built below over the run loader, which reads the store built here
+    workflow_store = WorkflowRunStore.new(dir: config.workflow_runs_dir, archive_dir: config.workflow_archive_dir,
+      after_archive: ->(run) { workflow_archive_keeper&.call(run) }, event_errors_path: config.workflow_event_errors_path)
     binding_command = Commands::Binding.new(bindings: pane_bindings, locator: pane_locator, tmux: tmux, output: output, runs: workflow_store)
     main_agent = MainAgent.new(project_config: project_config, agent_commands: agent_commands)
     lineage = WorkspaceLineage.new(rev_parse: git.method(:path_of))
@@ -1157,6 +1162,10 @@ module Workspace
       source_installer: library_source_installer)
     instructions_command = Commands::Instructions.new(composer: instruction_composer, bindings: binding_command, output: output)
     workflow_run_loader = WorkflowRunLoader.new(store: workflow_store)
+    workflow_archive_keeper = WorkflowArchiveKeeper.new(store: workflow_store, loader: workflow_run_loader,
+      summary_log: WorkflowRunSummaryLog.new(path: config.workflow_runs_summary_path), evidence: workflow_evidence,
+      limits: -> { workflow_config.archive_limits }, event_log: event_log, lock_path: config.workflow_archive_prune_lock_path,
+      workspace_version: VERSION, error_output: error_output)
     workflow_stats = WorkflowStats.new(store: workflow_store, loader: workflow_run_loader)
     workflow_compare = WorkflowCompare.new(loader: workflow_run_loader)
     daemon_command = Commands::Daemon.new(config: config, project_config: project_config, ensure_agent: ensure_agent_command, version_client: agent_snapshot_client, stopper: agent_daemon_stopper,
@@ -1293,6 +1302,7 @@ module Workspace
       Commands::Workflow.new(
         watch_loop: watch_loop,
         infra_retry: workflow_infra_retry,
+        archive_keeper: workflow_archive_keeper,
         source_installer: workflow_source_installer,
         workflow_config: workflow_config,
         branch_inputs: branch_inputs,

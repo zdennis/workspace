@@ -42,7 +42,7 @@ module Workspace
     # @param include [#call, nil] see {WorkflowRunLoader#load}
     # @return [Hash{String=>Object}] "runs" (read), "stored" (runs of this workflow before narrowing to +runs+),
     #   "unreadable" (stats' figure: the whole store's unreadable files plus runs of the wrong shape), "undated",
-    #   "enough" (runs >= {MIN_RUNS}), "hot_steps" (stats' step rows plus "retry_run_ids", "resume_run_ids" and
+    #   "evidence_pruned" (how many of the runs read had their evidence pruned), "enough" (runs >= {MIN_RUNS}), "hot_steps" (stats' step rows plus "retry_run_ids", "resume_run_ids" and
     #   "token_run_ids"; ranked by retry runs, median, then tokens when enough), "themes" and "observations" (rows of
     #   "step", "reviewer", "verdict", "problem", "count" and "run_ids"; a theme spans {THEME_MIN_RUNS} distinct runs
     #   or more), "failures" and "holds" (rows of "step", "code", "count", "run_ids") and "effects" (compare results
@@ -60,6 +60,7 @@ module Workspace
       themes, observations = rejections(found[:rejections]).partition { |row| row["run_ids"].size >= THEME_MIN_RUNS }
       {"runs" => stats["runs"], "stored" => stored, "unreadable" => stats["unreadable"], "undated" => stats["undated"], "enough" => enough,
        "hot_steps" => hot_steps(stats["steps"], found, enough), "themes" => themes, "observations" => observations,
+       "evidence_pruned" => kept.count { |each| @loader.evidence_pruned?(each) },
        "failures" => coded(found[:failures]), "holds" => coded(found[:holds]),
        "effects" => effects(workflow, narrowed, found[:packs], resumes)}
     end

@@ -5245,6 +5245,26 @@ RSpec.describe Workspace::Commands::Workflow do
       expect(output.string).to include("CHANGED", "recorded aaaaaaaaaaaa, now bbbbbbbbbbbb; checkout copy differs", "No evidence recorded (the attempt predates it): x 2", "Evidence kept in /e/wr_2611010900abcd/")
     end
 
+    it "says when the evidence was pruned and which key sets it, and keeps the exit code 0" do
+      pruned_row = row.merge("status" => "pruned", "reason" => "evidence_pruned", "now_sha256" => nil, "source_status" => nil)
+      allow(audit_reader).to receive(:read).and_return("files" => [pruned_row], "without_evidence" => [], "counts" => {"pruned" => 1}, "clean" => true, "directory" => "/e/wr_2611010900abcd", "evidence_pruned_at" => "2026-12-01T00:00:00Z")
+      allow(real_store).to receive(:evidence_pruned_at).with("wr_2611010900abcd").and_return("2026-12-01T00:00:00Z")
+
+      expect(audit_command.audit(run: "wr_2611010900abcd")).to eq(exit_code: 0)
+
+      expect(output.string).to include("PRUNED", "No copy that is left differs from its record.", "The evidence was pruned at 2026-12-01T00:00:00Z; workflows.archive.keep_evidence sets how many runs keep theirs.")
+      expect(output.string).not_to include("Evidence kept in")
+      expect(audit_reader).to have_received(:read).with(anything, step: nil, evidence_pruned_at: "2026-12-01T00:00:00Z")
+    end
+
+    it "puts evidence_pruned_at in the json document, null when not pruned" do
+      allow(audit_reader).to receive(:read).and_return("files" => [], "without_evidence" => [], "counts" => {}, "clean" => true, "directory" => nil, "evidence_pruned_at" => nil)
+
+      audit_command.audit(run: "wr_2611010900abcd", json: true)
+
+      expect(JSON.parse(output.string)).to include("evidence_pruned_at" => nil)
+    end
+
     it "shows the reason, not a question mark, for a copy it could not hash" do
       allow(audit_reader).to receive(:read).and_return("files" => [row.merge("now_sha256" => nil, "reason" => "too_large", "source_status" => nil)], "without_evidence" => [], "counts" => {"changed" => 1}, "clean" => false, "directory" => nil)
 
@@ -5436,10 +5456,11 @@ RSpec.describe Workspace::Commands::Workflow do
       expect(JSON.parse(output.string)["runs"].map { |row| row["workspace"] }).to eq(["api"])
     end
 
-    it "leaves a finished run of a project out" do
+    it "leaves a finished run of a project out, without reading the archive" do
       create(workspace: "app", reason: failed("a", "2026-10-04T12:22:00Z"))
       create(workspace: "app", state: "completed", reason: failed("old", "2026-10-04T12:00:00Z"))
       project = Struct.new(:name, :members).new("app", [Struct.new(:workspace).new("app")])
+      expect(store).not_to receive(:finished)
       command.status(scope: Workspace::StatusScope::Scope.new(kind: :needs_me, project: project), json: true)
       expect(JSON.parse(output.string)["runs"].map { |row| row["run"] }).to eq(["wr_1"])
     end
@@ -5604,6 +5625,26 @@ RSpec.describe Workspace::Commands::Workflow do
       allow(store).to receive(:run).with("wr_t").and_return(Workspace::WorkflowRun.from_h(run_hash))
       allow(store).to receive(:events).and_return(page)
       allow(store).to receive(:event_errors).with("wr_t").and_return([])
+      allow(store).to receive(:evidence_pruned_at).with("wr_t").and_return(nil)
+    end
+
+    it "warns that the evidence was pruned, in text and json, and changes nothing else" do
+      trace_command.trace(run: "wr_t", json: true)
+      plain = JSON.parse(output.string)
+      output.truncate(0)
+      output.rewind
+      allow(store).to receive(:evidence_pruned_at).with("wr_t").and_return("2026-12-01T00:00:00Z")
+
+      trace_command.trace(run: "wr_t", json: true)
+      pruned = JSON.parse(output.string)
+      output.truncate(0)
+      output.rewind
+      trace_command.trace(run: "wr_t")
+
+      expect(plain["warnings"].map { |each| each["code"] }).not_to include("evidence_pruned")
+      expect(pruned["warnings"].map { |each| each["code"] }).to include("evidence_pruned")
+      expect(pruned.slice("transitions", "spans", "totals")).to eq(plain.slice("transitions", "spans", "totals"))
+      expect(output.string).to include("Warning: The run's evidence was pruned at 2026-12-01T00:00:00Z; workflows.archive.keep_evidence sets how many runs keep theirs.")
     end
 
     it "prints a line per row, then the totals" do
@@ -5736,7 +5777,19 @@ RSpec.describe Workspace::Commands::Workflow do
 
     it "prints the header with runs read, runs stored and the store note" do
       insights_command.insights(workflow: "flow", runs: 20)
-      expect(output.string.lines.first).to eq("Insights for flow: 4 runs read, of 9 matching runs stored. The store as a whole keeps only the newest 200 finished runs, so older ones are gone.\n")
+      expect(output.string.lines.first).to eq("Insights for flow: 4 runs read, of 9 matching runs stored. The store as a whole keeps only the newest finished runs (`workflows.archive.keep_runs`), so older ones are gone.\n")
+    end
+
+    it "prints one line when runs had their evidence pruned, and none otherwise" do
+      insights_command.insights(workflow: "flow", runs: 20)
+      expect(output.string).not_to include("evidence pruned")
+      output.truncate(0)
+      output.rewind
+
+      allow(reader).to receive(:read).and_return(result.merge("evidence_pruned" => 2))
+      insights_command.insights(workflow: "flow", runs: 20)
+
+      expect(output.string).to include("2 of these runs had their evidence pruned; workflows.archive.keep_evidence sets how many runs keep theirs.")
     end
 
     it "passes the run count, window and scope filter to the reader" do
@@ -6275,6 +6328,60 @@ RSpec.describe Workspace::Commands::Workflow do
       expect { command.validate(path: path) }.to raise_error(Workspace::Error) { |e|
         expect(e.details["problems"].join).not_to include("steps/ directory")
       }
+    end
+  end
+  describe "#backfill_summaries" do
+    let(:keeper) { instance_double(Workspace::WorkflowArchiveKeeper, summary_path: "/state/.workflows/runs-summary.jsonl") }
+    let(:backfill_command) do
+      described_class.new(lint: nil, catalog: catalog, engine: engine, status: status, store: store, panes: panes, files: nil, run_files: nil, archive_keeper: keeper, process_tree: process_tree, lock_holder: lock_holder, output: output)
+    end
+
+    it "prints the counts and the path, and exits 0 when every run has a line" do
+      allow(keeper).to receive(:backfill).and_return(added: 3, present: 5, unreadable: 0, failed: 0, unsummarised: [])
+
+      result = backfill_command.backfill_summaries
+
+      expect(output.string).to eq("Run summaries: 3 added, 5 already there. File: /state/.workflows/runs-summary.jsonl\n")
+      expect(result).to include(exit_code: 0, status: "ok", added: 3, present: 5)
+    end
+
+    it "says in plain words what could not be summarised, and exits 3" do
+      allow(keeper).to receive(:backfill).and_return(added: 0, present: 1, unreadable: 2, failed: 1, unsummarised: %w[wr_1 wr_2 wr_3])
+
+      result = backfill_command.backfill_summaries
+
+      expect(output.string).to include("2 finished runs could not be read, so they have no summary line. Delete or repair their files in archive/ next to that file.")
+      expect(output.string).to include("1 finished run could not be summarised: the line could not be built, or only a damaged line is in the file (delete that line, then run this again).")
+      expect(output.string).to include("Not summarised: wr_1, wr_2, wr_3\n")
+      expect(result).to include(exit_code: 3, status: "partial")
+    end
+
+    it "names the first five runs that could not be summarised and counts the rest" do
+      allow(keeper).to receive(:backfill).and_return(added: 0, present: 0, unreadable: 7, failed: 0, unsummarised: (1..7).map { |n| "wr_#{n}" })
+
+      backfill_command.backfill_summaries
+
+      expect(output.string).to include("Not summarised: wr_1, wr_2, wr_3, wr_4, wr_5 and 2 more (--json lists them all)\n")
+    end
+
+    it "prints one document with the counts, the status and the path under --json" do
+      allow(keeper).to receive(:backfill).and_return(added: 0, present: 1, unreadable: 0, failed: 1, unsummarised: ["wr_1"])
+
+      backfill_command.backfill_summaries(json: true)
+
+      expect(JSON.parse(output.string)).to eq("schema_version" => 1, "ok" => true, "status" => "partial", "added" => 0, "present" => 1,
+        "unreadable" => 0, "failed" => 1, "unsummarised" => ["wr_1"], "path" => "/state/.workflows/runs-summary.jsonl")
+    end
+
+    it "lets the error of an unwritable file through, and prints nothing" do
+      allow(keeper).to receive(:backfill).and_raise(Workspace::Error, "could not write /x (denied)")
+
+      expect { backfill_command.backfill_summaries }.to raise_error(Workspace::Error, "could not write /x (denied)")
+      expect(output.string).to eq("")
+    end
+
+    it "says so when no keeper was wired" do
+      expect { command.backfill_summaries }.to raise_error(Workspace::Error, /no archive keeper was wired/)
     end
   end
 end

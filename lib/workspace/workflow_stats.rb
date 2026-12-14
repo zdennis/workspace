@@ -3,7 +3,7 @@ require "time"
 module Workspace
   # Reads the run files of one workflow, going and finished, into the per-step figures `workflow stats`
   # shows. It reads and writes nothing else: no lock, no daemon, no tmux. A run archived earlier shows only
-  # what its file kept, and the archive holds the newest {WorkflowRunStore::ARCHIVE_LIMIT} runs, so a long
+  # what its file kept, and the archive holds the newest finished runs (`workflows.archive.keep_runs`), so a long
   # window may cover fewer runs than were made.
   #
   # An attempt is counted by its stored `outcome`:

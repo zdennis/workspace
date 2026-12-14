@@ -23,6 +23,9 @@ module Workspace
 
     UNSAFE = /[^A-Za-z0-9._-]/
 
+    # The files a reflection writes; pruning keeps them.
+    KEPT = %w[reflection.md reflection.prompt.md].freeze
+
     # A copy's stored name must be a plain file name.
     NAME = /\A[A-Za-z0-9][A-Za-z0-9._-]*\z/
 
@@ -165,14 +168,55 @@ module Workspace
     # Removes a finished run's evidence directory.
     #
     # @param id [String] a run id
-    # @return [void]
+    # @return [Boolean] whether nothing is left there; false for an id that is not a run id
     def remove(id)
-      FileUtils.rm_rf(File.join(@dir, id)) if id.is_a?(String) && RunLiveness::ID_PATTERN.match?(id)
+      return false unless id.is_a?(String) && RunLiveness::ID_PATTERN.match?(id)
+      directory = File.join(@dir, id)
+      FileUtils.rm_rf(directory)
+      !File.exist?(directory) && !File.symlink?(directory)
+    rescue SystemCallError
+      false
+    end
+
+    # Whether the run's evidence directory (a real directory, never a link) holds anything besides the
+    # reflection's two files, which are matched by exact name: a step named `reflection` has copies that
+    # start the same way.
+    #
+    # @param id [String] a run id
+    # @return [Boolean] false for an id that is not a run id
+    def prunable?(id)
+      directory = real_directory(id)
+      !directory.nil? && Dir.children(directory).any? { |name| !KEPT.include?(name) }
+    rescue SystemCallError
+      false
+    end
+
+    # Removes everything in the run's evidence directory but the reflection's two files, and the directory
+    # too once it is empty. {#remove} still deletes it all.
+    #
+    # @param id [String] a run id
+    # @return [void]
+    def prune(id)
+      directory = real_directory(id)
+      return unless directory
+      Dir.children(directory).each do |name|
+        FileUtils.rm_rf(File.join(directory, name)) unless KEPT.include?(name)
+      end
+      Dir.rmdir(directory) if Dir.empty?(directory)
     rescue SystemCallError
       nil
     end
 
     private
+
+    # The run's evidence directory when its id is a run id and the path is a real directory, else nil.
+    def real_directory(id)
+      return unless id.is_a?(String) && RunLiveness::ID_PATTERN.match?(id)
+      directory = File.join(@dir, id)
+      directory if File.lstat(directory).directory?
+    rescue SystemCallError
+      nil
+    end
 
     def base(step_id, attempt)
       "#{safe(step_id)}.#{attempt["n"].to_i}"

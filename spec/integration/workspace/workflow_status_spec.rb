@@ -1394,6 +1394,14 @@ RSpec.describe Workspace::WorkflowStatus do
       allow(snapshot_client).to receive(:fetch).and_return("panes" => [])
     end
 
+    it "reads no finished run with going, at either scope" do
+      create(workspace: "app", bound: false)
+      expect(store).not_to receive(:finished)
+
+      expect(status.in_project(project, going: true)["runs"].map { |run| run["id"] }).to eq(["wr_1"])
+      expect(status.runs(all: true, going: true)["runs"].map { |run| run["id"] }).to eq(["wr_1"])
+    end
+
     it "drops finished runs with going, and runs that ended before since, without presenting them" do
       create(workspace: "app", bound: false)
       create(workspace: "app", bound: false)

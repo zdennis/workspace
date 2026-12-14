@@ -147,7 +147,7 @@ module Workspace
       copy = text && @evidence.copy_path(found.run.id, found.entry["name"]).first
       reason, why = refusal(found)
       refuse(found, reason, why, copy: copy) if reason
-      refuse(found, unread, READ_PROBLEMS.fetch(unread, unread)) unless text
+      refuse(found, unread, read_problem(found, unread)) unless text
       compared = compare_checkout(found)
       refuse(found, "checkout_differs", "the file in the checkout, #{shown(found.file)}, is not what the step passed with", copy: copy, file: found.file) if compared == :differs
       origin = {"type" => "run", "run_id" => found.run.id, "step" => found.step_id, "attempt" => found.attempt.n}
@@ -166,6 +166,15 @@ module Workspace
         @catalog.find(id, project: project)
       end
       WorkQueueTaskList.parse(text, label: label, origin: origin, find_workflow: find_workflow)
+    end
+
+    # The sentence for a copy that could not be read. A copy that is gone from a run whose evidence was pruned says so,
+    # and names the key that sets how many runs keep theirs.
+    def read_problem(found, unread)
+      if %w[missing no_evidence_directory].include?(unread) && @run_store.evidence_pruned_at(found.run.id)
+        return "the copy kept of it was pruned with the run's evidence (see `workflows.archive.keep_evidence`)"
+      end
+      READ_PROBLEMS.fetch(unread, unread)
     end
 
     # One byte past the limit is enough for the parser to refuse the list. Opened without blocking, so a named pipe

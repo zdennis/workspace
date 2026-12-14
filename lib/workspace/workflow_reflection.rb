@@ -33,14 +33,15 @@ module Workspace
     # @param run [Workspace::WorkflowRun, Hash{String=>Object}] a stored, finished run
     # @param evidence_dir [String] the evidence directory ({Config#workflow_evidence_dir}); the agent writes
     #   `<evidence_dir>/<run id>/reflection.md`
+    # @param evidence_pruned_at [String, nil] when the run's evidence was pruned (ISO 8601), if it was
     # @return [String] the Markdown instructions
     # @raise [ArgumentError] when the run id is not a valid run id
-    def compose(run, evidence_dir:)
+    def compose(run, evidence_dir:, evidence_pruned_at: nil)
       run = WorkflowRun.from_h(run)
       raise ArgumentError, "not a run id" unless run.id.is_a?(String) && RunLiveness::ID_PATTERN.match?(run.id)
       rows = @attempts.read(run)["attempts"]
       target = File.join(evidence_dir, run.id.to_s, "reflection.md")
-      [header(run), steps_section(rows), files_section(run, rows, evidence_dir), data_section(run, rows, evidence_dir), closing(target)]
+      [header(run), pruned_note(evidence_pruned_at), steps_section(rows), files_section(run, rows, evidence_dir), data_section(run, rows, evidence_dir), closing(target)]
         .reject(&:empty?).join("\n\n") + "\n"
     end
 
@@ -52,6 +53,11 @@ module Workspace
         "Workflow: #{esc(run.workflow)}#{" (definition #{esc(version)})" unless version.empty?}",
         "Final state: #{esc(run.state)}#{" (#{esc(reason_code(run.reason_for(run.current)))})" if reason_code(run.reason_for(run.current))}"]
       lines.join("\n")
+    end
+
+    def pruned_note(pruned_at)
+      return "" unless pruned_at
+      "Note: the logs and write-ups of this run were pruned on #{esc(pruned_at)}. Their absence below is not a finding."
     end
 
     def reason_code(reason)

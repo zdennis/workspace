@@ -225,23 +225,24 @@ module Workspace
         raise Error, "workflow is not available: no workflow command was wired" unless @workflow_command
         learn_verb = args.shift if subcommand == "learn"
         if subcommand == "learn"
-          raise UsageError, "workflow learn needs a verb: reflect (see `workspace workflow learn reflect --help`)." if learn_verb.nil?
-          raise UsageError, "Unknown workflow learn verb: #{learn_verb}. Run 'workspace workflow learn --help'." unless learn_verb == "reflect"
+          raise UsageError, "workflow learn needs a verb: reflect or backfill (see `workspace workflow learn reflect --help`)." if learn_verb.nil?
+          raise UsageError, "Unknown workflow learn verb: #{learn_verb}. Use reflect or backfill (see `workspace workflow learn reflect --help`)." unless %w[reflect backfill].include?(learn_verb)
         end
         subject = args.shift
+        raise UsageError, "workflow learn backfill takes no RUN; it looks at every archived run." if learn_verb == "backfill" && subject
         source_path = args.shift if %w[add update].include?(subcommand)
         start_ref = args.shift if subcommand == "start"
         render_step = args.shift if %w[render check].include?(subcommand)
-        raise UsageError, "Unexpected argument: #{args.first}. Run 'workspace workflow #{"learn " if subcommand == "learn"}--help'." if args.any?
+        raise UsageError, "Unexpected argument: #{args.first}. Run 'workspace workflow #{"learn #{learn_verb} " if subcommand == "learn"}--help'." if args.any?
         subject ||= default_subject(subcommand, options)
-        needs = {"graph" => "an ID (see `workspace workflow show`)", "validate" => "a PATH, or - for stdin", "add" => "an ID and a PATH (or - for stdin)", "update" => "an ID and a PATH (or - for stdin)", "remove" => "an ID (see `workspace workflow show`)", "edit" => "an ID (see `workspace workflow show`)", "run" => "an ID (see `workspace workflow show`) or --file PATH", "render" => "an ID and a STEP (see `workspace workflow show ID`)", "simulate" => "an ID (see `workspace workflow show`)", "check" => "an ID and a STEP (see `workspace workflow show ID`)", "events" => "a RUN id", "files" => "a RUN id", "attempts" => "a RUN id", "trace" => "a RUN id (see `workspace workflow status`)", "audit" => "a RUN id", "stats" => "a workflow ID (see `workspace workflow show`)", "compare" => "a workflow ID (see `workspace workflow show`)", "insights" => "a workflow ID (see `workspace workflow show`)", "learn" => "a RUN id (see `workspace workflow status`)", "resume" => "a RUN id", "cancel" => "a RUN id", "pause" => "a RUN id", "unpause" => "a RUN id", "approve" => "a RUN id",
+        needs = {"graph" => "an ID (see `workspace workflow show`)", "validate" => "a PATH, or - for stdin", "add" => "an ID and a PATH (or - for stdin)", "update" => "an ID and a PATH (or - for stdin)", "remove" => "an ID (see `workspace workflow show`)", "edit" => "an ID (see `workspace workflow show`)", "run" => "an ID (see `workspace workflow show`) or --file PATH", "render" => "an ID and a STEP (see `workspace workflow show ID`)", "simulate" => "an ID (see `workspace workflow show`)", "check" => "an ID and a STEP (see `workspace workflow show ID`)", "events" => "a RUN id", "files" => "a RUN id", "attempts" => "a RUN id", "trace" => "a RUN id (see `workspace workflow status`)", "audit" => "a RUN id", "stats" => "a workflow ID (see `workspace workflow show`)", "compare" => "a workflow ID (see `workspace workflow show`)", "insights" => "a workflow ID (see `workspace workflow show`)", "learn" => ((learn_verb == "reflect") ? "a RUN id (see `workspace workflow status`)" : nil), "resume" => "a RUN id", "cancel" => "a RUN id", "pause" => "a RUN id", "unpause" => "a RUN id", "approve" => "a RUN id",
                  "reject" => "a RUN id", "advance" => "a RUN id"}[subcommand]
         needs = nil if subcommand == "run" && options[:file]
         raise UsageError, "workflow #{subcommand} needs #{needs}." if needs && (subject.nil? || (%w[add update].include?(subcommand) && source_path.nil?) || (%w[render check].include?(subcommand) && render_step.nil?))
 
-        raise UsageError, "--agent is for `workflow learn reflect RUN`." if options[:agent] && subcommand != "learn"
+        raise UsageError, "--agent is for `workflow learn reflect RUN`." if options[:agent] && (subcommand != "learn" || learn_verb != "reflect")
         if subcommand == "learn" && (used = options.except(:json, :agent, :help).select { |_, v| v && v != [] }).any?
-          raise UsageError, "workflow learn reflect takes only --agent KIND and --json (not --#{used.keys.first.to_s.tr("_", "-")}). Run 'workspace workflow learn reflect --help'."
+          raise UsageError, "workflow learn #{learn_verb} takes only #{"--agent KIND and " if learn_verb == "reflect"}--json (not --#{used.keys.first.to_s.tr("_", "-")}). Run 'workspace workflow learn #{learn_verb} --help'."
         end
         raise UsageError, "--format is for `workflow graph ID`." if options[:format] && subcommand != "graph"
         raise UsageError, "--run is for `workflow graph ID`." if options[:graph_run] && subcommand != "graph"
@@ -395,6 +396,11 @@ module Workspace
           result = @workflow_command.insights(workflow: subject, runs: runs, last: last, last_text: options[:last], scope: scope, json: options[:json])
           invocation.exit_handler.exit(result[:exit_code]) unless result[:exit_code].zero?
         when "learn"
+          if learn_verb == "backfill"
+            result = @workflow_command.backfill_summaries(json: options[:json])
+            invocation.exit_handler.exit(result[:exit_code]) unless result[:exit_code].zero?
+            return
+          end
           raise Error, "workflow learn is not available: no workflow reflect command was wired" unless @workflow_reflect_command
           @workflow_reflect_command.call(run: subject, agent: options[:agent], json: options[:json])
         when "audit"

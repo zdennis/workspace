@@ -95,6 +95,9 @@ New per-file detail goes there, never here.
 - `lib/workspace/workflow_graph_states.rb` — Marks a workflow graph model with one run's node states, pass counts and loop counts.
 - `lib/workspace/workflow_graph_now.rb` — Builds the `now` block of `workflow graph --run --json` from a status row and a run: since, reason, who waits, attempts.
 - `lib/workspace/workflow_run_loader.rb` — The run loading `workflow stats` and `compare` share.
+- `lib/workspace/workflow_run_summary.rb` — Turns a finished run into its one permanent summary line: ids, hashes, codes, times and counts.
+- `lib/workspace/workflow_run_summary_log.rb` — The append-only `runs-summary.jsonl`: adds each run's summary line once, under its own lock.
+- `lib/workspace/workflow_archive_keeper.rb` — After a run ends: appends its summary line, then prunes the archive by file time, deleting only runs whose line is proven.
 - `lib/workspace/workflow_compare.rb` — `workflow compare`: groups a workflow's runs by definition or pack version.
 - `lib/workspace/workflow_insights.rb` — Joins stats, compare and run hashes into the sections `workflow insights` prints: hot steps, review themes, failures, holds and effects.
 - `lib/workspace/workflow_audit.rb` — Checks recorded evidence against its stored copies.
@@ -131,7 +134,7 @@ New per-file detail goes there, never here.
 - `lib/workspace/library_source_fetcher.rb` — Gets the files of one `library.sources` entry: one body file per entry of each library kind.
 - `lib/workspace/library_source_installer.rb` — Installs the `library.sources` entries into the global library: checks every entry first, refuses a bad or conflicting source whole, writes the rest, removes what a source dropped.
 - `lib/workspace/workflow_source_fetcher.rb` — Gets the files of one `workflows.sources` entry.
-- `lib/workspace/workflow_source_installer.rb` — Installs the `workflows.sources` entries: fetches each one into a staging directory (a local one is read in place), checks every `.yml` file in it through {WorkflowDefinition.parse} against a staged {WorkflowCatalog} whose layers are in the order a.
+- `lib/workspace/workflow_source_installer.rb` — Installs the `workflows.sources` entries: stages each one, checks every `.yml` file in it and refuses a source with any bad file whole.
 
 ### Agent daemon (`docs/architecture/agentd.md`)
 
@@ -332,7 +335,7 @@ New per-file detail goes there, never here.
 - `lib/workspace/commands/lock.rb` — Coordinates agents sharing a resource (first: edits to a shared worktree) through one flock-guarded lock store per repository.
 - `lib/workspace/commands/plan_task.rb` — `workspace plan task add|set-state|set-title|move`: changes one task line of a workspace's plan so people, agents and the app need not edit the Markdown by hand.
 - `lib/workspace/commands/spine_init.rb` — `spine init`: copies a spine template (a library entry of kind `spine`) into the `spine/` folder of a workspace's notes directory, filling `{{WORKSPACE}}`, `{{BRANCH}}` and `{{TITLE}}`.
-- `lib/workspace/goal_state.rb` — The goal's one `state`, who it waits on and the event that moves it on, from reads that already exist: the plan's own state ({Workspace::PlanState}, in the snapshot member's `plan.state`), the run's reason and flags ({Workspace::WorkflowStatus}), the pane's state.
+- `lib/workspace/goal_state.rb` — The goal's one `state`, who it waits on and the event that moves it on, worked out from the plan, run and pane states.
 - `lib/workspace/goal_levels.rb` — Picks a goal's stage, pane, turn and step from a snapshot member, its run and its plan.
 - `lib/workspace/lock_audit_log.rb` — Append-only audit log for one lock namespace, written to `locks.jsonl` next to that namespace's `locks.json`.
 - `lib/workspace/lock_enforcer.rb` — Denies an Edit/Write/MultiEdit/NotebookEdit tool call when this namespace's `edit` lock is held by another agent, and releases every lock this agent holds when its session ends or is cleared.
@@ -340,7 +343,7 @@ New per-file detail goes there, never here.
 - `lib/workspace/plan_progress_watcher.rb` — Watches one workspace's plan file and records `plan_progress` in the event log when its `## Tasks` checklist changes, however the file was edited (a plan verb, an agent, an editor).
 - `lib/workspace/spine_config.rb` — Reads `spine.template` and `spine.auto`, as written by `workspace config set`: which spine template `spine init` and `start` use, and whether `start` runs `spine init` on its own.
 - `lib/workspace/spine_evaluator.rb` — The verdict on a workspace's stages: a port of the app's `src/core/spine/model.ts`, so the CLI and the app judge a stage alike.
-- `lib/workspace/spine_facts.rb` — What a workspace's stages are judged against: the plan file, the branch against its upstream, the pull request, the review agent and the panes, mapped into {SpineEvaluator::Facts} by the rules of the app's `src/core/spine/facts.ts`, so the CLI and the app read.
+- `lib/workspace/spine_facts.rb` — The plan, branch, pull request, review and pane facts a workspace's stages are judged against, by the same rules as the app.
 - `lib/workspace/spine_owner_report.rb` — Records `spine_changed` with `change: "owner_finished"` when the agent that owns a started stage ends its turn, so a reader can show "the stage's agent finished" without watching the pane.
 - `lib/workspace/spine_writer.rb` — Rewrites frontmatter keys of one spine stage file: any set of `status`, `note` and `owner`, plus `updated` and `updated_by` on every write; a status change on a stage that has opted in to a check (it has a `check:` key) also resets `check` and drops the.
 
@@ -385,7 +388,7 @@ New per-file detail goes there, never here.
 - `lib/workspace/context_reasons.rb` — Shared reason strings and fix hint for a coding-agent pane whose context usage percentage can't be determined right now.
 - `lib/workspace/context_store.rb` — Persists the most recent context-window reading for each tmux pane running `workspace statusline`, so `sessions --json` and `workspace handoff check` can report it without depending on Claude's status line having just rendered.
 - `lib/workspace/statusline_renderer.rb` — Builds Claude Code's status line: model, directory, git branch, a context usage bar, session cost, and turn duration.
-- `lib/workspace/commands/restore.rb` — Brings back the coding-agent panes a reboot or a tmux restart took: reads the session ledger, recreates each recorded agent pane that is gone (however it was made, including one split by hand), and types the resume line into it from the session's directory.
+- `lib/workspace/commands/restore.rb` — `restore`: brings back the coding-agent panes a reboot or tmux restart took, from the session ledger.
 - `lib/workspace/commands/send.rb` — Types into one named pane of a workspace's tmux session, straight through tmux (no agent daemon needed): either literal text, or tmux key names such as `Escape` or `C-c`.
 - `lib/workspace/commands/fan_out.rb` — Sends one message to the main agent pane of every running workspace that matches.
 - `lib/workspace/commands/run.rb` — Sends a shell command to a specific pane in a running project's tmux session.
@@ -690,6 +693,7 @@ Do not run the whole suite while working or before a commit. GitHub Actions runs
    - A file in `spec/support/`: every spec that uses the helper (grep its name).
    - A changed public method signature: `spec/unit/fake_contract_spec.rb`, which holds the spec fakes to the real classes' parameters.
    - A new or changed spec file: add `spec/unit/no_peeking_spec.rb`, which reads every spec as text.
+   - A new `code` literal in `lib/`, a warning's included: `spec/unit/workspace/core/error_codes_spec.rb`, which reads every `lib/` file as text.
    - A re-recorded `spec/fixtures/workflow_simulator_golden/` file: grep the specs for its preset name and for `workflow_simulator_golden`, since some replay it against a real engine (`workflow_run_change_crash_spec.rb`).
    - `lib/library/play/`, `lib/workflows/`, `lib/templates/`: grep the specs for the pack, preset or template name. `lib/skills/`: also run `script/check-skills`.
    - A new, renamed or removed `lib/` file, or a change to `.claude/CLAUDE.md` or `docs/architecture/`: run `spec/unit/claude_md_size_spec.rb`.

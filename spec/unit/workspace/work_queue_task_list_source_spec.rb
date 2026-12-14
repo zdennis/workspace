@@ -29,7 +29,10 @@ RSpec.describe Workspace::WorkQueueTaskListSource do
     described_class.new(catalog: catalog, workflow_project: workflow_project, run_store: run_store, evidence: Workspace::WorkflowEvidence.new(dir: evidence_dir))
   end
 
-  before { allow(catalog).to receive(:find).with("rpiv", project: "app").and_return(definition) }
+  before do
+    allow(catalog).to receive(:find).with("rpiv", project: "app").and_return(definition)
+    allow(run_store).to receive(:evidence_pruned_at).and_return(nil)
+  end
 
   def write(path, content)
     FileUtils.mkdir_p(File.dirname(path))
@@ -536,6 +539,35 @@ RSpec.describe Workspace::WorkQueueTaskListSource do
         stored
         FileUtils.rm_rf(evidence_dir)
         refused_as("no_evidence_directory", copy: nil)
+      end
+
+      it "says the copy was pruned, and names the key, when the run carries the marker" do
+        stored
+        FileUtils.rm_rf(evidence_dir)
+        allow(run_store).to receive(:evidence_pruned_at).with("wr_1").and_return("2026-12-01T00:00:00Z")
+        refused_as("no_evidence_directory", copy: nil)
+        expect { source.from_run("wr_1", checkout: checkout) }.to raise_error(Workspace::Error) { |e|
+          expect(e.code).to eq("task_list_unavailable")
+          expect(e.message).to include("pruned", "workflows.archive.keep_evidence")
+        }
+      end
+
+      it "says the copy was pruned when the directory stays for a reflection" do
+        stored
+        FileUtils.rm_rf(evidence_dir)
+        write(File.join(evidence_dir, "wr_1", "reflection.md"), "kept")
+        allow(run_store).to receive(:evidence_pruned_at).with("wr_1").and_return("2026-12-01T00:00:00Z")
+        refused_as("missing", copy: nil)
+        expect { source.from_run("wr_1", checkout: checkout) }.to raise_error(Workspace::Error, /pruned.*workflows\.archive\.keep_evidence/)
+      end
+
+      it "does not say pruned without the marker" do
+        stored
+        FileUtils.rm_rf(evidence_dir)
+        expect { source.from_run("wr_1", checkout: checkout) }.to raise_error(Workspace::Error) { |e|
+          expect(e.message).to include("the run's evidence directory is gone")
+          expect(e.message).not_to include("keep_evidence")
+        }
       end
 
       it "refuses an attempt with no entry for the list" do

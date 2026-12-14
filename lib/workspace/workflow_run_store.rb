@@ -19,22 +19,17 @@ module Workspace
     # Run states after which nothing more happens to a run.
     TERMINAL_STATES = RunLiveness::TERMINAL_STATES
 
-    # Finished runs kept; the oldest are removed past this.
-    ARCHIVE_LIMIT = 200
-
     # @param dir [String] the directory of runs still going ({Config#workflow_runs_dir})
     # @param archive_dir [String] the directory of finished runs
     # @param clock [#call] returns the current Time
     # @param id_generator [#call] returns a candidate run id
-    # @param evidence [#remove, nil] given the id of an archived run that is pruned, removes its evidence
-    # @param archive_limit [Integer] how many archived runs are kept
+    # @param after_archive [#call, nil] given the stored run once it is moved to the archive and its lock is released; a store without it deletes nothing
     # @param globber [#call] lists the paths matching a glob pattern, as +Dir.glob+ does
     # @param event_errors_path [String, nil] the log a failed {#record_event} writes a line to; nil keeps no log
-    def initialize(dir:, archive_dir:, clock: -> { Time.now }, id_generator: nil, evidence: nil, archive_limit: ARCHIVE_LIMIT, globber: Dir.method(:glob), event_errors_path: nil)
+    def initialize(dir:, archive_dir:, clock: -> { Time.now }, id_generator: nil, after_archive: nil, globber: Dir.method(:glob), event_errors_path: nil)
       @event_errors_path = event_errors_path
       @globber = globber
-      @archive_limit = archive_limit
-      @evidence = evidence
+      @after_archive = after_archive
       @dir = dir
       @archive_dir = archive_dir
       @clock = clock
@@ -199,29 +194,38 @@ module Workspace
     def change(id, nonblocking: false, after_write: nil)
       raise_unknown(id) unless valid_id?(id)
       lock_path = File.join(@dir, "#{id}.lock")
-      FileLock.new(lock_path).hold(nonblocking: nonblocking) do
-        hash = read(path_for(@dir, id))
-        unless hash
-          ended = read(path_for(@archive_dir, id))
-          # An unreadable run file keeps its lock file; anything else leaves none behind.
-          FileUtils.rm_f(lock_path) unless File.exist?(path_for(@dir, id))
-          raise ended ? not_active(ended) : raise_unknown(id)
-        end
-        if TERMINAL_STATES.include?(hash["state"])
-          # A finished run still here: the move to the archive failed, so it is tried again.
-          begin
-            archive(hash, lock_path)
-          rescue SystemCallError
-            nil
+      archived = nil
+      begin
+        FileLock.new(lock_path).hold(nonblocking: nonblocking) do
+          hash = read(path_for(@dir, id))
+          unless hash
+            ended = read(path_for(@archive_dir, id))
+            # An unreadable run file keeps its lock file; anything else leaves none behind.
+            FileUtils.rm_f(lock_path) unless File.exist?(path_for(@dir, id))
+            raise ended ? not_active(ended) : raise_unknown(id)
           end
-          raise not_active(hash)
+          if TERMINAL_STATES.include?(hash["state"])
+            # A finished run still here: the move to the archive failed, so it is tried again.
+            begin
+              archive(hash, lock_path)
+              archived = WorkflowRun.from_h(hash)
+            rescue SystemCallError
+              nil
+            end
+            raise not_active(hash)
+          end
+          read_value = WorkflowRun.from_h(hash)
+          stored = yield(read_value) || read_value
+          write(stored.to_h)
+          after_write&.call(stored)
+          if TERMINAL_STATES.include?(stored.state)
+            archive(stored.to_h, lock_path)
+            archived = stored
+          end
+          stored
         end
-        read_value = WorkflowRun.from_h(hash)
-        stored = yield(read_value) || read_value
-        write(stored.to_h)
-        after_write&.call(stored)
-        archive(stored.to_h, lock_path) if TERMINAL_STATES.include?(stored.state)
-        stored
+      ensure
+        notify_archived(archived)
       end
     rescue SystemCallError, JSON::GeneratorError, EncodingError => e
       raise store_error(e)
@@ -267,6 +271,66 @@ module Workspace
     def archived?(id)
       path = path_for(@archive_dir, id)
       !path.nil? && File.exist?(path)
+    end
+
+    # The archived run ids, newest first by the state file's time, then by id. Only file times are read:
+    # no file is opened. A file that vanishes meanwhile, or is not a regular file, is skipped. So is an id that
+    # also has a file in the runs directory: that run is still going, or is not fully archived yet.
+    #
+    # @return [Array<String>]
+    def archived_ids_by_age
+      rows = @globber.call(File.join(@archive_dir, "*.json")).filter_map do |path|
+        id = File.basename(path, ".json")
+        stat = File.lstat(path)
+        [stat.mtime, id] if valid_id?(id) && stat.file? && !File.exist?(path_for(@dir, id))
+      rescue SystemCallError
+        nil
+      end
+      rows.sort.reverse.map(&:last)
+    end
+
+    # Makes the empty file that says an archived run's evidence was pruned, only while the run's archive file
+    # is there. A marker already there keeps its first time.
+    #
+    # @param id [String] a run id
+    # @return [Boolean] whether the marker is there
+    def mark_evidence_pruned(id)
+      return false unless archived?(id)
+      begin
+        File.open(pruned_marker(id), File::WRONLY | File::CREAT | File::EXCL | File::NOFOLLOW, 0o600) {}
+      rescue Errno::EEXIST
+        nil
+      end
+      File.lstat(pruned_marker(id)).file?
+    rescue SystemCallError
+      false
+    end
+
+    # @param id [String] a run id
+    # @return [String, nil] when the evidence was pruned (the marker's file time, ISO 8601), or nil
+    def evidence_pruned_at(id)
+      return nil unless valid_id?(id)
+      stat = File.lstat(pruned_marker(id))
+      stat.file? ? stat.mtime.utc.iso8601 : nil
+    rescue SystemCallError
+      nil
+    end
+
+    # Removes an archived run: its events file, its marker, then its state file last, so a crash leaves a run
+    # the next pass still finds.
+    #
+    # @param id [String] a run id
+    # @return [void]
+    # @raise [Workspace::Error] when a file can't be removed
+    def delete_archived(id)
+      return unless valid_id?(id)
+      [File.join(@archive_dir, "#{id}.events.jsonl"), pruned_marker(id), File.join(@archive_dir, "#{id}.json")].each do |path|
+        File.delete(path)
+      rescue Errno::ENOENT
+        nil
+      end
+    rescue SystemCallError => e
+      raise store_error(e)
     end
 
     # @param id [String] a run id
@@ -371,6 +435,10 @@ module Workspace
       nil
     end
 
+    def pruned_marker(id)
+      File.join(@archive_dir, "#{id}.evidence-pruned")
+    end
+
     def valid_id?(id)
       id.is_a?(String) && RunLiveness::ID_PATTERN.match?(id)
     end
@@ -457,11 +525,13 @@ module Workspace
       end
       File.rename(File.join(@dir, "#{run["id"]}.json"), File.join(@archive_dir, "#{run["id"]}.json"))
       FileUtils.rm_f(lock_path)
-      finished.drop(@archive_limit).each do |old|
-        # Evidence first: a crash between the two leaves a run that is still pruned next time.
-        @evidence&.remove(old.id)
-        FileUtils.rm_f([File.join(@archive_dir, "#{old.id}.json"), File.join(@archive_dir, "#{old.id}.events.jsonl")])
-      end
+    end
+
+    # Runs after the run's lock is released. The run has finished whatever happens here, so a problem is dropped.
+    def notify_archived(run)
+      @after_archive&.call(run) if run
+    rescue
+      nil
     end
 
     def unused_id

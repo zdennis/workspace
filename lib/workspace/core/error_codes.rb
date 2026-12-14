@@ -305,6 +305,7 @@ module Workspace
       "events_lost" => "A workflow trace warning: events of the run could not be written to its history, so the trace may lack them. The warning carries count and types.",
       "run_steps_unreadable" => "A workflow trace warning: the stored run keeps its steps in a form the trace cannot read, so it has no waiting reasons, stalls or clock figures.",
       "event_line_skipped" => "A workflow trace warning: a line of the run history could not be read and was skipped; message names the line.",
+      "evidence_pruned" => "A workflow trace warning: the run's evidence was pruned past workflows.archive.keep_evidence; the trace reads only the run and its events, so nothing is missing from it. Also the reason of a pruned file in workflow audit.",
       "workflow_source_invalid" => "workflow install: a workflows.sources entry is not a usable source (a non-github.com URL, no owner and repository, or an empty path). details.source.",
       "workflow_source_local_missing" => "workflow install: a local workflows.sources entry is not a readable directory. details.source.",
       "workflow_source_gh_missing" => "workflow install: a GitHub workflows.sources entry needs gh, which is not installed; install it with brew install gh. details.source, details.install.",

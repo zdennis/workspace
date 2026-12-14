@@ -65,7 +65,7 @@ module Workspace
       # @param input [IO] read for `validate -` and `add ID -`
       # @param error_output [IO] gets the problems `show --source` finds in a file's text
       # @param env [Hash] the environment; a non-empty `NO_COLOR` turns graph color off
-      def initialize(lint:, catalog:, engine:, status:, store:, panes:, files:, run_files:, process_tree:, lock_holder:, workspace_facts: nil, attempts: nil, trace: nil, downtime: nil, audit: nil, sweep: nil, recover: nil, sweep_actions: nil, schedule: nil, needs_me: nil, branch_inputs: nil, stats: nil, compare: nil, insights: nil, step_check: nil, simulator: nil, expect_fail: nil, check_ids: nil, source_installer: nil, workflow_config: nil, infra_retry: nil, graph_renderers: DEFAULT_GRAPH_RENDERERS, pid: Process.pid,
+      def initialize(lint:, catalog:, engine:, status:, store:, panes:, files:, run_files:, process_tree:, lock_holder:, workspace_facts: nil, attempts: nil, trace: nil, downtime: nil, audit: nil, sweep: nil, recover: nil, sweep_actions: nil, schedule: nil, needs_me: nil, branch_inputs: nil, stats: nil, compare: nil, insights: nil, step_check: nil, simulator: nil, expect_fail: nil, check_ids: nil, source_installer: nil, workflow_config: nil, infra_retry: nil, archive_keeper: nil, graph_renderers: DEFAULT_GRAPH_RENDERERS, pid: Process.pid,
         clock: -> { Time.now }, columns: -> { ENV.fetch("COLUMNS", "100").to_i }, sleeper: ->(seconds) { sleep(seconds) }, watch_loop: nil, output: $stdout, input: $stdin, error_output: $stderr, env: ENV)
         @process_tree = process_tree
         @lock_holder = lock_holder
@@ -94,6 +94,7 @@ module Workspace
         @source_installer = source_installer
         @workflow_config = workflow_config
         @infra_retry = infra_retry
+        @archive_keeper = archive_keeper
         @graph_renderers = graph_renderers
         @engine = engine
         @status = status
@@ -764,6 +765,10 @@ module Workspace
         raise Workspace::Error, "workflow trace is not available: no trace reader was wired" unless @trace
         stored = @store.run(run).to_h
         events, warnings = trace_events(run)
+        pruned_at = @store.evidence_pruned_at(run)
+        if pruned_at
+          warnings << {code: "evidence_pruned", message: "The run's evidence was pruned at #{pruned_at}; workflows.archive.keep_evidence sets how many runs keep theirs. The trace reads only the run and its events, so nothing is missing from it."}
+        end
         now = @clock.call
         stops = @downtime ? @downtime.spans(now) : []
         result = @trace.read(stored, events, now: now, event_errors: @store.event_errors(run), stops: stops, warnings: warnings)
@@ -810,7 +815,7 @@ module Workspace
         {exit_code: partial ? 3 : 0}
       end
 
-      INSIGHTS_STORE_NOTE = "The store as a whole keeps only the newest #{WorkflowRunStore::ARCHIVE_LIMIT} finished runs, so older ones are gone."
+      INSIGHTS_STORE_NOTE = "The store as a whole keeps only the newest finished runs (`workflows.archive.keep_runs`), so older ones are gone."
 
       # Prints what recurs across a workflow's newest runs: steps that retry or resume, reviewer rejections that
       # recur, failures, holds and the effect of definition or pack changes (see {Workspace::WorkflowInsights}).
@@ -876,15 +881,36 @@ module Workspace
       # @raise [Workspace::Error] code `unknown_run`, or `unknown_step` for a +step+ the run doesn't have
       def audit(run:, step: nil, json: false)
         raise Workspace::Error, "workflow audit is not available: no audit reader was wired" unless @audit
-        result = @audit.read(@store.run(run).to_h, step: step)
+        result = @audit.read(@store.run(run).to_h, step: step, evidence_pruned_at: @store.evidence_pruned_at(run))
         event_errors = @store.event_errors(run)
         if json
           document("run" => run, "step" => step, "clean" => result["clean"], "counts" => result["counts"], "directory" => result["directory"],
-            "files" => result["files"], "without_evidence" => result["without_evidence"], "event_errors" => {"count" => event_errors.size, "entries" => event_errors}, "next_actions" => audit_next_actions(run, result))
+            "evidence_pruned_at" => result["evidence_pruned_at"], "files" => result["files"], "without_evidence" => result["without_evidence"], "event_errors" => {"count" => event_errors.size, "entries" => event_errors}, "next_actions" => audit_next_actions(run, result))
         else
           print_audit(run, step, result, event_errors)
         end
         {exit_code: result["clean"] ? 0 : 1}
+      end
+
+      # `workflow learn backfill`: gives every archived run that has none a line in the runs summary file, and
+      # deletes nothing. Prints the counts, or one JSON document.
+      #
+      # @param json [Boolean]
+      # @return [Hash{Symbol=>Object}] `exit_code` (3 when a run could not be summarised), `status` (`ok` or `partial`),
+      #   `added`, `present`, `unreadable`, `failed`, `unsummarised` (run ids) and `path`
+      # @raise [Workspace::Error] when the summary file can't be written
+      def backfill_summaries(json: false)
+        raise Workspace::Error, "workflow learn backfill is not available: no archive keeper was wired" unless @archive_keeper
+        counts = @archive_keeper.backfill
+        path = @archive_keeper.summary_path
+        partial = counts[:unreadable].positive? || counts[:failed].positive?
+        status = partial ? "partial" : "ok"
+        if json
+          document({"status" => status}.merge(counts.transform_keys(&:to_s)).merge("path" => path))
+        else
+          print_backfill(counts, path)
+        end
+        {exit_code: partial ? 3 : 0, status: status, path: path, **counts}
       end
 
       # One pass over the runs still going (see {Workspace::WorkflowSweep}): records the ones whose pane or
@@ -1579,10 +1605,20 @@ module Workspace
           @output.puts "No evidence recorded (the attempt predates it): #{list}"
         end
         counts = result["counts"].map { |status, count| "#{count} #{status}" }.join(", ")
-        @output.puts "#{files.size} #{(files.size == 1) ? "file" : "files"}#{": " + counts unless counts.empty?}. #{result["clean"] ? "No copy differs from its record." : "A copy differs from its record."}"
-        @output.puts "Evidence kept in #{TerminalText.escape(result["directory"].to_s)}/" if result["directory"]
+        @output.puts "#{files.size} #{(files.size == 1) ? "file" : "files"}#{": " + counts unless counts.empty?}. #{audit_verdict(result)}"
+        if result["evidence_pruned_at"]
+          @output.puts "The evidence was pruned at #{TerminalText.escape(result["evidence_pruned_at"])}; workflows.archive.keep_evidence sets how many runs keep theirs."
+        elsif result["directory"]
+          @output.puts "Evidence kept in #{TerminalText.escape(result["directory"].to_s)}/"
+        end
         @output.puts "See where the copies are: workspace workflow files #{TerminalText.escape(run)}" unless result["clean"]
         print_audit_event_errors(event_errors)
+      end
+
+      # The verdict sentence of `audit`. A pruned run's copies are gone, so it claims nothing about them.
+      def audit_verdict(result)
+        return "A copy differs from its record." unless result["clean"]
+        result["evidence_pruned_at"] ? "No copy that is left differs from its record." : "No copy differs from its record."
       end
 
       # The one line of `audit` about history lines the run lost; nothing when there are none.
@@ -1613,7 +1649,7 @@ module Workspace
           else
             row["reason"]
           end
-        when "replaced", "not_copied", "too_large", "missing" then row["reason"]
+        when "replaced", "not_copied", "too_large", "missing", "pruned" then row["reason"]
         end
         detail = [detail, ("checkout copy differs" if row["source_status"] == "differs")].compact.join("; ")
         [row["step"], row["attempt"] || "-", row["kind"] || "-", row["status"].upcase.tr("_", " "), row["name"] || "-", detail.empty? ? "-" : detail].map { |cell| TerminalText.escape(cell) }
@@ -1726,6 +1762,9 @@ module Workspace
         else
           @output.puts "Not enough runs (#{result["runs"]}; insights needs #{WorkflowInsights::MIN_RUNS})."
           @output.puts "More runs are stored (#{result["stored"]}); raise --limit to read them." if result["runs"] < result["stored"]
+        end
+        if result["evidence_pruned"].to_i.positive?
+          @output.puts "#{result["evidence_pruned"]} of these runs had their evidence pruned; workflows.archive.keep_evidence sets how many runs keep theirs. The figures do not use it."
         end
         warnings = result["effects"].values.map { |each| each["warning"] }.compact.uniq
         warnings.each { |text| @output.puts text }
@@ -1861,7 +1900,7 @@ module Workspace
         result = if scope.workspace
           @status.runs(workspace: scope.workspace)
         elsif scope.project
-          @status.in_project(scope.project)
+          @status.in_project(scope.project, going: true)
         else
           @status.runs
         end
@@ -2249,6 +2288,18 @@ module Workspace
           since = page["next_since"]
         end
         [events, warnings]
+      end
+
+      def some_ids(ids)
+        ids.first(5).join(", ") + ((ids.size > 5) ? " and #{ids.size - 5} more (--json lists them all)" : "")
+      end
+
+      def print_backfill(counts, path)
+        runs = ->(count) { "#{count} finished #{(count == 1) ? "run" : "runs"}" }
+        @output.puts "Run summaries: #{counts[:added]} added, #{counts[:present]} already there. File: #{TerminalText.escape(path)}"
+        @output.puts "#{runs.call(counts[:unreadable]).capitalize} could not be read, so #{(counts[:unreadable] == 1) ? "it has" : "they have"} no summary line. Delete or repair #{(counts[:unreadable] == 1) ? "its file" : "their files"} in archive/ next to that file." if counts[:unreadable].positive?
+        @output.puts "#{runs.call(counts[:failed]).capitalize} could not be summarised: the line could not be built, or only a damaged line is in the file (delete that line, then run this again)." if counts[:failed].positive?
+        @output.puts "Not summarised: #{some_ids(counts[:unsummarised])}" if counts[:unsummarised].any?
       end
 
       def document(body)
