@@ -12,7 +12,7 @@ RSpec.describe "the shipped workflow presets" do
   after { FileUtils.remove_entry(dir) }
 
   it "parses every file in lib/workflows" do
-    expect(ids).to include("deliver", "rpiv", "rpiv-auto-approve", "rpiv-auto-approve-v2", "pr-feedback", "investigate", "explore", "explore-parallel", "bugfix")
+    expect(ids).to include("deliver", "rpiv", "rpiv-auto-approve", "rpiv-auto-approve-v2", "pr-feedback", "investigate", "explore", "explore-parallel", "explore-to-queue", "bugfix")
     ids.each { |id| expect(catalog.find(id).source).to eq("builtin") }
   end
 
@@ -34,6 +34,7 @@ RSpec.describe "the shipped workflow presets" do
       "deliver" => [],
       "explore" => %w[survey report],
       "explore-parallel" => [],
+      "explore-to-queue" => %w[survey report tasks],
       "pr-feedback" => %w[triage fix],
       "investigate" => %w[diagnose fix],
       "rpiv" => [],
@@ -273,6 +274,82 @@ RSpec.describe "the shipped workflow presets" do
       survey, report = steps.map { |step| [step["prompt"].gsub(/\s+/, " "), step["require"].first["inbox_item"]] }
       expect(survey.last).not_to eq(report.last)
       expect(report.first).to include("workspace inbox done --dedupe-key #{survey.last}").and include("--dedupe-key #{report.last} --reopen")
+    end
+  end
+
+  describe "explore-to-queue" do
+    let(:definition) { catalog.find("explore-to-queue") }
+    let(:data) { definition.to_h }
+    let(:tasks) { data["steps"].find { |step| step["id"] == "tasks" } }
+    let(:prompt) { tasks["prompt"].gsub(/\s+/, " ") }
+    let(:enqueue) { data["steps"].find { |step| step["id"] == "enqueue" } }
+
+    it "keeps explore's steps and instructions, adds the list and the queueing after them and allows more attempts" do
+      explore = catalog.find("explore").to_h
+
+      expect(data["steps"].first(2)).to eq(explore["steps"])
+      expect(data["steps"].map { |step| step["id"] }).to eq(%w[survey report tasks enqueue])
+      expect(data["instructions"]).to eq(explore["instructions"])
+      expect(data["max_attempts"]).to eq(12)
+      expect(definition.warnings).to eq([])
+    end
+
+    it "gates the list, with the file the gate reads its note from first, and names tasks.json in one step only" do
+      expect(tasks).to include("gate" => "approve", "guard" => "unchanged", "timeout" => 3600.0, "produces" => %w[tasks.md tasks.json])
+      expect(prompt).to include("tasks.md: first line `note: <file name of the note>`")
+      expect(data["steps"].count { |step| Array(step["produces"]).any? { |name| File.basename(name) == "tasks.json" } }).to eq(1)
+    end
+
+    it "holds the run for a person on an unknown queue, since a failed step would run the report again" do
+      expect(prompt).to include("workspace step done --status stuck --summary")
+      expect(prompt).not_to include("--status fail")
+    end
+
+    it "gives the list an id of this run and ends each task's text with the way out" do
+      expect(prompt).to include('"id": "{{run}}"')
+      expect(prompt).to include("If this is already done or no longer needed, stop with a question that says so.")
+    end
+
+    it "tells the person to reject and not edit, and names the commands that turn the queue on and add the list by hand" do
+      expect(prompt).to include('`workspace workflow reject {{run}} --note "..."`').and include("Never edit tasks.json")
+      expect(prompt).to include("The queue is not turned on.").and include("`workspace work-queue enable --name QUEUE --max-runs N --max-tokens N`")
+      expect(prompt).to include("`workspace work-queue add --from-run {{run}} --name QUEUE`")
+    end
+
+    it "tells the person apart a queue that is on from a paused one, which starts nothing" do
+      expect(prompt).to include("When that is `on`, say instead").and include("When it is `paused`, say instead that nothing").and include("`paused_reason`")
+      expect(prompt).not_to include('"enabled": true')
+    end
+
+    it "says that approving also queues the list, which holds only when a queue was named" do
+      expect(prompt).to include("Only when a queue was named: approving also puts the list on that queue.")
+    end
+
+    it "stops for a person when the queueing fails, and skips it when no queue was named" do
+      expect(enqueue).to include("guard" => "unchanged", "on_fail" => "stop", "timeout" => 900.0, "produces" => ["enqueue.json"], "skip_when" => {"queue" => [""]})
+      expect(enqueue["gate"]).to be_nil
+      expect(enqueue["skip_reason"]).to include("`workspace work-queue add --from-run RUN --name QUEUE`")
+    end
+
+    it "tells the enqueue agent to add the approved list only, to close the list's inbox item and never to turn the queue on" do
+      text = enqueue["prompt"].gsub(/\s+/, " ")
+      expect(text).to include("`workspace work-queue add --from-run {{run}} --name {{inputs.queue}} --json`")
+      expect(text).to include("`workspace inbox done --dedupe-key explore-tasks:{{run}} --name {{workspace}}`")
+      expect(text).to include("Never run `work-queue enable` yourself.").and include("Don't edit tasks.json").and include("`--from` or `--retry-failed`")
+    end
+
+    it "takes the names workspaces have as the queue, or none, and refuses an option, a space and what a shell reads" do
+      check = ->(queue) { Workspace::WorkflowInputs.check(data, {"task" => "q", "queue" => queue}) }
+      git = Workspace::Git.new(output: StringIO.new, input: StringIO.new)
+      from_branches = ["feature/x", "fix-#12", "bump@2.0", "a+b=c,d", "_wip", "50%"].map { |branch| git.sanitize_for_filesystem(branch) }
+
+      ["", "app", "app.worktree-x", *from_branches].each { |name| expect(check.call(name)).to include("queue" => name) }
+      ["--all", "two words", " ", "a;b", "$(id)", "a`id`", "a'b", "a\nb", "a" * 201].each do |bad|
+        expect { check.call(bad) }.to raise_error(Workspace::Error) { |error|
+          expect(error.code).to eq("invalid_input")
+          expect(error.details).to include("input" => "queue")
+        }
+      end
     end
   end
 

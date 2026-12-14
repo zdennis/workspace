@@ -1,0 +1,7 @@
+# The script the explore-to-queue check-retry golden plays: the tasks exec proof fails once, so tasks runs again as
+# attempt 2 and not report, and the second list passes its proof and is approved.
+inputs: {queue: golden}
+steps:
+  tasks:
+    - {require: {exec: fail}}
+    - {}

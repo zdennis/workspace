@@ -1,0 +1,4 @@
+# The script the explore-to-queue golden plays: the run is given a queue, the person approves the survey and the
+# task list, and the enqueue step runs and passes its proof. The no-queue golden plays no script.
+inputs: {queue: golden}
+steps: {}

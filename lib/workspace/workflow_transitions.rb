@@ -85,14 +85,14 @@ module Workspace
         value = inputs[name]
         next unless value.is_a?(String) && Array(values).include?(value)
         reason = step["skip_reason"]
-        reason = "input #{name} is #{value}" unless reason.is_a?(String) && !reason.empty?
+        reason = "input #{name} is #{value.empty? ? "empty" : value}" unless reason.is_a?(String) && !reason.empty?
         return {"reason" => reason, "input" => name, "value" => value}
       end
       nil
     end
 
     # The reason a step is skipped for the run's stored inputs ({.skip_match}): its `skip_reason`, else
-    # "input NAME is VALUE"; nil when the step runs.
+    # "input NAME is VALUE" ("input NAME is empty" for an empty one); nil when the step runs.
     #
     # @param step [Hash{String=>Object}] a step of a stored definition
     # @param inputs [Hash{String=>String}, nil] the run's stored inputs

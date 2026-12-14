@@ -263,6 +263,41 @@ RSpec.describe Workspace::WorkflowSimulator do
     end
   end
 
+  describe "a last step with skip_when on an empty input" do
+    let(:queued) do
+      Workspace::WorkflowDefinition.parse(<<~YAML, id: "queued", source: "file", path: nil)
+        schema_version: 1
+        id: queued
+        title: Queued
+        inputs:
+          queue: {required: false}
+        steps:
+          list:
+            prompt: list it
+            produces: [list.md]
+          enqueue:
+            prompt: queue it
+            produces: [enqueue.json]
+            skip_when: {queue: [""]}
+            skip_reason: no queue was named
+      YAML
+    end
+
+    it "skips the step and completes the run when the input is left out" do
+      result = play("steps: {}\n", definition: queued)
+
+      expect(result["outcome"]).to eq("completed")
+      expect(result["steps"].find { |step| step["id"] == "enqueue" }).to include("state" => "skipped", "attempts" => [])
+    end
+
+    it "runs the step when the input is given" do
+      result = play("steps: {}\n", definition: queued, inputs: {"queue" => "main"})
+
+      expect(result["outcome"]).to eq("completed")
+      expect(result["steps"].map { |step| step["state"] }).to eq(%w[passed passed])
+    end
+  end
+
   it "keeps everything in one temporary directory that is gone afterwards, and touches no real state" do
     home = Dir.mktmpdir("wf-sim-home")
     saved = ENV.to_h

@@ -1,0 +1,182 @@
+schema_version: 0.1
+id: explore-to-queue
+title: Explore, report and queue the tasks
+description: Read-only research as in explore, then its recommendations as a task list, put on the work queue that
+  `queue` names. Changes no code itself. A person still gives three approvals (the survey, the list, and
+  turning the queue on when it is off), and the run never turns a queue on. With no `queue` it ends once
+  the list is approved, and the person adds the list to a queue with one command.
+extends: explore
+
+use_when: A question whose answer should become tasks on a work queue, run by other agents once a person approves
+  the list.
+
+inputs:
+  queue:
+    description: The workspace whose work queue the approved list goes on, as `workspace work-queue list --name` takes it; when left out nothing is queued, and the list is checked against this run's own workspace.
+    required: false
+    # What a worktree or repository name can hold (`/` is already `-` in one), less spaces and every
+    # character a shell reads as its own, since the name also goes into commands a person or agent
+    # runs. It can't start with `-`, which would read as an option.
+    pattern: '[A-Za-z0-9_][A-Za-z0-9._+@#%=,-]{0,199}'
+
+# Counts every attempt of the run, so a rejected gate or a failed check spends one: explore allows 6
+# for its 2 steps, and the added steps can be rejected and checked again too.
+max_attempts: 12
+
+steps:
+  tasks:
+    title: Task list
+    include: [notes, report]
+    prompt: |
+      Turn the recommendations of the report into a task list a person can approve. The report is
+      the note {{artifacts}}/report.md names, in the notes directory. Other agents will do the
+      tasks later, one workflow run each. Do none of them now.
+
+      The queue this list is for: "{{inputs.queue}}". When that is empty, no queue was named. NAME
+      below is the queue, or {{workspace}} when no queue was named. Look it up first with
+      `workspace work-queue list --name NAME --json`. When that answers `unknown_workspace`, run
+      `workspace step done --status stuck --summary "<the name> is not a workspace"` and end your
+      turn. That holds the run for a person. Don't report `fail`: it would run the report again,
+      and no rerun can fix the name.
+
+      On a rerun after a rejection, change the list as the rejection's text says and update the
+      same files.
+
+      1. Write {{artifacts}}/tasks.json in this format. Any other key is refused.
+
+         {
+           "schema_version": 1,
+           "id": "{{run}}",
+           "workflow": "rpiv-auto-approve-v2",
+           "tasks": [
+             {
+               "id": "T1",
+               "title": "Write rows as CSV",
+               "text": "Add a CSV writer for report rows in lib/report.rb. ...",
+               "size": "S"
+             },
+             {
+               "id": "T2",
+               "title": "Add the export button",
+               "text": "Add an Export button to the report page. ...",
+               "size": "M",
+               "needs": ["T1"],
+               "inputs": {"spec": "docs/export.md"}
+             }
+           ]
+         }
+
+         - Keep the list short: a queue holds 50 items, with those already in it. `queue_full`
+           from the dry run in 2 says how many places are free: cut the list to fit. When none is
+           free, report `stuck`, as for an unknown workspace, and say that the queue is full.
+         - The list's `id` is {{run}}, which is new for every run. The queue knows a task by the
+           list's id and the task's id, so a repeated pair queues nothing.
+         - `text` is all the task's agent is told. Say what to change, where, why, and how to tell
+           it is done. Don't send the agent to the report, the survey or another task.
+         - End every `text` with this sentence: If this is already done or no longer needed, stop
+           with a question that says so.
+         - `size` is S, M or L. `needs` names the tasks of this list that must run first.
+         - Pick the workflow from `workspace workflow list --name NAME --table`. Prefer one with no
+           gate, such as `rpiv-auto-approve-v2`, since nobody is there to approve one. It must take
+           a `task` input, which `text` fills. `workspace workflow show ID --name NAME` lists its other inputs:
+           give every required one under `inputs`. One task can name its own `workflow`.
+         - The dry run doesn't check that the workflow can start in that workspace.
+           `rpiv-auto-approve-v2` runs the project's tests, so it needs `commands.test`. When
+           `workspace config commands.test --name NAME` shows none, say so in "What approving
+           means": the first task can't start until it is set.
+
+      2. Run `workspace work-queue add --from {{artifacts}}/tasks.json --name NAME --dry-run --json`.
+         It queues nothing. Fix what it lists and run it again until every row says `would_add`. When
+         a row says `unchanged` or `not_queued`, this list was queued before: add -2 to the list's
+         `id`, then -3 and so on. The run makes the same check when your turn ends.
+
+      3. Write the list for the person as the note <date>-<topic>-tasks.md in the notes directory:
+         each task's id, title, size, needs, workflow and full text, in the order the dry run
+         prints them. End the note with "What approving means", which says:
+
+         - Approving this list is the decision to spend the tokens and let agents change the code.
+         - Only when a queue was named: approving also puts the list on that queue. Give its name.
+         - To change the list, reject it with a note that says what to change:
+           `workspace workflow reject {{run}} --note "..."`. Never edit tasks.json: an edited file
+           is refused.
+         - The queue is not turned on. This one command turns it on:
+           `workspace work-queue enable --name QUEUE --max-runs N --max-tokens N`. Suggest numbers
+           that fit this list. When a queue was named, write its name in place of QUEUE, and read
+           its `state` from `work-queue list`. When that is `on`, say instead that the queue is on
+           already, so approving starts the tasks. When it is `paused`, say instead that nothing
+           starts while it is paused, and give its `paused_reason` and the commands its
+           `next_actions` name, with every flag their `needs` list and a number for each.
+         - Only when no queue was named: the list is not queued. After approving, run
+           `workspace work-queue add --from-run {{run}} --name QUEUE`. Here and in the enable
+           command, leave the word QUEUE for the person to fill in.
+
+      4. Write {{artifacts}}/tasks.md: first line `note: <file name of the note>`, then the same
+         list and the same ending.
+
+      Post last, after both files are written, as the report pack says, naming the note: title
+      `Tasks: <topic>`, type `review_request`, `--link-run {{run}} --dedupe-key explore-tasks:{{run}}
+      --reopen --expires 168h`.
+    # tasks.md first: the gate reads the note's name from the first file.
+    produces: [tasks.md, tasks.json]
+    # The exec proof passes only when a dry run would add every task of the list, at least one, to
+    # the queue, or to this workspace's queue when none was named. It prints what the dry run
+    # answered, so the log says why it failed. An exec proof and not a `status:`, since only exec is
+    # given {{inputs.queue}}, and its first failure runs this step again instead of `report`.
+    require:
+      - inbox_item: "explore-tasks:{{run}}"
+      - exec: >-
+          ruby -rjson -ropen3 -e '
+          dir, queue, own = ARGV;
+          name = queue.empty? ? own : queue;
+          out, = Open3.capture2("workspace", "work-queue", "add", "--from", File.join(dir, "tasks.json"), "--name", name, "--dry-run", "--json");
+          puts out;
+          rows = JSON.parse(out)["results"].to_a;
+          exit(rows.any? && rows.all? { |row| row["outcome"] == "would_add" });
+          ' {{artifacts}} {{inputs.queue}} {{workspace}}
+        timeout: 2m
+    guard: unchanged
+    gate: approve
+    timeout: 60m
+
+  enqueue:
+    title: Queue the list
+    prompt: |
+      A person approved the task list of this run. Put it on the work queue of {{inputs.queue}}.
+
+      1. Run exactly `workspace work-queue add --from-run {{run}} --name {{inputs.queue}} --json`
+         and save what it prints on stdout, unchanged, as {{artifacts}}/enqueue.json. Leave out
+         stderr, which repeats the warnings as text.
+         - A `run_not_completed` warning is normal: this step is part of the run and still going.
+         - Every row must say `added`, or `unchanged` for a task that is on the queue already.
+         - When the command refuses, or a row says `not_queued`, run `workspace step done --status
+           fail --summary "<what it said>"` and end your turn. That holds the run for a person.
+      2. Run `workspace inbox done --dedupe-key explore-tasks:{{run}} --name {{workspace}}`.
+      3. End with the command that turns the queue on, for the person to run, with the numbers
+         {{artifacts}}/tasks.md suggests: `workspace work-queue enable --name {{inputs.queue}}
+         --max-runs N --max-tokens N`. Never run `work-queue enable` yourself. When tasks.md says
+         the queue is on already or paused, say what it says instead.
+
+      Don't edit tasks.json: the command refuses a list that changed after the run checked it.
+      Don't use `--from` or `--retry-failed` to get past a refusal. Do none of the tasks.
+    # Not tasks.json: `--from-run` refuses a run in which two steps produce one.
+    produces: [enqueue.json]
+    # A second, dry add passes only when every task, at least one, is `unchanged`: on the queue, or
+    # done from it. `would_add` is a task that is missing, and `not_queued` one that ended badly. The
+    # add itself exits 0 for those too.
+    require:
+      - exec: >-
+          ruby -rjson -ropen3 -e '
+          run, queue = ARGV;
+          out, = Open3.capture2("workspace", "work-queue", "add", "--from-run", run, "--name", queue, "--dry-run", "--json");
+          puts out;
+          rows = JSON.parse(out)["results"].to_a;
+          exit(rows.any? && rows.all? { |row| row["outcome"] == "unchanged" });
+          ' {{run}} {{inputs.queue}}
+        timeout: 2m
+    guard: unchanged
+    # The default would go back to `tasks`, which writes a second list and asks for a second approval.
+    on_fail: stop
+    timeout: 15m
+    skip_when: {queue: ""}
+    skip_reason: No queue was named, so nothing was queued. To queue the approved list, run
+      `workspace work-queue add --from-run RUN --name QUEUE` with this run's id and a workspace's name.

@@ -251,7 +251,7 @@ Any other key is refused, and so are a file over 1 MiB and text that is not UTF-
 
 #### A list from a run
 
-`add --from-run RUN` works for a run that is going or has ended, also after its worktree is gone. It takes the list from the step whose `produces` names a `tasks.json` (none of the shipped workflows has one yet, so this is for a workflow of your own), and reads the copy workspace kept when that step's checks passed, before any review or gate of the step.
+`add --from-run RUN` works for a run that is going or has ended, also after its worktree is gone. It takes the list from the step whose `produces` names a `tasks.json` (the shipped [`explore-to-queue`](README.workflow.md#the-explore-to-queue-preset) has one; so can a workflow of your own), and reads the copy workspace kept when that step's checks passed, before any review or gate of the step.
 
 The run must still stand by the list. Otherwise `add` queues nothing and fails with `task_list_unavailable` and one of these reasons:
 

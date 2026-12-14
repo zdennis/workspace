@@ -343,7 +343,7 @@ RSpec.describe Workspace::WorkflowDefinition do
 
     it "refuses a value that is not a string or a list of strings" do
       ["1", "true", "[a, 2]", "[]", "{x: y}"].each do |value|
-        expect(problems(skip_yaml("    skip_when:\n      verify: #{value}\n"))).to include(a_string_matching(/step a: skip_when verify must be a non-empty string/))
+        expect(problems(skip_yaml("    skip_when:\n      verify: #{value}\n"))).to include(a_string_matching(/step a: skip_when verify must be a string or a non-empty list of strings/))
       end
     end
 
@@ -352,10 +352,11 @@ RSpec.describe Workspace::WorkflowDefinition do
       expect(skip["verify"]).to be_frozen.and eq(["off"])
     end
 
-    it "refuses an empty-string value, alone or in a list" do
+    it "accepts an empty-string value, alone or in a list" do
       ["\"\"", "[a, \"\"]"].each do |value|
-        expect(problems(skip_yaml("    skip_when:\n      verify: #{value}\n"))).to include(a_string_matching(/skip_when verify must be a non-empty string/))
+        expect(problems(skip_yaml("    skip_when:\n      verify: #{value}\n"))).to eq([])
       end
+      expect(parse(skip_yaml("    skip_when:\n      verify: \"\"\n")).steps[0]["skip_when"]["verify"]).to be_frozen.and eq([""])
     end
 
     it "refuses an unquoted YAML boolean off and accepts the quoted word" do

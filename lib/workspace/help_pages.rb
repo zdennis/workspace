@@ -373,7 +373,7 @@ module Workspace
           "project of the current workspace or --name; a worktree reads its parent project's), then",
           "~/.config/workspace/workflows/ID.yml, then each directory of the workflows.sources config key in list order",
           "(source:1, source:2, ...), then the presets that ship with workspace (rpiv, rpiv-auto-approve,",
-          "rpiv-auto-approve-v2, pr-feedback, investigate, explore, explore-parallel, bugfix, deliver). A file in an earlier place hides the same id in a later one; each row",
+          "rpiv-auto-approve-v2, pr-feedback, investigate, explore, explore-to-queue, explore-parallel, bugfix, deliver). A file in an earlier place hides the same id in a later one; each row",
           "says which (project, global, source:N or builtin). Nothing is read from a repository. See docs/README.workflow.md.",
           "",
           "A definition with extends: ID starts from another workflow's steps; show prints the result, with an",
@@ -487,7 +487,7 @@ module Workspace
           "",
           "A step's guard: (unchanged or config) checks the checkout when the turn ends, on_fail's context: (fresh or continue)",
           "sets the conversation of the step it goes back to, a skip_when: {INPUT: VALUE-or-list} skips the step when the run's",
-          "input equals a value (skip_reason: says why), and a status: check gets WORKSPACE_RUN_ID,",
+          "input equals a value, \"\" for one left out (skip_reason: says why), and a status: check gets WORKSPACE_RUN_ID,",
           "WORKSPACE_RUN_ARTIFACTS and WORKSPACE_RUN_BASE_SHA. See docs/README.workflow.md."
         ],
         options: [["--id ID", "Check the text as this workflow id"],

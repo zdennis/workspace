@@ -1155,7 +1155,7 @@ module Workspace
       found
     end
 
-    # Checks a `skip_when` map against the declared inputs; returns input name to a frozen list of non-empty strings (names stringified, as `inputs:` does).
+    # Checks a `skip_when` map against the declared inputs; returns input name to a frozen list of strings (names stringified, as `inputs:` does). An empty string is allowed: it matches an input left out.
     def skip_when_from(value, where, inputs)
       unless value.is_a?(Hash) && !value.empty?
         problem "#{where}: skip_when must be a mapping of input name to a value or list of values"
@@ -1165,8 +1165,8 @@ module Workspace
         name = name.to_s
         problem "#{where}: skip_when names input #{name.inspect}, which the workflow doesn't declare in inputs:" unless inputs.key?(name)
         values = Array(wanted)
-        if values.empty? || !values.all? { |entry| entry.is_a?(String) && !entry.empty? }
-          problem "#{where}: skip_when #{name} must be a non-empty string or a non-empty list of non-empty strings, got #{wanted.inspect[0, 60]}"
+        if values.empty? || !values.all? { |entry| entry.is_a?(String) }
+          problem "#{where}: skip_when #{name} must be a string or a non-empty list of strings, got #{wanted.inspect[0, 60]}"
           next
         end
         skip[name] = values.map { |entry| entry.dup.freeze }.freeze
