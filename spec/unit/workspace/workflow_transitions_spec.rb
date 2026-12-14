@@ -33,6 +33,13 @@ RSpec.describe Workspace::WorkflowTransitions do
       expect(described_class.skip_reason(step, nil)).to be_nil
     end
 
+    it "matches an empty stored input against an empty-string value, and a set one does not" do
+      blank = {"id" => "enqueue", "skip_when" => {"queue" => [""]}}
+      expect(described_class.skip_match(blank, {"queue" => ""})).to include("input" => "queue", "value" => "")
+      expect(described_class.skip_reason(blank, {"queue" => ""})).to eq("input queue is empty")
+      expect(described_class.skip_reason(blank, {"queue" => "main"})).to be_nil
+    end
+
     it "matches nothing for a stored input value that is not a String" do
       expect(described_class.skip_reason(step, {"mode" => 5})).to be_nil
       expect(described_class.skip_reason(step, {"mode" => ["quick"]})).to be_nil

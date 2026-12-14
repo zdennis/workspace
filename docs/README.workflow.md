@@ -511,8 +511,8 @@ Step keys:
 | `require` | A list of proofs checked after `produces` and before `status` (see [Required proofs](#required-proofs)); `exec: PROGRAM ARGS` with an optional `timeout:` runs a program of your own, with no shell |
 | `uses` | Lock names the run holds for the step. `dev-env` is `devenv`; `edit` is refused (only the agent that edits can hold it). A step that uses `devenv` is not sent the `dev` pack, even when it is in the defaults or an `include:`: the run holds the environment for it |
 | `on_fail` | `stop`, or `{goto: STEP, max: N}`: what a failed step does. With none, the run goes back one step — to the step before it (a step's first failed `require:` proof runs the step itself again instead) — until the attempts are spent or the failure is one no loop can fix (a guard, an `unproven` proof, `check_error`, `step_timed_out`). `permission_wait_timeout` stops under any `on_fail`. `stop` always stops for a person. `{goto: STEP, max: N}` goes back to an earlier step, at most `N` times (default 1). `context:` overrides the target step's `context` for that jump. `log_tail: N` (1 to 200) adds the last `N` lines of the failed check's log to the retry's instructions, and `backoff: DURATION` (`90`, `30s`, `2m`, `1h`; more than 0, at most 24 hours) delays the retry; see [Retrying a failed step](#retrying-a-failed-step). `except: [NAME, ...]` (at most 8 names, each at most 60 characters) names failure codes or causes that never loop: a failure whose `code` or `cause` is listed stops the run instead of going back |
-| `skip_when` | `{INPUT: VALUE}`, or `{INPUT: [VALUE, ...]}`: skips the step when the run's input of that name equals a value exactly, as a string (quote them: an unquoted `off` is a YAML boolean and is refused). An input the definition does not declare is refused (`skip_when names input "NAME", which the workflow doesn't declare in inputs:`). See [How a run works](#how-a-run-works) |
-| `skip_reason` | Text recorded when `skip_when` matches, shown in `workflow trace` and `workflow status`. With none, `input NAME is VALUE`. Needs `skip_when` |
+| `skip_when` | `{INPUT: VALUE}`, or `{INPUT: [VALUE, ...]}`: skips the step when the run's input of that name equals a value exactly, as a string (quote them: an unquoted `off` is a YAML boolean and is refused). `""` matches an input left out, which is stored as an empty string (needs `workflow` 72; an older `workspace` refuses it). An input the definition does not declare is refused (`skip_when names input "NAME", which the workflow doesn't declare in inputs:`). See [How a run works](#how-a-run-works) |
+| `skip_reason` | Text recorded when `skip_when` matches, shown in `workflow trace` and `workflow status`. With none, `input NAME is VALUE` (`input NAME is empty` for `""`). Needs `skip_when` |
 | `context` | `fresh` (default): start the step in a new conversation. `continue`: keep the pane's conversation |
 | `timeout` | How long the step may take, in active time (see [Active time](#active-time)), before `status` flags it `timed_out`. Nothing is stopped unless `on_timeout` says so and `workflow sweep` runs |
 | `import` | A step of a step library to copy and lay this step's own keys over: `NAME` or `PATH.yml#NAME`. See [Importing a step](#importing-a-step). Refused on a `fan_out` group or sibling and at the top |
@@ -563,7 +563,7 @@ needs:
   programs: [gh, ruby]           # bare names, looked up on PATH
   remotes: [origin]              # names `git remote` lists
   packs: [commits]               # library packs, found as `include:` finds them
-  workspace: {workflow: 70}      # a feature of `workspace capabilities`, and the revision wanted
+  workspace: {workflow: 72}      # a feature of `workspace capabilities`, and the revision wanted
 steps:
   build:
     prompt: Add the PDF export for invoices.
