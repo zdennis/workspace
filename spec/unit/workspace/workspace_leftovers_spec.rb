@@ -631,6 +631,33 @@ RSpec.describe Workspace::WorkspaceLeftovers do
       end
     end
 
+    describe "when only some of the writes after the queue's fail" do
+      it "gives the items the history took as ended, with the run left going, and names only the others as lost" do
+        saved = activate(own, "r1")
+        lost = add(own)
+        a_run("r1", workspace: "gone-own")
+        writes = 0
+        allow(File).to receive(:rename).and_wrap_original do |rename, from, to|
+          raise Errno::ENOSPC, to if to.end_with?("history-gone.jsonl") && (writes += 1) > 1
+          rename.call(from, to)
+        end
+
+        expect(ended).to match(items: [entry(saved, "skipped", "workspace_gone", run_id: "r1")],
+          runs_going: [{"run_id" => "r1", "workspace" => "gone-own", "id" => saved, "queue" => own_queue}],
+          warnings: [start_with("Item #{lost} of gone was taken out of the queue of gone, but could not be written to its history: No space left on device")])
+        expect(history(own).map(&:first)).to eq([saved])
+      end
+
+      it "gives every item as ended when the history took them all, and says that a later step failed" do
+        id = add(own)
+        allow(event_log).to receive(:record).and_raise(Errno::EIO, "events.jsonl")
+
+        expect(ended).to match(items: [entry(id, "cancelled", "workspace_gone")], runs_going: [],
+          warnings: [match(/\AA step after the queue of gone and its history were written failed: .*events\.jsonl/)])
+        expect(history(own).map(&:first)).to eq([id])
+      end
+    end
+
     it "says that the items could not be ended when the queue can't be written, as they are still in it" do
       id = add(own)
       allow(Workspace::AtomicFile).to receive(:write).and_raise(Errno::ENOSPC)
