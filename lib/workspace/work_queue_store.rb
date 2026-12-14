@@ -462,6 +462,15 @@ module Workspace
       @file.shared { |data| Marshal.load(Marshal.dump(data)) }
     end
 
+    # {#snapshot} read with no lock and no lock file made. A missing file is an empty queue;
+    # anything else that can't be read raises.
+    #
+    # @return [Hash] as {#snapshot}
+    # @raise [Workspace::Error] for a corrupt or unreadable file
+    def peek
+      @file.peek { |data| Marshal.load(Marshal.dump(data)) }
+    end
+
     # @param prefix [String] an item id or a unique prefix of one
     # @return [Hash] the item
     # @raise [Workspace::Error] `unknown_queue_item` or `ambiguous_queue_item`
@@ -570,7 +579,7 @@ module Workspace
       data["enabled"] = parsed["enabled"] if parsed.key?("enabled")
       data["limits"] = parsed["limits"] if parsed["limits"]
       data
-    rescue JSON::ParserError
+    rescue JSON::ParserError, ArgumentError, EncodingError
       unreadable("it is not valid JSON")
     end
 

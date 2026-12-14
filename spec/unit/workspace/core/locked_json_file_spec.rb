@@ -170,4 +170,58 @@ RSpec.describe Workspace::LockedJsonFile do
       expect { mapped.shared { |_| } }.to raise_error(Workspace::Error, "no access")
     end
   end
+
+  describe "#peek" do
+    it "yields the parsed data and returns the block's result" do
+      File.write(path, '["a"]')
+      expect(file.peek { |data| data + ["b"] }).to eq(%w[a b])
+    end
+
+    it "yields what parse: makes of no file when the file is absent" do
+      expect(file.peek { |data| data }).to eq([])
+    end
+
+    it "raises what parse: raises for a corrupt file" do
+      File.write(path, "not json")
+      expect { file.peek { |_| } }.to raise_error(Workspace::Error, "corrupt")
+    end
+
+    it "makes no lock file, directory or other entry" do
+      File.write(path, "[]")
+      before = (Dir.glob("**/*", File::FNM_DOTMATCH, base: dir) - ["."]).sort
+      file.peek { |_| }
+      described_class.new(File.join(dir, "gone", "data.json"), parse: parse).peek { |_| }
+      expect((Dir.glob("**/*", File::FNM_DOTMATCH, base: dir) - ["."]).sort).to eq(before)
+    end
+
+    it "reads while another process holds the exclusive lock" do
+      File.write(path, '["a"]')
+      File.open("#{path}.lock", File::RDWR | File::CREAT, 0o600) do |held|
+        held.flock(File::LOCK_EX)
+        expect(file.peek { |data| data }).to eq(["a"])
+      end
+    end
+
+    it "raises the access error for a directory that can't be searched, not the empty value" do
+      skip "root ignores directory modes" if Process.uid.zero?
+      locked = File.join(dir, "locked")
+      Dir.mkdir(locked)
+      File.write(File.join(locked, "data.json"), "[]")
+      File.chmod(0o000, locked)
+      mapped = described_class.new(File.join(locked, "data.json"), parse: parse, access_error: ->(_) { Workspace::Error.new("no access") })
+      begin
+        expect { mapped.peek { |_| } }.to raise_error(Workspace::Error, "no access")
+      ensure
+        File.chmod(0o700, locked)
+      end
+    end
+
+    it "raises the read error for a file that can't be read" do
+      skip "root ignores file modes" if Process.uid.zero?
+      File.write(path, "[]")
+      File.chmod(0o000, path)
+      mapped = described_class.new(path, parse: parse, read_error: ->(_) { Workspace::Error.new("no read") })
+      expect { mapped.peek { |_| } }.to raise_error(Workspace::Error, "no read")
+    end
+  end
 end

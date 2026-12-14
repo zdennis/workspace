@@ -43,6 +43,17 @@ module Workspace
       end
     end
 
+    # Reads with no lock and never writes: no lock file, no directory. The stores
+    # replace the document by rename, so this sees one whole version. Only a file
+    # that is really absent (ENOENT) is handed to `parse:` as nil; any other
+    # failure to reach or read it raises, as {#shared} does.
+    #
+    # @yieldparam data [Object] what `parse:` made of the file
+    # @return [Object] the block's result
+    def peek(&block)
+      guarded { block.call(read(strict: true)) }
+    end
+
     # Reads under an exclusive lock, yields the data to change in place, and writes it.
     #
     # @param write [Symbol] `:always`; `:if_changed` skips a write when the data equals what
@@ -86,12 +97,14 @@ module Workspace
       raise @access_error ? @access_error.call(e) : e
     end
 
-    def read
+    def read(strict: false)
       text = begin
-        File.exist?(@path) ? File.read(@path, encoding: Encoding::UTF_8) : nil
+        File.read(@path, encoding: Encoding::UTF_8) if strict || File.exist?(@path)
       rescue SystemCallError => e
-        raise @read_error.call(e) if @read_error
-        raise
+        unless strict && e.is_a?(Errno::ENOENT)
+          raise @read_error.call(e) if @read_error
+          raise
+        end
       end
       @parse.call(text)
     end

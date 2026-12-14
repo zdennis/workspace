@@ -66,6 +66,15 @@ module Workspace
       records
     end
 
+    # Reads every record with no lock and writes nothing, for a caller that
+    # must tell "nothing recorded" from "can't say". A missing file is empty.
+    #
+    # @return [Array<Hash>] records, oldest first
+    # @raise [Workspace::Error] when the file is corrupt, not a JSON list or can't be reached
+    def peek
+      @writer.peek { |data| records_in(data) }
+    end
+
     # Marks a question answered.
     #
     # @param id [String]
@@ -123,7 +132,7 @@ module Workspace
       parsed = JSON.parse(text)
       return parsed if parsed.is_a?(Array)
       unreadable("it is not a JSON list", readonly)
-    rescue JSON::ParserError
+    rescue JSON::ParserError, ArgumentError, EncodingError
       unreadable("it is not valid JSON", readonly)
     end
 
