@@ -148,6 +148,19 @@ RSpec.describe "workspace workflow project-scoped definitions through build_cli"
     expect(JSON.parse(out.string)["workflow"]).to include("scope" => nil)
   end
 
+  it "warns of each unmet need and lists the kinds it could not judge outside a checkout, with the exit code unchanged" do
+    draft = File.join(@home, "needy.yml")
+    File.write(draft, "needs:\n  programs: [no-such-program-xyz]\n  remotes: [origin]\nsteps:\n  a:\n    prompt: P\n")
+
+    run_cli("validate", draft, "--json")
+    doc = JSON.parse(out.string)
+
+    expect(exits).to eq([])
+    expect(doc["ok"]).to be(true)
+    expect(doc["warnings"]).to include(a_hash_including("code" => "need_unmet", "step" => nil, "need" => a_hash_including("kind" => "program", "name" => "no-such-program-xyz")))
+    expect(doc["not_checked"]).to include(a_hash_including("code" => "needs_not_checked", "message" => /remote/))
+  end
+
   it "warns that a preset's file is shadowed by the project's definition of that id" do
     put_project("app", "rpiv")
     preset = File.join(config.builtin_workflows_dir, "rpiv.yml")

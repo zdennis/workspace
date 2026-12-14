@@ -13,28 +13,34 @@ module Workspace
     # @param workflow_config [Workspace::WorkflowConfig] reads `workflows.defaults.include`
     # @param project_config [Workspace::ProjectConfig] says whether a project is a workspace
     # @param main_agent [Workspace::MainAgent, nil] says which coding agent the project's main pane runs; nil skips that check
-    def initialize(library:, commands_config:, lineage:, workflow_config:, project_config:, main_agent: nil)
+    # @param needs [Workspace::WorkflowNeeds, nil] judges the definition's `needs:`; nil skips that check
+    # @param git [Workspace::Git, nil] finds the checkout `validate` runs in, where `needs:` files are judged; nil leaves files unjudged
+    def initialize(library:, commands_config:, lineage:, workflow_config:, project_config:, main_agent: nil, needs: nil, git: nil)
       @library = library
       @commands_config = commands_config
       @lineage = lineage
       @workflow_config = workflow_config
       @project_config = project_config
       @main_agent = main_agent
+      @needs = needs
+      @git = git
     end
 
     # @param definition [Workspace::WorkflowDefinition]
     # @param cwd [String] the directory the project is read from
     # @return [Hash{String=>Array<Hash>}] "warnings" and "not_checked", each entry
-    #   `{"code", "step", "message"}` ("step" nil for the workflow's own `include:` and the default packs)
+    #   `{"code", "step", "message"}` ("step" nil for the workflow's own `include:` and the default packs);
+    #   a `need_unmet` warning adds "need", the unmet item of {WorkflowNeeds}
     def call(definition, cwd:)
       lineage = @lineage.resolve(cwd: cwd)
       project = lineage.git_common_dir ? lineage : nil
       warnings = []
       not_checked = []
-      packs(definition, cwd, project, lineage, warnings, not_checked)
+      named_packs = packs(definition, cwd, project, lineage, warnings, not_checked)
       commands(definition, project, warnings, not_checked)
       execs(definition, project, warnings, not_checked)
       agent(definition, project, warnings, not_checked)
+      needs(definition, cwd, project, named_packs, warnings, not_checked)
       {"warnings" => warnings, "not_checked" => not_checked}
     end
 
@@ -55,24 +61,47 @@ module Workspace
       end
       # `start` composes the default packs, the workflow's and the first step's, so one of those names the pack for every step.
       refused = named.select { |entry| entry[3] }.map { |entry| entry[2] }
+      flagged = []
       named.each do |step, where, name, first, reviewer_effect|
         next if !first && refused.include?(name)
         @library.pack(name, cwd: project ? cwd : nil)
       rescue Workspace::UsageError => e
+        flagged << name
         warnings << unknown_pack(step, "#{where} names pack #{name}, which is not a valid pack name: #{e.message.lines.first.strip}")
       rescue Workspace::Error => e
         if project
           effect = reviewer_effect || (first ? "`start` would refuse it." : "`start` passes, since it reads only the first step, but the run would stop when it reaches step #{step} (step #{data["steps"].index { |each| each["id"] == step } + 1} of #{total}).")
+          flagged << name
           warnings << unknown_pack(step, "#{where} includes pack #{name}, which the library can't find from #{project.name}: #{e.message.lines.first.strip} #{effect}")
         else
           not_checked << {"code" => "pack_not_checked", "step" => step,
                           "message" => "#{where} includes pack #{name}, which is not built in or global; project packs were not searched because the current directory is not in a git checkout. Run validate from the project to check it."}
         end
       end
+      flagged
     end
 
     def defaults(project, lineage)
       @workflow_config.default_packs(workspace: project ? (lineage.worktree || lineage.name) : nil)
+    end
+
+    # One `need_unmet` warning for each unmet item of `needs:`. Files are judged in the checkout
+    # validate runs in (not the project's main checkout). A pack `unknown_pack` named is not listed twice.
+    def needs(definition, cwd, project, named_packs, warnings, not_checked)
+      return if @needs.nil?
+      wanted = WorkflowDefinition.needs(definition.to_h)
+      return if wanted.empty?
+      toplevel = project && @git&.path_of(cwd, :toplevel)
+      place = toplevel && WorkflowNeeds::Place.in_directory(toplevel)
+      result = @needs.call(wanted, cwd: toplevel, place: place)
+      result.unmet.each do |item|
+        next if item["kind"] == "pack" && named_packs.include?(item["name"])
+        warnings << {"code" => "need_unmet", "step" => nil, "message" => "needs #{item["kind"]} #{item["name"]}: #{item["problem"]}. #{item["fix"]}", "need" => item}
+      end
+      return if result.not_checked.empty?
+      why = project ? "git could not read this checkout." : "the current directory is not in a git checkout. Run validate from the project to check them."
+      not_checked << {"code" => "needs_not_checked", "step" => nil,
+                      "message" => "the workflow's needs of kind #{result.not_checked.join(", ")} were not checked because #{why}"}
     end
 
     def unknown_pack(step, message) = {"code" => "unknown_pack", "step" => step, "message" => message}
