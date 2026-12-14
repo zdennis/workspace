@@ -166,10 +166,17 @@ end
 class UsageAttemptRecord < Workspace::WorkflowAttemptRecord
   # @param usages [Array<Hash>, Hash{String=>Array<Hash>}] usages each finish takes in turn, or per step id (taken off the Arrays given)
   # @param default [Hash, nil] the usage once those run out; nil keeps what the record found (none without a transcript)
-  def initialize(usages: [], default: nil, **rest)
+  # @param round_usage [Hash, nil] the usage each ended review round records; nil keeps what the record found
+  def initialize(usages: [], default: nil, round_usage: nil, **rest)
     super(**rest)
     @usages = usages
     @default = default
+    @round_usage = round_usage
+  end
+
+  def finish_round(run:, round:, step_id: nil)
+    record = super
+    @round_usage ? record.merge("usage" => @round_usage) : record
   end
 
   def finish(run:, step:, attempt:)

@@ -20,7 +20,8 @@ module Workspace
   #
   # An agent that stopped for input (`waiting_agent_input`) is a `failed` event too, once for each question. When the
   # agent ran `workspace ask` itself in that turn (`details.agent_asked`), the ask already ran the notify command, so
-  # only the line is written.
+  # only the line is written. A review that stopped the run ({WorkflowTransitions::REVIEW_STOPS}) is a `failed` event
+  # as well, once for each stop; a rejected round that is tried again is not.
   #
   # The command gets the alert only as `WORKSPACE_ALERT_*` environment
   # variables. Their values come from the run file, so they are escaped for a
@@ -228,13 +229,18 @@ module Workspace
     end
 
     # What a step is stopped for, compared by value: true for any of {FAILED_CODES}, `[code, since]` for a stop that
-    # is told of each time it begins, nil for a step that is not stopped.
+    # is told of each time it begins (a question, or a review's stop), nil for a step that is not stopped. A review's
+    # codes are not in {FAILED_CODES}, since one stop can replace another in one change: a resumed `review_incomplete`
+    # whose new round is refused at once as `review_tampered`, or whose run's time limit passes as the round starts.
     def stop_mark(run, id)
       reason = run.reason_for(id) || {}
       code = reason["code"]
       return true if FAILED_CODES.include?(code)
-      [code, reason["since"]] if code == AGENT_INPUT_CODE
+      [code, reason["since"]] if code == AGENT_INPUT_CODE || review_stop?(code)
     end
+
+    # Read when called: this file is loaded before {WorkflowTransitions}.
+    def review_stop?(code) = WorkflowTransitions::REVIEW_STOPS.include?(code)
 
     # Whether the `workspace ask` the agent ran itself already told the person of this stop.
     def agent_asked?(event, run, step)
@@ -316,13 +322,15 @@ module Workspace
     end
 
     def text_for(event, run, step)
-      words = input_phrase(run, step) if event == "failed"
+      words = stop_phrase(run, step) if event == "failed"
       words ||= reason_phrase(run.reason_for(step)&.dig("code")) || phrase(event)
       "#{clean(run.workspace)}: workflow run #{clean(run.id)} #{words}#{" at #{clean(step)}" unless event == "finished"}"
     end
 
-    def input_phrase(run, step)
+    # The words of a stop only a `failed` alert tells of, so a stall noted on the same step keeps its own.
+    def stop_phrase(run, step)
       reason = run.reason_for(step) || {}
+      return "was stopped by its review (#{reason["code"]})" if review_stop?(reason["code"])
       return unless reason["code"] == AGENT_INPUT_CODE
       (reason.dig("details", "state") == "stuck") ? "is stuck" : "needs an answer from you"
     end

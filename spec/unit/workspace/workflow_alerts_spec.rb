@@ -239,36 +239,36 @@ RSpec.describe Workspace::WorkflowAlerts do
       end
     end
 
+    let(:first) { "2026-12-05T09:45:00Z" }
+    let(:later) { "2026-12-05T09:50:00Z" }
+
+    def question(since = first, state: "needs_input", **details)
+      {"code" => "waiting_agent_input", "since" => since,
+       "details" => {"step" => "plan", "attempt" => 1, "state" => state, "detail" => "which database?"}.merge(details.transform_keys(&:to_s))}
+    end
+
+    def failure(code) = {"code" => code, "since" => later}
+
+    def at_cursor(reason)
+      plain("state" => reason ? "waiting" : "running", "steps" => {"plan" => {"attempts" => [{"n" => 1}], "reason" => reason}.compact})
+    end
+
+    # The sibling +b+ with +reason+, the cursor on +current+.
+    def at_sibling(reason, current: "a")
+      definition = {"steps" => %w[a b].map { |id| {"id" => id, "group" => "checks"} }}
+      plain("definition" => definition, "current" => current, "state" => "waiting",
+        "steps" => {"a" => {"attempts" => [{"n" => 1}]}, "b" => {"attempts" => [{"n" => 1}], "reason" => reason}.compact})
+    end
+
+    def pass_through(*runs)
+      runs.each_cons(2) { |before, after| alerts.fire(alerts.marks(before), after) }
+    end
+
+    def sent_reasons = sent.map { |env| env["WORKSPACE_ALERT_REASON"] }
+
+    def line_reasons = lines.map { |line| line[:data]["reason"] }
+
     describe "a step whose agent stopped for input" do
-      let(:first) { "2026-12-05T09:45:00Z" }
-      let(:later) { "2026-12-05T09:50:00Z" }
-
-      def question(since = first, state: "needs_input", **details)
-        {"code" => "waiting_agent_input", "since" => since,
-         "details" => {"step" => "plan", "attempt" => 1, "state" => state, "detail" => "which database?"}.merge(details.transform_keys(&:to_s))}
-      end
-
-      def failure(code) = {"code" => code, "since" => later}
-
-      def at_cursor(reason)
-        plain("state" => reason ? "waiting" : "running", "steps" => {"plan" => {"attempts" => [{"n" => 1}], "reason" => reason}.compact})
-      end
-
-      # The sibling +b+ with +reason+, the cursor on +current+.
-      def at_sibling(reason, current: "a")
-        definition = {"steps" => %w[a b].map { |id| {"id" => id, "group" => "checks"} }}
-        plain("definition" => definition, "current" => current, "state" => "waiting",
-          "steps" => {"a" => {"attempts" => [{"n" => 1}]}, "b" => {"attempts" => [{"n" => 1}], "reason" => reason}.compact})
-      end
-
-      def pass_through(*runs)
-        runs.each_cons(2) { |before, after| alerts.fire(alerts.marks(before), after) }
-      end
-
-      def sent_reasons = sent.map { |env| env["WORKSPACE_ALERT_REASON"] }
-
-      def line_reasons = lines.map { |line| line[:data]["reason"] }
-
       it "sends one failed alert and writes one line" do
         pass_through(at_cursor(nil), at_cursor(question))
 
@@ -378,6 +378,42 @@ RSpec.describe Workspace::WorkflowAlerts do
 
         expect(sent.map { |env| env.values_at("WORKSPACE_ALERT_STEP", "WORKSPACE_ALERT_REASON") }).to eq([%w[b failed_check]])
         expect(lines.size).to eq(1)
+      end
+    end
+
+    describe "a step a review stopped" do
+      def review(code, since = first) = {"code" => code, "since" => since, "details" => {"step" => "plan", "attempt" => 1, "round" => 1}}
+
+      Workspace::WorkflowTransitions::REVIEW_STOPS.each do |code|
+        it "sends one failed alert for #{code}" do
+          pass_through(at_cursor(nil), at_cursor(review(code)), at_cursor(review(code)))
+
+          expect(sent.map { |env| env.values_at("WORKSPACE_ALERT_EVENT", "WORKSPACE_ALERT_STEP", "WORKSPACE_ALERT_REASON", "WORKSPACE_ALERT_TEXT") })
+            .to eq([["failed", "plan", code, "app: workflow run wr_1 was stopped by its review (#{code}) at plan"]])
+          expect(lines.map { |line| line[:data].values_at("kind", "since", "dedupe_key") }).to eq([["failed", first, "wr_1/plan/#{code}"]])
+        end
+
+        %w[budget_spent run_timed_out failed_check waiting_agent_input].each do |after|
+          it "sends one more alert when #{code} turns into #{after}" do
+            pass_through(at_cursor(review(code)), at_cursor((after == "waiting_agent_input") ? question(later) : failure(after)))
+
+            expect(sent_reasons).to eq([after])
+            expect(line_reasons).to eq([after])
+          end
+        end
+      end
+
+      # A sibling can't take `review:` yet, so no run stores this; the mark is the same rule for both.
+      it "marks a sibling's review stop by the same rule" do
+        pass_through(at_sibling(nil), at_sibling(review("review_incomplete")), at_sibling(failure("budget_spent")))
+
+        expect(sent.map { |env| env.values_at("WORKSPACE_ALERT_STEP", "WORKSPACE_ALERT_REASON") }).to eq([%w[b review_incomplete], %w[b budget_spent]])
+      end
+
+      it "sends a later stop of the same review" do
+        pass_through(at_cursor(review("review_incomplete")), at_cursor(review("review_incomplete", later)))
+
+        expect(sent_reasons).to eq(%w[review_incomplete])
       end
     end
 

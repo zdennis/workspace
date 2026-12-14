@@ -6935,6 +6935,97 @@ steps:
       expect(closed).to eq([["wr_1", {"workspace" => "app.worktree-x", "step" => "plan", "round" => 1, "pane" => "%9"}]])
     end
 
+    describe "alerts" do
+      let(:sent) { [] }
+      let(:alerts) do
+        config = instance_double(Workspace::AlertConfig, for_workspace: {notify: "notify-me", workflow: %w[gate failed stalled finished]})
+        Workspace::WorkflowAlerts.new(alert_config: config, spawner: ->(_argv, env, _log) { sent << env }, event_log: event_log, clock: -> { now.first })
+      end
+
+      def alerting_engine(outcome, **overrides)
+        build_engine(review_round: round_runner, alerts: alerts,
+          review_tally: RecordingReviewTally.new(outcome: outcome, reviews: [{"reviewer" => "skeptic", "verdict" => outcome.to_s}]), **overrides)
+      end
+
+      def tokens(count) = {"input_tokens" => count, "output_tokens" => 0}
+
+      def end_round(engine)
+        now[0] += 60
+        engine.turn_ended("wr_1", actor: "agent", pane: "%9")
+      end
+
+      def reasons = sent.map { |env| env["WORKSPACE_ALERT_REASON"] }
+
+      it "sends one alert when a rejected round stops the run with its rounds used" do
+        engine = alerting_engine(:rejected)
+        start_reviewed(engine, reviewed_yaml.sub("review: [skeptic]", "review: {from: [skeptic], max_rounds: 1}"))
+
+        expect(end_round(engine)["reason"]["code"]).to eq("review_rejected")
+        engine.tick("wr_1", actor: "daemon")
+
+        expect(sent.map { |env| env.values_at("WORKSPACE_ALERT_EVENT", "WORKSPACE_ALERT_STEP", "WORKSPACE_ALERT_REASON") }).to eq([%w[failed plan review_rejected]])
+        expect(sent.first["WORKSPACE_ALERT_TEXT"]).to include("was stopped by its review (review_rejected) at plan")
+        expect(events.count { |type, _project, _data| type == "workflow_alert" }).to eq(1)
+      end
+
+      it "sends nothing for a rejected round that is tried again" do
+        engine = alerting_engine(:rejected)
+        start_reviewed(engine)
+
+        expect(end_round(engine)["steps"]["plan"]["attempts"].size).to eq(2)
+        expect(sent).to be_empty
+        expect(events.map(&:first)).not_to include("workflow_alert")
+      end
+
+      it "sends nothing more for a resume the token budget refuses, and alerts again when the round it then starts stops too" do
+        record = UsageAttemptRecord.new(default: tokens(600), round_usage: tokens(600), guard: guard, clock: -> { now.first })
+        engine = alerting_engine(:incomplete, attempt_record: record)
+        start_reviewed(engine, "redeliver: 0\nbudget: {tokens: 1000}\n#{reviewed_yaml}")
+        expect(end_round(engine)["reason"]["code"]).to eq("review_incomplete")
+
+        expect { engine.resume("wr_1", actor: "person") }.to raise_error(Workspace::Error) { |error| expect(error.code).to eq("budget_spent") }
+        expect(stored_run(store, "wr_1")["reason"]["code"]).to eq("review_incomplete")
+        expect(reasons).to eq(%w[review_incomplete])
+
+        engine.resume("wr_1", actor: "person", extra_tokens: 1000)
+        expect(reasons).to eq(%w[review_incomplete])
+        end_round(engine)
+
+        expect(reasons).to eq(%w[review_incomplete review_incomplete])
+      end
+
+      it "sends both stops when the round a resume starts is refused in the same change" do
+        refused = [nil, {code: "review_tampered", problem: "the round's directory was there before it began"}]
+        tally = RecordingReviewTally.new(outcome: :incomplete)
+        allow(tally).to receive(:open_round) { refused.shift }
+        engine = alerting_engine(:incomplete, review_tally: tally)
+        start_reviewed(engine, "redeliver: 0\n#{reviewed_yaml}")
+        end_round(engine)
+
+        expect(engine.resume("wr_1", actor: "person")["reason"]["code"]).to eq("review_tampered")
+        expect(reasons).to eq(%w[review_incomplete review_tampered])
+      end
+
+      it "sends budget_spent when the review a person resumed goes on to spend the token budget" do
+        outcomes = %i[incomplete rejected]
+        tally = RecordingReviewTally.new
+        allow(tally).to receive(:call) { {outcome: outcomes.shift, reviews: []} }
+        record = UsageAttemptRecord.new(default: tokens(600), guard: guard, clock: -> { now.first })
+        engine = alerting_engine(:incomplete, attempt_record: record, review_tally: tally)
+        start_reviewed(engine, "redeliver: 0\nbudget: {tokens: 1000}\n#{reviewed_yaml}")
+        end_round(engine)
+        engine.resume("wr_1", actor: "person")
+        expect(end_round(engine)["steps"]["plan"]["attempts"].size).to eq(2)
+
+        now[0] += 60
+        artifact("plan.md")
+        run = engine.turn_ended("wr_1", actor: "agent", pane: "%5")
+
+        expect(run["budget_hold"]).to eq("review_round" => 3)
+        expect(reasons).to eq(%w[review_incomplete budget_spent])
+      end
+    end
+
     describe "a round start past the token budget or the run's timeout" do
       # The author's attempt ends with +usage+, as its transcript would say.
       def recorder(usage) = UsageAttemptRecord.new(default: usage, guard: guard, clock: -> { now.first })
