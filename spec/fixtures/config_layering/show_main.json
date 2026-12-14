@@ -2352,6 +2352,35 @@
       "unit": "seconds"
     },
     {
+      "key": "workflows.turn_stuck_after",
+      "scope": "global",
+      "type": "duration",
+      "value": null,
+      "masked": false,
+      "default": 1800,
+      "effective": 1800,
+      "source": "default",
+      "source_file": null,
+      "line": null,
+      "column": null,
+      "resolve": "global",
+      "target_layer": "global",
+      "affects": [
+        "main",
+        "main.worktree-a"
+      ],
+      "applies": "next_call",
+      "settable": true,
+      "sensitive": false,
+      "overridable_in": [
+        "global"
+      ],
+      "layers": [],
+      "doc": "How long a pane's screen may show a busy, moving spinner with no hook event and no open tool, permission or question before the daemon marks its agent turn `turn_stuck` (default `30m`). The longest silence of a healthy turn measured was 3.6 minutes, so a value under `10m` risks marking a healthy turn. `0` or `off` turns detection off",
+      "problems": [],
+      "unit": "seconds"
+    },
+    {
       "key": "workflows.permission_wait_limit",
       "scope": "global",
       "type": "duration",
