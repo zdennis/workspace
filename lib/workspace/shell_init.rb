@@ -218,6 +218,10 @@ module Workspace
                   ;;
               esac
             fi
+          elif { [ "${words[2]}" = work-queue ] || [ "${words[2]}" = wq ]; } && [ "$CURRENT" -eq 3 ]; then
+            wf_list=(add list show active graph rm move edit hold release cancel enable disable resume skip advance status history)
+            compadd -a wf_list
+            return 0
           elif [ "${words[2]}" = step ] && [ "$CURRENT" -eq 3 ]; then
             wf_list=(done status expect-fail check-ids)
             compadd -a wf_list
@@ -254,6 +258,8 @@ module Workspace
                 start | show | graph | run | update | remove | edit) wf_list="$(_workspace_wf_ids)" ;;
               esac
             fi
+          elif { [ "${COMP_WORDS[1]}" = work-queue ] || [ "${COMP_WORDS[1]}" = wq ]; } && [ "$COMP_CWORD" -eq 2 ]; then
+            wf_list="add list show active graph rm move edit hold release cancel enable disable resume skip advance status history"
           elif [ "${COMP_WORDS[1]}" = step ] && [ "$COMP_CWORD" -eq 2 ]; then
             wf_list="done status expect-fail check-ids"
           fi

@@ -532,6 +532,12 @@ RSpec.describe Workspace::ShellInit do
       expect(bash_text).to include(%(wf_list="#{steps}"))
     end
 
+    it "prints the work-queue verbs, equal to the CLI's, for both work-queue and wq" do
+      queue_verbs = Workspace::CLI::WorkQueue::SUBCOMMANDS.keys.join(" ")
+      expect(described_class.text("zsh")).to include("wf_list=(#{queue_verbs})")
+      expect(described_class.text("bash")).to include(%(wf_list="#{queue_verbs}"))
+    end
+
     context "in bash" do
       it "offers every subcommand after workspace" do
         expect(bash_tab(["workspace", ""])).to eq(subcommands)
@@ -544,6 +550,17 @@ RSpec.describe Workspace::ShellInit do
 
       it "offers the workflow verbs" do
         expect(bash_tab(["workspace", "workflow", ""])).to eq(verbs)
+      end
+
+      it "offers the work-queue verbs after work-queue and wq, then files" do
+        queue_verbs = Workspace::CLI::WorkQueue::SUBCOMMANDS.keys
+        %w[work-queue wq].each do |word|
+          expect(bash_tab(["workspace", word, ""])).to eq(queue_verbs)
+          expect(bash_tab(["workspace", word, "ho"])).to eq(%w[hold])
+          expect(bash_tab(["workspace", word, "re"])).to eq(%w[release resume])
+          expect(bash_tab(["workspace", word, "ed"])).to eq(%w[edit])
+          expect(bash_tab(["workspace", word, "hold", ""])).to eq([])
+        end
       end
 
       it "offers the step verbs" do
@@ -588,6 +605,17 @@ RSpec.describe Workspace::ShellInit do
       it "narrows by prefix and offers the workflow verbs" do
         expect(zsh_tab(%w[workspace workflow st])).to eq(["add start", "add status", "add stats", "rc=0"])
         expect(zsh_tab(["workspace", "workflow", ""])).to eq(verbs.map { |w| "add #{w}" } + ["rc=0"])
+      end
+
+      it "offers the work-queue verbs after work-queue and wq, then files" do
+        queue_verbs = Workspace::CLI::WorkQueue::SUBCOMMANDS.keys
+        %w[work-queue wq].each do |word|
+          expect(zsh_tab(["workspace", word, ""])).to eq(queue_verbs.map { |w| "add #{w}" } + ["rc=0"])
+          expect(zsh_tab(["workspace", word, "ho"])).to eq(["add hold", "rc=0"])
+          expect(zsh_tab(["workspace", word, "re"])).to eq(["add release", "add resume", "rc=0"])
+          expect(zsh_tab(["workspace", word, "ed"])).to eq(["add edit", "rc=0"])
+          expect(zsh_tab(["workspace", word, "hold", ""])).to eq(["files", "rc=0"])
+        end
       end
 
       it "offers the step verbs, then files" do
