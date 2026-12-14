@@ -59,6 +59,7 @@ module Workspace
     #
     # @param open_only [Boolean] only open questions (not answered or withdrawn)
     # @return [Array<Hash>] records, oldest first
+    # @raise [ArgumentError, EncodingError] when the file's bytes are not UTF-8
     def list(open_only: false)
       return [] unless File.exist?(@path)
       records = @reader.shared { |data| records_in(data) }
@@ -132,8 +133,11 @@ module Workspace
       parsed = JSON.parse(text)
       return parsed if parsed.is_a?(Array)
       unreadable("it is not a JSON list", readonly)
-    rescue JSON::ParserError, ArgumentError, EncodingError
+    rescue JSON::ParserError
       unreadable("it is not valid JSON", readonly)
+    rescue ArgumentError, EncodingError
+      raise if readonly # `workflow status` warns on this that a question may be hidden
+      unreadable("it is not UTF-8 text", readonly)
     end
 
     def unreadable(reason, readonly)

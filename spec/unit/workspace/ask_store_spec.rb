@@ -218,6 +218,15 @@ RSpec.describe Workspace::AskStore do
     end
   end
 
+  describe "#list" do
+    it "raises for a file that isn't valid UTF-8, so workflow status can warn that a question may be hidden" do
+      FileUtils.mkdir_p(File.dirname(path))
+      File.binwrite(path, "[\"\xFF\"]")
+
+      expect { store.list }.to raise_error(StandardError) { |error| expect(error).to be_a(ArgumentError).or be_a(EncodingError) }
+    end
+  end
+
   describe "#peek" do
     def listing = (Dir.glob("**/*", File::FNM_DOTMATCH, base: tmpdir) - ["."]).sort
 
