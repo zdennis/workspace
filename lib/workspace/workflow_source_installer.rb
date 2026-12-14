@@ -15,7 +15,9 @@ module Workspace
     # @param fetcher [Workspace::WorkflowSourceFetcher]
     # @param state_dir [String] the state root the cache lives under
     # @param home [String, nil] what a leading `~` stands for
-    def initialize(config:, source_dirs:, fetcher:, state_dir:, home: ENV["HOME"])
+    # @param bundles [#call, nil] answers the installed bundles' workflow directories (id to directory), so the staged catalog reads them as a run will
+    def initialize(config:, source_dirs:, fetcher:, state_dir:, home: ENV["HOME"], bundles: nil)
+      @bundles = bundles
       @config = config
       @source_dirs = source_dirs
       @fetcher = fetcher
@@ -46,7 +48,7 @@ module Workspace
         targets.each { |n| staged[n] = stage(entries[n - 1]) }
         current = @source_dirs.call
         dirs = entries.each_index.map { |i| staged[i + 1]&.dir || current[i] }
-        catalog = WorkflowCatalog.new(config: @config, sources: -> { dirs })
+        catalog = WorkflowCatalog.new(config: @config, sources: -> { dirs }, bundles: @bundles)
         rows = targets.map { |n| check(n, entries[n - 1], staged[n], catalog) }
         warnings = rows.flat_map { |row| row["problems"].empty? ? WorkflowSourceCheck.new(catalog: catalog, layer: "source:#{row["index"]}").shadowing(staged[row["index"]].dir, row["workflows"]) : [] }
         rows.each { |row| swap(row, staged[row["index"]]) }

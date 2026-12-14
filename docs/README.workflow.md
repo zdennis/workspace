@@ -437,9 +437,10 @@ A definition is a YAML file named for its id. These places are searched, in this
 1. The project's own, `~/.config/workspace/projects/NAME/workflows/<id>.yml`, for the project the command works for.
 2. The user's, `~/.config/workspace/workflows/<id>.yml`.
 3. The directories listed in the `workflows.sources` config key, in list order (see [Installing from sources](#installing-from-sources)).
-4. The presets that ship with workspace.
+4. The workflows of each installed bundle, as the layer `bundle:ID`, in the order of the bundle ids.
+5. The presets that ship with workspace.
 
-So copying a preset into either directory and editing it replaces it, for that project or for every project. Each row of `workflow show` and each `show ID` says which place the definition came from (`project`, `global` or `builtin`).
+So copying a preset into either directory and editing it replaces it, for that project or for every project. Each row of `workflow show` and each `show ID` says which place the definition came from (`project`, `global`, `source:N`, `bundle:ID` or `builtin`).
 
 #### Project definitions
 
@@ -625,7 +626,7 @@ A step library is a YAML file with `schema_version`, `description`, `reviewers` 
 
 **Reference forms.** `import: NAME` reads the step `NAME` of the first `steps/NAME.yml` found. `import: PATH.yml#NAME` reads the step `NAME` of that file, with PATH taken against the importing file's directory. Anything else is refused.
 
-**Where `NAME` is looked up.** The search starts at the importing file's own layer and goes down: project, then your global folder, then each source in list order, then the presets. A preset therefore never picks up your own `steps/implement.yml`, while your workflows find it before a source's or a preset's. `workflow show` names the file used and lists each lower-layer file of the same name it passed over as `shadows`. A `PATH#NAME` in a file given to `--file` or on stdin may point anywhere on disk, as `prompt_file` may. In a source or a preset it must stay inside that layer's directory: an absolute or `~` path, or one that leaves the directory once links are followed, is refused.
+**Where `NAME` is looked up.** The search starts at the importing file's own layer and goes down: project, then your global folder, then each source in list order, then each installed bundle, then the presets. A bundle's workflow looks only in its own `steps/`, then the presets, never in another bundle's. A preset therefore never picks up your own `steps/implement.yml`, while your workflows find it before a source's or a preset's. `workflow show` names the file used and lists each lower-layer file of the same name it passed over as `shadows`. A `PATH#NAME` in a file given to `--file` or on stdin may point anywhere on disk, as `prompt_file` may. In a source, a bundle or a preset it must stay inside that layer's directory: an absolute or `~` path, or one that leaves the directory once links are followed, is refused.
 
 **What the importing step sets.** Its own keys are laid over the library step. A key it sets replaces the library's value whole (a list or mapping is not merged), and `KEY: null` removes the library's key. `prompt` and `prompt_file` exclude each other: setting one removes the library's other. A library `prompt_file` is read from the library file's own directory, not the importing file's. `after:` is left alone; it places the step and is not an override. The merged step is then checked as any step is, and each of its problems ends with where it came from: `(step imported from NAME, PATH; the host sets KEYS)`.
 
@@ -856,7 +857,7 @@ The current file is read as bytes and never parsed, so a file that is invalid YA
 
 ### Editing a definition
 
-`workflow edit ID` finds ID in the order `workflow show` does (the project's definitions, then `~/.config/workspace/workflows/`, then each `workflows.sources` directory, then the presets) and opens that file in `$VISUAL`, else `$EDITOR`, then prints its path. The editor command may carry arguments (`code --wait`). A file that is invalid YAML still opens, which is the way to fix it. No editor runs when neither variable is set, when you are not in a terminal, or under `--no-input`; the path is printed alone, so set `$VISUAL` or `$EDITOR` and run it from a terminal to edit from here.
+`workflow edit ID` finds ID in the order `workflow show` does (the project's definitions, then `~/.config/workspace/workflows/`, then each `workflows.sources` directory, then each installed bundle's workflows, then the presets) and opens that file in `$VISUAL`, else `$EDITOR`, then prints its path. The editor command may carry arguments (`code --wait`). A file that is invalid YAML still opens, which is the way to fix it. No editor runs when neither variable is set, when you are not in a terminal, or under `--no-input`; the path is printed alone, so set `$VISUAL` or `$EDITOR` and run it from a terminal to edit from here.
 
 `--json` never opens an editor: it answers one action row with `workflow` (the id), `path` and `source` (the catalog's record of the file read), for a script that edits the file itself. An id no file has is `unknown_workflow`. `edit` changes nothing itself and writes no event-log line. It opens whichever file wins, so a preset's or a source's file opens too; a preset's file may live in a read-only install and is gone at the next upgrade, and `workflow update` refuses a preset (`builtin_workflow`) besides. A preset's or a source's file is not yours to change: copy the text with `workflow show ID --source` and `workflow add` a copy under the same id, which shadows it.
 
@@ -874,7 +875,7 @@ Under the exclusive lock `add` and `update` take, `remove` checks that the file 
 
 ### Listing the workflows
 
-`workflow list [--table] [--json]` prints each definition's id on its own line, in the order the ids resolve (alphabetical). `--table` prints one row per definition instead — id, where it came from (project, global, `source:N` or builtin) and its `description:` (else its title). A definition that can't be read says `INVALID` with its first problem. `--json` is the same list as one document, with or without `--table`. The old table's PATH column is gone: the file a definition resolves to is in the `--json` document's `path`, and `workflow show ID --source` prints the file's text.
+`workflow list [--table] [--json]` prints each definition's id on its own line, in the order the ids resolve (alphabetical). `--table` prints one row per definition instead — id, where it came from (project, global, `source:N`, `bundle:ID` or builtin) and its `description:` (else its title). A definition that can't be read says `INVALID` with its first problem. `--json` is the same list as one document, with or without `--table`. The old table's PATH column is gone: the file a definition resolves to is in the `--json` document's `path`, and `workflow show ID --source` prints the file's text.
 
 ### Installing from sources
 

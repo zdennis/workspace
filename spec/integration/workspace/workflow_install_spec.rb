@@ -36,8 +36,9 @@ RSpec.describe "workflow install over a real cache directory" do
   end
   let(:resolver) { double(view: double(raw: entries.join(","))) }
   let(:source_dirs) { Workspace::WorkflowSourceDirs.new(config_resolver: resolver, state_dir: state, home: @dir) }
+  let(:bundle_dirs) { {} }
   let(:installer) do
-    Workspace::WorkflowSourceInstaller.new(config: config, source_dirs: source_dirs, state_dir: state,
+    Workspace::WorkflowSourceInstaller.new(config: config, source_dirs: source_dirs, state_dir: state, bundles: -> { bundle_dirs },
       fetcher: Workspace::WorkflowSourceFetcher.new(runner: runner, home: @dir, clock: -> { Time.utc(2026, 11, 9) }))
   end
   let(:command) do
@@ -70,6 +71,32 @@ RSpec.describe "workflow install over a real cache directory" do
 
     expect(row).to include("outcome" => "unchanged", "sources" => [])
     expect(out.string).to include("No workflows.sources are set")
+  end
+
+  describe "an installed bundle" do
+    let(:entries) { [local("src")] }
+    let(:bundle_dirs) { {"pack" => local("bundle/workflows")} }
+
+    before { write(local("bundle/workflows"), "shared", step_yaml) }
+
+    it "lets a listed source extend a bundle definition" do
+      write(local("src"), "child", "extends: shared\ntitle: Child\n")
+
+      row = command.install
+
+      expect(row["sources"].first["problems"]).to eq([])
+      expect(row["outcome"]).to eq("unchanged")
+    end
+
+    it "refuses the same extends when the bundle is not installed" do
+      bundle_dirs.clear
+      write(local("src"), "child", "extends: shared\ntitle: Child\n")
+
+      row = command.install
+
+      expect(row["sources"].first["outcome"]).to eq("refused")
+      expect(row["sources"].first["problems"].map { |problem| problem["message"] }.join).to include("shared")
+    end
   end
 
   describe "a local source" do

@@ -328,7 +328,7 @@ module Workspace
         about: [
           "Each id on its own line, in the order the ids resolve (alphabetical). --table prints one row",
           "per definition instead: the id, the source naming where the file was found (project, global,",
-          "source:N or builtin) and the description: key, else the title. A definition that can't be read",
+          "source:N, bundle:ID or builtin) and the description: key, else the title. A definition that can't be read",
           "says INVALID with its first problem. The file each id resolves to is in --json and in",
           "`workflow show ID --source`. See docs/README.workflow.md."
         ],
@@ -372,9 +372,9 @@ module Workspace
           "Definitions are YAML files, found in this order: ~/.config/workspace/projects/NAME/workflows/ID.yml (the",
           "project of the current workspace or --name; a worktree reads its parent project's), then",
           "~/.config/workspace/workflows/ID.yml, then each directory of the workflows.sources config key in list order",
-          "(source:1, source:2, ...), then the presets that ship with workspace (rpiv, rpiv-auto-approve,",
+          "(source:1, source:2, ...), then each installed bundle's workflows (bundle:ID), then the presets that ship with workspace (rpiv, rpiv-auto-approve,",
           "rpiv-auto-approve-v2, pr-feedback, investigate, explore, explore-to-queue, explore-parallel, bugfix, deliver). A file in an earlier place hides the same id in a later one; each row",
-          "says which (project, global, source:N or builtin). Nothing is read from a repository. See docs/README.workflow.md.",
+          "says which (project, global, source:N, bundle:ID or builtin). Nothing is read from a repository. See docs/README.workflow.md.",
           "",
           "A definition with extends: ID starts from another workflow's steps; show prints the result, with an",
           "\"Extends:\" line for each parent (source and path). --json adds \"extends\" and \"resolved_sha256\", the digest",

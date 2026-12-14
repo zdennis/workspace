@@ -1056,7 +1056,8 @@ module Workspace
     layout_command = Commands::Layout.new(state: state, tmux: tmux, project_settings: project_settings, output: output)
     resize_command = Commands::Resize.new(tmux: tmux, layout_command: layout_command, output: output, error_output: error_output)
     workflow_source_dirs = WorkflowSourceDirs.new(config_resolver: config_resolver, state_dir: config.state_dir)
-    workflow_source_installer = WorkflowSourceInstaller.new(config: config, source_dirs: workflow_source_dirs, state_dir: config.state_dir,
+    bundle_store = BundleStore.new(state_dir: config.state_dir)
+    workflow_source_installer = WorkflowSourceInstaller.new(config: config, source_dirs: workflow_source_dirs, state_dir: config.state_dir, bundles: bundle_store.method(:workflow_dirs),
       fetcher: WorkflowSourceFetcher.new(runner: workflow_source_runner || WorkflowSourceFetcher.method(:run)))
     init_command = Commands::Init.new(config: config, hook_installer: hook_installer, workflow_installer: workflow_source_installer,
       agent_commands: agent_commands, library: library, output: output, error_output: error_output, input: input)
@@ -1301,7 +1302,7 @@ module Workspace
         [e.message, nil]
       end,
       source: skill_source, ruby: RbConfig.ruby, which: Which.method(:path), uid: Process.uid, log_path: config.sweep_log_path)
-    workflow_catalog = WorkflowCatalog.new(config: config, sources: workflow_source_dirs)
+    workflow_catalog = WorkflowCatalog.new(config: config, sources: workflow_source_dirs, bundles: bundle_store.method(:workflow_dirs))
     workflow_project = WorkflowProject.new(project_detector: project_detector, project_config: project_config, git: git, start_ref: start_ref, config: config, error_output: error_output)
     workflow_needs_me = WorkflowNeedsMe.new
     protected_branch = ProtectedBranch.new(git: git)

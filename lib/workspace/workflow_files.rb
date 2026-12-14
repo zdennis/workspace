@@ -151,6 +151,10 @@ module Workspace
         raise Workspace::Error.new("#{id} is a preset and has no file of yours to #{verb}; #{advice}.",
           code: "builtin_workflow", details: {"workflow" => id})
       end
+      if (found = @catalog.locate(id, project: project)) && found.first.start_with?("bundle:")
+        raise Workspace::Error.new("#{id} is a definition of #{found.first} at #{found.last}, not a file in #{dir}; `workflow #{verb}` edits only #{dir}, and a bundle's files change only when the bundle is installed again.",
+          code: "unknown_workflow", details: {"workflow" => id, "scope" => found.first, "path" => found.last})
+      end
       @catalog.find(id, project: project) # raises unknown_workflow, naming the known ids
       raise Workspace::Error.new("No workflow file for #{id}.", code: "unknown_workflow", details: {"workflow" => id})
     end

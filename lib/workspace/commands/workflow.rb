@@ -186,7 +186,7 @@ module Workspace
 
       # Lists every workflow definition the catalog can find: each id on its own line
       # (the catalog already returns them sorted by id), or with `table:` a grid of
-      # id, source (project, global, source:N or builtin) and a description (the
+      # id, source (project, global, source:N, bundle:ID or builtin) and a description (the
       # definition's `description:`, else its title). An unusable definition's
       # description names its first problem instead.
       #
@@ -416,6 +416,8 @@ module Workspace
           "; the project definition at #{found.last} hides it in #{project}"
         elsif found&.first&.start_with?("source:")
           "; the source definition at #{found.last} shadows it"
+        elsif found&.first&.start_with?("bundle:")
+          "; the #{found.first} definition at #{found.last} shadows it"
         elsif found&.first == "builtin"
           "; it shadows the preset of the same id"
         end

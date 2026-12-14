@@ -607,6 +607,91 @@ RSpec.describe Workspace::WorkflowCatalog do
     end
   end
 
+  describe "installed bundles" do
+    let(:src1) { File.join(@dir, "src1") }
+    let(:bun_a) { File.join(@dir, "bundles", "a") }
+    let(:bun_b) { File.join(@dir, "bundles", "b") }
+    let(:answer) { {"a" => bun_a, "b" => bun_b} }
+    let(:with_bundles) { described_class.new(config: config, sources: -> { [src1] }, bundles: -> { answer }) }
+    let(:body) { "steps:\n  a:\n    prompt: P\n" }
+
+    it "orders project, global, sources, bundles, then builtin" do
+      project_dir = File.join(@dir, "projects", "app", "workflows")
+      [project_dir, global_dir, src1, bun_a, bun_b].each { |dir| write(dir, "rpiv", body) }
+
+      expect(with_bundles.ordered_sources("app")).to eq(%w[project global source:1 bundle:a bundle:b builtin])
+      dirs = {"project" => project_dir, "global" => global_dir, "source:1" => src1, "bundle:a" => bun_a, "bundle:b" => bun_b}
+      dirs.each do |layer, dir|
+        expect(with_bundles.locate("rpiv", project: "app").first).to eq(layer)
+        FileUtils.rm(File.join(dir, "rpiv.yml"))
+      end
+      expect(with_bundles.locate("rpiv", project: "app").first).to eq("builtin")
+    end
+
+    it "reads the callable on every lookup and adds no layer without one" do
+      write(bun_a, "extra", body)
+
+      expect(catalog.ordered_sources).to eq(%w[global builtin])
+      answer.delete("a")
+      expect(with_bundles.locate("extra")).to be_nil
+      answer["a"] = bun_a
+      expect(with_bundles.locate("extra")).to eq(["bundle:a", File.join(bun_a, "extra.yml")])
+      expect(with_bundles.list.find { |row| row["id"] == "extra" }["source"]).to eq("bundle:a")
+      expect(with_bundles.scope_of(File.join(bun_a, "extra.yml"))).to eq("bundle:a")
+    end
+
+    it "lets a bundle definition extend a preset, and a project definition extend a bundle's" do
+      write(bun_a, "child", "extends: rpiv\ntitle: Child\n")
+      write(File.join(@dir, "projects", "app", "workflows"), "mine", "extends: child\ntitle: Mine\n")
+
+      expect(with_bundles.find("child").to_h["steps"].map { |step| step["id"] }).to eq(["a"])
+      expect(with_bundles.find("mine", project: "app").to_h["title"]).to eq("Mine")
+    end
+
+    it "lets a bundle rpiv extend the preset rpiv" do
+      write(bun_a, "rpiv", "extends: rpiv\ntitle: Bundled\nsteps:\n  b:\n    prompt: Q\n")
+
+      data = with_bundles.find("rpiv").to_h
+      expect([data["title"], data["steps"].map { |step| step["id"] }]).to eq(["Bundled", %w[a b]])
+    end
+
+    it "finds a bare import in the bundle's own steps/, and not in another bundle's" do
+      write(File.join(bun_a, "steps"), "verify", "steps:\n  verify:\n    prompt: A\n")
+      write(File.join(bun_b, "steps"), "verify", "steps:\n  verify:\n    prompt: B\n")
+      write(File.join(bun_b, "steps"), "only-b", "steps:\n  only-b:\n    prompt: B\n")
+      write(bun_a, "host", "steps:\n  check:\n    import: verify\n")
+      write(bun_a, "lost", "steps:\n  check:\n    import: only-b\n")
+
+      definition = with_bundles.find("host")
+      expect(definition.imports.first.values_at("layer", "path")).to eq(["bundle:a", File.join(bun_a, "steps", "verify.yml")])
+      expect(definition.imports.first["shadows"]).to eq([])
+      expect { with_bundles.find("lost") }.to raise_error(Workspace::Error, /no layer has steps\/only-b.yml/)
+      expect(with_bundles.library_scope_of(File.join(bun_a, "steps", "verify.yml"))).to eq("bundle:a")
+    end
+
+    it "refuses a file reference that leaves the bundle directory, by path or by link" do
+      write(File.join(@dir, "outside"), "lib", "steps:\n  verify:\n    prompt: P\n")
+      FileUtils.mkdir_p(bun_a)
+      File.symlink(File.join(@dir, "outside", "lib.yml"), File.join(bun_a, "lib.yml"))
+      write(bun_a, "linked", "steps:\n  check:\n    import: lib.yml#verify\n")
+      write(bun_a, "absolute", "steps:\n  check:\n    import: #{File.join(@dir, "outside", "lib.yml")}#verify\n")
+
+      expect { with_bundles.find("linked") }.to raise_error(Workspace::Error, /outside this workflow's directory/)
+      expect { with_bundles.find("absolute") }.to raise_error(Workspace::Error, /inside its own directory/)
+      expect(with_bundles.parent("linked")["confine_dir"]).to eq(File.realpath(bun_a))
+      expect(with_bundles.confine_dir("bundle:a")).to eq(File.realpath(bun_a))
+    end
+
+    it "keeps a listed source's definition ahead of a bundle's, and lets it extend the bundle's" do
+      write(bun_a, "shared", "title: Bundle\n" + body)
+      write(src1, "shared", "extends: shared\ntitle: Source\n")
+
+      expect(with_bundles.find("shared").source).to eq("source:1")
+      expect(with_bundles.find("shared").to_h["title"]).to eq("Source")
+      expect(with_bundles.parent("shared", below: "source:1")["source"]).to eq("bundle:a")
+    end
+  end
+
   describe "step imports" do
     let(:project_dir) { File.join(@dir, "projects", "app", "workflows") }
     let(:src1) { File.join(@dir, "src1") }
