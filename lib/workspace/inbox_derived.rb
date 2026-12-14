@@ -254,8 +254,9 @@ module Workspace
       title = TerminalText.escape(run.title || run.workflow)
       step = TerminalText.escape(found["step"])
       detail = found["detail"] && " (#{TerminalText.escape(found["detail"])})"
+      again = WorkflowTransitions.repeat_words(found["repeated_attempts"]) if found["repeated"]
       summary = {
-        "failed_check" => "Workflow #{title}: the check of step #{step} failed#{detail}",
+        "failed_check" => "Workflow #{title}: the check of step #{step} failed#{detail}#{": #{again}" if again}",
         "waiting_lock" => "Workflow #{title}: step #{step} has waited for a lock",
         "budget_spent" => "Workflow #{title}: step #{step} was not started, the token budget is used",
         "run_timed_out" => "Workflow #{title}: step #{step} was not started, the run's time limit is used",

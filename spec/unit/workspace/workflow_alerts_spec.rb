@@ -391,6 +391,29 @@ RSpec.describe Workspace::WorkflowAlerts do
       end
     end
 
+    describe "a step stopped on a repeated failure" do
+      def repeat(count) = {"code" => "failed_check", "since" => first, "details" => {"repeated" => true, "repeated_attempts" => (1..count).map { |n| {"attempt" => n} }}}
+
+      it "says the same failure twice and keeps failed_check as the reason" do
+        pass_through(at_cursor(nil), at_cursor(repeat(2)))
+
+        expect(sent.map { |env| env.values_at("WORKSPACE_ALERT_REASON", "WORKSPACE_ALERT_TEXT") })
+          .to eq([["failed_check", "app: workflow run wr_1 stopped on the same failure twice at plan"]])
+      end
+
+      it "says how many times for more" do
+        pass_through(at_cursor(nil), at_cursor(repeat(3)))
+
+        expect(sent.map { |env| env["WORKSPACE_ALERT_TEXT"] }).to eq(["app: workflow run wr_1 stopped on the same failure 3 times in a row at plan"])
+      end
+
+      it "says only failed for a failed_check with no details" do
+        pass_through(at_cursor(nil), at_cursor(failure("failed_check")))
+
+        expect(sent.map { |env| env["WORKSPACE_ALERT_TEXT"] }).to eq(["app: workflow run wr_1 failed at plan"])
+      end
+    end
+
     describe "a step a review stopped" do
       def review(code, since = first) = {"code" => code, "since" => since, "details" => {"step" => "plan", "attempt" => 1, "round" => 1}}
 

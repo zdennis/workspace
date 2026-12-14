@@ -11,6 +11,19 @@ RSpec.describe Workspace::WorkflowTransitions do
     {"state" => state, "attempts" => attempts}
   end
 
+  describe ".repeat_words" do
+    it "says twice for two attempts and the count for more" do
+      expect(described_class.repeat_words([{"attempt" => 1}, {"attempt" => 2}])).to eq("the same failure twice")
+      expect(described_class.repeat_words([{}, {}, {}])).to eq("the same failure 3 times in a row")
+    end
+
+    it "says nothing for fewer than two entries or a non-list" do
+      expect(described_class.repeat_words([{}])).to be_nil
+      expect(described_class.repeat_words(nil)).to be_nil
+      expect(described_class.repeat_words("x")).to be_nil
+    end
+  end
+
   describe ".skip_match and .skip_reason" do
     let(:step) { {"id" => "review", "skip_when" => {"mode" => %w[quick tiny], "tier" => ["lite"]}} }
 

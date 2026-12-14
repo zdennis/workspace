@@ -28,6 +28,7 @@ module Workspace
     # @return [Array<Hash>] one row per run that needs the person, longest wait first, a wait with no known start last:
     #   "run", "workflow", "workspace", "step", "attempt", "code" (the reason's code, or `stalled` / `idle`),
     #   "kind" (a `waiting_you` reason's kind, else null), "gate_file" (a gate's note as {WorkflowGateNote} found it, else null), "detail" (the failing check's code, a stall's cause, `turn_stuck` for a line that was not typed, or may not have arrived, in a pane whose agent looks hung, else null),
+    #   "repeated" (true) and "repeated_attempts" (each one's "attempt" and "log") for a `failed_check` that stopped on the same failure again, else absent,
     #   "since" (ISO 8601 or null), "waiting_seconds" (whole seconds or null), "next_action" (the first of "actions"),
     #   "actions" (all, as {WorkflowStatus} gives them), and, for a step of a fan_out group only, "group" (its id) and
     #   "group_state" (as {WorkflowStatus} derives it), so several rows of one run can be told apart from an ordinary step's. "next_action" is a suggestion for a person who has read the run:
@@ -64,7 +65,13 @@ module Workspace
       {"run" => run["id"], "workflow" => run["workflow"], "workspace" => run["workspace"], "step" => current["step"], "attempt" => current["attempt"],
        "code" => source["code"], "kind" => details["kind"], "gate_file" => details["gate_file"], "detail" => reason ? detail_of(details) : stuck["cause"],
        "since" => since&.utc&.iso8601, "waiting_seconds" => since && [(@clock.call - since).to_i, 0].max,
-       "next_action" => next_action(source, actions), "actions" => actions}.merge(group_fields(run, current))
+       "next_action" => next_action(source, actions), "actions" => actions}.merge(repeat_fields(reason, details)).merge(group_fields(run, current))
+    end
+
+    # "repeated" and "repeated_attempts" of a `failed_check` that stopped on a repeat, else nothing.
+    def repeat_fields(reason, details)
+      return {} unless reason && reason["code"] == "failed_check" && details["repeated"] == true && details["repeated_attempts"].is_a?(Array)
+      {"repeated" => true, "repeated_attempts" => details["repeated_attempts"]}
     end
 
     def detail_of(details) = details["turn_stuck"] ? WorkflowTurnStuck::CAUSE : (details["code"] || details["cause"])

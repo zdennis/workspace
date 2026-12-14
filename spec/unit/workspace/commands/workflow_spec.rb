@@ -1765,6 +1765,12 @@ RSpec.describe Workspace::Commands::Workflow do
           "turn_ended_incomplete: the turn ended without /a/plan.md and background tasks were still listed after 90 minutes: shell b1a2c3d4e, sub\\nagent k\\e[31m1",
         reason("failed_check", {"step" => "verify", "cause" => "check", "exit_code" => 1, "log" => "/a/verify.1.check.log"}) =>
           "failed_check: step verify's check exited 1; log: /a/verify.1.check.log",
+        reason("failed_check", {"step" => "verify", "cause" => "check", "exit_code" => 1, "log" => "/a/2.log", "repeated" => true,
+          "repeated_attempts" => [{"attempt" => 1, "log" => "/a/1.log"}, {"attempt" => 2, "log" => "/a/\e[31m2.log"}]}) =>
+          "failed_check: step verify's check exited 1; log: /a/2.log. This is the same failure twice: attempt 1 (log /a/1.log), attempt 2 (log /a/\\e[31m2.log)",
+        reason("failed_check", {"step" => "verify", "cause" => "reported", "summary" => "no", "repeated" => true,
+          "repeated_attempts" => [{"attempt" => 1}, {"attempt" => 2}, {"attempt" => 3}]}) =>
+          "failed_check: step verify was reported failed: no. This is the same failure 3 times in a row: attempt 1, attempt 2, attempt 3",
         reason("failed_check", {"step" => "verify", "cause" => "check", "timed_out" => true, "log" => "/a/v.log"}) =>
           "failed_check: step verify's check ran past its time limit; log: /a/v.log",
         reason("failed_check", {"step" => "verify", "cause" => "reported", "summary" => "two specs red"}) =>
@@ -5509,6 +5515,14 @@ RSpec.describe Workspace::Commands::Workflow do
         command.status(scope: scope)
         expect(lines.last).to match(/\Awr_1 +app +plan +1m +gate \(plan\.md\) +workflow approve wr_1 --step plan --attempt 1\z/)
       end
+    end
+
+    it "words a repeat in WHY" do
+      create(reason: {"code" => "failed_check", "since" => "2026-10-04T12:59:00Z",
+                      "details" => {"step" => "plan", "cause" => "check", "code" => "check_failed", "repeated" => true,
+                                    "repeated_attempts" => [{"attempt" => 1}, {"attempt" => 2}]}})
+      command.status(scope: scope)
+      expect(lines.last).to include("failed_check (check_failed): the same failure twice")
     end
 
     it "does not claim nothing is waiting when a run file could not be read, and exits 3" do

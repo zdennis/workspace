@@ -37,6 +37,36 @@ RSpec.describe Workspace::WorkflowNeedsMe do
     expect(rows.first).to include("code" => "failed_check", "detail" => "test", "next_action" => resume("wr_1"))
   end
 
+  describe "a failed check that stopped on a repeat" do
+    let(:attempts) { [{"attempt" => 1, "log" => "/a/1.log"}, {"attempt" => 2, "log" => "/a/2.log"}] }
+    let(:repeat) { {"code" => "check_failed", "repeated" => true, "repeated_attempts" => attempts} }
+
+    it "adds repeated and repeated_attempts and keeps detail" do
+      row = needs_me.rows([run("wr_1", reason: reason("failed_check", details: repeat))]).first
+      expect(row).to include("detail" => "check_failed", "repeated" => true, "repeated_attempts" => attempts)
+    end
+
+    it "adds nothing for a failed check without a repeat, or a repeat key on another code" do
+      plain = needs_me.rows([run("wr_1", reason: reason("failed_check", details: {"code" => "test"}))]).first
+      other = needs_me.rows([run("wr_1", reason: reason("waiting_you", details: {"kind" => "gate", "repeated" => true, "repeated_attempts" => attempts}))]).first
+      expect(plain.keys).not_to include("repeated", "repeated_attempts")
+      expect(other.keys).not_to include("repeated", "repeated_attempts")
+    end
+
+    it "adds nothing for a failed_check reason with no details" do
+      row = needs_me.rows([run("wr_1", reason: {"code" => "failed_check", "since" => "2026-10-04T12:00:00Z", "actions" => [resume("wr_1")]})]).first
+      expect(row.keys).not_to include("repeated", "repeated_attempts")
+    end
+
+    it "adds the fields to a fan_out sibling's row" do
+      current = {"step" => "lint", "attempt" => 1, "state" => "failed", "reason" => nil, "flags" => []}
+      sibling = {"id" => "spec", "state" => "failed", "group" => "checks", "group_state" => "failed", "looping" => false, "attempt" => 1,
+                 "reason" => reason("failed_check", details: repeat), "flags" => []}
+      rows = needs_me.rows([{"id" => "wr_1", "workflow" => "ci", "workspace" => "app", "state" => "waiting", "current" => current, "steps" => [sibling]}])
+      expect(rows.map { |each| [each["step"], each["repeated"]] }).to eq([["spec", true]])
+    end
+  end
+
   it "shows only cancel when that is all the reason offers" do
     rows = needs_me.rows([run("wr_1", reason: reason("failed_check", actions: [cancel("wr_1")]))])
     expect(rows.first["next_action"]).to eq(cancel("wr_1"))

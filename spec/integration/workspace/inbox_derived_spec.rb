@@ -446,6 +446,17 @@ RSpec.describe Workspace::InboxDerived do
       ))
     end
 
+    it "adds the repeat to the title and leaves the id and fingerprint alone" do
+      run = failed_run("r-1")
+      run["current"]["reason"]["details"].merge!("repeated" => true, "repeated_attempts" => [{"attempt" => 1}, {"attempt" => 2}])
+      workflow_reply["runs"] = [run]
+
+      expect(attention).to contain_exactly(a_hash_including(
+        "id" => "workflow:failed_check:r-1", "fingerprint" => "plan:1:2026-10-16T11:00:00Z",
+        "title" => "Workflow Fix login: the check of step plan failed (tests_failed): the same failure twice"
+      ))
+    end
+
     it "adds a row for a run held by its token budget, with the --extra-tokens it needs as data" do
       run = workflow_run("r-1", workspace: "api.worktree-c", code: "budget_spent", kind: "budget")
       need = {"name" => "extra_tokens", "flag" => "--extra-tokens", "min" => 501, "suggested" => 100_000}

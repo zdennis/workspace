@@ -1430,6 +1430,15 @@ module Workspace
       row.reverse.map { |attempt| {"attempt" => attempt["n"], "log" => attempt.dig("failure_signature", "log")}.compact }
     end
 
+    # The one wording of a repeat stop, so the alert, status, needs-me, inbox and graph texts agree.
+    #
+    # @param attempts [Array<Hash>, nil] a stop's `repeated_attempts` as {.repeated_attempts} answers
+    # @return [String, nil] "the same failure twice", or "the same failure 3 times in a row"; nil for fewer than two entries
+    def self.repeat_words(attempts)
+      return nil unless attempts.is_a?(Array) && attempts.size >= 2
+      (attempts.size == 2) ? "the same failure twice" : "the same failure #{attempts.size} times in a row"
+    end
+
     # {.after_failure}'s answer before it asks whether the failure repeats.
     def self.failure_move(run, failure, step_id)
       return {kind: :stop} if STOP_CODES.include?(failure["code"])
