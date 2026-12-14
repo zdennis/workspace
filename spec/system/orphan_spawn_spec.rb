@@ -4,11 +4,12 @@ require "rbconfig"
 RSpec.describe OrphanSpawn do
   let(:lib) { File.join(PROJECT_ROOT, "lib") }
 
-  it "runs the command adopted by launchd, so rspec and whatever ran it are not its ancestors" do
+  it "runs the command adopted by init or a subreaper, so rspec and whatever ran it are not its ancestors" do
     result = described_class.capture(["/bin/sh", "-c", "ps -o ppid= -p $PPID; echo err >&2; exit 3"], timeout: 20)
 
     expect(result.timed_out).to be(false), result.stderr
-    expect(result.stdout.strip).to eq("1")
+    expect(result.stdout.strip).to match(/\A\d+\z/)
+    expect(result.stdout.strip).not_to eq(Process.pid.to_s)
     expect(result.stderr).to eq("err\n")
     expect(result.exitstatus).to eq(3)
   end

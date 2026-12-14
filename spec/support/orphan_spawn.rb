@@ -1,9 +1,10 @@
 require "tmpdir"
 require "fileutils"
 
-# Runs a command with no ancestor but launchd, for system specs that must not see the coding agent
+# Runs a command with no ancestor but init, for system specs that must not see the coding agent
 # that runs rspec as the command's caller. A middle process forks the command's process and exits at
-# once; that process waits until launchd adopts it (`Process.ppid == 1`) and only then execs, so the
+# once; that process waits until its parent is no longer that middle process (an init, launchd or a
+# subreaper has adopted it) and only then execs, so the
 # command is never a descendant of rspec. Output goes to temp files and the exit status to a file
 # this side polls, since nothing here can wait on an adopted process.
 #
@@ -29,7 +30,8 @@ module OrphanSpawn
     Dir.mktmpdir("orphan-spawn") do |dir|
       paths = %w[out err status pid cancel].to_h { |name| [name, File.join(dir, name)] }
       middle = Process.fork do
-        Process.fork { adopted_exec(argv, env, chdir, argv0, paths) }
+        middle_pid = Process.pid
+        Process.fork { adopted_exec(argv, env, chdir, argv0, paths, middle_pid) }
         exit!(0)
       end
       Process.wait(middle)
@@ -37,12 +39,12 @@ module OrphanSpawn
     end
   end
 
-  def self.adopted_exec(argv, env, chdir, argv0, paths)
+  def self.adopted_exec(argv, env, chdir, argv0, paths, middle_pid)
     $stdout.reopen(paths["out"], "w")
     $stderr.reopen(paths["err"], "w")
     deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + ADOPT_WAIT
-    sleep 0.01 until Process.ppid == 1 || Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
-    raise "not adopted by launchd (ppid #{Process.ppid})" unless Process.ppid == 1
+    sleep 0.01 until Process.ppid != middle_pid || Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
+    raise "not adopted (ppid #{Process.ppid} is still the middle process)" if Process.ppid == middle_pid
     Process.setsid
     File.write(paths["pid"], Process.pid.to_s)
     exit!(0) if File.exist?(paths["cancel"])
