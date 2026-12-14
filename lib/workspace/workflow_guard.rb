@@ -219,15 +219,16 @@ module Workspace
 
     # Counts the commits made on HEAD's first-parent line since `base`, merges left out, under {HEAD_TIMEOUT}
     # (`rev-list --count --first-parent --no-merges`), leaving out any commit reachable from another local or
-    # remote-tracking branch (this branch aside, and its upstream when that is a remote-tracking branch that is not the
-    # remote's default branch under another name), so a merge, fast-forward or rebase onto
-    # another branch brings nothing in. When `base` is
-    # not an ancestor of HEAD (history was rewritten) nothing is counted. An empty commit still counts. Never raises.
+    # remote-tracking branch, so a merge, fast-forward or rebase onto another branch brings nothing in. Three kinds of
+    # ref are not "another": this branch, its upstream (a remote-tracking branch that is not the remote's default
+    # branch under another name), and a remote branch of this branch's name on any remote, unless that name is the
+    # remote's default branch. When `base` is not an ancestor of HEAD (history was rewritten) nothing is counted. An
+    # empty commit still counts. Never raises.
     #
     # @param worktree [String] a checkout
     # @param base [String, nil] a full commit id (hex only, so it can't be read as an option)
     # @return [Integer, Symbol, nil] the count; `:history_rewritten` when `base` is not an ancestor of HEAD; nil when
-    #   `base` is not a commit id git knows here, or git can't answer in time (the branch's upstream included)
+    #   `base` is not a commit id git knows here, or git can't answer in time (its upstream, the remotes and their default branches included)
     def commits_since(worktree, base)
       return nil unless base.is_a?(String) && base.match?(/\A\h{40}(\h{24})?\z/)
       _, ancestor, code = run_git(worktree, "merge-base", "--is-ancestor", base, "HEAD", timeout: HEAD_TIMEOUT)
@@ -240,10 +241,11 @@ module Workspace
       (ok && out.strip.match?(/\A\d+\z/)) ? out.strip.to_i : nil
     end
 
-    # The `--exclude` options that keep this branch, and its upstream when that holds this branch's work, in the
-    # count (`rev-list` matches them without the `refs/heads/` or `refs/remotes/` prefix). A detached HEAD excludes nothing.
+    # The `--exclude` options that keep this branch, its upstream when that holds this branch's work, and the remote
+    # branches of its name that hold its work, in the count (`rev-list` matches them without the `refs/heads/` or
+    # `refs/remotes/` prefix). A detached HEAD excludes nothing.
     #
-    # @return [Hash{Symbol=>Array<String>}, nil] nil when git can't answer
+    # @return [Hash{Symbol=>Array<String>}, nil] nil when git can't answer, a remote list that can't be read included
     def own_ref_excludes(worktree)
       ref, ok, code = run_git(worktree, "symbolic-ref", "-q", "HEAD", timeout: HEAD_TIMEOUT)
       return {branches: [], remotes: []} if !ok && code == 1
@@ -253,9 +255,35 @@ module Workspace
       name = ref.delete_prefix("refs/heads/")
       upstream = own_upstream_name(worktree, ref, name)
       return nil unless upstream
-      {branches: ["--exclude=#{name}"], remotes: upstream.empty? ? [] : ["--exclude=#{upstream}"]}
+      copies = own_remote_copies(worktree, name, upstream)
+      return nil unless copies
+      {branches: ["--exclude=#{name}"], remotes: (upstream.empty? ? [] : [upstream]).concat(copies).map { |each| "--exclude=#{each}" }}
     end
     private :own_ref_excludes
+
+    # The remote-tracking branches named like this branch (`<remote>/<name>`, each remote's name taken from
+    # `git remote`, never split out of a ref name), other than the upstream, that exist and are not that remote's
+    # default branch. Each is a copy of this branch's own work.
+    #
+    # @param upstream [String] the upstream's `--exclude` name, "" for none
+    # @return [Array<String>, nil] nil when git can't answer
+    def own_remote_copies(worktree, name, upstream)
+      out, ok = run_git(worktree, "remote", timeout: HEAD_TIMEOUT)
+      return nil unless ok
+      remotes = out.lines.map(&:strip).reject(&:empty?)
+      others = remotes.reject { |remote| "#{remote}/#{name}" == upstream }
+      wanted = others.to_h { |remote| ["refs/remotes/#{remote}/#{name}", remote] }
+      return [] if wanted.empty?
+      out, ok = run_git(worktree, "for-each-ref", "--format=%(refname)", *wanted.keys, timeout: HEAD_TIMEOUT)
+      return nil unless ok
+      found = out.lines.map(&:strip).select { |ref| wanted.key?(ref) }
+      found.each_with_object([]) do |ref, copies|
+        default = default_branch?(worktree, wanted[ref], name)
+        return nil if default.nil?
+        copies << "#{wanted[ref]}/#{name}" unless default
+      end
+    end
+    private :own_remote_copies
 
     # The upstream of `ref` as a `rev-list --exclude` name, only when it is a remote-tracking branch that holds this
     # branch's work. A local upstream, or the remote's default branch under another name, is a shared base and is not
