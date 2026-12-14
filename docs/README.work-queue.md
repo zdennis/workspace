@@ -132,7 +132,7 @@ A pass looks past an item that no member may run, and starts the next one that c
 `add --project` refuses an item without `--worktree` that no member may ever run, and queues nothing: every member (or the one `--target` names) is the main checkout, on the default branch, another item's worktree or gone. The code is `branch_not_allowed`, or `go_here_unavailable` for a `go` item, and the message names each member's reason. There are two ways out:
 
 - make a worktree workspace with `workspace start BRANCH`, and name it with `--target` if you pinned the item;
-- add the item with `--worktree`, which gives it a checkout of its own.
+- add the item with `--worktree`, which gives it a checkout of its own. When the directory of the `--target` is gone, no worktree can start from it either, so also name another target or none.
 
 A member with no branch now may have one later, so it does not count as never. Neither does a member that is busy, locked or without a daemon. A `go` item without `--worktree` is always refused in a project that is not a git repository. A [task list](#task-lists) is refused the same way, also under `--dry-run`, when it would add a task that gets no worktree. Adding an item again with a `--dedupe-key` that is queued still answers `unchanged`.
 

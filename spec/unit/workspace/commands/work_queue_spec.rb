@@ -363,6 +363,15 @@ RSpec.describe Workspace::Commands::WorkQueue do
         expect(refusal(kind: "go", target: "other").code).to eq("go_here_unavailable")
       end
 
+      it "is told to take another target or none, not only a worktree, when its target's directory is gone" do
+        project.members.last.exists = false
+
+        expect(refusal(target: "other").message).to end_with("Make a worktree workspace with `workspace start BRANCH` and name it with --target, " \
+          "or add the item with --worktree and another --target or none. Nothing was queued.")
+        branches["/repo/api-w"] = "main"
+        expect(refusal(target: "api-w").message).to end_with("or add the item with --worktree. Nothing was queued.")
+      end
+
       it "is refused when every member is the main checkout, gone or on the default branch, with each one's reason" do
         branches["/repo/other"] = "main"
         project.members.replace([main_member, member("api-w", "/repo/api-w", exists: false), member("other", "/repo/other")])
@@ -2071,6 +2080,18 @@ RSpec.describe Workspace::Commands::WorkQueue do
         warning = stuck.first
         expect(warning["items"].map { |i| [i["id"], i["members"].map { |m| m["reason"] }] }).to eq([["aaaa1111", ["default_branch"]], ["bbbb2222", ["default_branch"]], ["cccc3333", []]])
         expect(warning["message"]).to include("can take aaaa1111, bbbb2222 now: other (on the default branch").and include("can take cccc3333 now: 'killed' is not a member any more")
+      end
+
+      it "are to be added again for another target or none when theirs has no directory or is no member, as a worktree needs one too" do
+        project.members.last.exists = false
+        branches["/repo/api-w"] = "main"
+        %w[other killed api-w].each { |target| queue.add(kind: "workflow", spec: {}, target: target) }
+
+        message = stuck.first["message"]
+        %w[aaaa1111 bbbb2222].each do |id|
+          expect(message).to include("(`workspace work-queue rm #{id} --project api`) and add it again with --worktree and another --target or none.")
+        end
+        expect(message).to include("(`workspace work-queue rm cccc3333 --project api`) and add it again with --worktree.")
       end
 
       it "include one whose member has no daemon, and not one whose member has one, whatever runs there" do

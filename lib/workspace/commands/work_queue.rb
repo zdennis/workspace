@@ -844,7 +844,7 @@ module Workspace
         members = members.map { |member, reason| [member, reason || NO_REPOSITORY] } if no_repository
         return unless members.all? { |_, reason| reason && reason != WorkQueueMemberRule::NO_BRANCH }
         pinned = target != "any"
-        ways_out = " Make a worktree workspace with `workspace start BRANCH`#{" and name it with --target" if pinned}, or add the item with --worktree." if proj.vcs == "git"
+        ways_out = " Make a worktree workspace with `workspace start BRANCH`#{" and name it with --target" if pinned}, or add the item #{with_worktree(target, members)}." if proj.vcs == "git"
         details = {"project" => proj.name, "members" => member_rows(members)}
         details["path"] = members.first&.first&.path if kind == "go"
         Workspace::Error.new("#{pinned ? "The target" : "No member"} of project '#{TerminalText.escape(proj.name)}' can#{"'t" if pinned} run a `#{kind}` item in its own checkout: " \
@@ -895,11 +895,18 @@ module Workspace
         help = if down
           " `workspace agentd --ensure --name #{down.workspace}` starts a daemon that can take #{them}."
         else
-          again = (worktree || proj.vcs != "git") ? "add #{them} again for another member" : "add #{them} again with --worktree"
+          again = (worktree || proj.vcs != "git") ? "add #{them} again for another member" : "add #{them} again #{with_worktree(target, members)}"
           anywhere = !worktree && proj.vcs == "git" && target.to_s == "any"
           " #{anywhere ? "Make a worktree workspace with `workspace start BRANCH`" : "Change that"}, or remove #{them} (`workspace work-queue rm #{ids.join(" ")} --project #{name}`) and #{again}."
         end
         "No member of '#{name}' can take #{ids.join(", ")} now: #{why}.#{help}"
+      end
+
+      # How to add an item no checkout can run. A target that is no member, or whose directory is gone, can't start a
+      # worktree either, so then the item needs another one.
+      def with_worktree(target, members)
+        gone = target.to_s != "any" && members.all? { |_, reason| reason == WorkQueueMemberRule::GONE }
+        "with --worktree#{" and another --target or none" if gone}"
       end
 
       # What {WorkQueueMemberRule} takes as `made`. The queue, then its history, is read when it is first asked, once.
