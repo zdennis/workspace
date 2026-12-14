@@ -14,31 +14,67 @@ module Workspace
     # @raise [Workspace::Error] `input_required` or `invalid_input`
     def self.check(data, inputs)
       inputs = (inputs || {}).transform_keys(&:to_s)
-      unknown = inputs.keys - data["inputs"].keys
-      if unknown.any?
-        raise UsageError, "Workflow #{data["id"]} has no input #{unknown.first.to_s[0, 60].inspect} " \
-          "(inputs: #{data["inputs"].keys.join(", ").then { |list| list.empty? ? "none" : list }})."
-      end
-      missing = data["inputs"].select { |name, spec| spec["required"] && inputs[name].to_s.strip.empty? }
+      unknown = unknown_names(data, inputs)
+      raise UsageError, unknown_message(data, unknown.first) if unknown.any?
+      missing = missing_inputs(data, inputs)
       if missing.any?
         raise Workspace::Error.new("Workflow #{data["id"]} needs input #{missing.keys.join(", ")}. Pass --input #{missing.keys.first}=VALUE.",
           code: "input_required",
           details: {"workflow" => data["id"], "inputs" => missing.map { |name, spec| {"name" => name, "description" => spec["description"]} }})
       end
-      check_patterns(data, inputs)
-      data["inputs"].keys.to_h { |name| [name, inputs[name].to_s] }
+      name, spec = data["inputs"].find { |key, value| mismatched?(value, inputs[key]) }
+      if name
+        raise Workspace::Error.new(mismatch_message(data, name, spec),
+          code: "invalid_input", details: {"workflow" => data["id"], "input" => name, "pattern" => spec["pattern"]})
+      end
+      data["inputs"].keys.to_h { |key| [key, inputs[key].to_s] }
     end
 
-    # Only a truly empty value is unset and passes; whitespace is checked like any other. A value too long, or one the pattern takes too long to judge, is a mismatch. The value is never echoed.
-    def self.check_patterns(data, inputs)
-      data["inputs"].each do |name, spec|
-        pattern = spec["pattern"]
-        value = inputs[name].to_s
-        next if pattern.nil? || value.empty?
-        next if value.length <= INPUT_VALUE_LIMIT && matches?(pattern, value)
-        raise Workspace::Error.new("Input #{name} of workflow #{data["id"]} does not match its pattern #{pattern}.",
-          code: "invalid_input", details: {"workflow" => data["id"], "input" => name, "pattern" => pattern})
-      end
+    # Every problem at once, where {check} stops at the first. Never raises and never quotes a value.
+    #
+    # @param data [Hash] the definition as a hash (`WorkflowDefinition#to_h`)
+    # @param inputs [Hash, nil] the values given, keyed by name
+    # @return [Array<String>] one sentence for each unknown name, then each missing required
+    #   input, then each value that is not UTF-8 text or misses its pattern; empty when all is well
+    def self.problems(data, inputs)
+      inputs = (inputs || {}).transform_keys(&:to_s)
+      # Set aside first: stripping or matching a value that is not valid text raises.
+      unreadable, readable = data["inputs"].partition { |name, _| !utf8?(inputs[name].to_s) }.map(&:to_h)
+      declared = data.merge("inputs" => readable)
+      unknown_names(data, inputs).map { |name| unknown_message(data, name) } +
+        missing_inputs(declared, inputs).keys.map { |name| "Workflow #{data["id"]} needs input #{name}." } +
+        unreadable.keys.map { |name| "Input #{name} of workflow #{data["id"]} is not valid UTF-8 text." } +
+        readable.select { |name, spec| mismatched?(spec, inputs[name]) }.map { |name, spec| mismatch_message(data, name, spec) }
+    end
+
+    def self.unknown_names(data, inputs)
+      inputs.keys - data["inputs"].keys
+    end
+
+    def self.unknown_message(data, name)
+      "Workflow #{data["id"]} has no input #{name[0, 60].inspect} " \
+        "(inputs: #{data["inputs"].keys.join(", ").then { |list| list.empty? ? "none" : list }})."
+    end
+
+    def self.missing_inputs(data, inputs)
+      data["inputs"].select { |name, spec| spec["required"] && inputs[name].to_s.strip.empty? }
+    end
+
+    # Only a truly empty value is unset and passes; whitespace is checked like any other. A value too long, or one the pattern takes too long to judge, is a mismatch.
+    def self.mismatched?(spec, value)
+      pattern = spec["pattern"]
+      value = value.to_s
+      return false if pattern.nil? || value.empty?
+      value.length > INPUT_VALUE_LIMIT || !matches?(pattern, value)
+    end
+
+    # The value is never echoed.
+    def self.mismatch_message(data, name, spec)
+      "Input #{name} of workflow #{data["id"]} does not match its pattern #{spec["pattern"]}."
+    end
+
+    def self.utf8?(value)
+      value.valid_encoding? && (value.encoding == Encoding::UTF_8 || value.ascii_only?)
     end
 
     # Ruby 3.2 and later bound the match by time; older Rubies rely on the length cap alone.
@@ -50,6 +86,6 @@ module Workspace
       false
     end
 
-    private_class_method :check_patterns, :matches?
+    private_class_method :unknown_names, :unknown_message, :missing_inputs, :mismatched?, :mismatch_message, :utf8?, :matches?
   end
 end

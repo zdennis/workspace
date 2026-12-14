@@ -7,6 +7,7 @@ Keep a queue of work for a workspace: items that run one at a time, each a workf
 ```sh
 workspace work-queue add workflow ID [--ref REF] [--prompt TEXT] [--input K=V]... [OPTIONS]
 workspace work-queue add go ARG [--text] [--workflow ID] [--input K=V]... [OPTIONS]
+workspace work-queue add (--from PATH | --from-run RUN) [--retry-failed] [--dry-run] [--headless] [--on-fail MODE] [--name WORKSPACE | --project [NAME] [--target WS]] [--json]
 workspace work-queue list [--name WORKSPACE | --project [NAME]] [--watch [--interval SECONDS]] [--json]
 workspace work-queue show ITEM [--name WORKSPACE] [--json]
 workspace work-queue active [--name WORKSPACE] [--watch [--interval SECONDS]] [--json]
@@ -49,6 +50,10 @@ A verb takes only the flags its own usage line and the table name; a flag it doe
 | `--input K=V` | `add`: a workflow input (repeatable) |
 | `--text` | `add go`: ARG is free text, not a ticket, pull request or branch |
 | `--workflow ID` | `add go`: the workflow to run instead of the one config picks |
+| `--from PATH` | `add`: queue the tasks of this [task list](#task-lists) file, all or none |
+| `--from-run RUN` | `add`: queue the tasks of the task list a step of this workflow run wrote; see [below](#a-list-from-a-run) |
+| `--retry-failed` | `add` with a task list: also queue again the tasks that ended without succeeding |
+| `--dry-run` | `add` with a task list: check the list and print what would be queued; queue nothing |
 | `--watch` | `list` and `active`: redraw every `--interval` seconds until Ctrl-C (not with `--json`) |
 | `--interval SECONDS` | `list` and `active`, with `--watch`: seconds between redraws, above 0 (default 2) |
 | `--max-runs N` | `enable`: pause the queue after N runs (a whole number from 1 up, at most 12 digits); see [below](#limits-on-runs-and-tokens) |
@@ -164,6 +169,117 @@ A `go` item runs `workspace go --here` in the workspace's checkout. `add go` ref
 
 `add workflow ID` with no `--ref` starts the run in the workspace's checkout, on its current branch. The task comes from `--prompt` (when the workflow declares a `task` input), and the `task` and `pr` inputs are filled from the branch as `workflow start --here` fills them. With `--ref`, the run starts as `workflow start --ref REF` does. The run is never typed into the pane that runs the pass.
 
+### Task lists
+
+A task list is a JSON file of tasks to queue together. `add --from PATH` reads one you name; `add --from-run RUN` reads the `tasks.json` a step of a workflow run wrote. Either way the queue gets one `workflow` item per task, all of them or none:
+
+```json
+{
+  "schema_version": 1,
+  "id": "export-csv",
+  "workflow": "rpiv",
+  "tasks": [
+    {
+      "id": "T1",
+      "title": "Write rows as CSV",
+      "text": "Add a CSV writer for report rows. Quote fields as RFC 4180 says.",
+      "size": "S"
+    },
+    {
+      "id": "T2",
+      "title": "Add the export button",
+      "text": "Add an Export button to the report page that downloads the CSV.",
+      "size": "M",
+      "needs": ["T1", "T3"]
+    },
+    {
+      "id": "T3",
+      "title": "Fix the date column",
+      "text": "Report dates are shown in UTC. Show them in the account's time zone.",
+      "workflow": "bugfix",
+      "inputs": {"spec": "docs/report-dates.md"}
+    }
+  ]
+}
+```
+
+These are queued as T1, T3, T2: list order, except that a task comes after the ones it needs.
+
+The keys of the list:
+
+| Key | Required | Rule |
+|-----|----------|------|
+| `schema_version` | yes | `1` |
+| `id` | yes | 1 to 64 letters, digits, `.`, `_` and `-`, starting with a letter or digit. With a task's `id` it is how the queue knows the task again, so give each list its own |
+| `workflow` | no | The workflow of every task that names none |
+| `tasks` | yes | 1 to 500 tasks |
+
+The keys of a task:
+
+| Key | Required | Rule |
+|-----|----------|------|
+| `id` | yes | As the list's `id`, and used once in the list |
+| `text` | yes | What the run works on: it becomes the workflow's `task` input, so the workflow must declare one |
+| `workflow` | unless the list has one | A workflow id, looked up from the queue's checkout (for a project's queue, from the `--target` member's, else the project's first member's) |
+| `inputs` | no | An object of the workflow's other inputs, each value a string. Every required input must be here, also one that `--here` could fill from the branch |
+| `needs` | no | An array of ids of tasks in this list that must start first. A cycle is refused |
+| `title` | no | A short name, shown by `add` and `show` |
+| `size` | no | `S`, `M` or `L`, shown by `show`. It changes nothing about the run |
+
+Any other key is refused, and so are a file over 1 MiB and text that is not UTF-8. The whole list is checked first. When something is wrong, `add` prints every problem with the task it is in, queues nothing and exits 1 (`invalid_task_list`). `--dry-run` makes the same check, prints what `add` would do and queues nothing.
+
+`--headless`, `--on-fail` and, with `--project`, `--target` apply to every task. `--retry-failed` and `--dry-run` work only with a list. The position flags and the flags that say what one item runs (`--prompt`, `--input` and so on) are refused with one. New tasks go to the end of the queue, but before a queued task of the list that needs them; move one afterwards with `work-queue move`. As with any item, they wait until the queue is on (`work-queue enable`).
+
+#### Adding the same list again
+
+`add` answers for each task, and only queues the ones the queue doesn't know:
+
+| The task | Answer |
+|----------|--------|
+| is new to this queue | queued (`added`, or `would_add` in a dry run) |
+| is in the queue | left alone (`unchanged`) |
+| succeeded | left alone (`unchanged`) |
+| ended any other way (`failed`, `cancelled`, `skipped`, `interrupted` or `launch_failed`) | not queued (`not_queued`), with the command that queues it again: the same `add` with `--retry-failed` |
+
+- The queue knows a task by the ids of the list and the task, not by its text. To run a task whose text you changed after it was queued or succeeded, give it a new id.
+- Tasks already queued are not moved, even when you changed their `needs` or gave them a new task to need. A new task goes before the queued tasks that need it, which can put it before one it needs itself. Check the order with `work-queue list` and fix it with `work-queue move`.
+- A task taken out with `work-queue rm` before it ever ended, or whose history is gone (`history clear`, or the 365-day limit), is new to the queue, so the next `add` queues it again.
+- Each queue has its own history. The same list added to another workspace's queue, or to the project's, is queued there too.
+- The `work-queue add` that `history show --json` offers queues the text as a plain item, outside its list. Use `--retry-failed` to run a task again as part of the list.
+
+`needs` sets the order and nothing more. With `--on-fail continue` a task starts even when one it needs failed. The same holds for a new task whose need is `not_queued`: it is queued, and the answer names the need. A project's queue starts tasks in this order, but its members run them at the same time, so a task can start before the one it needs is done.
+
+#### A list from a run
+
+`add --from-run RUN` works for a run that is going or has ended, also after its worktree is gone. It takes the list from the step whose `produces` names a `tasks.json` (none of the shipped workflows has one yet, so this is for a workflow of your own), and reads the copy workspace kept when that step's checks passed, before any review or gate of the step.
+
+The run must still stand by the list. Otherwise `add` queues nothing and fails with `task_list_unavailable` and one of these reasons:
+
+| Reason | What happened | What to do |
+|--------|---------------|------------|
+| `none` | No step that ran produces a `tasks.json` | Queue a file with `--from` |
+| `ambiguous` | More than one `tasks.json` | Queue the one you want with `--from` |
+| `step_not_passed` | The step is still at work, or failed | Wait for it, or `workflow resume RUN` |
+| `gate_waiting` | The step's gate is not approved | Run the `workflow approve` command the message gives |
+| `gate_rejected` | The list was rejected at the step's gate | Let the step write a new one |
+| `run_not_past_step` | The run is at the step or a parallel one, or was sent back to or before it | Wait until it is past the step |
+| `earlier_step_ran_again` | The list was made from work that has since been redone | Let the step run again |
+| `later_step_failed` | A step after it failed, or was rejected at its gate, and has not passed since | Read why, then let the run go on |
+| `attempt_overridden` | A person accepted the step's guard stop, and may have corrected the list after it was copied | Queue the file, or the copy, with `--from` |
+| `checkout_differs` | The file in the checkout is not the one copied | Compare the two and queue the right one with `--from` |
+| `too_large` | The list is over 1 MiB | Split it and queue the parts with `--from` |
+| `not_copied`, `missing`, `changed`, `invalid_name`, `no_evidence_directory` | The copy can't be used | Queue the file in the checkout with `--from`, if it is still there |
+
+When there is a good copy, the message names it (`details.copy`). If you have read it and want it whatever the reason, queue it with `--from`. A gate that can still be approved is the exception: the message then says how to approve it.
+
+A list that is taken can still come with warnings, each with a [code](README.json.md#error-codes). Read them before you enable the queue:
+
+- `run_not_completed`: later steps have not finished, so one may still turn the list down, or never checked it.
+- `failed_step_passed_over`, `gate_passed_over`, `unanswered_step_passed_over`: the run went on past a step that failed, was not approved or gave no final answer.
+- `copy_not_compared`: the step was reviewed more than once and its file is gone, so the list may have been edited between reviews.
+
+**Don't edit a list at its gate.** The copy was made before the gate opened, so your edit is not in it. While the checkout is there, `add` notices (`checkout_differs`). Once it is gone, no edit made after the copy can be noticed, whoever made it, and the older list is queued. Reject the gate instead, with a note that says what to change: `workspace workflow reject RUN --note "..."`.
+
 ### Values and flags per kind
 
 - `--on-fail` is `stop` (the default) or `continue`; anything else is a usage error. `--input` needs `KEY=VALUE`, and the value may hold `=`. `--if-revision` needs a whole number.
@@ -172,7 +288,7 @@ A `go` item runs `workspace go --here` in the workspace's checkout. `add go` ref
 
 ### Reading the queue
 
-`list` prints one row per item (position, id, state, kind, what it runs, headless and age) and a footer: on, off or paused, and why. `show` prints one item: a line with its id, state, kind and what it runs, a line with its position, whether it is headless, its `on_fail` and when it was added, and, where set, one line each for its run id, reason, what is in the way (read from the held item's detail: the commits, changed paths, branch or moved HEAD, or the step of a gate with its `workflow approve RUN --step STEP`), log path and error. `active`, `status`, `list` and the sentence `advance` prints say the same about a held item. A finished item is in `history show`. `active` prints the item that is starting, active or held and what it waits on, or `Nothing is active`. `status` prints one line per queue: on, off or paused, the active item and how many are queued. With `--project`, `status` reads every workspace's queue of the project plus the project's own, and `history show` finds the item in the project's history when no workspace's has it.
+`list` prints one row per item (position, id, state, kind, what it runs, headless and age, plus a TASK column of `LIST/TASK` when an item came from a [task list](#task-lists)) and a footer: on, off or paused, and why. `show` prints one item: a line with its id, state, kind and what it runs, a line with its position, whether it is headless, its `on_fail` and when it was added, and, where set, one line each for its task (with its title, size and where its list came from), run id, reason, what is in the way (read from the held item's detail: the commits, changed paths, branch or moved HEAD, or the step of a gate with its `workflow approve RUN --step STEP`), log path and error. `active`, `status`, `list` and the sentence `advance` prints say the same about a held item. A finished item is in `history show`. `active` prints the item that is starting, active or held and what it waits on, or `Nothing is active`. `status` prints one line per queue: on, off or paused, the active item and how many are queued. With `--project`, `status` reads every workspace's queue of the project plus the project's own, and `history show` finds the item in the project's history when no workspace's has it.
 
 `move` takes exactly one of `--before`, `--after`, `--top` and `--bottom`. The running item cannot move (`item_active`), and moving an item to where it is says `unchanged`. `--if-revision N` guards against someone else changing the queue: it fails with `stale_revision` unless the queue is at revision N. `list --json` gives the revision.
 
@@ -216,6 +332,14 @@ workspace work-queue add go PROJ-42 --top
 
 # A failure of this item does not pause the queue
 workspace work-queue add go --text "Fix the flaky login spec" --on-fail continue
+
+# Queue a task list: check it, then add it
+workspace work-queue add --from tasks.json --dry-run
+workspace work-queue add --from tasks.json
+
+# Queue the tasks a workflow run planned, and later the ones that failed
+workspace work-queue add --from-run wr_261120120000abcd
+workspace work-queue add --from-run wr_261120120000abcd --retry-failed
 
 # See where the queue stands, then the item it waits on
 workspace work-queue list

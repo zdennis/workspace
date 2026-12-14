@@ -8,7 +8,7 @@ RSpec.describe Workspace::CLI::WorkQueue do
   let(:row) { {"outcome" => "added", "id" => "3fa9", "position" => 1, "kind" => "workflow"} }
   let(:command) do
     instance_double(Workspace::Commands::WorkQueue,
-      add: [row], rm: [row], move: [row], enable: [row], disable: [row], resume: [row], skip: [row], cancel: [row], advance: [row],
+      add: [row], add_list: [row], rm: [row], move: [row], enable: [row], disable: [row], resume: [row], skip: [row], cancel: [row], advance: [row],
       history_clear: [row], action_extra: {"queue" => "app", "revision" => 4},
       watch_list: {exit_code: 0}, watch_active: {exit_code: 0},
       list: {"queues" => [{"workspace" => "app"}], "warnings" => []}, status: {"queues" => [], "warnings" => []},
@@ -117,6 +117,133 @@ RSpec.describe Workspace::CLI::WorkQueue do
       expect(usage_error("add", "go", "X", "--ref", "1")).to include("--ref applies to 'add workflow'")
       expect(usage_error("add", "workflow", "rpiv", "--on-fail", "halt")).to include("Unknown --on-fail")
       expect(usage_error("add", "workflow", "rpiv", "--input", "novalue")).to include("KEY=VALUE")
+    end
+  end
+
+  describe "add with a task list" do
+    let(:defaults) { {from: nil, from_run: nil, name: nil, project: nil, target: nil, headless: false, on_fail: "stop", retry_failed: false, dry_run: false} }
+
+    def doc = JSON.parse(out.string)
+
+    {
+      ["--from", "tasks.json"] => {from: "tasks.json"},
+      ["--from-run", "wr_1"] => {from_run: "wr_1"},
+      ["--from", "tasks.json", "--retry-failed"] => {from: "tasks.json", retry_failed: true},
+      ["--from-run", "wr_1", "--dry-run"] => {from_run: "wr_1", dry_run: true},
+      ["--from", "t.json", "--name", "other", "--headless", "--on-fail", "continue"] => {from: "t.json", name: "other", headless: true, on_fail: "continue"},
+      ["--from", "t.json", "--project", "api", "--target", "api.wt"] => {from: "t.json", project: "api", target: "api.wt"},
+      ["--from", "t.json", "--project"] => {from: "t.json", project: true}
+    }.each do |flags, expected|
+      it "passes #{flags.join(" ")} to add_list" do
+        expect(run("add", *flags)).to be_nil
+
+        expect(command).to have_received(:add_list).with(defaults.merge(expected))
+        expect(command).not_to have_received(:add)
+      end
+    end
+
+    it "refuses both list flags together" do
+      expect(usage_error("add", "--from", "t.json", "--from-run", "wr_1")).to eq("Give only one of --from and --from-run.")
+    end
+
+    it "refuses a positional word" do
+      expect(usage_error("add", "workflow", "rpiv", "--from", "t.json")).to include("Unexpected argument: workflow. --from takes no kind or ID")
+      expect(usage_error("add", "go", "--from-run", "wr_1")).to include("Unexpected argument: go. --from-run takes no kind or ID")
+    end
+
+    {
+      ["--top"] => "work-queue move", ["--after-current"] => "work-queue move", ["--before", "ab12"] => "work-queue move", ["--after", "ab12"] => "work-queue move",
+      ["--dedupe-key", "k"] => "the list says", ["--ref", "1"] => "the list says", ["--prompt", "x"] => "the list says", ["--input", "a=1"] => "the list says",
+      ["--text"] => "the list says", ["--workflow", "rpiv"] => "the list says"
+    }.each do |flags, reason|
+      it "refuses #{flags.first} by name" do
+        expect(usage_error("add", "--from", "t.json", *flags)).to start_with("#{flags.first} can't be used with --from: ").and include(reason)
+        expect(usage_error("add", "--from-run", "wr_1", *flags)).to start_with("#{flags.first} can't be used with --from-run: ")
+        expect(command).not_to have_received(:add_list)
+      end
+    end
+
+    it "refuses --dry-run and --retry-failed without a list" do
+      expect(usage_error("add", "workflow", "rpiv", "--dry-run")).to eq("--dry-run needs a task list: give --from PATH or --from-run RUN.")
+      expect(usage_error("add", "--retry-failed")).to eq("--retry-failed needs a task list: give --from PATH or --from-run RUN.")
+      expect(command).not_to have_received(:add)
+    end
+
+    it "refuses an unknown --on-fail, --target without --project and --name with --project" do
+      expect(usage_error("add", "--from", "t.json", "--on-fail", "halt")).to include("Unknown --on-fail: halt")
+      expect(usage_error("add", "--from", "t.json", "--target", "api.wt")).to include("--target needs --project")
+      expect(usage_error("add", "--from", "t.json", "--name", "a", "--project", "api")).to include("Give only one of --name and --project")
+    end
+
+    it "refuses the list flags on another verb" do
+      expect(usage_error("list", "--from", "t.json")).to include("--from does not apply to 'work-queue list'")
+      expect(usage_error("enable", "--dry-run")).to include("--dry-run does not apply to 'work-queue enable'")
+    end
+
+    it "names the list flags when add is given nothing" do
+      expect(usage_error("add")).to include("Missing kind: one of workflow, go, or give a task list with --from PATH or --from-run RUN")
+    end
+
+    it "prints one result per task, with the warnings of the call on the document" do
+      warning = {"code" => "run_not_completed", "message" => "Run wr_1 is not completed."}
+      rows = [row.merge("warnings" => [warning]), row.merge("id" => "b71c", "position" => 2)]
+      allow(command).to receive(:add_list).and_return(rows)
+
+      expect(run("add", "--from-run", "wr_1", "--json")).to be_nil
+      expect(doc).to include("action" => "work-queue add", "status" => "ok", "queue" => "app", "revision" => 4, "warnings" => [warning])
+      expect(doc["results"]).to eq(rows.map { |each| {"workspace" => "app"}.merge(each) })
+    end
+
+    it "answers ok and exits 0 when tasks that failed before were left out" do
+      allow(command).to receive(:add_list).and_return([row.merge("outcome" => "not_queued", "last_outcome" => "failed")])
+
+      expect(run("add", "--from", "t.json", "--json")).to be_nil
+      expect(doc["status"]).to eq("ok")
+      expect(doc["results"].first).to include("outcome" => "not_queued", "last_outcome" => "failed")
+    end
+
+    it "gives a dry run the status dry_run and exits 0, with and without --json" do
+      allow(command).to receive(:add_list).and_return([row.merge("outcome" => "would_add", "id" => nil, "position" => nil)])
+
+      expect(run("add", "--from", "t.json", "--dry-run")).to be_nil
+      expect(out.string).to eq("")
+      expect(run("add", "--from", "t.json", "--dry-run", "--json")).to be_nil
+      expect(doc).to include("status" => "dry_run", "queue" => "app")
+      expect(doc["results"].first).to include("outcome" => "would_add")
+    end
+
+    describe "a refused list, through the whole CLI" do
+      let(:problems) { ["T1: unknown workflow 'nope'", "T2: needs T9, which is not in the list"] }
+
+      def whole_cli
+        unused = %i[launch_command kill_command finish_command start_command stop_command focus_command tile_command layout_command resize_command
+          init_command repair_command cleanup_command prune_command claude_command lookup_command update_pane_command run_command run_result_store
+          run_and_report_command capture_command wait_until_content_command lock_command dev_command parent_command session_event_command
+          config_command statusline_command ask_command].to_h { |key| [key, nil] }
+        CLITestHelpers.build_cli(config: Workspace::Config.new, state: CLITestHelpers::FakeState.new, project_config: CLITestHelpers::FakeProjectConfig.new({}), git: FakeGit.new,
+          window_manager: CLITestHelpers::FakeWindowManager.new, doctor: CLITestHelpers::FakeDoctor.new, project_settings: CLITestHelpers::FakeProjectSettings.new,
+          hook_runner: CLITestHelpers::FakeHookRunner.new, project_detector: instance_double(Workspace::ProjectDetector, detect: "app"), lineage: CLITestHelpers::FakeLineage.new,
+          logger: Workspace::Logger.new(output: err), output: Workspace::OutputGate.new(out), error_output: err, exit_handler: FakeExitHandler,
+          input: StringIO.new, working_dir: "/src/app", launch_mode: CLITestHelpers.launch_mode(headless: false), env: {}, work_queue_command: command, **unused)
+      end
+
+      before do
+        allow(command).to receive(:add_list).and_raise(Workspace::Error.new("The task list t.json has 2 problems:\n#{problems.join("\n")}", code: "invalid_task_list",
+          details: {"source" => "t.json", "problems" => problems, "count" => 2}))
+      end
+
+      [[], ["--dry-run"]].each do |flags|
+        it "is an error document with every problem and exit 1 for --json #{flags.join}".strip do
+          expect { whole_cli.run(["work-queue", "add", "--from", "t.json", "--json", *flags]) }.to raise_error(FakeSystemExit) { |e| expect(e.status).to eq(1) }
+          expect(doc).to include("ok" => false, "code" => "invalid_task_list", "details" => {"source" => "t.json", "problems" => problems, "count" => 2})
+        end
+
+        it "prints every problem and exits 1 without --json #{flags.join}".strip do
+          expect { whole_cli.run(["work-queue", "add", "--from", "t.json", *flags]) }.to raise_error(FakeSystemExit) { |e| expect(e.status).to eq(1) }
+          expect(err.string).to include(*problems)
+          expect(out.string).to eq("")
+        end
+      end
     end
   end
 

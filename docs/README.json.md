@@ -173,6 +173,13 @@ The same pane list carries `waits` per pane: every open wait as `agent_id`, `too
 
 - `advance` rows (and the pass rows of `cancel --and-continue`) add `reason`, `run_id` and `next_actions`; `id` and `kind` are null on a refusal.
 - An `add` or `enable` row adds `warnings` (`daemon_not_started`, with `workspace` and `message`, for a workspace's daemon that could not be started; `daemon_not_running`, with `project` and `message`, for an `enable --project` or `add --project` whose members' daemons all answer nothing); the change itself is made. A `cancel` row adds `run_id`, and `skip` adds `run_id` and, while the run still goes, `warnings` (a list of `{code, message}`; the document's `warnings` carries them too) and `next_actions`.
+- `add --from` and `add --from-run` give one row per task of the [task list](README.work-queue.md#task-lists), in the order to run them. `status` is `ok`, also when a task was `not_queued`, and `dry_run` with `--dry-run`. `id` and `position` are null on a `would_add` row; `position` is null when the answer comes from the history, where `id` is then found. The rows add:
+  - `source`: the task and its list, `{"type":"file","path","list","task"}` or `{"type":"run","run_id","step","attempt","list","task"}`, plus `title` and `size` when the list gives them.
+  - `target`, with `--project`: the member workspace the task runs in, or `any`.
+  - `needs_unmet`: the ids of the tasks this one needs that are `not_queued`; only on a task that is, or would be, queued.
+  - `last_outcome`, `run_id` and `finished_at`: how the task ended, when the answer comes from the history (`not_queued`, or `unchanged` for one that succeeded).
+  - `next_actions`, on a `not_queued` row: the same `add` with `--retry-failed`. It queues for real, also when the row came from a dry run, and it queues every task of the list that ended badly, not only this one.
+  - `warnings`, on the first row only: those of the whole call, the daemon's and the `--from-run` ones ([error codes](#error-codes)).
 - An `enable` row adds keys only when the queue has limits or had them (see [limits](README.work-queue.md#limits-on-runs-and-tokens)):
   - `limits`: what the counted runs have used against what is allowed, `{"set_at", "runs": {"used", "allowed"}, "tokens": {"used", "allowed", "uncounted"}, "reached"}`. `allowed` is null for a limit that is not set, `uncounted` is the number of attempts with no recorded tokens, and `reached` says whether a limit is reached. With `--max-runs` or `--max-tokens` the outcome is `enabled`, even for a queue that was on, and the count is at 0. An `unchanged` row carries the limits the queue keeps.
   - `limits_removed`: `{"max_runs", "max_tokens"}`, the earlier limits a plain `enable` of an off queue removed (null for one that was not set).
@@ -181,7 +188,7 @@ The same pane list carries `waits` per pane: every open wait as `agent_id`, `too
 
 A `work-queue enable` action never lifts or removes a limit by itself. For an off queue with limits (`why` is `queue_off_with_limits`) and for a queue paused at its limit (`why` is `queue_limit_reached`), in any row, read or error, `needs` has one entry per limit, so a person must give the new figure. When the old limits are not known, `needs` holds `max_runs` alone. Only an off queue with no limits offers `work-queue enable` with empty `needs`.
 
-`outcome` by verb: `add` gives `added` or `unchanged`; `rm` `removed`; `move` `moved` or `unchanged`; `enable` `enabled` or `unchanged`; `disable` `disabled` or `unchanged`; `resume` `resumed` or `unchanged`; `skip` `skipped`; `cancel` `cancelled`; `history clear` `cleared`, `unchanged` or `cancelled` (the question was answered no). For `advance`:
+`outcome` by verb: `add` gives `added` or `unchanged`, and with a task list also `not_queued` (the task ended without succeeding; not a failure of the command) or, under `--dry-run`, `would_add`; `rm` `removed`; `move` `moved` or `unchanged`; `enable` `enabled` or `unchanged`; `disable` `disabled` or `unchanged`; `resume` `resumed` or `unchanged`; `skip` `skipped`; `cancel` `cancelled`; `history clear` `cleared`, `unchanged` or `cancelled` (the question was answered no). For `advance`:
 
 | Outcome | `reason` |
 |---------|----------|
@@ -201,6 +208,21 @@ The status and exit code of `advance` and of `cancel --and-continue`: `failed` (
 {"schema_version":1,"ok":true,"action":"work-queue add","status":"ok","queue":"api.worktree-x","revision":4,
  "results":[{"workspace":"api.worktree-x","outcome":"added","id":"3fa9c1d2","position":2,"kind":"workflow"}],
  "warnings":[],"summary":{"added":1}}
+```
+
+A dry run of a task list, with one task that failed before:
+
+```json
+{"schema_version":1,"ok":true,"action":"work-queue add","status":"dry_run","queue":"api.worktree-x","revision":4,
+ "results":[
+  {"workspace":"api.worktree-x","outcome":"not_queued","id":"3fa9c1d2","position":null,"kind":"workflow",
+   "source":{"type":"file","path":"/work/tasks.json","list":"export-csv","task":"T1","title":"Write rows as CSV","size":"S"},
+   "last_outcome":"failed","run_id":"wr_261120120000abcd","finished_at":"2026-11-20T14:05:09.000Z",
+   "next_actions":[{"action":"work-queue add","args":["--from","/work/tasks.json","--retry-failed","--name","api.worktree-x"],"needs":[]}]},
+  {"workspace":"api.worktree-x","outcome":"would_add","id":null,"position":null,"kind":"workflow",
+   "source":{"type":"file","path":"/work/tasks.json","list":"export-csv","task":"T2","title":"Add the export button","size":"M"},
+   "needs_unmet":["T1"]}],
+ "warnings":[],"summary":{"not_queued":1,"would_add":1}}
 ```
 
 The reading verbs print a success document with a `warnings` list and their payload beside it:
@@ -230,7 +252,7 @@ The reading verbs print a success document with a `warnings` list and their payl
 - `error`: the error code when the store itself could not be used — the items it could not add are `failed` rows; the key is absent when the failure carries no code (a file error, for example).
 - `warnings`: present only when the queue is on and there is something to say; a list of messages. One says the agent daemon could not be started: the queue moves only on `work-queue advance` until `agentd --ensure` starts it. Another says the queue had spending limits that turning it on removed; it names the old limits and the `work-queue enable` command that sets them again. The document's own `warnings` carries the same text.
 
-An item row, as `list`, `status` and `active` give it, is `{id, position, state, kind, what, headless, on_fail, added_at, started_at, reason, run_id, dedupe_key}`, plus `detail` (an object) only while a held item carries one; `state` is `queued`, `starting`, `active` or `held`. A held item's `detail` says what is in the way: for `failed_work_on_branch` the check's `problem` (`unreadable`, `operation`, `unknown_start`, `switched`, `commits`, `moved` or `dirty`), `operation` (`merge`, `rebase`, `cherry_pick`, `revert` or `bisect`, only while that git operation is unfinished), `start`, `head`, `start_branch`, `branch`, `commits`, `paths` and `paths_total` (only `problem` when it is `cleared`: nothing is in the way any more, and `work-queue resume` goes on), for `gate` on one step of a parallel group `{step}`. `skip` and `cancel` keep it in the history entry. `show` gives the whole item, with `spec`, `added_by`, `result` (`run_id`, `log_path`, `error`; in the history, `error` names the step and cause of a run the queue ended as failed, such as `verify failed: check`) and, once started, `start_branch` (the branch the checkout was on just before the start, `HEAD` when detached; absent for an item adopted after its starter died, or one already running before this was recorded). See [`work-queue`](README.work-queue.md).
+An item row, as `list`, `status` and `active` give it, is `{id, position, state, kind, what, headless, on_fail, added_at, started_at, reason, run_id, dedupe_key}`, plus `detail` (an object) only while a held item carries one and `source` only on an item from a task list (as on its `add` row); `state` is `queued`, `starting`, `active` or `held`. A held item's `detail` says what is in the way: for `failed_work_on_branch` the check's `problem` (`unreadable`, `operation`, `unknown_start`, `switched`, `commits`, `moved` or `dirty`), `operation` (`merge`, `rebase`, `cherry_pick`, `revert` or `bisect`, only while that git operation is unfinished), `start`, `head`, `start_branch`, `branch`, `commits`, `paths` and `paths_total` (only `problem` when it is `cleared`: nothing is in the way any more, and `work-queue resume` goes on), for `gate` on one step of a parallel group `{step}`. `skip` and `cancel` keep it in the history entry. A history entry keeps `source` too. `show` gives the whole item, with `spec`, `added_by`, `result` (`run_id`, `log_path`, `error`; in the history, `error` names the step and cause of a run the queue ended as failed, such as `verify failed: check`) and, once started, `start_branch` (the branch the checkout was on just before the start, `HEAD` when detached; absent for an item adopted after its starter died, or one already running before this was recorded). See [`work-queue`](README.work-queue.md).
 
 ## Tmuxinator templates
 
@@ -556,8 +578,15 @@ The plan (`rename --dry-run --json`, from `RenamePlan::Plan#to_h`) has these fie
 | `not_an_agent` | The pane is running a shell, not a coding agent (`agent-run restart`, `agent-run send --when-idle` or `--clear-first`, `ai restart`). |
 | `unsupported_agent` | The pane's agent can't be restarted. From `agent-run send --when-idle`: the pane runs an agent whose screen can't be checked for an open dialog or a draft (Codex, OpenCode, Pi; only Claude Code is supported), so nothing was queued. `details.kind`. |
 | `pane_waiting` | `agent-run send --when-idle`, `--clear-first` or `--interrupt`: the pane's agent waits on a person (a permission prompt or question, or `AskUserQuestion`/`ExitPlanMode` is running), so nothing was queued; answer it first. `ai restart`: the same wait refuses the restart, and no flag overrides it. `details.reason`: `waiting` or `question_open`. |
-| `queue_full` | `agent-run send --when-idle` or `--clear-first`: the pane already has 8 prompts queued, so nothing was queued. `work-queue add`: the workspace's queue already holds the most items. `details.limit`. |
+| `queue_full` | `agent-run send --when-idle` or `--clear-first`: the pane already has 8 prompts queued, so nothing was queued. `work-queue add`: the queue already holds the most items, or has fewer free places than a task list needs, so nothing was queued. `details.limit`, and for a task list `details.needed` (the places its new tasks need) and `details.free`. |
 | `invalid_queue_target` | `work-queue add`: an item's target is `"any"` or the name of a workspace. `details.target`. |
+| `invalid_task_list` | `work-queue add`: the task list has a problem, so nothing was queued: not JSON, over 1 MiB, a wrong or unknown key, a repeated id, an unknown workflow or bad inputs, a missing text, or a cycle in `needs`. `details.source` (where the list came from), `details.problems` (every one, each naming its task), `details.count`. |
+| `task_list_unavailable` | `work-queue add --from-run`: the run has no task list, or does not stand by the one it has, so nothing was queued. `details.run_id`, `details.step` (`details.steps` for `ambiguous`, neither for `none`), and `details.reason`: `none`, `ambiguous`, `step_not_passed`, `gate_waiting`, `gate_rejected`, `attempt_overridden`, `run_not_past_step`, `earlier_step_ran_again`, `later_step_failed`, `checkout_differs` (with `details.file`), or a copy that can't be used: `not_copied`, `missing`, `too_large`, `changed`, `invalid_name`, `no_evidence_directory`. `details.copy` is a good copy of the list, when there is one: read it, then queue it with `work-queue add --from`. It is left out while the gate can still be approved. |
+| `run_not_completed` | Warning of `work-queue add --from-run`: the list was taken from a run that is not completed, so a later step may still turn it down, or never checked it. `run_id`, `step` (the list's), `state`, `message`, and `turned_down_by` when later steps turned the list down and have not accepted it since (their ids; the run was sent back and is running again). |
+| `failed_step_passed_over` | Warning of `work-queue add --from-run`: the run went on past a step that failed, either after the list's step or beside it in its group. `run_id`, `step` (the list's), `failed_steps`, `message`. |
+| `gate_passed_over` | Warning of `work-queue add --from-run`: the run went on past a later step's gate, or one beside the list's step, that was not approved: it is still waiting, was rejected, or the step was sent back and did not reach it again. `run_id`, `step` (the list's), `gated_steps`, `message`. |
+| `unanswered_step_passed_over` | Warning of `work-queue add --from-run`: the run went on past a later step, or one beside the list's step, that gave no final answer on this list, as after a `resume --from` the step behind it. `run_id`, `step` (the list's), `unanswered_steps`, `message`. |
+| `copy_not_compared` | Warning of `work-queue add --from-run`: the review of the list's step took more than one try and the list's file is gone, so an edit made between them can't be seen; the list queued is the copy made before the first. `run_id`, `step` (the list's), `reviews` (how many), `message`. |
 | `item_active` | `work-queue rm` or `move`: the item is active or held; use `work-queue cancel`. `details.id`, `details.state`. |
 | `item_not_active` | `work-queue cancel`: the item is only queued, or nothing is current, so there is no run to cancel; use `work-queue rm` for a queued item. `details.id`, `details.state`. |
 | `item_not_held` | `work-queue skip`: the item is not held, or no item is held; a failed run that ended has already moved to history. `details.id`, `details.state`, `details.next_actions`. |

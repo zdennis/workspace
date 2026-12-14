@@ -201,6 +201,9 @@ require_relative "workspace/work_queue_history"
 require_relative "workspace/start_queue_adapter"
 require_relative "workspace/work_queue_item"
 require_relative "workspace/work_queue_store"
+require_relative "workspace/work_queue_task_list"
+require_relative "workspace/work_queue_task_list_source"
+require_relative "workspace/work_queue_task_adds"
 require_relative "workspace/work_items"
 require_relative "workspace/work_reader"
 require_relative "workspace/work_queue_limits"
@@ -1643,6 +1646,7 @@ module Workspace
       branch_of: git.method(:head_name))
     work_queue_command = Commands::WorkQueue.new(store_factory: work_queue_store_for, history_factory: work_queue_history_for, advance: work_queue_advance,
       project_advance: work_queue_project_advance, project_store_factory: project_work_queue_store_for,
+      task_lists: WorkQueueTaskListSource.new(catalog: workflow_catalog, workflow_project: workflow_project, run_store: workflow_store, evidence: workflow_evidence),
       decisions: workflow_engine, run_store: workflow_store, checkout: workspace_checkout, go: go_command, status_scope: status_scope,
       agent_ensurer: ensure_agent_command, agent_running: config.method(:agent_running?), watch_loop: watch_loop, working_dir: working_dir, output: output, error_output: error_output, input: input)
 

@@ -1,9 +1,11 @@
+require "shellwords"
+
 module Workspace
   module Commands
     # `work-queue`: one method per verb over a workspace's queue of items
     # ({Workspace::WorkQueueStore}) and its history ({Workspace::WorkQueueHistory}).
     #
-    # Every method takes parsed values. An action (`add`, `rm`, `move`, `enable`,
+    # Every method takes parsed values. An action (`add`, `add_list`, `rm`, `move`, `enable`,
     # `disable`, `resume`, `skip`, `cancel`, `advance`, `history_clear`) returns
     # rows of `{"outcome", "id", "position", "kind", ...}` for `run_action`, and
     # {#action_extra} gives the `extra` of its document. A read (`list`, `show`,
@@ -35,6 +37,7 @@ module Workspace
       # @param project_advance [Workspace::WorkQueueProjectAdvance, nil] the pass `advance --project` runs; nil refuses it
       # @param project_store_factory [#call, nil] project name to its {Workspace::WorkQueueStore} (over
       #   `Config#project_work_queue_path`), for `advance --project`'s `extra`
+      # @param task_lists [Workspace::WorkQueueTaskListSource, nil] finds the task list `add_list` queues; nil refuses it
       # @param decisions [Workspace::WorkflowDecisions] cancels a run
       # @param run_store [Workspace::WorkflowRunStore] reads a run's state
       # @param checkout [Workspace::WorkspaceCheckout] names a workspace and its checkout
@@ -51,12 +54,13 @@ module Workspace
       # @param watch_loop [Workspace::WatchLoop, nil] redraws the frames of `watch_list` and `watch_active`; nil builds one over +output+ and `sleep`
       def initialize(store_factory:, history_factory:, advance:, decisions:, run_store:, checkout:, go:, status_scope:,
         agent_ensurer:, agent_running:, clock: Time, working_dir: Dir.pwd, output: $stdout, error_output: $stderr, input: $stdin,
-        project_advance: nil, project_store_factory: nil, watch_loop: nil)
+        project_advance: nil, project_store_factory: nil, watch_loop: nil, task_lists: nil)
         @store_factory = store_factory
         @history_factory = history_factory
         @advance = advance
         @project_advance = project_advance
         @project_store_factory = project_store_factory
+        @task_lists = task_lists
         @decisions = decisions
         @run_store = run_store
         @checkout = checkout
@@ -116,6 +120,61 @@ module Workspace
         @output.puts((outcome == :added) ? "Queued #{item["id"]} (#{kind}) at position #{place} in '#{workspace}'." : "Item #{item["id"]} is already queued for that key.")
         print_off_hint(@store_factory.call(workspace).snapshot, queue_flags(workspace, false))
         [with_daemon(row(outcome.to_s, item, place), workspace)]
+      end
+
+      # Queues the tasks of a task list ({Workspace::WorkQueueTaskList}), all or none, in an order that respects their
+      # `needs`. A task already in the queue, or that succeeded from it, is left alone; one that ended any other way is
+      # named and queued again only with `retry_failed`. The queue, `project`, `target` and the daemon are as in {#add},
+      # with the daemon started, or warned about, once for the whole list.
+      #
+      # @param from [String, nil] the list's path, read from the working directory when relative
+      # @param from_run [String, nil] the run whose step wrote the list
+      # @param headless [Boolean] for every task
+      # @param on_fail [String] `stop` or `continue`, for every task
+      # @param target [String, nil] with `project`, `"any"` (the default) or the member workspace to run every task in
+      # @param retry_failed [Boolean] queue the tasks that ended badly again
+      # @param dry_run [Boolean] check the list and say what would happen; write nothing and start no daemon
+      # @return [Array<Hash>] a row for each task in the order to run them: `added`, `would_add` (a dry run), `unchanged`
+      #   or `not_queued`. Beside the four usual keys each has `source` (the task and its list), and `target` with
+      #   `project`. `needs_unmet` names the needs of a queued task that are `not_queued`. `last_outcome`, `run_id` and
+      #   `finished_at` are there when the answer comes from the history, where `id` is then found. A `not_queued` row
+      #   has a `next_actions` entry that queues it again. The first row has the `warnings` of the whole call.
+      # @raise [Workspace::UsageError] unless exactly one of `from` and `from_run` is given, for a path that can't be
+      #   read and for a `target` that is no member
+      # @raise [Workspace::Error] `invalid_task_list`, `unknown_run`, `task_list_unavailable` or `queue_full`; nothing
+      #   is queued then
+      def add_list(from: nil, from_run: nil, name: nil, project: nil, target: nil, headless: false, on_fail: "stop",
+        retry_failed: false, dry_run: false, added_by: "person")
+        raise UsageError, "Give exactly one of --from PATH and --from-run RUN." unless [from, from_run].compact.size == 1
+        raise Workspace::Error, "work-queue add of a task list is not available: no task list source was wired" unless @task_lists
+        # Absolute, so the action that repeats this call runs from any directory.
+        from &&= File.absolute_path(from, @working_dir)
+        if project
+          proj, store = project_queue(project, "add")
+          target = project_target(proj, target)
+          queue, label, dir = proj.name, "project '#{proj.name}'", landing_member(proj, target)&.path || @working_dir
+        else
+          found = @checkout.resolve(name, working_dir: @working_dir, allow_detached: true)
+          target = nil
+          queue, label, dir = found["workspace"], "'#{found["workspace"]}'", found["path"]
+          store = @store_factory.call(queue)
+        end
+        list, warnings = from ? @task_lists.from_file(from, checkout: dir) : @task_lists.from_run(from_run, checkout: dir)
+        adds = WorkQueueTaskAdds.new(store: store, list: list, headless: headless, on_fail: on_fail, added_by: added_by, target: target)
+        entries = dry_run ? adds.preview(retry_failed: retry_failed) : adds.call(retry_failed: retry_failed)
+        again = retry_action(from, from_run, queue_flags(queue, !!project), target: target, headless: headless, on_fail: on_fail)
+        print_tasks(entries, label, again)
+        warnings.each { |warning| @error_output.puts "Warning: #{warning["message"]}" }
+        first, *rest = entries.map { |entry| task_row(entry, again, target) }
+        if dry_run
+          @output.puts "This was a dry run: nothing was queued."
+        else
+          print_off_hint(store.snapshot, queue_flags(queue, !!project), project: proj&.name)
+          first = proj ? with_project_daemons(first, proj) : with_daemon(first, queue)
+        end
+        warnings += first["warnings"] || []
+        first = first.merge("warnings" => warnings) if warnings.any?
+        [first, *rest]
       end
 
       # Removes queued items, all or none.
@@ -530,13 +589,7 @@ module Workspace
       def project_add(kind:, spec:, position:, headless:, on_fail:, dedupe_key:, added_by:, project:, target:)
         raise Workspace::Error, "work-queue add --project is not available: no project queue was wired" unless @project_store_factory
         proj = resolve_project(project)
-        target = target.to_s.strip
-        target = "any" if target.empty? || target == "any"
-        members = proj.members.filter_map(&:workspace)
-        unless target == "any" || members.include?(target)
-          list = members.empty? ? "none" : members.join(", ")
-          raise UsageError, "--target names a member workspace of '#{proj.name}' (#{list}), or any, not '#{target}'."
-        end
+        target = project_target(proj, target)
         check_project_go(proj, target) if kind == "go"
         store = @project_store_factory.call(proj.name)
         outcome, item, place = store.add(kind: kind, spec: spec, position: position, headless: headless, on_fail: on_fail,
@@ -546,15 +599,90 @@ module Workspace
         [with_project_daemons(row(outcome.to_s, item, place).merge("target" => item["target"]), proj)]
       end
 
-      # The checkout a `go` item could only run in: its pinned member, else the main checkout, where an
+      # `"any"`, also for none given, or the name of a member workspace; a usage error for any other.
+      def project_target(proj, target)
+        target = target.to_s.strip
+        return "any" if target.empty? || target == "any"
+        members = proj.members.filter_map(&:workspace)
+        return target if members.include?(target)
+        list = members.empty? ? "none" : members.join(", ")
+        raise UsageError, "--target names a member workspace of '#{proj.name}' (#{list}), or any, not '#{target}'."
+      end
+
+      # The member whose checkout an item is checked against: its pinned one, else the main checkout, where an
       # unpinned item lands first (the pass picks members in order).
+      def landing_member(proj, target)
+        (target == "any") ? proj.members.first : proj.members.find { |each| each.workspace == target }
+      end
+
+      # Refuses a `go` item that can't run in the checkout it would land in.
       def check_project_go(proj, target)
-        member = (target == "any") ? proj.members.first : proj.members.find { |each| each.workspace == target }
+        member = landing_member(proj, target)
         return unless member&.workspace
         if @go.in_place_checkout(member.path, workspace: member.workspace).nil?
           raise Workspace::Error.new("go can't run in place in '#{member.workspace}' (#{member.path}): it works only in a linked " \
             "worktree workspace off the default branch, so this item could only fail. Nothing was queued.",
             code: "go_here_unavailable", details: {"path" => member.path})
+        end
+      end
+
+      # The same add with `--retry-failed`, for a task that was left out.
+      def retry_action(from, from_run, flags, target:, headless:, on_fail:)
+        args = from ? ["--from", from] : ["--from-run", from_run]
+        args += ["--retry-failed", *flags]
+        args += ["--target", target] if target && target != "any"
+        args << "--headless" if headless
+        args += ["--on-fail", on_fail] unless on_fail == "stop"
+        NextAction.build("work-queue add", *args)
+      end
+
+      # @param target [String, nil] where a task would run, for a project's queue
+      def task_row(entry, again, target)
+        item = entry.item || entry.finished
+        result = row(entry.outcome.to_s, item, entry.position).merge("kind" => "workflow")
+        result["target"] = item ? item["target"] : target if target
+        result["source"] = entry.task.source
+        unmet = unmet_needs(entry)
+        result["needs_unmet"] = unmet if unmet.any?
+        if entry.finished
+          result.merge!("last_outcome" => entry.last_outcome, "run_id" => entry.finished.dig("result", "run_id"),
+            "finished_at" => entry.finished["finished_at"])
+        end
+        result["next_actions"] = [again] if entry.outcome == :not_queued
+        result
+      end
+
+      # What a task needs that is not queued, only while it can still be held back: one that has started or ended is
+      # past its needs.
+      def unmet_needs(entry)
+        waiting = entry.outcome == :would_add || entry.item&.dig("state") == "queued"
+        waiting ? entry.needs_unmet : []
+      end
+
+      def print_tasks(entries, label, again)
+        entries.each do |entry|
+          @output.puts task_sentence(entry, label)
+          unmet = unmet_needs(entry)
+          next if unmet.empty?
+          @output.puts "  #{entry.task.id} needs #{unmet.join(", ")}, which #{unmet.one? ? "is" : "are"} not queued."
+        end
+        left_out = entries.select { |entry| entry.outcome == :not_queued }.map { |entry| entry.task.id }
+        return if left_out.empty?
+        command = ["workspace", again["action"], *again["args"].map { |arg| Shellwords.escape(arg) }].join(" ")
+        @output.puts "To queue #{left_out.join(", ")} again, run `#{TerminalText.escape(command)}`."
+      end
+
+      def task_sentence(entry, label)
+        title = entry.task.source["title"]
+        task = title ? "#{entry.task.id} (#{shortened(title)})" : entry.task.id
+        item = entry.item
+        run = entry.finished&.dig("result", "run_id")
+        run = run ? " (run #{run})" : ""
+        case entry.outcome
+        when :added then "Queued #{task} as #{item["id"]} at position #{entry.position} in #{label}."
+        when :would_add then "Would queue #{task} in #{label}."
+        when :not_queued then "#{task} was not queued: it ended #{entry.last_outcome}#{run}."
+        else item ? "#{task} is already #{item["state"]} as #{item["id"]} at position #{entry.position}." : "#{task} already succeeded#{run}."
         end
       end
 
@@ -869,11 +997,13 @@ module Workspace
                "headless" => item["headless"], "on_fail" => item["on_fail"], "added_at" => item["added_at"], "started_at" => item["started_at"],
                "reason" => item["reason"], "run_id" => item.dig("result", "run_id"), "dedupe_key" => item["dedupe_key"]}
         row["detail"] = item["detail"] if item["detail"]
+        row["source"] = item["source"] if item["source"]
         row
       end
 
-      def what(item)
-        text = WorkQueueItem.summary(item)
+      def what(item) = shortened(WorkQueueItem.summary(item))
+
+      def shortened(text)
         TerminalText.escape((text.length > WHAT_LENGTH) ? "#{text[0, WHAT_LENGTH - 3]}..." : text)
       end
 
@@ -904,16 +1034,8 @@ module Workspace
       def print_list(queue, io)
         if queue["items"].empty?
           io.puts "#{queue_label(queue)}: no items."
-        elsif queue["scope"] == "project"
-          io.puts format("%-3s %-8s %-9s %-9s %-8s %-*s %-8s %s", "#", "ID", "STATE", "KIND", "TARGET", WHAT_LENGTH, "WHAT", "HEADLESS", "AGE")
-          queue["items"].each do |i|
-            io.puts format("%-3d %-8s %-9s %-9s %-8s %-*s %-8s %s", i["position"], i["id"], i["state"], i["kind"], i["target"], WHAT_LENGTH, i["what"], i["headless"] ? "yes" : "no", age(i["added_at"]))
-          end
         else
-          io.puts format("%-3s %-8s %-9s %-9s %-*s %-8s %s", "#", "ID", "STATE", "KIND", WHAT_LENGTH, "WHAT", "HEADLESS", "AGE")
-          queue["items"].each do |i|
-            io.puts format("%-3d %-8s %-9s %-9s %-*s %-8s %s", i["position"], i["id"], i["state"], i["kind"], WHAT_LENGTH, i["what"], i["headless"] ? "yes" : "no", age(i["added_at"]))
-          end
+          print_table(queue, io)
         end
         queue["items"].each do |i|
           note = WorkQueueItem.detail_text(i, flags: queue_flags_of(queue))
@@ -921,6 +1043,39 @@ module Workspace
         end
         io.puts "#{queue_name(queue)}: #{queue["state"]}#{" (#{queue["paused_reason"]})" if queue["paused_reason"]}, daemon #{queue["daemon_running"] ? "up" : "down"}"
         io.puts off_hint(queue["next_actions"], (queue["project"] if queue["scope"] == "project")) if queue["state"] == "off"
+      end
+
+      # One row per item. TARGET is a column of a project's queue, and TASK one of a queue with an item from a task list.
+      def print_table(queue, io)
+        project = queue["scope"] == "project"
+        tasks = queue["items"].map { |i| task_name(i["source"]) }
+        task_width = ["TASK", *tasks.compact].map(&:length).max if tasks.any?
+        widths = [3, 8, 9, 9, (8 if project), task_width, WHAT_LENGTH, 8, 0].compact
+        lines = queue["items"].zip(tasks).map do |i, task|
+          [i["position"], i["id"], i["state"], i["kind"], *(i["target"].to_s if project), *(task || "-" if task_width),
+            i["what"], i["headless"] ? "yes" : "no", age(i["added_at"])]
+        end
+        lines.unshift(["#", "ID", "STATE", "KIND", *("TARGET" if project), *("TASK" if task_width), "WHAT", "HEADLESS", "AGE"])
+        lines.each { |cells| io.puts cells.zip(widths).map { |cell, width| cell.to_s.ljust(width) }.join(" ") }
+      end
+
+      # `LIST/TASK`, or nil for an item that is from no task list.
+      def task_name(source)
+        return unless source.is_a?(Hash) && source["list"] && source["task"]
+        TerminalText.escape("#{source["list"]}/#{source["task"]}")
+      end
+
+      # The line `show` gives an item from a task list: which task it is and where the list was read.
+      def task_line(source)
+        name = task_name(source) or return
+        title = " (#{shortened(source["title"])})" if source["title"]
+        size = ", size #{TerminalText.escape(source["size"])}" if source["size"]
+        origin = if source["type"] == "run"
+          "run #{source["run_id"]}, step #{source["step"]}, attempt #{source["attempt"]}"
+        else
+          source["path"]
+        end
+        "task #{name}#{title}#{size}, from #{TerminalText.escape(origin)}"
       end
 
       # The one name a row's footer and status line go by: the project's own row by its project.
@@ -938,6 +1093,8 @@ module Workspace
       def print_item(workspace, item)
         @output.puts "#{item["id"]} in '#{workspace}': #{item["state"]} #{item["kind"]} #{item["what"]}"
         @output.puts "  position #{item["position"]}, headless #{item["headless"] ? "yes" : "no"}, on_fail #{item["on_fail"]}, added #{item["added_at"]}"
+        task = task_line(item["source"])
+        @output.puts "  #{task}" if task
         @output.puts "  run #{item["run_id"]}" if item["run_id"]
         @output.puts "  reason #{item["reason"]}" if item["reason"]
         note = WorkQueueItem.detail_text(item, flags: ["--name", workspace])

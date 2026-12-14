@@ -57,4 +57,50 @@ RSpec.describe Workspace::WorkflowInputs do
     bad = {"id" => "demo", "inputs" => {"t" => {"pattern" => "("}}}
     expect { described_class.check(bad, {"t" => "x"}) }.to raise_error(Workspace::Error) { |e| expect(e.code).to eq("invalid_input") }
   end
+
+  describe ".problems" do
+    it "names an unknown, a missing and a mismatched input, in that order, without the value" do
+      expect(described_class.problems(data, {"topic" => "Bad Value", "nope" => "secret"})).to eq([
+        'Workflow demo has no input "nope" (inputs: task, topic).',
+        "Workflow demo needs input task.",
+        "Input topic of workflow demo does not match its pattern [a-z]+."
+      ])
+    end
+
+    it "names every unknown input" do
+      expect(described_class.problems(data, {"task" => "x", "one" => "1", "two" => "2"})).to eq([
+        'Workflow demo has no input "one" (inputs: task, topic).',
+        'Workflow demo has no input "two" (inputs: task, topic).'
+      ])
+    end
+
+    it "names every missing and every mismatched input" do
+      many = {"id" => "demo", "inputs" => {
+        "a" => {"required" => true}, "b" => {"required" => true},
+        "c" => {"pattern" => "[a-z]+"}, "d" => {"pattern" => "("}
+      }}
+      expect(described_class.problems(many, {"c" => "1", "d" => "x"})).to eq([
+        "Workflow demo needs input a.",
+        "Workflow demo needs input b.",
+        "Input c of workflow demo does not match its pattern [a-z]+.",
+        "Input d of workflow demo does not match its pattern (."
+      ])
+    end
+
+    it "is empty for good inputs, symbol names included" do
+      expect(described_class.problems(data, {task: "go", topic: "abc"})).to eq([])
+    end
+
+    it "reads a blank required value, and no inputs at all, as missing" do
+      expect(described_class.problems(data, {"task" => "  "})).to eq(["Workflow demo needs input task."])
+      expect(described_class.problems(data, nil)).to eq(["Workflow demo needs input task."])
+    end
+
+    it "names a value that is not UTF-8 text once instead of raising" do
+      expect(described_class.problems(data, {"task" => "\xff", "topic" => "\xE9".b})).to eq([
+        "Input task of workflow demo is not valid UTF-8 text.",
+        "Input topic of workflow demo is not valid UTF-8 text."
+      ])
+    end
+  end
 end

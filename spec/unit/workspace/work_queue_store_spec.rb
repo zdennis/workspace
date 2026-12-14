@@ -47,6 +47,22 @@ RSpec.describe Workspace::WorkQueueStore do
       expect(store.snapshot["items"]).to eq([item])
     end
 
+    it "keeps a source on the item and in the history, and has no such key without one" do
+      _, with, = add({}, source: {"type" => "file", "task" => "T1"})
+      _, without, = add
+      expect(with["source"]).to eq("type" => "file", "task" => "T1")
+      expect(without).not_to have_key("source")
+      store.transaction { |queue| [with, without].each { |item| queue.finish(item["id"], outcome: "succeeded") } }
+      expect(history.entries.map { |entry| entry["source"] }).to eq([{"type" => "file", "task" => "T1"}, nil])
+      expect(history.entries.last).not_to have_key("source")
+    end
+
+    it "adds a dedupe key that is only in the history" do
+      _, item, = add({}, dedupe_key: "k")
+      store.transaction { |queue| queue.finish(item["id"], outcome: "succeeded") }
+      expect(add({}, dedupe_key: "k").first).to eq(:added)
+    end
+
     it "writes the file at mode 0600" do
       add
       expect(File.stat(path).mode & 0o777).to eq(0o600)
