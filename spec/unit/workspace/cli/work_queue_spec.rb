@@ -8,7 +8,7 @@ RSpec.describe Workspace::CLI::WorkQueue do
   let(:row) { {"outcome" => "added", "id" => "3fa9", "position" => 1, "kind" => "workflow"} }
   let(:command) do
     instance_double(Workspace::Commands::WorkQueue,
-      add: [row], add_list: [row], rm: [row], move: [row], enable: [row], disable: [row], resume: [row], skip: [row], cancel: [row], advance: [row],
+      add: [row], add_list: [row], rm: [row], move: [row], hold: [row], release: [row], enable: [row], disable: [row], resume: [row], skip: [row], cancel: [row], advance: [row],
       history_clear: [row], action_extra: {"queue" => "app", "revision" => 4},
       watch_list: {exit_code: 0}, watch_active: {exit_code: 0},
       list: {"queues" => [{"workspace" => "app"}], "warnings" => []}, status: {"queues" => [], "warnings" => []},
@@ -318,6 +318,30 @@ RSpec.describe Workspace::CLI::WorkQueue do
           expect(out.string).to eq("")
         end
       end
+    end
+  end
+
+  describe "hold and release" do
+    it "passes the item id with --name or --project to each verb" do
+      run("hold", "3fa9")
+      run("release", "3fa9", "--project", "api")
+
+      expect(command).to have_received(:hold).with(id: "3fa9", name: nil, project: nil)
+      expect(command).to have_received(:release).with(id: "3fa9", name: nil, project: "api")
+    end
+
+    it "gives a document with the queue and its revision under --json" do
+      run("hold", "3fa9", "--json")
+
+      doc = JSON.parse(out.string)
+      expect(doc["queue"]).to eq("app")
+      expect(doc["results"].first).to include("id" => "3fa9", "workspace" => "app")
+    end
+
+    it "needs one item id and takes no other flag" do
+      expect(usage_error("hold")).to include("work-queue hold needs an item ID")
+      expect(usage_error("release", "a", "b")).to include("Unexpected argument: b")
+      expect(usage_error("hold", "3fa9", "--top")).to include("--top does not apply to 'work-queue hold'")
     end
   end
 

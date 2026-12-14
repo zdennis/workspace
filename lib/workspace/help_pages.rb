@@ -2357,6 +2357,32 @@ module Workspace
           ["workspace work-queue move 3fa9 --bottom --if-revision 12", "only if nobody changed the queue since you read revision 12"]
         ]
       },
+      "hold" => {
+        usage: ["work-queue hold ITEM [--name WORKSPACE | --project [NAME]] [--json]"],
+        summary: "Put a queued item on hold",
+        about: [WQ_ID,
+          "A pass passes over an item on hold and starts the next one that can run. The item keeps its place and",
+          "its state stays `queued`; `work-queue list` and `show` print its state as `on_hold`. An item that needs it waits.",
+          "The running item can't be put on hold. Holding an item that is on hold says `unchanged`; `work-queue release` lifts it."],
+        options: [NAME_OPT, WQ_PROJECT_OPT_ACTION, JSON_OPT],
+        examples: [
+          ["workspace work-queue hold 3fa9", "let the queue go on without this item"],
+          ["workspace work-queue hold 3fa9 --project api", "the same for an item of the project's own queue"],
+          ["workspace work-queue hold 3fa9 --json", "for a script: one row with the outcome `on_hold` or `unchanged`"]
+        ]
+      },
+      "release" => {
+        usage: ["work-queue release ITEM [--name WORKSPACE | --project [NAME]] [--json]"],
+        summary: "Take a queued item off hold",
+        about: [WQ_ID,
+          "The item runs in the place it kept, once its turn comes. Releasing an item that is not on hold says `unchanged`."],
+        options: [NAME_OPT, WQ_PROJECT_OPT_ACTION, JSON_OPT],
+        examples: [
+          ["workspace work-queue release 3fa9", "let this item run in its old place"],
+          ["workspace work-queue release 3fa9 --project api", "the same for an item of the project's own queue"],
+          ["workspace work-queue release 3fa9 --json", "for a script: one row with the outcome `released` or `unchanged`"]
+        ]
+      },
       "cancel" => {
         usage: ["work-queue cancel [ITEM] [--and-continue] [--name WORKSPACE | --project [NAME]] [--json]"],
         summary: "Cancel the running item and pause the queue",

@@ -305,6 +305,33 @@ RSpec.describe "a work queue from add to history over real runs" do
     expect(queue["items"]).to be_empty
   end
 
+  it "passes over a held item and runs it in its old place once it is released" do
+    %w[First Second Third].each { |name| wq_json("add", "workflow", "gated", "--prompt", "#{name} task") }
+    held = wq_json("hold", "aaaa1111")
+    expect(held["results"]).to eq([{"workspace" => workspace, "outcome" => "on_hold", "id" => "aaaa1111", "position" => 1, "kind" => "workflow"}])
+    expect(wq_json("hold", "aaaa1111").dig("results", 0, "outcome")).to eq("unchanged")
+    first = queue["items"].first
+    expect(first).to include("id" => "aaaa1111", "state" => "queued", "reason" => "on_hold", "on_hold" => include("at"))
+    expect(wq("list").first).to include("on_hold")
+    expect(wq_json("show", "aaaa1111").dig("next_actions", 0)).to include("action" => "work-queue release")
+    expect(wq_json("status")["queues"].first).to include("queued" => 3, "on_hold" => 1)
+    expect(wq("status").first).to include("3 queued (1 on hold)")
+
+    wq_json("enable")
+    expect(wq_json("advance").dig("results", 0)).to include("outcome" => "started", "id" => "bbbb2222", "run_id" => "wr_1")
+
+    released = wq_json("release", "aaaa1111")
+    expect(released.dig("results", 0)).to include("outcome" => "released", "id" => "aaaa1111", "position" => 1)
+    expect(wq_json("release", "aaaa1111").dig("results", 0, "outcome")).to eq("unchanged")
+    expect { wq("hold", "bbbb2222") }.to raise_error(Workspace::Error) { |e| expect(e.code).to eq("item_active") }
+
+    turn_ended("wr_1")
+    engine.approve("wr_1", actor: "person")
+    turn_ended("wr_1")
+    passed = wq_json("advance")
+    expect(passed["results"].map { |row| row.values_at("outcome", "id") }).to eq([%w[succeeded bbbb2222], %w[started aaaa1111]])
+  end
+
   it "pauses the queue when its running item is cancelled, and starts the next one after resume" do
     add_two
     wq_json("enable")

@@ -33,7 +33,8 @@ module Workspace
       "queued" => "The item waits its turn in the work queue.",
       "starting" => "The item is starting.",
       "active" => "The item's run is under way.",
-      "held" => "The item is held for a person."
+      "held" => "The item is held for a person.",
+      "on_hold" => "The item is on hold; it waits until a person releases it."
     }.freeze
 
     # @param needs_me [#rows] the rule for which runs wait for a person ({WorkflowNeedsMe})
@@ -139,9 +140,15 @@ module Workspace
       run_id = queue_item.dig("result", "run_id")
       verdict = needs.verdict(queue_item) if needs && queue_item["state"] == "queued" && queue_item["needs"].to_a.any?
       waiting = verdict && !verdict.ready?
+      hold = queue_item["state"] == "queued" && queue_item["on_hold"]
       text = "The item #{verdict.blockers.map { |blocker| WorkQueueNeeds.text(blocker) }.join(", and it ")}." if waiting
+      text = QUEUE_TEXTS["on_hold"] if hold
+      code = if hold then "on_hold"
+      elsif waiting then verdict.state
+      else queue_item["state"].to_s
+      end
       item("queue:#{workspace}:#{queue_item["id"]}", "queue", workspace, project, WorkQueueItem.summary(queue_item), state,
-        {"code" => waiting ? verdict.state : queue_item["state"].to_s, "text" => text, "since" => queue_item["started_at"] || queue_item["added_at"], "source" => "queue"},
+        {"code" => code, "text" => text, "since" => queue_item["started_at"] || queue_item["added_at"], "source" => "queue"},
         tmux.merge("pane" => nil), blocked_by: waiting ? verdict.blockers.map { |blocker| queue_blocker(blocker) } : [], run: run_id ? {"id" => run_id, "workflow" => nil, "node" => nil, "attempt" => nil, "loops" => {}, "dots" => nil} : nil,
         actions: WorkItems.actions(WorkQueueItem.item_actions(queue_item, ["--name", workspace])))
     end

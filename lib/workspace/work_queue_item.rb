@@ -32,7 +32,11 @@ module Workspace
       run_id = item.dig("result", "run_id")
       name = flags
       case item["state"]
-      when "queued" then [NextAction.build("work-queue rm", item["id"], *name)]
+      when "queued"
+        rm = NextAction.build("work-queue rm", item["id"], *name)
+        if item["on_hold"] then [NextAction.build("work-queue release", item["id"], *name), rm]
+        else [rm, NextAction.build("work-queue hold", item["id"], *name)]
+        end
       when "starting" then [NextAction.build("work-queue status", *name)]
       else
         skip = (item["state"] == "held") ? [NextAction.build("work-queue skip", item["id"], *name)] : []

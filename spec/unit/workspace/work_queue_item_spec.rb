@@ -16,8 +16,13 @@ RSpec.describe Workspace::WorkQueueItem do
   describe ".item_actions" do
     def argv(item) = described_class.item_actions(item, ["--name", "alpha"]).map { |each| [each["action"], *each["args"]] }
 
-    it "offers rm for a queued item" do
-      expect(argv("id" => "ab", "state" => "queued")).to eq([["work-queue rm", "ab", "--name", "alpha"]])
+    it "offers rm and then hold for a queued item" do
+      expect(argv("id" => "ab", "state" => "queued")).to eq([["work-queue rm", "ab", "--name", "alpha"], ["work-queue hold", "ab", "--name", "alpha"]])
+    end
+
+    it "offers release and then rm for a queued item on hold" do
+      item = {"id" => "ab", "state" => "queued", "on_hold" => {"at" => "2026-12-14T00:00:00Z"}}
+      expect(argv(item)).to eq([["work-queue release", "ab", "--name", "alpha"], ["work-queue rm", "ab", "--name", "alpha"]])
     end
 
     it "offers approve, skip and cancel for a held item at a gate" do

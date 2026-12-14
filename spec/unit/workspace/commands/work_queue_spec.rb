@@ -827,6 +827,67 @@ RSpec.describe Workspace::Commands::WorkQueue do
     end
   end
 
+  describe "#hold and #release" do
+    it "puts a queued item on hold and takes it off, keeping its place, and says unchanged the second time" do
+      first = queue_item
+      second = queue_item
+      expect(command.hold(id: second)).to eq([{"outcome" => "on_hold", "id" => second, "position" => 2, "kind" => "workflow"}])
+      expect(output.string).to include("Put #{second} on hold in 'api-w'").and include("`workspace work-queue release #{second} --name api-w`")
+      expect(command.hold(id: second[0, 4]).first).to include("outcome" => "unchanged")
+      expect(command.release(id: second).first).to include("outcome" => "released", "position" => 2)
+      expect(command.release(id: second).first).to include("outcome" => "unchanged")
+      expect(store.snapshot["items"].map { |i| [i["id"], i["on_hold"]] }).to eq([[first, nil], [second, nil]])
+    end
+
+    it "works on a project's own queue and names the queue's flags" do
+      project_stores["api"].add(kind: "workflow", spec: {"workflow" => "rpiv"})
+      id = project_stores["api"].snapshot["items"].first["id"]
+      expect(command.hold(id: id, project: "api").first).to include("outcome" => "on_hold", "project" => "api")
+      expect(output.string).to include("project 'api'").and include("work-queue release #{id} --project api")
+    end
+
+    it "refuses a starting item" do
+      id = claim_only
+      expect { command.hold(id: id) }.to raise_error(Workspace::Error) { |e| expect(e.code).to eq("item_starting") }
+    end
+
+    it "shows an item on hold as on_hold in its row, the table, show and status, and offers release" do
+      queue_item
+      held = queue_item
+      queue_item
+      command.hold(id: held)
+      output.truncate(0)
+      queue = command.list["queues"].first
+      row = queue["items"].find { |i| i["id"] == held }
+      expect(row).to include("state" => "queued", "reason" => "on_hold", "on_hold" => include("at"))
+      expect(queue["items"].first).not_to have_key("on_hold")
+      expect(output.string).to match(/2   #{held} on_hold/)
+      shown = command.show(id: held)
+      expect(shown["item"]).to include("reason" => "on_hold")
+      expect(shown["next_actions"].first).to include("action" => "work-queue release")
+      expect(output.string).to include("#{held} in 'api-w': on_hold workflow").and include("reason on_hold")
+      output.truncate(0)
+      status = command.status["queues"].first
+      expect(status).to include("queued" => 3, "on_hold" => 1)
+      expect(output.string).to include("3 queued (1 on hold)")
+    end
+
+    it "leaves the on hold count out of the status line when nothing is on hold" do
+      queue_item
+      command.status
+      expect(output.string).to include("1 queued, daemon").and satisfy { |text| !text.include?("on hold") }
+    end
+
+    it "words a pass that found every item on hold and names the release command with the queue's flags" do
+      id = queue_item
+      command.hold(id: id)
+      allow(advance).to receive(:call).and_return([{"outcome" => "unchanged", "id" => id, "kind" => "workflow", "reason" => "on_hold", "run_id" => nil, "next_actions" => []}])
+      output.truncate(0)
+      command.advance
+      expect(output.string).to include("every queued item is on hold").and include("`workspace work-queue release #{id} --name api-w`")
+    end
+  end
+
   describe "#enable, #disable and #resume" do
     it "toggles the queue and reports no change the second time" do
       expect(command.enable.first["outcome"]).to eq("enabled")
@@ -1771,7 +1832,7 @@ RSpec.describe Workspace::Commands::WorkQueue do
         expect(doc).to include("project" => "api")
         expect(doc).not_to have_key("workspace")
         expect(doc["item"]).to include("id" => id, "target" => "other", "position" => 1)
-        expect(doc["next_actions"]).to eq([Workspace::NextAction.build("work-queue rm", id, *flags)])
+        expect(doc["next_actions"]).to eq([Workspace::NextAction.build("work-queue rm", id, *flags), Workspace::NextAction.build("work-queue hold", id, *flags)])
         expect(output.string).to include("#{id} in project 'api': queued")
       end
 

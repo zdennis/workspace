@@ -55,12 +55,13 @@ module WorkQueueNextActionsSpec
   # The flags that address each kind of queue.
   SCOPES = {"workspace" => %w[--name api-w], "project" => %w[--project api]}.freeze
 
-  STATES = ["queued", "starting", "interrupted", "active", "held at a gate", "held with a failed check", "held as failed_work_on_branch", "paused",
+  STATES = ["queued", "on hold", "starting", "interrupted", "active", "held at a gate", "held with a failed check", "held as failed_work_on_branch", "paused",
     "off", "off with limits", "at its limit", "launch_failed", "claim_lost", "finished"].freeze
 
   # What is asked of a queue in each state: read verbs first, then the verbs that change it. A verb the queue
   # refuses still answers a document, which may carry next actions of its own.
-  VERBS = [%w[list], %w[show aaaa1111], %w[active], %w[status], %w[history list], %w[history show aaaa1111], %w[advance], %w[skip], %w[cancel]].freeze
+  VERBS = [%w[list], %w[show aaaa1111], %w[active], %w[status], %w[history list], %w[history show aaaa1111], %w[advance], %w[skip], %w[cancel],
+    %w[hold aaaa1111], %w[release aaaa1111]].freeze
 end
 
 RSpec.describe "the next actions of the work queue" do
@@ -193,6 +194,9 @@ RSpec.describe "the next actions of the work queue" do
   def put_in_state(state)
     case state
     when "queued" then @store.set_enabled(true) && add_item
+    when "on hold"
+      @store.set_enabled(true)
+      @store.put_on_hold(add_item)
     when "starting"
       @store.set_enabled(true)
       add_item

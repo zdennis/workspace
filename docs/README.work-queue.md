@@ -14,6 +14,8 @@ workspace work-queue active [--name WORKSPACE | --project [NAME]] [--watch [--in
 workspace work-queue graph [--name WORKSPACE | --project [NAME]] [--json]
 workspace work-queue rm ITEM... [--name WORKSPACE | --project [NAME]] [--json]
 workspace work-queue move ITEM (--before ID | --after ID | --top | --bottom) [--if-revision N] [--name WORKSPACE | --project [NAME]] [--json]
+workspace work-queue hold ITEM [--name WORKSPACE | --project [NAME]] [--json]
+workspace work-queue release ITEM [--name WORKSPACE | --project [NAME]] [--json]
 workspace work-queue cancel [ITEM] [--and-continue] [--name WORKSPACE | --project [NAME]] [--json]
 workspace work-queue enable [--max-runs N] [--max-tokens N] [--name WORKSPACE | --project [NAME]] [--json]
 workspace work-queue disable [--name WORKSPACE | --project [NAME]] [--json]
@@ -35,7 +37,7 @@ A verb takes only the flags its own usage line and the table name; a flag it doe
 | Option | Description |
 |--------|-------------|
 | `--name NAME` | Workspace whose queue to use (default: detected from the current directory) |
-| `--project [NAME]` | `list`, `status` and `history list`: every workspace of a project (NAME, or the project of the current workspace), read only. `add`, `rm`, `move`, `skip`, `cancel`, `enable`, `disable`, `resume`, `advance` and `history show`: the project's own queue. Excludes `--name` |
+| `--project [NAME]` | `list`, `status` and `history list`: every workspace of a project (NAME, or the project of the current workspace), read only. `add`, `rm`, `move`, `hold`, `release`, `skip`, `cancel`, `enable`, `disable`, `resume`, `advance` and `history show`: the project's own queue. Excludes `--name` |
 | `--target WS` | `add --project`: the member workspace the item runs in, or `any` (the default) to let the pass pick one |
 | `--top` | `add`: put the item first among the queued ones. `move`: move it there |
 | `--bottom` | `move`: move the item to the end |
@@ -125,6 +127,7 @@ An item is `queued`, `starting`, `active` or `held`. At most one item is not `qu
 - `starting`: a pass has claimed the item and is starting its run. The claim names the process that holds it. While that process is alive, another pass says the start is in progress and does nothing; run `advance` again once it lands. `rm`, `move`, `skip` and `cancel` refuse a starting item with `item_starting`.
 - `interrupted`: a pass found a `starting` item whose process had died and no run carrying its claim. The item goes to history as `interrupted` and the queue pauses with that reason, since it is not known whether the start did anything. If the run did get made, the pass adopts it and the item goes on as `active`. An item with `--worktree` goes back to `queued` in its place instead, and starts again in the same worktree once the queue is on, not paused and not blocked. It gets 3 starts; when the third is interrupted too, it ends `interrupted`. Stopping a hand-run `advance` with Ctrl-C during a start counts as an interruption too, so run `work-queue disable` as well if the item should not start again.
 - `active`: the item's run is going. When the run completes the item finishes `succeeded`; when it fails or is cancelled the item finishes with that outcome.
+- `on_hold`: not a state of its own. A queued item that a person put on hold with `work-queue hold` keeps `state: "queued"` and its place, and a pass passes it over and starts the next item that can run. `list` and `show` print its state as `on_hold`, its `reason` is `on_hold` whatever its needs say, and `status` counts it as `3 queued (1 on hold)`. An item that needs it waits for it. `work-queue release ITEM` takes it off hold, and it runs in its old place. Holding an item that is on hold, or releasing one that is not, says `unchanged`. Only a queued item can be put on hold or released; `starting`, `active` and `held` items refuse with `item_starting` or `item_active`. A pass that finds every queued item on hold starts nothing and says so, with the `release` command.
 - `held`: the item waits on a person, and `reason` says for what. A held item moves on when its run does, or when you `work-queue skip` it. Which holds pause the queue is under [Holds](#holds-and-pauses).
 
 ### Failure pauses the queue and outlives the run

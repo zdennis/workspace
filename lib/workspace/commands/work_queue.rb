@@ -228,6 +228,24 @@ module Workspace
         [row(outcome.to_s, item, place).merge(owner.slice("project"))]
       end
 
+      # Puts a queued item on hold: a pass passes it over, and it keeps its place.
+      #
+      # @param id [String] an id or unique prefix
+      # @return [Array<Hash>] one row: `on_hold` or `unchanged` (already on hold)
+      # @raise [Workspace::Error] `item_starting`, `item_active`, `unknown_queue_item` or `ambiguous_queue_item`
+      def hold(id:, name: nil, project: nil)
+        change_hold(:put_on_hold, id, name, project, "hold")
+      end
+
+      # Takes a queued item off hold; it runs in the place it kept.
+      #
+      # @param id [String] an id or unique prefix
+      # @return [Array<Hash>] one row: `released` or `unchanged` (not on hold)
+      # @raise [Workspace::Error] `item_starting`, `item_active`, `unknown_queue_item` or `ambiguous_queue_item`
+      def release(id:, name: nil, project: nil)
+        change_hold(:release, id, name, project, "release")
+      end
+
       # Turns the queue on for a workspace and makes sure its agent daemon runs, which then advances the queue;
       # for a project's own queue it makes sure no daemon is started, but warns when no member's one answers.
       # Either limit replaces both and starts a new count. With neither, a queue that is already on keeps its
@@ -385,6 +403,7 @@ module Workspace
         position = snapshot["items"].index { |i| i["id"] == item["id"] } + 1
         doc = item.merge("position" => position, "what" => what(item), "run_id" => item.dig("result", "run_id"))
         doc = doc.merge(needs_fields(item, need_verdicts(store, snapshot["items"])[snapshot["items"].find { |i| i["id"] == item["id"] }]))
+        doc = doc.merge("reason" => "on_hold") if item["on_hold"]
         print_item(label, doc, flags)
         owner.merge("item" => doc, "next_actions" => item_actions(item, flags), "warnings" => [])
       end
@@ -442,7 +461,7 @@ module Workspace
         rows = queues.map do |queue|
           current = queue["items"].find { |i| WorkQueueStore::CURRENT_STATES.include?(i["state"]) }
           line = queue.slice("workspace", "state", "paused_reason", "daemon_running", "revision", "next_actions", "project", "scope")
-          line = line.merge("active" => current, "queued" => queue["items"].count { |i| i["state"] == "queued" })
+          line = line.merge("active" => current, "queued" => queue["items"].count { |i| i["state"] == "queued" }, "on_hold" => queue["items"].count { |i| i["on_hold"] })
           reading = limits_reading(queue)
           reading ? line.merge("limits" => reading) : line
         end
@@ -517,6 +536,21 @@ module Workspace
       end
 
       private
+
+      def change_hold(method, id, name, project, word)
+        owner, label, store, _history, flags = queue_of(name, project, word)
+        outcome, item = store.public_send(method, id)
+        place = store.snapshot["items"].index { |i| i["id"] == item["id"] }&.+(1)
+        @output.puts case outcome
+        when :on_hold then "Put #{item["id"]} on hold in #{label}; a pass passes it over. `#{queue_command("release #{item["id"]}", flags[1], project)}` lets it run."
+        when :released then "Took #{item["id"]} off hold in #{label}; it runs in its place."
+        else (method == :put_on_hold) ? "Item #{item["id"]} is already on hold." : "Item #{item["id"]} is not on hold."
+        end
+        [row(outcome.to_s, item, place).merge(owner.slice("project"))]
+      end
+
+      # The state a table, a line or `show` prints for an item: `on_hold` for a queued item on hold.
+      def state_text(item) = item["on_hold"] ? "on_hold" : item["state"]
 
       def workspace_of(name)
         @checkout.resolve(name, working_dir: @working_dir, allow_detached: true)["workspace"]
@@ -607,6 +641,7 @@ module Workspace
         when WorkQueueStore::LIMIT_REASON then "Queue is #{limit_sentence(r)}"
         when "empty" then "Queue is empty."
         when WorkQueueNeeds::WAITING, WorkQueueNeeds::FAILED then needs_sentence(r)
+        when "on_hold" then "Nothing started: every queued item is on hold; `#{queue_command("release #{TerminalText.escape(r["id"])}", workspace, project)}` lets #{TerminalText.escape(r["id"])} run."
         when "run_going" then "A run is going in this workspace (run #{r["run_id"]}); nothing started."
         when "starting" then "#{r["id"]} is being started by another pass; run advance again once it has landed."
         else "Nothing changed#{" (#{r["reason"]})" if r["reason"]}."
@@ -1206,7 +1241,8 @@ module Workspace
                "reason" => item["reason"], "run_id" => item.dig("result", "run_id"), "dedupe_key" => item["dedupe_key"]}
         row["detail"] = item["detail"] if item["detail"]
         row["source"] = item["source"] if item["source"]
-        row.merge(item.slice("worktree", "base", "checkout", "target")).merge(needs_fields(item, verdict))
+        row = row.merge(item.slice("worktree", "base", "checkout", "target")).merge(needs_fields(item, verdict))
+        item["on_hold"] ? row.merge("on_hold" => item["on_hold"], "reason" => "on_hold") : row
       end
 
       # `needs` and `blocked_by` of an item with needs; `reason` is the verdict too while the item waits. Nothing for an
@@ -1277,7 +1313,7 @@ module Workspace
         task_width = ["TASK", *tasks.compact].map(&:length).max if tasks.any?
         widths = [3, 8, 9, 9, (8 if project), task_width, WHAT_LENGTH, 8, 0].compact
         lines = queue["items"].zip(tasks).map do |i, task|
-          [i["position"], i["id"], i["state"], i["kind"], *(i["target"].to_s if project), *(task || "-" if task_width),
+          [i["position"], i["id"], state_text(i), i["kind"], *(i["target"].to_s if project), *(task || "-" if task_width),
             i["what"], i["headless"] ? "yes" : "no", age(i["added_at"])]
         end
         lines.unshift(["#", "ID", "STATE", "KIND", *("TARGET" if project), *("TASK" if task_width), "WHAT", "HEADLESS", "AGE"])
@@ -1325,7 +1361,7 @@ module Workspace
       end
 
       def print_item(label, item, flags)
-        @output.puts "#{item["id"]} in #{label}: #{item["state"]} #{item["kind"]} #{item["what"]}"
+        @output.puts "#{item["id"]} in #{label}: #{state_text(item)} #{item["kind"]} #{item["what"]}"
         @output.puts "  position #{item["position"]}, headless #{item["headless"] ? "yes" : "no"}, on_fail #{item["on_fail"]}, added #{item["added_at"]}"
         task = task_line(item["source"])
         @output.puts "  #{task}" if task
@@ -1358,7 +1394,8 @@ module Workspace
         active = line["active"]
         text = "#{queue_name(line)}: #{line["state"]}#{" (#{line["paused_reason"]})" if line["paused_reason"]}"
         text += active ? ", active #{active["id"]} (#{active["state"]})" : ", nothing active"
-        "#{text}, #{line["queued"]} queued, daemon #{line["daemon_running"] ? "up" : "down"}"
+        held = line["on_hold"].to_i.positive? ? " (#{line["on_hold"]} on hold)" : ""
+        "#{text}, #{line["queued"]} queued#{held}, daemon #{line["daemon_running"] ? "up" : "down"}"
       end
 
       def age(time)

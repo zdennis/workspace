@@ -22,6 +22,8 @@ Usage: workspace work-queue add workflow ID [--ref REF] [--prompt TEXT] [--input
        workspace work-queue graph [--name WORKSPACE | --project [NAME]] [--json]
        workspace work-queue rm ITEM... [--name WORKSPACE | --project [NAME]] [--json]
        workspace work-queue move ITEM (--before ID | --after ID | --top | --bottom) [--if-revision N] [--name WORKSPACE | --project [NAME]] [--json]
+       workspace work-queue hold ITEM [--name WORKSPACE | --project [NAME]] [--json]
+       workspace work-queue release ITEM [--name WORKSPACE | --project [NAME]] [--json]
        workspace work-queue cancel [ITEM] [--and-continue] [--name WORKSPACE | --project [NAME]] [--json]
        workspace work-queue enable [--max-runs N] [--max-tokens N] [--name WORKSPACE | --project [NAME]] [--json]
        workspace work-queue disable [--name WORKSPACE | --project [NAME]] [--json]
@@ -45,6 +47,8 @@ Subcommands:
   graph          Draw the queue's items with what each needs
   rm             Remove queued items
   move           Move a queued item
+  hold           Put a queued item on hold
+  release        Take a queued item off hold
   cancel         Cancel the running item and pause the queue
   enable         Turn a queue on — a workspace's or a project's own
   disable        Turn a queue off — a workspace's or a project's own
@@ -58,7 +62,7 @@ Subcommands:
 Run `workspace work-queue VERB --help` for a verb's options.
 
         --name NAME                  Workspace whose queue to use (default: detected from the current directory)
-        --project [NAME]             list, status and history list: every workspace of a project (read only); show, active, add, rm, move, skip, cancel, advance, enable, disable and resume: the project's own queue
+        --project [NAME]             list, status and history list: every workspace of a project (read only); show, active, add, rm, move, hold, release, skip, cancel, advance, enable, disable and resume: the project's own queue
         --target WS                  add --project: the member workspace to run the item in, or any (the default)
         --top                        add: put the item first among the queued ones; move: move it there
         --bottom                     move: move the item to the end
@@ -101,6 +105,6 @@ Examples:
   workspace work-queue graph    # the items of this workspace's queue and their needs
   workspace work-queue rm 3fa9    # drop one queued item
   workspace work-queue move 3fa9 --top    # run this one next
-  workspace work-queue cancel    # stop the running item and hold the queue
+  workspace work-queue hold 3fa9    # let the queue go on without this item
 --- stderr
 --- end
