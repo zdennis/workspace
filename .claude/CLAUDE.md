@@ -105,6 +105,8 @@ New per-file detail goes there, never here.
 - `lib/workspace/workflow_run_health.rb` — What `doctor` reports about runs and run locks, read only.
 - `lib/workspace/workflow_sweep.rb` — `workflow sweep`: one pass over going runs to recover stalled or timed-out steps.
 - `lib/workspace/workflow_review_sweep.rb` — The sweep's rows for a reviewing step and left-over review windows.
+- `lib/workspace/workflow_stuck_sweep.rb` — The sweep's rows for a step whose pane has a hung agent turn.
+- `lib/workspace/workflow_turn_stuck.rb` — Which pane a step waits on, and whether its recorded hang stands, from the run and a pane row.
 - `lib/workspace/workflow_sweep_rows.rb` — Helpers the two sweep classes share for building rows.
 - `lib/workspace/workflow_sweep_actions.rb` — Turns a sweep's rows into the `next_actions` of `workflow sweep --json`.
 - `lib/workspace/workflow_recover.rb` — `workflow recover`: after a reboot, restores workspaces whose going runs no person holds, restarts mid-turn steps (limited per run) and wakes runs between turns.
@@ -174,6 +176,7 @@ New per-file detail goes there, never here.
 - `lib/workspace/handoff_watcher.rb` — The daemon's follow-up for a `handoff check` prompt that landed and went nowhere.
 - `lib/workspace/plan_paused.rb` — Whether the workspace's plan says `status: paused`.
 - `lib/workspace/agent_status_desk.rb` — The daemon's side of `agent status request|post`.
+- `lib/workspace/turn_interrupt_desk.rb` — The daemon's side of `interrupt_turn`: presses a hung pane's interrupt key once, after checking it again.
 - `lib/workspace/prompt_typer.rb` — The one careful typing sequence into a pane, run under the delivery lock.
 - `lib/workspace/prompt_queue_store.rb` — Flock-guarded `prompt-queue.json` of prompts waiting for an idle pane.
 - `lib/workspace/hang_guard_counter.rb` — Counts the permission requests the hang guard denied per turn in `hang-guard.json`, under a lock it waits for only briefly.
@@ -252,6 +255,7 @@ New per-file detail goes there, never here.
 - `lib/workspace/commands/ai_monitor.rb` — `ai monitor`: binds the calling pane to the `ai-monitor` pack and execs the default agent on it.
 - `lib/workspace/cli/session_event_wiring.rb` — `CLI::SessionEventWiring.build`, the one construction of `Commands::SessionEvent` and its guards, which takes the objects `build_cli` shares and builds the rest, without needing `lib/workspace.rb`.
 - `lib/workspace/cli/session_event_entry.rb` — The fast `session-event` path `bin/workspace` takes before loading `lib/workspace`: checks the argv, loads only the hook's files and builds the command through `SessionEventWiring`, passing SessionStart, SessionEnd and PermissionRequest to the full CLI.
+- `lib/workspace/cli/hook_deadline.rb` — `CLI::HookDeadline`, the thread that ends a `session-event` process with exit 0 when its run takes too long.
 - `lib/workspace/cli/pipeline.rb` — `CLI::Pipeline`, the deprecated `pipeline` verb family.
 - `lib/workspace/cli/plan_spine.rb` — `CLI::PlanSpine`, the `plan`, `spine`/`journey` and `goal` verb family parser.
 - `lib/workspace/help_pages.rb` — Data-only help pages for the verbs that share one option parser.
@@ -356,6 +360,7 @@ New per-file detail goes there, never here.
 - `lib/workspace/pane_alerts.rb` — The monitor's alert rules and the one writer of alert marks.
 - `lib/workspace/pane_screen_rules.rb` — The scan's screen rules: permission waits and closed questions.
 - `lib/workspace/pane_scanner.rb` — The reads of the monitor's scan: pane details, process snapshot, history and refresh.
+- `lib/workspace/turn_stuck_check.rb` — Marks a Claude Code pane whose turn has hung, and notes the last proof that it has not.
 - `lib/workspace/pane_view.rb` — What `SessionMonitor#snapshot` shows: rows, document and caches.
 - `lib/workspace/pane.rb` — One tmux pane of one session as the daemon's desks see it.
 - `lib/workspace/pane_factory.rb` — Builds `Pane`s by id, listing panes only when needed.

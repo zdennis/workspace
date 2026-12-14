@@ -575,7 +575,8 @@ module Workspace
     #   row there is judged by the turn the hooks report, not by the screen the agent's start-up drew
     # @return [Hash] :ok, :warning when the daemon gave one, and for a fresh line :cleared_at (when the daemon confirmed
     #   the new conversation, ISO 8601, when it says); when false, :code
-    #   (an error code) and :message, with :reason and :proof_missing when the daemon gave them
+    #   (an error code) and :message, with :reason and :proof_missing when the daemon gave them; a `pane_busy` pane
+    #   whose turn is marked as hung has :reason `turn_stuck`
     def kick(workspace:, pane:, text:, fresh:, run_id: nil, opened: false)
       ensure_daemon!(workspace)
       fresh ? restart(workspace, pane, text, run_id) : type(workspace, pane, text, opened: opened)
@@ -630,6 +631,10 @@ module Workspace
       refuse_named(workspace, named, "review") if review_pane?(row)
       refuse_named(workspace, named, "bound") if live_binding?(named) && run_on(named) != run_id
       return named if row["turn_failed"] || self.class.turn_over?(row, @clock.call)
+      if AgentRestart.hung?(row)
+        raise Workspace::Error.new(hung_message(named, row, untouched: "nothing was changed", after: "run the command again").sub("the agent", "The agent") + ".",
+          code: "pane_busy", details: {"workspace" => workspace, "pane" => named, "reason" => "turn_stuck"})
+      end
       raise Workspace::Error.new("The agent in pane #{named} is in the middle of a turn. Wait for its turn to end, then run the command again. Nothing was changed.",
         code: "pane_busy", details: {"workspace" => workspace, "pane" => named, "reason" => row["state"]}.compact)
     end
@@ -768,6 +773,10 @@ module Workspace
       (row["user_prompt_at"] && row["main_turn_over_since"].nil?) || Array(row["open_tools"]).any? || Array(row["subagents"]).any?
     end
 
+    def hung_message(pane, row, untouched: "the step's line was not typed", after: "resume the run")
+      AgentRestart.hung_message(pane, row, @clock.call, untouched: untouched, after: after)
+    end
+
     # What a refusal saw, from the row it was read from.
     def seen_of(row, reason: nil, changed_by: nil, read_after: false)
       return nil unless row
@@ -778,6 +787,8 @@ module Workspace
         "turn_failed" => row["turn_failed"],
         "turn_failed_since" => row["turn_failed_since"],
         "turn_failed_kind" => row["turn_failed_kind"],
+        "turn_stuck" => row["turn_stuck"],
+        "turn_stuck_since" => row["turn_stuck_since"],
         "kind" => row["kind"],
         "last_event_at" => row["last_event_at"],
         "refusal_reason" => reason && TerminalText.escape(reason),
@@ -796,12 +807,14 @@ module Workspace
       # A line typed into a turn that is under way is queued into that turn, whose end would
       # then be taken for an earlier one's; so is one typed at a permission prompt.
       busy = busy_row(workspace, pane, opened: opened)
+      return hung_refusal(pane, busy) if busy && AgentRestart.hung?(busy)
       if busy
         changed_by = "turn_failed" if busy["turn_failed"] && busy["kind"] == "shell"
         return {ok: false, code: "pane_busy", message: "the agent in pane #{pane} is in the middle of a turn; resume the run when it is done",
                 seen: seen_of(busy, changed_by: changed_by)}.compact
       end
       refused, row = settled_refusal(workspace, pane)
+      return hung_refusal(pane, row) if refused && AgentRestart.hung?(row)
       if refused
         return {ok: false, code: "pane_busy", reason: refused[:reason],
                 message: TerminalText.escape("pane #{pane} can't take the step's line: #{refused[:message]}"),
@@ -810,6 +823,10 @@ module Workspace
       delivery = @tmux.deliver(session, pane, text)
       return {ok: true} if delivery.landed?
       {ok: false, code: "not_delivered", message: delivery.message}
+    end
+
+    def hung_refusal(pane, row)
+      {ok: false, code: "pane_busy", reason: "turn_stuck", message: hung_message(pane, row), seen: seen_of(row, reason: "turn_stuck")}
     end
 
     def restart(workspace, pane, text, run_id)

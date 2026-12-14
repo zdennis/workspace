@@ -2596,12 +2596,13 @@ module Workspace
           @output.puts "  tokens: spent #{format_tokens(spent).sub(".0M", "M")} of #{format_tokens(budget["allowance"]).sub(".0M", "M")}#{" (live)" if live}"
         end
         describe_turn_failed(current["turn_failed"]) if current["turn_failed"]
-        @output.puts "  refused: #{refusal_text(current["refusal"], pane: run["pane"])}" if current["refusal"] && wait_kind != "pane_busy"
+        describe_turn_stuck(current)
+        @output.puts "  refused: #{refused_text(current, run["pane"])}" if current["refusal"] && wait_kind != "pane_busy"
         describe_review(current["review"]) if current["review"]
         parked = current["parked"]
         @output.puts "  parked: pane #{parked["pane"]} until #{parked["expires_at"]}; carried out once that pane's turn ends" if parked && wait_kind != "parked"
         @output.puts "  recovery: #{TerminalText.escape(reason["recovery"])}" if reason && reason["recovery"]
-        reason&.fetch("actions")&.each { |action| @output.puts "    workspace #{action["action"]} #{(action["args"] + needed(action)).join(" ")}" }
+        puts_actions(reason["actions"]) if reason
         Array(run["guard_warnings"]).each { |each| @output.puts "  warning: #{each["code"]} at step #{each["step"]} (attempt #{each["attempt"]}): #{each["message"]}" }
       end
 
@@ -2615,7 +2616,29 @@ module Workspace
           said = reason ? ": #{reason["code"]}: #{reason_text(reason)}" : ""
           @output.puts "  sibling #{entry["id"]}#{" (attempt #{entry["attempt"]})" if entry["attempt"]}, #{entry["state"]}#{said}"
           Array(entry["flags"]).each { |flag| @output.puts "    flag: #{flag}" }
+          describe_turn_stuck(entry, indent: "    ")
         end
+      end
+
+      def puts_actions(actions)
+        actions.each { |action| @output.puts "    workspace #{action["action"]} #{(action["args"] + needed(action)).join(" ")}" }
+      end
+
+      # The hung turn of a step that waits on its agent, and the commands that help. A step held by a reason has the hang
+      # in {#reason_text} and its commands after the reason.
+      def describe_turn_stuck(current, indent: "  ")
+        hang = WorkflowStatus.hung_turn(current) unless current["reason"]
+        return unless hang
+        @output.puts "#{indent}turn hung: #{hung_text(hang)}"
+        puts_actions(hang["actions"])
+      end
+
+      def hung_text(hang) = TerminalText.escape(WorkflowStatus.hung_advice(hang))
+
+      # A refused continue line. When the hang it was refused for is printed already, only that the line waits.
+      def refused_text(current, pane)
+        return "the next line was not typed" if WorkflowStatus.hung_turn(current) && current["refusal"]["reason"] == WorkflowTurnStuck::CAUSE
+        refusal_text(current["refusal"], pane: pane)
       end
 
       # The automatic restart of a stalled step in words, from the status row's `infra_retry`: `step restarts on its own:
@@ -2688,10 +2711,11 @@ module Workspace
 
       # A pane_busy refusal in plain words, the same in attempts and status:
       # `the next line was not typed because pane %3 looked busy: working since 12:01:02, judged from the pane's screen`.
+      # A pane whose turn was marked as hung (reason `turn_stuck`) `looked hung` instead.
       # Every value comes from a stored run, so the text is escaped for a terminal.
       def refusal_text(refusal, pane: nil)
         facts = refusal_facts(refusal)
-        head = "the next line was not typed because #{pane ? "pane #{pane}" : "the pane"} looked busy"
+        head = "the next line was not typed because #{pane ? "pane #{pane}" : "the pane"} looked #{(refusal["reason"] == "turn_stuck") ? "hung" : "busy"}"
         TerminalText.escape(facts ? "#{head}: #{facts}" : head)
       end
 
@@ -2702,6 +2726,10 @@ module Workspace
         facts << [seen["state"], ("since #{clock_time(seen["state_since"])}" if seen["state_since"])].compact.join(" ") if seen["state"]
         facts << (CHANGED_BY_WORDS[seen["changed_by"]] || "reported by the agent's #{seen["changed_by"]} hook") if seen["changed_by"]
         facts << "its last turn failed#{" (#{seen["turn_failed_kind"]})" if seen["turn_failed_kind"]}" if seen["turn_failed"]
+        if seen["turn_stuck"]
+          facts << "marked as hung#{" at #{clock_time(seen["turn_stuck_since"])}" if seen["turn_stuck_since"]}"
+          facts << "no events since #{clock_time(seen["last_event_at"])}" if seen["last_event_at"]
+        end
         facts << "read after the refusal" if seen["read_after"]
         facts << refusal["reason"].to_s if facts.empty? && refusal["reason"]
         facts.uniq.join(", ") unless facts.empty?
@@ -2729,7 +2757,16 @@ module Workspace
         number.to_s.reverse.scan(/\d{1,3}/).join(",").reverse
       end
 
+      # A reason in words. With a hung turn in the pane its line goes to, that leads and the stored failure follows,
+      # without its message when that says the same.
       def reason_text(reason)
+        hang = WorkflowStatus.hung_turn("reason" => reason)
+        return stored_reason_text(reason) unless hang
+        stored = hang["said"] ? "step #{reason["details"]["step"]} could not be started (#{reason["details"]["error"]})" : stored_reason_text(reason)
+        "#{hung_text(hang)} #{stored.sub(/\A[a-z]/, &:upcase)}"
+      end
+
+      def stored_reason_text(reason)
         details = reason["details"]
         case reason["code"]
         when "waiting_lock"

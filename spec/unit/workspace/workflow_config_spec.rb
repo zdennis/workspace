@@ -103,6 +103,61 @@ RSpec.describe Workspace::WorkflowConfig do
     end
   end
 
+  describe "#turn_stuck_after" do
+    def after(value)
+      global["workflows"] = {"turn_stuck_after" => value}
+      config.turn_stuck_after
+    end
+
+    it "is 1800 seconds when unset" do
+      expect(config.turn_stuck_after).to eq(1800)
+    end
+
+    it "reads a duration" do
+      expect(after("45m")).to eq(2700)
+    end
+
+    it "is nil for off and 0" do
+      expect(after("off")).to be_nil
+      expect(after("0")).to be_nil
+    end
+
+    it "is 1800 for a value `config set` would refuse" do
+      expect(after("soon")).to eq(1800)
+    end
+
+    it "is 1800 when the global file can not be parsed" do
+      allow(project_settings).to receive(:load_global).and_raise(Workspace::ConfigParseError.new("/c/config.yml", "bad"))
+
+      expect(config.turn_stuck_after).to eq(1800)
+    end
+  end
+
+  describe "#turn_stuck" do
+    def mode(value)
+      global["workflows"] = {"turn_stuck" => value}
+      config.turn_stuck
+    end
+
+    it "is ask when unset" do
+      expect(config.turn_stuck).to eq("ask")
+    end
+
+    it "reads ask and interrupt" do
+      expect([mode("ask"), mode("interrupt")]).to eq(%w[ask interrupt])
+    end
+
+    it "is ask for a value `config set` would refuse" do
+      expect(["Interrupt", "yes", true, 1, ["interrupt"], {"interrupt" => true}].map { |value| mode(value) }).to all(eq("ask"))
+    end
+
+    it "is ask when the global file can not be parsed" do
+      allow(project_settings).to receive(:load_global).and_raise(Workspace::ConfigParseError.new("/c/config.yml", "bad"))
+
+      expect(config.turn_stuck).to eq("ask")
+    end
+  end
+
   describe "#permission_wait_limit" do
     def limit(value)
       global["workflows"] = {"permission_wait_limit" => value}

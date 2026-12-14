@@ -11,6 +11,20 @@ module Workspace
     DEFAULT_TIMEOUT = ConfigSchema.default("locks.ps_timeout")
     private_constant :PS_ENV, :PS_COMMAND
 
+    # When a process started, to the whole second `ps` gives.
+    #
+    # @param process [Hash, nil] an entry of a {Snapshot}
+    # @return [Time, nil] in UTC; nil with no process or a start time that can't be read
+    def self.started_at(process)
+      return nil unless process
+
+      require "time"
+      # `ps` ran under TZ=UTC, so the text carries no zone of its own.
+      Time.strptime("#{process[:lstart].to_s.squeeze(" ")} +0000", "%a %b %d %H:%M:%S %Y %z").utc
+    rescue ArgumentError
+      nil
+    end
+
     # @param logger [Workspace::Logger] debug logger
     # @param timeout [Numeric, #call] seconds to wait for `ps` before killing it,
     #   or an object whose `call` returns them; called at most once, on the
@@ -115,6 +129,12 @@ module Workspace
 
       # @return [Array<Hash>] every process, in `ps` order
       attr_reader :processes
+
+      # @param pid [Integer] the parent process
+      # @return [Array<Hash>] its direct children only, in `ps` order
+      def children(pid)
+        @children.fetch(pid, []).dup
+      end
 
       # Walks the tree below pid, breadth first.
       #

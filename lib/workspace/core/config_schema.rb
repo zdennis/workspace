@@ -30,6 +30,9 @@ module Workspace
     # Values the `agent.permissions.default` key accepts.
     PERMISSION_ACTIONS = %w[ask allow deny].freeze
 
+    # Values the `workflows.turn_stuck` key accepts.
+    TURN_STUCK_MODES = %w[ask interrupt].freeze
+
     # Colors window-tool accepts for `highlight --color`, in the order `focus --color` lists them.
     WINDOW_TOOL_COLORS = %w[red green blue yellow orange purple white cyan magenta random].freeze
 
@@ -369,6 +372,12 @@ module Workspace
       value
     end
     private_constant :HANG_GUARD
+
+    TURN_STUCK = lambda do |value|
+      raise ArgumentError, "must be one of #{TURN_STUCK_MODES.join(", ")}" unless TURN_STUCK_MODES.include?(value)
+      value
+    end
+    private_constant :TURN_STUCK
 
     PERMISSION_RULES = lambda do |value|
       PermissionRules.parse(value, label: "agent.permissions.rules")
@@ -739,6 +748,10 @@ module Workspace
         doc: "How long a workflow step may sit idle, counted from when the agent's turn is proven over, before `workflow sweep` treats it as stalled, for a definition with no `stall:` of its own (default `10m`). `0` or `off` turns the default off"),
       Key.new(name: "workflows.turn_failed_after", scope: :global, type: :duration, settable: true, examples: ["10m", "off"], default: 1800, parser: OPTIONAL_DURATION,
         doc: "How long a pane whose agent turn ended on an API error (`turn_failed`) may sit before `workflow sweep` records its workflow step as stalled with cause `turn_failed` (default `30m`). `0` or `off` turns the time threshold off; recovery giving up still stalls the step"),
+      Key.new(name: "workflows.turn_stuck_after", scope: :global, type: :duration, settable: true, examples: ["30m", "off"], default: 1800, parser: OPTIONAL_DURATION,
+        doc: "How long a pane's screen may show a busy, moving spinner with no hook event and no open tool, permission or question before the daemon marks its agent turn `turn_stuck` (default `30m`). The longest silence of a healthy turn measured was 3.6 minutes, so a value under `10m` risks marking a healthy turn. `0` or `off` turns detection off"),
+      Key.new(name: "workflows.turn_stuck", scope: :global, type: :enum, settable: true, default: "ask", choices: TURN_STUCK_MODES, parser: TURN_STUCK,
+        doc: "What `workflow sweep` does for a workflow step whose agent turn is hung (`turn_stuck`): `ask` (default) records it, sends the `stalled` alert and presses nothing; `interrupt` also has the agent daemon press the agent's interrupt key (Escape) once for each attempt, which may not free a hung agent. A step whose turn the press ends goes straight to its checks, so one with no `produces` and no check can pass with its work unfinished: give such a step one or the other before you set `interrupt`"),
       Key.new(name: "workflows.permission_wait_limit", scope: :global, type: :duration, settable: true, examples: ["30m", "off"], default: 3600, parser: OPTIONAL_DURATION,
         doc: "How long a workflow step may wait at an agent permission dialog (time the machine was off does not count) before `workflow sweep` fails the step with code `permission_wait_timeout` and stops the run, whatever `on_fail` says (default `1h`). Nothing is typed and the dialog is left open for a person to answer or close. A review round whose review pane waits at such a dialog that long is decided on the verdicts already written, running no reviewer again, and stops `review_incomplete` with its window kept when they fall short. `0` or `off` turns the limit off, so the step or round waits at a dialog for as long as it stays"),
       Key.new(name: "workflows.downtime_after", scope: :global, type: :duration, settable: true, examples: ["2m", "5m"], default: 120, min: MIN_DOWNTIME_AFTER, parser: DOWNTIME_AFTER,

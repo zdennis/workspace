@@ -17,9 +17,9 @@ RSpec.describe Workspace::RestartRunner do
   let(:pane) { FakePane.new(id: "%18", styled_screens: ["screen"]) }
   let(:panes) { FakePaneFactory.new(panes: [pane]) }
 
-  def runner(factory: ->(**) { restart })
+  def runner(factory: ->(**) { restart }, monitor: nil)
     described_class.new(restart_factory: factory, registry: registry, panes: panes, session_name: "workspace-myapp",
-      delivery_lock: Mutex.new, pipeline_ref: ->(_index) {}, monitor: nil,
+      delivery_lock: Mutex.new, pipeline_ref: ->(_index) {}, monitor: monitor,
       idle_prompt_check: Workspace::IdlePromptCheck.new, transcript_summary: Workspace::TranscriptSummary.new,
       pane_bindings: nil, error_output: error_output)
   end
@@ -71,6 +71,29 @@ RSpec.describe Workspace::RestartRunner do
 
     expect(wired[:screen_ready].call("%18").raw).to eq("screen")
     expect(wired[:screen_ready].call("five")).to be_nil
+  end
+
+  it "hands the restart the pane's row while its turn is marked as hung, and false for any other pane" do
+    wired = nil
+    hung = {"pane_id" => "%18", "turn_stuck" => true, "last_event_at" => "2026-10-04T11:20:00Z"}
+    monitor = instance_double(Workspace::SessionMonitor, snapshot: {"panes" => [{"pane_id" => "%9", "turn_stuck" => true}, hung]})
+    allow(monitor).to receive(:turn_stuck?) { |id| id == "%18" }
+
+    runner(factory: ->(**kw) { (wired = kw) && restart }, monitor: monitor).run(started, "go", false, 5, nil)
+
+    expect(wired[:turn_stuck].call("%18")).to eq(hung)
+    expect(wired[:turn_stuck].call("%7")).to be(false)
+  end
+
+  it "calls no pane hung with no monitor, or once the mark has gone by the time the row is read" do
+    wired = nil
+    factory = ->(**kw) { (wired = kw) && restart }
+    runner(factory: factory).run(started, "go", false, 5, nil)
+    expect(wired[:turn_stuck].call("%18")).to be(false)
+
+    cleared = instance_double(Workspace::SessionMonitor, turn_stuck?: true, snapshot: {"panes" => [{"pane_id" => "%18", "turn_stuck" => false}]})
+    runner(factory: factory, monitor: cleared).run(started, "go", false, 5, nil)
+    expect(wired[:turn_stuck].call("%18")).to be(false)
   end
 
   it "answers internal_error when the restart raises" do

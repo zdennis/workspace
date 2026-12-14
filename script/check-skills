@@ -143,7 +143,7 @@ REGISTRY = File.read(File.join(WORKTREE_ROOT, "lib/workspace/core/error_codes.rb
 raise "empty registry" if REGISTRY.empty?
 
 # snake_case names the skills use that are not error codes: JSON fields, an event,
-# an inbox type, a status, the `lock_cleared` exit-code name, `lock_busy` (a details.reason of spine_unwritable). Feature names are
+# an inbox type, a status, the `lock_cleared` exit-code name, `lock_busy` (a details.reason of spine_unwritable), `turn_stuck` (a stall cause). Feature names are
 # read from commands/capabilities.rb. Anything else that is not in error_codes.rb
 # is a mismatch.
 NOT_CODES = %w[
@@ -151,7 +151,7 @@ NOT_CODES = %w[
   waiting_message review_request prompt_queued lock_busy
   input_not_empty parked_timeout
   waiting_lock waiting_you turn_ended_incomplete failed_check
-  max_rounds next_round rounds_spent next_action
+  max_rounds next_round rounds_spent next_action turn_stuck
 ].freeze
 
 # Stored run reason codes a review can stop on (not error codes), read from the one list the engine uses.

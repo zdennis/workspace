@@ -186,6 +186,37 @@ RSpec.describe Workspace::GoalState do
     expect(goal(member: member_row(plan: "working")).next_step).to eq("event" => "turn_ended", "action" => nil)
   end
 
+  describe "a hung agent turn" do
+    let(:focus) { {"action" => "focus", "args" => ["ws", "--pane", "%5"], "needs" => []} }
+    let(:stuck_by_hang) { {"code" => "stalled", "cause" => "turn_stuck", "actions" => [focus, {"action" => "workflow resume"}]} }
+
+    def hung_run(stuck) = run.tap { |row| row["current"]["stuck"] = stuck }
+
+    it "is stuck on the person, with the first action given, while the turn reads working or waiting" do
+      refused = run(reason: {"code" => "waiting_you", "details" => {"kind" => "dispatch", "turn_stuck" => true}, "actions" => [focus]})
+
+      [hung_run(stuck_by_hang), refused].product(%w[working waiting done]).each do |row, turn|
+        expect(goal(run: row, turn_state: turn)).to have_attributes(state: "stuck", waiting_on: "person", next_step: {"event" => "workflow_resumed", "action" => focus})
+      end
+    end
+
+    it "goes to a fan_out sibling's hung turn when the cursor's step waits for no person" do
+      row = run
+      row["current"]["step"] = "a"
+      row["steps"] = [
+        {"id" => "a", "group" => "g", "flags" => []},
+        {"id" => "b", "group" => "g", "flags" => [], "stuck" => stuck_by_hang}
+      ]
+
+      expect(goal(run: row, turn_state: "working")).to have_attributes(step_id: "b", state: "stuck", waiting_on: "person")
+    end
+
+    it "reads a run stuck in another way as before" do
+      expect(goal(run: hung_run(stuck_by_hang.merge("cause" => "agent_gone")), turn_state: "working").state).to eq("working")
+      expect(goal(run: run(flags: ["idle"])).next_step["action"]).to include("action" => "workflow resume")
+    end
+  end
+
   it "is stuck for an idle or timed-out run, a gone pane, a stalled plan, or a running run with no daemon" do
     expect(goal(run: run(flags: ["idle"])).state).to eq("stuck")
     expect(goal(run: run(flags: ["timed_out"])).state).to eq("stuck")

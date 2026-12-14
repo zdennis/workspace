@@ -21,12 +21,14 @@ module Workspace
     # @param task_store [Workspace::TaskStore, nil]
     # @param scan_slots [Workspace::ScanSlotLimiter, nil] bounds how many monitors scan at once, machine-wide;
     #   nil is tolerated and scans run ungated
+    # @param turn_stuck_after [#call] answers the silent seconds after which a turn counts as hung, or nil for no
+    #   detection; handed to the monitor as it is, so a changed setting applies without a daemon restart
     # @param monitor_factory [#call] receives the monitor's keyword arguments (default +SessionMonitor.new+)
     # @param process_tree_factory [#call] receives +logger:+ and +timeout:+ (default +ProcessTree.new+)
     def initialize(tmux:, logger:, error_output:, scan_slots:, notifier_factory: nil,
       ps_timeout: ProcessTree::DEFAULT_TIMEOUT, agent_commands: nil,
       alert_config: nil, agentd_config: nil, lock_reaper: nil, event_log: nil, context_reader: nil,
-      label_reader: nil, task_store: nil, monitor_factory: SessionMonitor.method(:new),
+      label_reader: nil, task_store: nil, turn_stuck_after: -> {}, monitor_factory: SessionMonitor.method(:new),
       process_tree_factory: ProcessTree.method(:new))
       @tmux = tmux
       @logger = logger
@@ -42,6 +44,7 @@ module Workspace
       @label_reader = label_reader
       @task_store = task_store
       @scan_slots = scan_slots
+      @turn_stuck_after = turn_stuck_after
       @monitor_factory = monitor_factory
       @process_tree_factory = process_tree_factory
     end
@@ -67,7 +70,8 @@ module Workspace
         context_reader: @context_reader,
         label_reader: @label_reader,
         task_reader: @task_store && ->(workspace) { @task_store.active_for(workspace) },
-        scan_slots: @scan_slots
+        scan_slots: @scan_slots,
+        turn_stuck_after: @turn_stuck_after
       )
     end
   end

@@ -390,9 +390,11 @@ module Workspace
     # @param name [String] lock name
     # @param denier [Hash] the denied agent's identity, from {LockHolder#current}
     # @param holder [Hash] the current holder record
+    # @param wait [Numeric, nil] seconds to wait for the store's lock before recording nothing, and again for the
+    #   audit log's; nil waits as long as it takes
     # @return [void]
-    def record_deny(name, denier:, holder:)
-      transact(readonly: true) do |data|
+    def record_deny(name, denier:, holder:, wait: nil)
+      transact(readonly: true, wait: wait) do |data|
         audit(:deny, name, agent: identity_summary(denier), holder: holder_summary(holder))
         data
       end
@@ -718,11 +720,13 @@ module Workspace
     #
     # @param identity [Hash] the agent, from {LockHolder#current}
     # @param name [String, nil] one lock name, or nil for every lock
+    # @param wait [Numeric, nil] seconds to wait for the store's lock before answering [] and leaving the records
+    #   for the next call; nil waits as long as it takes
     # @return [Array<Hash>] displacement records, each with "name", "at" and
     #   "idle_since" (epoch seconds), and "by" (the new holder's pane, task, worktree)
-    def pop_displaced(identity, name: nil)
+    def pop_displaced(identity, name: nil, wait: nil)
       return [] unless File.exist?(@data_path)
-      transact do |data|
+      found = transact(wait: wait) do |data|
         data.each_with_object([]) do |(lock_name, entry), found|
           next if name && lock_name != name
           mine, others = (entry["displaced"] || []).partition { |r| r["pid"] == identity[:pid] && r["started"] == identity[:started] }
@@ -731,6 +735,7 @@ module Workspace
           found.concat(mine.map { |r| r.merge("name" => lock_name) })
         end
       end
+      found || []
     end
 
     # @return [Array<String>] every lock name with an entry in this namespace
@@ -786,17 +791,20 @@ module Workspace
     #   store flock, returns nil at once without yielding
     # @param write_unchanged [Boolean] when false, `locks.json` is rewritten
     #   only if the block changed the data it was given
-    def transact(lenient: false, readonly: false, nonblocking: false, write_unchanged: true)
+    # @param wait [Numeric, nil] seconds to wait for the store flock, after which it returns nil without
+    #   yielding, and for the audit log's lock; nil waits as long as it takes
+    def transact(lenient: false, readonly: false, nonblocking: false, write_unchanged: true, wait: nil)
       result = nil
       reaped = []
-      held = @file_lock.hold(shared: readonly, nonblocking: nonblocking) do
+      held = @file_lock.hold(shared: readonly, nonblocking: nonblocking, wait: wait) do |locked|
+        next false unless locked
         @pending_events = []
         data = lenient ? read_data_lenient : read_data
         original = Marshal.load(Marshal.dump(data)) unless write_unchanged
         result = within_liveness_snapshot { yield data }
         unchanged = !write_unchanged && data == original
         write_data(data) unless readonly || unchanged
-        flush_audit_events
+        flush_audit_events(wait)
         reaped = reaped_holders
         true
       end
@@ -1025,8 +1033,8 @@ module Workspace
     # a state that never committed would mislead an audit trail more than a
     # rare missing one. Lock order is always the store flock first, then
     # {LockAuditLog}'s own flock, never the reverse.
-    def flush_audit_events
-      @pending_events.each { |e| @audit_log.append(**e) }
+    def flush_audit_events(wait)
+      @pending_events.each { |e| @audit_log.append(**e, lock_wait: wait) }
     end
 
     def holder_summary(holder)

@@ -18,6 +18,9 @@ module Workspace
   # A step whose line could not be typed, and that nothing will type again ({WorkflowTransitions.undelivered}), is a
   # `stalled` event too, once for each attempt, with the delivery's error code as its reason and cause.
   #
+  # A hung turn (`turn_stuck`) is a new stall for each pane it is found in: a second hang in the same pane of one attempt
+  # sends nothing more, one in another pane does.
+  #
   # Each episode also writes one `workflow_alert` line to the lifecycle event log when one is given (one per new stall
   # cause), whether or not a notify command is set, so a reader sees the alert without the command.
   #
@@ -112,11 +115,10 @@ module Workspace
       run = WorkflowRun.from_h(run)
       step = run.current
       swept = WorkflowEngine.sweep_marks(run.to_h)
-      stalled = swept["stalled"]
       marked = {
         gate: (step if run.step(step)&.gate_waiting?),
         failed: cursor_mark(run, step),
-        stalled: stalled.is_a?(Hash) ? (stalled.keys.map(&:to_s) - held_causes(run) - [RETRIED_CAUSE]).map { |cause| ["#{swept["step"]}:#{swept["attempt"]}", cause] } : [],
+        stalled: stalled_marks(run, swept),
         finished: run.state == "completed"
       }
       groups = WorkflowDefinition.group_steps(run.definition).values.flatten
@@ -236,6 +238,17 @@ module Workspace
 
     # The reason an alert names: the delivery's error code for an undelivered line, else the step's own.
     def reason_code(episode, run, step) = episode.undelivered? ? episode.causes.first : run.reason_for(step)&.dig("code")
+
+    # The stall causes of the current attempt an alert tells of, each with the attempt it stands in, and for a hung turn
+    # the pane, one entry for each pane.
+    def stalled_marks(run, swept)
+      return [] unless swept["stalled"].is_a?(Hash)
+      attempt = "#{swept["step"]}:#{swept["attempt"]}"
+      (swept["stalled"].keys.map(&:to_s) - held_causes(run) - [RETRIED_CAUSE]).flat_map do |cause|
+        panes = (cause == WorkflowTurnStuck::CAUSE) ? swept["stuck_panes"].to_h.keys : []
+        panes.empty? ? [[attempt, cause]] : panes.map { |pane| ["#{attempt}:#{pane}", cause] }
+      end
+    end
 
     # Each of +ids+ whose line nothing will type again, by `STEP:ATTEMPT` (0 with no attempt). The key has no code, so
     # an attempt whose failure changes its code is told of once.
@@ -363,7 +376,9 @@ module Workspace
       event = episode.event
       words = stop_phrase(run, step) if event == "failed"
       words = "could not be given its next instructions (#{clean(episode.causes.first)})" if episode.undelivered?
-      words ||= reason_phrase(run.reason_for(step)&.dig("code")) || phrase(event)
+      # A hung turn stalls a step that may still hold the reason of the turn before it.
+      words ||= reason_phrase(run.reason_for(step)&.dig("code")) unless episode.causes.include?(WorkflowTurnStuck::CAUSE)
+      words ||= phrase(event)
       "#{clean(run.workspace)}: workflow run #{clean(run.id)} #{words}#{" at #{clean(step)}" unless event == "finished"}"
     end
 

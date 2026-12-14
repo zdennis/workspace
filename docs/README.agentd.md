@@ -81,7 +81,7 @@ While the workspace has a going run, the daemon also starts `workspace workflow 
 
 | Where | Method | Why it stays |
 | --- | --- | --- |
-| `session_monitor.rb:536`, `:211`, `:858`, `:913` | `perform_scan`, `rescan_pane`, `question_capture`, `refresh_activity` | the scan reads the whole session, and each capture is one of its per-pane reads |
+| `session_monitor.rb:536`, `:211`, `:858`, `:913` | `perform_scan`, `rescan_pane`, `styled_capture`, `refresh_activity` | the scan reads the whole session, and each capture is one of its per-pane reads |
 | `session_monitor_builder.rb:57` | `call` | names the session for a new monitor |
 | `commands/agent.rb:775`, `:404`, `:547`, `:745` | `serve_workspace`, `pane_alive?`, `handle_handoff_watch`, `resolve_restart_pane` | session name and pane lists, read before a pane is chosen |
 | `commands/agent.rb:828`, `:829`, `:873`, `:896`, `:1087`, `:1128` | `deliver_urgent_steer`, `handle_command`, `advance_state`, `deliver_queued_steers` | pipeline stage delivery by pane index, out of S4b's scope (pipeline is deprecated) |
@@ -154,7 +154,7 @@ A pane that waits 30 minutes without a break is given up as `deferred`, with not
 
 While the daemon is recovering a pane, [`agent-run send`](README.agent-run.md) to a pane that currently reads as a shell answers `not_an_agent`. That can last until the next attempt, up to 15 minutes. A queued prompt isn't dropped.
 
-**What it doesn't detect.** A frozen agent (one stopped with `SIGSTOP`, for example) isn't detected as such: the typed attempt ends `not_typed`, because the paste can't render, and a SIGINT stays pending until the process runs again. A request that hangs without failing isn't detected either, because Claude Code reports no error for it, and neither is a resumed agent that then hangs. Recovery acts on API errors Claude Code reports, nothing else.
+**What it doesn't detect.** A frozen agent (one stopped with `SIGSTOP`, for example) isn't detected as such: the typed attempt ends `not_typed`, because the paste can't render, and a SIGINT stays pending until the process runs again. A request that hangs without failing isn't detected either, because Claude Code reports no error for it, and neither is a resumed agent that then hangs. Recovery acts on API errors Claude Code reports, nothing else. The session monitor does mark a turn that has hung with its spinner still moving, as `turn_stuck` in `sessions --json` (see [hung-turn fields](README.sessions.md#hung-turn-fields)), but recovery types and stops nothing for it.
 
 **Turning it off.** `agent.recovery.enabled` is on by default. `workspace config set agent.recovery.enabled false` turns it off for the workspace, project or globally (see [`config`](README.config.md)); read the effective value with `workspace config agent.recovery.enabled` (`config get` prints nothing for a key that only has its default). The daemon reads the key when it starts, so the change takes effect at the next start: `workspace agentd restart`.
 
@@ -272,7 +272,7 @@ If step 3 times out, the prompt is not typed. Without `wait`, the reply comes at
 | `error: "context_unknown"`, `reason`, `fix` | No reading could confirm the `/clear` (scrape mode with no matching pattern, or no reading at all on a pane the monitor hasn't identified as Claude Code); nothing was typed |
 | `error: "restart_in_progress"` | Another restart is running on this pane |
 | `error: "missing_prompt"` / `"bad_timeout"` | The prompt was empty, or `timeout` wasn't 1–600 seconds |
-| `error: "pane_busy"` / `"pane_gone"` | (`wait`) The pane never went quiet, or closed; see `message` for what was typed. `pane_busy` carries `reason`: `working`, `waiting`, `background_activity` (idle but the screen kept changing), `unknown_state`, `turn_started` (a turn began just before `/clear`), or a draft in the input box, `input_not_empty`. `details.proof_missing` names what kept a moving screen from being accepted. Without `wait` the refusal is printed on the agent's stderr only |
+| `error: "pane_busy"` / `"pane_gone"` | (`wait`) The pane never went quiet, or closed; see `message` for what was typed. `pane_busy` carries `reason`: `working`, `waiting`, `background_activity` (idle but the screen kept changing), `unknown_state`, `turn_started` (a turn began just before `/clear`), `turn_stuck` (the agent looks hung, see [`sessions`](README.sessions.md); try Escape in the pane, and stop its agent if it doesn't answer), or a draft in the input box, `input_not_empty`. `details.proof_missing` names what kept a moving screen from being accepted. Without `wait` the refusal is printed on the agent's stderr only |
 | `error: "run_unbound"` | The pane stopped being bound to the `run_id` (the run was cancelled while the restart waited); nothing more was typed |
 | `error: "clear_not_confirmed"` | (`wait`) `/clear` was typed but neither a new conversation's reading nor a SessionStart hook event with source `clear` arrived in time; the prompt was not typed. `reason: "clear_unsubmitted"` on a pane that is not Claude Code whose `/clear` may still be in the input box |
 | `error: "not_delivered"` | (`wait`) `/clear` or the prompt never reached the pane. With `reason: "prompt_unconfirmed"` the prompt was typed on a moving screen and the agent never reported it, so it may still be in the input box |
@@ -286,6 +286,30 @@ A `handoff_watch` message opens a follow-up watch on a pane. `workspace handoff 
 ```
 
 `pane_id` is a tmux pane id, `sent_at` an ISO 8601 time, `interval` and `max` positive numbers (`max` an integer), and `text` (the follow-up) and `sent_text` (the save-state prompt as typed) 1 to 4,000 characters. The reply is `{"ok": true, "watching": true, "reason": null}`, or `"watching": false` with `reason` `not_scanned` (the pane is in no window the monitor scans, or not yet scanned), `review_pane` (a pane in a review window is never watched), `not_claude`, `no_hooks` or `invalid`. A bad field is `{"ok": false, "error": "usage"}`, a pane running a pipeline stage `error: "pipeline_stage"` with `work_item_ref`, and anything unexpected `error: "internal_error"`. An older daemon answers `unknown_type`.
+
+### Interrupt turn
+
+An `interrupt_turn` message asks the agent to press the coding agent's interrupt key (Escape) once in a pane whose turn it has marked as hung (`turn_stuck` in [`sessions --json`](README.sessions.md)).
+
+```json
+{"type": "interrupt_turn", "workspace": "myapp", "pane_id": "%18", "run_id": "wr_261204120000ab12"}
+```
+
+A worker thread answers it, so hook events are still served meanwhile. It claims the pane as a restart does, so a restart and a press never overlap, and waits for any text being typed. Then, just before pressing, it checks again that the pane is still marked, is still bound to the run as its step's own pane (not a review pane), that the run is neither paused nor over, and that the pane waits on nobody and shows a running turn on a fresh read of its screen. It types no text, never presses twice for one message and signals no process. `ok` says the key was pressed, not that the agent came back.
+
+| Reply | Meaning |
+|-------|---------|
+| `{"ok": true, "status": "interrupted", "pane_id", "keys"}` | The keys in `keys` were pressed |
+| `error: "turn_not_stuck"`, `reason` | `not_marked`: the pane isn't marked, or its mark went away before the press. `no_running_turn`: the screen shows no running turn |
+| `error: "restart_in_progress"` | A restart, a recovery or a `--clear-first` prompt holds the pane |
+| `error: "run_unbound"` | The pane isn't bound to `run_id` as its step's own pane |
+| `error: "run_paused"` / `"run_not_active"` / `"unknown_run"` | The run is paused, has ended, or can't be read |
+| `error: "pane_waiting"`, `reason` | The agent waits on a person (`waiting`, `question_open`); Escape would answer the dialog |
+| `error: "pane_not_ready"`, `reason` | `no_input_prompt`: the input box isn't on screen, so a dialog may be open. `unknown`: tmux listed no panes, so nothing is known of this one |
+| `error: "no_such_pane"` / `"no_interrupt_key"` / `"usage"` | The pane closed, its agent has no known interrupt key, or `pane_id` or `run_id` is missing |
+| `error: "not_delivered"`, `keys_sent` | tmux could not press the key; `keys_sent` counts the ones that went out before it |
+
+Apart from `not_delivered` with `keys_sent` above 0, and `internal_error`, an error means nothing was pressed.
 
 ### Version
 

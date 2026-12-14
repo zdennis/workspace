@@ -103,6 +103,14 @@ RSpec.describe Workspace::WorkflowNeedsMe do
     expect(needs_me.rows([run("wr_1", reason: reason("retry_backoff", actions: [held, cancel("wr_1")]))]).size).to eq(1)
   end
 
+  it "names turn_stuck as the detail of a line that can't be typed into a hung pane, over the reason's own code" do
+    focus = {"action" => "focus", "args" => ["app", "--pane", "%5"], "needs" => []}
+    details = {"kind" => "dispatch", "error" => "clear_not_confirmed", "code" => "x", "turn_stuck" => true}
+    rows = needs_me.rows([run("wr_1", reason: reason("waiting_you", details: details, actions: [focus, resume("wr_1"), cancel("wr_1")]))])
+
+    expect(rows.first).to include("code" => "waiting_you", "kind" => "dispatch", "detail" => "turn_stuck", "next_action" => focus)
+  end
+
   it "leaves out a run that is working (no reason, not stuck) and finished runs" do
     runs = [run("wr_1", state: "running"), run("wr_2", state: "completed", reason: reason("failed_check")), run("wr_3", state: "cancelled")]
     expect(needs_me.rows(runs)).to eq([])

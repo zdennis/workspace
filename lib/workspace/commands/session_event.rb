@@ -74,12 +74,23 @@ module Workspace
         table = AGENT_EVENTS[agent.nil? ? DEFAULT_AGENT : agent.downcase]
         return false unless table && raw
 
-        payload = JSON.parse(raw.dup.force_encoding(Encoding::UTF_8).scrub)
-        hook = payload.is_a?(Hash) ? payload["hook_event_name"] : nil
+        hook = hook_name(raw)
         FULL_WIRING_EVENTS.include?(hook) && table.key?(hook)
-      rescue JSON::ParserError
-        false
       end
+
+      # @param raw [String] the hook payload as read from stdin
+      # @return [Boolean] whether it is a SessionEnd, which gets a shorter limit than the other hooks
+      def self.session_end?(raw)
+        hook_name(raw) == "SessionEnd"
+      end
+
+      def self.hook_name(raw)
+        payload = JSON.parse(raw.dup.force_encoding(Encoding::UTF_8).scrub)
+        payload["hook_event_name"] if payload.is_a?(Hash)
+      rescue JSON::ParserError
+        nil
+      end
+      private_class_method :hook_name
 
       # Longest notification message forwarded to the daemon. The message is
       # shown in `sessions --json` and handed to the notify command; a long
@@ -211,12 +222,14 @@ module Workspace
       #   claims it; no permission decision is made for such a session
       # @param delivery_log [Workspace::DeliveryLog, nil] records an event the daemon of a resolved workspace
       #   never got; nil records nothing beyond the debug log
+      # @param on_deny [#call] called when a guard denies the tool call, before the deny is printed
       # @param connect_timeout [Numeric] seconds to wait for the daemon's socket to take the connection
       # @param reply_timeout [Numeric] seconds to wait for the daemon's reply
       def initialize(config:, tmux:, input: $stdin, env: ENV, output: $stdout, error_output: $stderr, logger: Workspace::Logger.new,
         lock_idle_tracker: nil, lock_enforcer: nil, workflow_deny: nil, review_write_guard: nil, reflection_write_guard: nil, session_ledger: nil, pane_bindings: nil, instruction_composer: nil, dev_session_release: nil,
         workspace_for_session: ->(session) { session }, delivery_log: nil, permission_policy_config: nil, hang_guard_counter: nil, run_store: nil, command_pieces: nil, session_ambiguous: ->(_session) { false },
-        connect_timeout: CONNECT_TIMEOUT, reply_timeout: REPLY_TIMEOUT)
+        on_deny: -> {}, connect_timeout: CONNECT_TIMEOUT, reply_timeout: REPLY_TIMEOUT)
+        @on_deny = on_deny
         @workspace_for_session = workspace_for_session
         @delivery_log = delivery_log
         @session_ambiguous = session_ambiguous
@@ -271,6 +284,7 @@ module Workspace
             @reflection_write_guard&.check(tool_name: payload["tool_name"], tool_input: payload["tool_input"], cwd: cwd, agent_id: agent_id_for(payload)) ||
             @workflow_deny&.check(tool_name: payload["tool_name"], tool_input: payload["tool_input"])
           if deny
+            @on_deny.call
             @error_output.puts deny
             return {exit_code: 2}
           end
@@ -402,6 +416,8 @@ module Workspace
           "hookEventName" => "SessionStart",
           "additionalContext" => [@pane_bindings.context_for(entry), packs_context(entry, payload)].compact.join("\n\n")
         })
+        # {CLI::HookDeadline} ends the process without flushing, so the context must be out before delivery.
+        @output.flush if @output.respond_to?(:flush)
       rescue => e
         @logger.debug { "session-event: binding context failed (#{e.class}: #{e.message})" }
       end

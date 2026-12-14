@@ -72,6 +72,41 @@ RSpec.describe Workspace::Commands::SessionEvent do
       end
     end
 
+    it "hands the context over at once, not left in the output's buffer" do
+      reader, writer = IO.pipe
+      writer.sync = false
+      described_class.new(config: config, tmux: tmux, input: StringIO.new(JSON.generate("hook_event_name" => "SessionStart")), env: env,
+        output: writer, pane_bindings: bindings).call
+
+      expect(reader.read_nonblock(4096, exception: false)).to include("This pane is bound to workflow run wr_1.")
+    ensure
+      reader&.close
+      writer&.close
+    end
+
+    it "hands the context over before the event reaches the daemon, which the hook deadline may outlast" do
+      reader, writer = IO.pipe
+      writer.sync = false
+      File.unlink(socket_path) if File.exist?(socket_path)
+      server = UNIXServer.new(socket_path)
+      seen = nil
+      listener = Thread.new do
+        client = server.accept
+        seen = reader.read_nonblock(4096, exception: false)
+        client.gets
+        client.puts(JSON.generate("ok" => true))
+        client.close
+      end
+      invoke({"hook_event_name" => "SessionStart"}, output: writer, pane_bindings: bindings)
+      listener.join(2)
+
+      expect(seen).to include("This pane is bound to workflow run wr_1.")
+    ensure
+      server&.close
+      reader&.close
+      writer&.close
+    end
+
     it "points the agent back at a play bound to its pane after /clear" do
       store = Workspace::PaneBindings.new(path: File.join(tmpdir, "bindings.json"))
       store.bind("%2", "kind" => "play", "id" => "play/kickoff", "instructions" => "/lib/play/kickoff.md",
@@ -1362,6 +1397,7 @@ RSpec.describe Workspace::Commands::SessionEvent do
 
     it "forwards a session start's source and a session end's reason, with the agent kind" do
       expect(deliver("hook_event_name" => "SessionStart", "source" => "resume")).to include("kind" => "claude", "source" => "resume")
+      expect(deliver("hook_event_name" => "SessionStart", "source" => "compact")).to include("kind" => "claude", "source" => "compact")
       expect(deliver("hook_event_name" => "SessionEnd", "reason" => "logout")).to include("kind" => "claude", "reason" => "logout")
       expect(deliver("hook_event_name" => "Stop")).not_to have_key("kind")
     end
@@ -1405,6 +1441,22 @@ RSpec.describe Workspace::Commands::SessionEvent do
       expect(result).to eq(exit_code: 2)
       expect(error_output.string).to include("edit lock held")
       expect(config).not_to have_received(:agent_socket_path)
+    end
+
+    it "calls on_deny before it prints a deny, and not for an allowed call" do
+      enforcer = instance_double(Workspace::LockEnforcer)
+      allow(enforcer).to receive(:check).and_return("edit lock held", nil)
+      error_output = StringIO.new
+      printed = []
+      on_deny = -> { printed << error_output.string.dup }
+      payload = {"hook_event_name" => "PreToolUse", "tool_name" => "Edit"}
+
+      invoke(payload, lock_enforcer: enforcer, error_output: error_output, on_deny: on_deny)
+      expect(printed).to eq([""])
+      expect(error_output.string).to include("edit lock held")
+
+      invoke(payload, lock_enforcer: enforcer, error_output: error_output, on_deny: on_deny)
+      expect(printed.size).to eq(1)
     end
 
     it "denies with exit 2 when the workflow deny check refuses a Bash command, and the lock check allows it" do

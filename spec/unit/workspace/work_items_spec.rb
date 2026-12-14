@@ -154,6 +154,23 @@ RSpec.describe Workspace::WorkItems do
     end
   end
 
+  describe "a run whose pane's agent looks hung" do
+    let(:focus) { {"action" => "focus", "args" => ["alpha", "--pane", "%5"], "needs" => []} }
+
+    it "needs you, with the focus first, from its stuck block and from a line that can't be typed" do
+      stuck = {"stuck" => {"code" => "stalled", "cause" => "turn_stuck", "since" => "2026-12-06T11:00:00Z", "actions" => [focus]}}
+      refused = %w[dispatch delivery].map do |kind|
+        {"reason" => {"code" => "waiting_you", "since" => "2026-12-06T11:00:00Z", "details" => {"kind" => kind, "turn_stuck" => true}, "actions" => [focus]}}
+      end
+
+      [stuck, *refused].each do |current|
+        item = build(runs: [run("wr_1", current: current)]).first
+        expect(item["state"]).to eq("needs_you")
+        expect(item["actions"].first["argv"]).to eq(%w[workspace focus alpha --pane %5])
+      end
+    end
+  end
+
   describe "a fan_out run" do
     it "reads the row of the run's cursor step, not a sibling's" do
       gate = {"code" => "waiting_you", "since" => "2026-12-06T11:00:00Z", "details" => {"kind" => "gate"}, "actions" => gate_actions}

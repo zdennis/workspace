@@ -68,6 +68,12 @@ module Workspace
       "PostToolUse" => nil
     }.freeze
 
+    # Seconds Claude Code gives each workspace hook before it stops waiting.
+    # Each is longer than the matching limit `session-event` sets on itself
+    # (`CLI::SessionEventEntry::RUN_LIMIT` and `SESSION_END_LIMIT`), so the hook
+    # ends itself first and this is only the backstop.
+    CLAUDE_HOOK_TIMEOUTS = {"SessionEnd" => 10}.tap { |h| h.default = 30 }.freeze
+
     # Seconds Codex gives each workspace hook. Codex waits 600s by default,
     # far more than `session-event` needs; `SessionEnd` and `Interrupt`
     # accept at most 3.
@@ -172,6 +178,7 @@ module Workspace
           executable: "claude",
           settings_path: File.join(".claude", "settings.json"),
           events: CLAUDE_EVENTS,
+          hook_timeouts: CLAUDE_HOOK_TIMEOUTS,
           background_markers: CLAUDE_BACKGROUND,
           ready_pattern: CLAUDE_READY_PATTERN,
           restartable: true,

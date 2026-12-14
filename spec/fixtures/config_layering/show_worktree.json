@@ -2351,6 +2351,67 @@
       "unit": "seconds"
     },
     {
+      "key": "workflows.turn_stuck_after",
+      "scope": "global",
+      "type": "duration",
+      "value": null,
+      "masked": false,
+      "default": 1800,
+      "effective": 1800,
+      "source": "default",
+      "source_file": null,
+      "line": null,
+      "column": null,
+      "resolve": "global",
+      "target_layer": "global",
+      "affects": [
+        "main",
+        "main.worktree-a"
+      ],
+      "applies": "next_call",
+      "settable": true,
+      "sensitive": false,
+      "overridable_in": [
+        "global"
+      ],
+      "layers": [],
+      "doc": "How long a pane's screen may show a busy, moving spinner with no hook event and no open tool, permission or question before the daemon marks its agent turn `turn_stuck` (default `30m`). The longest silence of a healthy turn measured was 3.6 minutes, so a value under `10m` risks marking a healthy turn. `0` or `off` turns detection off",
+      "problems": [],
+      "unit": "seconds"
+    },
+    {
+      "key": "workflows.turn_stuck",
+      "scope": "global",
+      "type": "enum",
+      "value": null,
+      "masked": false,
+      "default": "ask",
+      "effective": "ask",
+      "source": "default",
+      "source_file": null,
+      "line": null,
+      "column": null,
+      "resolve": "global",
+      "target_layer": "global",
+      "affects": [
+        "main",
+        "main.worktree-a"
+      ],
+      "applies": "next_call",
+      "settable": true,
+      "sensitive": false,
+      "overridable_in": [
+        "global"
+      ],
+      "layers": [],
+      "doc": "What `workflow sweep` does for a workflow step whose agent turn is hung (`turn_stuck`): `ask` (default) records it, sends the `stalled` alert and presses nothing; `interrupt` also has the agent daemon press the agent's interrupt key (Escape) once for each attempt, which may not free a hung agent. A step whose turn the press ends goes straight to its checks, so one with no `produces` and no check can pass with its work unfinished: give such a step one or the other before you set `interrupt`",
+      "problems": [],
+      "choices": [
+        "ask",
+        "interrupt"
+      ]
+    },
+    {
       "key": "workflows.permission_wait_limit",
       "scope": "global",
       "type": "duration",

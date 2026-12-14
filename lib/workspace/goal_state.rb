@@ -33,7 +33,7 @@ module Workspace
     #   answer); with none given, delivery is not judged and a finished plan or spine is done
     # @param step [String, nil] the run's step the goal is read on: a fan_out sibling under way is read from its own
     #   entry in the row's `steps` (its `reason`, `flags` and `state`). Nil reads the run's cursor step, unless the
-    #   cursor's step waits for no person and a sibling under way does: then that sibling's
+    #   cursor's step waits for no person and a sibling under way does (a hung agent turn counts): then that sibling's
     def initialize(name:, member:, run:, turn:, pane:, plan_present:, delivery: nil, step: nil)
       @name = name
       @member = member
@@ -108,10 +108,15 @@ module Workspace
       siblings = Array(@run&.steps).select { |each| each.is_a?(Hash) && each["group"] && each.key?("flags") && each["id"] != current&.dig("step") }
       named = siblings.find { |each| each["id"] == step } if step
       return sibling_current(named) if named
-      return current if step || WAITING_REASONS.include?(current&.dig("reason", "code"))
-      waiting = siblings.find { |each| WAITING_REASONS.include?(each.dig("reason", "code")) }
+      return current if step || waits_for_person?(current)
+      waiting = siblings.find { |each| waits_for_person?(each) }
       waiting ? sibling_current(waiting) : current
     end
+
+    def waits_for_person?(row) = WAITING_REASONS.include?(row&.dig("reason", "code")) || !hung_turn(row).nil?
+
+    # The hung agent turn a step waits on ({WorkflowStatus.hung_turn}), nil when none is.
+    def hung_turn(row) = WorkflowStatus.hung_turn(row)
 
     # A sibling's `steps` entry read as a `current` row.
     def sibling_current(entry) = entry.merge("step" => entry["id"])
@@ -120,6 +125,7 @@ module Workspace
       flags = @current&.dig("flags") || []
       spine = @member["spine"]
       return "done" if done?(spine)
+      return "stuck" if hung_turn(@current)
       return "waiting" if (@reason && WAITING_REASONS.include?(@reason["code"]) && !incomplete_while_working?) || @plan_state == "waiting" || @turn&.dig("state") == "waiting"
       return "waiting_lock" if @reason && @reason["code"] == "waiting_lock"
       return "working" if @reason && @reason["code"] == "retry_backoff"
@@ -189,6 +195,8 @@ module Workspace
                   "action" => Array(@reason["actions"]).first}]
       when "working" then ["agent", {"event" => "turn_ended", "action" => nil}]
       when "stuck"
+        hung = hung_turn(@current)
+        return ["person", {"event" => "workflow_resumed", "action" => hung["actions"].first}] if hung
         ["person", {"event" => @run ? "workflow_resumed" : "agent_restarted", "action" => @run ? NextAction.build("workflow resume", @run.id) : NextAction.build("launch", @name)}]
       when "stopped" then ["person", {"event" => "launched", "action" => NextAction.build("launch", @name)}]
       else ["person", {"event" => (@run || !@plan_present) ? "stage_started" : "task_started", "action" => nil}]

@@ -237,6 +237,20 @@ module Workspace
     # @return [Symbol] :recorded, :repeat, :moved_on
     def note_recovery(run_id, actor:, step:, attempt:, cause:, action:) = @recovery.note_recovery(run_id, actor: actor, step: step, attempt: attempt, cause: cause, action: action)
 
+    # Records a hung agent turn on the run, by pane, with the attempt's `turn_stuck` stall. See {WorkflowRecovery#note_hung_pane}.
+    # @param actor [String] who makes the change, one of {WorkflowRunChange::ACTORS}
+    # @return [Symbol] :recorded, :repeat, :moved_on or :busy
+    def note_hung_pane(run_id, actor:, step:, attempt:, pane:, since:, last_event_at: nil, unstuck_at: nil, running: false)
+      @recovery.note_hung_pane(run_id, actor: actor, step: step, attempt: attempt, pane: pane, since: since, last_event_at: last_event_at, unstuck_at: unstuck_at, running: running)
+    end
+
+    # Removes a hang the daemon has proof is over. See {WorkflowRecovery#clear_hung_pane}.
+    # @param actor [String] who makes the change, one of {WorkflowRunChange::ACTORS}
+    # @return [Symbol] :recorded, :repeat or :moved_on
+    def clear_hung_pane(run_id, actor:, step:, attempt:, pane:, unstuck_at:)
+      @recovery.clear_hung_pane(run_id, actor: actor, step: step, attempt: attempt, pane: pane, unstuck_at: unstuck_at)
+    end
+
     # Decides a step whose agent ended its turn unseen. See {WorkflowRecovery#recover}.
     # @param actor [String] who makes the change, one of {WorkflowRunChange::ACTORS}
     # @return [Symbol] :evaluated, :timed_out, :moved_on or :busy
@@ -268,11 +282,12 @@ module Workspace
     # @return [Symbol] :retried, :blocked, :held, :moved_on or :busy
     def retry_backoff(run_id, actor:, step:, attempt:) = @recovery.retry_backoff(run_id, actor: actor, step: step, attempt: attempt)
 
-    # Takes the right to interrupt a step past its `timeout:`. See {WorkflowRecovery#claim_interrupt}.
+    # Takes the right to interrupt a step past its `timeout:`, or one whose agent turn is hung. See {WorkflowRecovery#claim_interrupt}.
     # @param actor [String] who makes the change, one of {WorkflowRunChange::ACTORS}
     # @return [Array(Symbol, String), Symbol] [:claimed, the claim's `at`]; or :repeat, :moved_on or :busy
-    def claim_interrupt(run_id, actor:, step:, attempt:, elapsed:, timeout:, cause: "timed_out", details: nil, budget: nil)
-      @recovery.claim_interrupt(run_id, actor: actor, step: step, attempt: attempt, elapsed: elapsed, timeout: timeout, cause: cause, details: details, budget: budget)
+    def claim_interrupt(run_id, actor:, step:, attempt:, elapsed: nil, timeout: nil, cause: "timed_out", details: nil, budget: nil, running: true, pane: nil)
+      @recovery.claim_interrupt(run_id, actor: actor, step: step, attempt: attempt, elapsed: elapsed, timeout: timeout, cause: cause, details: details, budget: budget,
+        running: running, pane: pane)
     end
 
     # Ends a {#claim_interrupt}. See {WorkflowRecovery#interrupt_sent}.

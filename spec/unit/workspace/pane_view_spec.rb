@@ -31,7 +31,7 @@ RSpec.describe Workspace::PaneView do
     it "builds the row in the order sessions prints it" do
       expect(row(agent, context: reading).keys).to eq(%w[pane_id window review index kind label title cwd state state_since state_changed_by
         activity_state main_turn_over_since user_prompt_at transcript_path open_tools idle_seconds waiting_since waiting_seconds
-        waiting_message waiting_tool waiting_input waiting_reason pending_permissions waits stop_reason turn_failed turn_failed_since turn_failed_kind session_id display_label agents
+        waiting_message waiting_tool waiting_input waiting_reason pending_permissions waits stop_reason turn_failed turn_failed_since turn_failed_kind turn_stuck turn_stuck_since unstuck_at session_id display_label agents
         context_pct context_error context_updated_at last_event_at current_tool current_tool_since subagents
         hook_mode hook_events])
     end
@@ -86,6 +86,13 @@ RSpec.describe Workspace::PaneView do
       expect(row(agent)).to include("turn_failed_kind" => "rate_limit")
       agent.delete(:turn_failed)
       expect(row(agent)).to include("turn_failed_kind" => nil)
+    end
+
+    it "reports a hung turn since its mark, and the last proof that the turn is not hung" do
+      expect(row(agent)).to include("turn_stuck" => false, "turn_stuck_since" => nil, "unstuck_at" => nil)
+
+      agent.merge!(turn_stuck: {at: now - 30.5}, unstuck_at: now - 3600.25)
+      expect(row(agent)).to include("turn_stuck" => true, "turn_stuck_since" => "2026-09-26T11:59:29.500Z", "unstuck_at" => "2026-09-26T10:59:59.750Z")
     end
 
     it "reports the oldest wait and each wait by agent" do

@@ -703,8 +703,10 @@ module Workspace
     end
 
     # The sweep mark each cause of an attempt's interrupt keeps its claim under, so each presses once: the step's
-    # `timeout:`, the run's `timeout_action: interrupt` and the run's spent token budget.
-    INTERRUPT_MARK_KEYS = {"timed_out" => "interrupt", "run_timed_out" => "run_interrupt", "budget_spent" => "budget_interrupt"}.freeze
+    # `timeout:`, the run's `timeout_action: interrupt`, the run's spent token budget and a hung turn
+    # (`workflows.turn_stuck: interrupt`).
+    INTERRUPT_MARK_KEYS = {"timed_out" => "interrupt", "run_timed_out" => "run_interrupt", "budget_spent" => "budget_interrupt",
+                           "turn_stuck" => "turn_interrupt"}.freeze
 
     # The sweep's interrupt causes a review round's own marks (`review.sweep`) keep apart, each pressed once for the
     # round: its `review.timeout` and the run's `timeout_action: interrupt`.
@@ -748,6 +750,14 @@ module Workspace
       marks = sweep_marks(run)
       INTERRUPT_MARK_KEYS.values.any? { |key| interrupt_mark_live?(marks[key], now) }
     end
+
+    # Whether the run's current attempt has any mark of {INTERRUPT_MARK_KEYS}, whatever its state and age. A `pending`
+    # one too old for {.attempt_interrupt_held?} may be a press its sweep died before it confirmed, so a hung turn's own
+    # press is not made after one.
+    #
+    # @param run [Hash{String=>Object}] a stored run
+    # @return [Boolean]
+    def self.attempt_interrupt_marked?(run) = sweep_marks(run).values_at(*INTERRUPT_MARK_KEYS.values).any?
 
     # A mark that stands for a press: `sent`, or `pending` and younger than {INTERRUPT_CLAIM_SECONDS}.
     def self.interrupt_mark_live?(mark, now)
@@ -1168,7 +1178,8 @@ module Workspace
     # @param run [Hash{String=>Object}] a stored run
     # @param step [String] the step the sweep saw
     # @param attempt [Integer, nil] that step's last attempt the sweep saw
-    # @param running [Boolean, Symbol, nil] true or :or_incomplete when the step must be running and undecided
+    # @param running [Boolean, Symbol, nil] true when the step must be running and undecided; :or_incomplete allows a
+    #   `turn_ended_incomplete` stop too, :or_held any of {WorkflowTurnStuck::TURN_HOLDS}
     # @param now [Time]
     # @return [Boolean]
     def self.sweep_target?(run, step, attempt, running, now)
@@ -1179,7 +1190,9 @@ module Workspace
       return false unless last&.fetch("n", nil) == attempt
       return true unless running
       return false unless state["state"] == "running" && !run["parked"] && delivery(last, now) != :delivering
-      slot(run, "reason", step).nil? || (running == :or_incomplete && slot_dig(run, "reason", "code", step: step) == "turn_ended_incomplete")
+      return true if slot(run, "reason", step).nil?
+      allowed = {or_incomplete: ["turn_ended_incomplete"], or_held: WorkflowTurnStuck::TURN_HOLDS}.fetch(running, [])
+      allowed.include?(slot_dig(run, "reason", "code", step: step))
     end
 
     # Why a resume does nothing for the step as it stands; nil when it acts.

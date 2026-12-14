@@ -97,6 +97,10 @@ For the [events stream](README.events.md), tool and session events also carry:
 
 Nothing else is read from a tool's input or response: no command text past the first line, file contents, edit text, sub-agent prompt or tool output is forwarded. Text fields have control characters and runs of whitespace replaced by one space.
 
+### Time limits
+
+A hook that hangs stalls the agent's turn, so `session-event` bounds itself. It waits at most 5 seconds for the payload on standard input and drops the event if none arrives. Once started, the whole run may take 20 seconds (8 for a `SessionEnd`, which the agent waits for as it exits or clears), counted from the run's start. When the limit passes, the hook ends itself and the agent goes on. The limits are `CLI::SessionEventEntry::STDIN_WAIT`, `RUN_LIMIT` and `SESSION_END_LIMIT`. The `timeout` in the Claude Code hook entries (30 seconds, 10 for `SessionEnd`) is longer than these, so it is only a backstop; see [`hooks`](README.hooks.md).
+
 ### Delivery
 
 The send to the daemon is bounded, because it now happens before every tool call: the connection must be taken within 0.2 seconds, and the hook then waits at most 0.3 seconds for the daemon's reply before closing. A line already written stays in the socket's buffer, so a daemon that is busy still reads it when it gets to it; a hung or restarting daemon costs a hook at most about half a second. The edit lock check runs before the send and is not affected by it.

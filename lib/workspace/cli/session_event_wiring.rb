@@ -34,11 +34,12 @@ module Workspace
       # @param hang_guard_counter [Workspace::HangGuardCounter, nil] nil builds one at `state_dir/hang-guard.json`
       # @param config_names [#available_projects, nil] the configs {SessionWorkspace} looks through; needed only when workspace_for_session is not given
       # @param workspace_for_session [Workspace::SessionWorkspace, nil] nil builds one whose ambiguity lines go to delivery_log
+      # @param on_deny [#call] called when a guard denies the tool call, before the deny is printed
       # @return [Workspace::Commands::SessionEvent]
       # @raise [ArgumentError] when lineage, process_tree or config_names is missing and the object built from it is not given
       def self.build(config:, tmux:, input:, output:, error_output:, logger:, env:, event_log:, permission_policy_config:, instruction_composer:, executable:,
         lineage: nil, pane_bindings: nil, lock_namespace: nil, process_tree: nil, run_liveness: nil, lock_holder: nil, bound_run: nil, run_store: nil,
-        session_ledger: nil, recovery_stop_marker: nil, delivery_log: nil, config_names: nil, workspace_for_session: nil, hang_guard_counter: nil)
+        session_ledger: nil, recovery_stop_marker: nil, delivery_log: nil, config_names: nil, workspace_for_session: nil, hang_guard_counter: nil, on_deny: -> {})
         raise ArgumentError, "SessionEventWiring.build needs lineage: when lock_namespace: is not given" unless lock_namespace || lineage
         raise ArgumentError, "SessionEventWiring.build needs process_tree: when lock_holder: is not given" unless lock_holder || process_tree
         raise ArgumentError, "SessionEventWiring.build needs config_names: when workspace_for_session: is not given" unless workspace_for_session || config_names
@@ -57,7 +58,7 @@ module Workspace
           on_ambiguous: ->(session, names) { delivery_log.record("ambiguous session=#{session} claimed by configs #{names.join(", ")}; using #{names.first}", key: "ambiguous/#{session}") })
 
         Commands::SessionEvent.new(config: config, tmux: tmux, input: input, output: output, error_output: error_output, logger: logger,
-          workspace_for_session: workspace_for_session, delivery_log: delivery_log, permission_policy_config: permission_policy_config, hang_guard_counter: hang_guard_counter, run_store: run_store, command_pieces: command_pieces,
+          workspace_for_session: workspace_for_session, delivery_log: delivery_log, permission_policy_config: permission_policy_config, hang_guard_counter: hang_guard_counter, run_store: run_store, command_pieces: command_pieces, on_deny: on_deny,
           session_ambiguous: workspace_for_session.method(:ambiguous?),
           lock_idle_tracker: LockIdleTracker.new(config: config, lock_namespace: lock_namespace, lock_holder: lock_holder, logger: logger),
           lock_enforcer: LockEnforcer.new(config: config, lock_namespace: lock_namespace, lock_holder: lock_holder, logger: logger),

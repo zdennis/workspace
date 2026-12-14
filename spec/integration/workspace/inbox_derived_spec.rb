@@ -408,6 +408,32 @@ RSpec.describe Workspace::InboxDerived do
       run
     end
 
+    it "says in the body of a stalled row that the agent looks hung, for the cursor's step and for a fan_out sibling" do
+      run = stuck_run("r-1", cause: "turn_stuck")
+      run["current"]["stuck"].merge!("pane" => "%5", "turn_stuck_state" => "standing")
+      sibling = stuck_run("r-2")
+      hang = run["current"]["stuck"]
+      sibling["current"].delete("stuck")
+      sibling["steps"] << {"id" => "lint", "state" => "running", "group" => "checks", "attempt" => 1, "flags" => [], "stuck" => hang}
+      workflow_reply["runs"] = [run, sibling]
+
+      expect(attention.map { |r| [r["title"], r["body"]] }).to contain_exactly(
+        *%w[plan lint].map do |step|
+          ["Workflow Fix login: step #{step} stalled (turn_stuck)", "Pane %5's agent was recorded as hung at 2026-10-16T11:10:00Z. The agent daemon has no current reading of the pane " \
+            "and may have restarted. #{Workspace::WorkflowStatus::HUNG_FIX}"]
+        end
+      )
+    end
+
+    it "says in the body that a live park is carried out by itself, naming no resume" do
+      run = stuck_run("r-1", cause: "turn_stuck")
+      run["current"]["stuck"].merge!("pane" => "%5", "turn_stuck_state" => "hung")
+      run["current"]["parked"] = {"pane" => "%5", "from" => "plan", "requested_at" => "2026-10-16T11:00:00Z", "expires_at" => "2026-10-16T13:00:00Z"}
+      workflow_reply["runs"] = [run]
+
+      expect(attention.map { |r| r["body"] }).to eq(["Pane %5's agent looks hung since 2026-10-16T11:10:00Z. #{Workspace::WorkflowStatus::PARKED_HUNG_FIX}"])
+    end
+
     it "adds a row for a failed check with the suggestion in the body" do
       workflow_reply["runs"] = [failed_run("r-1")]
 
@@ -560,6 +586,28 @@ RSpec.describe Workspace::InboxDerived do
         "scope" => a_hash_including("kind" => "workspace", "key" => "api.worktree-c"),
         "links" => a_hash_including("run_id" => "r-1", "step" => "plan", "attempt" => 1)
       ))
+    end
+
+    describe "in a pane whose agent looks hung" do
+      let(:words) { "Pane %5's agent looks hung since 2026-10-16T10:30:00Z, so the step's line was not typed. #{Workspace::WorkflowStatus::HUNG_FIX}" }
+
+      def hung_run(error, message, **details)
+        run = dispatch_run("r-1", code: "waiting_you", error: error, message: message)
+        run["current"]["reason"]["details"].merge!({"pane" => "%5", "turn_stuck" => true, "turn_stuck_since" => "2026-10-16T10:30:00Z", "turn_stuck_state" => "hung"}.merge(details.transform_keys(&:to_s)))
+        run
+      end
+
+      it "leads the body with the hang, then the stored message" do
+        workflow_reply["runs"] = [hung_run("clear_not_confirmed", "The /clear did not land.")]
+
+        expect(undelivered.map { |r| r["body"] }).to eq(["#{words} The /clear did not land."])
+      end
+
+      it "says the hang once when the stored message says it too" do
+        workflow_reply["runs"] = [hung_run("pane_busy", "the agent in pane %5 looks hung", reason: "turn_stuck")]
+
+        expect(undelivered.map { |r| r["body"] }).to eq([words])
+      end
     end
 
     it "adds a row for the stored pane_gone of an undelivered line" do

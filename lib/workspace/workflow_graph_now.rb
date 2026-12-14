@@ -81,9 +81,10 @@ module Workspace
 
     # @param code [String] a reason code, or the one {.implied_code} gives
     # @param reason [Hash, nil] the row's reason
-    # @return [String] `lock`, `ci`, `agent` or `person`
+    # @return [String] `lock`, `ci`, `agent` or `person`; a line on its way waits on the agent unless that agent's turn
+    #   looks hung, which only a person ends
     def self.waiting_on(code, reason)
-      return "agent" if code == "waiting_you" && reason&.dig("details", "kind") == "delivery"
+      return "agent" if code == "waiting_you" && reason&.dig("details", "kind") == "delivery" && !reason.dig("details", "turn_stuck")
       WAITING_ON.fetch(code, "person")
     end
 
@@ -108,6 +109,7 @@ module Workspace
         place = (details["position"] && details["total"]) ? " (#{details["position"]} of #{details["total"]})" : ""
         "The step waits for the lock on #{clip(details["resource"]) || "a resource"}#{place}."
       when "waiting_you"
+        return "The agent in the step's pane looks hung, so #{WorkflowStatus::HUNG_EFFECTS[details["kind"].to_s]}." if details["turn_stuck"]
         kind = details["kind"].to_s
         return "The step waits at the gate #{clip(details["gate"] || details["step"])}." if kind == "gate" && (details["gate"] || details["step"])
         WAITING_YOU_TEXTS[kind] || "The step waits for a person."

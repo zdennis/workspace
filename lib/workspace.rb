@@ -243,6 +243,7 @@ require_relative "workspace/pane_events"
 require_relative "workspace/pane_states"
 require_relative "workspace/pane_alerts"
 require_relative "workspace/pane_screen_rules"
+require_relative "workspace/turn_stuck_check"
 require_relative "workspace/pane_scanner"
 require_relative "workspace/pane_view"
 require_relative "workspace/session_monitor"
@@ -347,6 +348,7 @@ require_relative "workspace/workflow_panes"
 require_relative "workspace/workflow_gate_note"
 require_relative "workspace/workflow_inputs"
 require_relative "workspace/workflow_transitions"
+require_relative "workspace/workflow_turn_stuck"
 require_relative "workspace/workflow_review_revision"
 require_relative "workspace/workflow_run_change"
 require_relative "workspace/workflow_reported_status"
@@ -386,6 +388,7 @@ require_relative "workspace/workflow_run_health"
 require_relative "workspace/workflow_sweep_rows"
 require_relative "workspace/workflow_sweep_actions"
 require_relative "workspace/workflow_review_sweep"
+require_relative "workspace/workflow_stuck_sweep"
 require_relative "workspace/workflow_sweep"
 require_relative "workspace/workflow_recover"
 require_relative "workspace/sweep_schedule"
@@ -500,6 +503,7 @@ require_relative "workspace/work_coordinator_client"
 require_relative "workspace/pipeline_config"
 require_relative "workspace/pipeline_state"
 require_relative "workspace/sentinel_poller"
+require_relative "workspace/turn_interrupt_desk"
 require_relative "workspace/agentd_parts"
 require_relative "workspace/agentd_restart_desk"
 require_relative "workspace/pipeline_desk"
@@ -528,6 +532,7 @@ require_relative "workspace/cli/template"
 require_relative "workspace/cli/project"
 require_relative "workspace/cli/session_event_wiring"
 require_relative "workspace/cli/session_event_entry"
+require_relative "workspace/cli/hook_deadline"
 require_relative "workspace/cli"
 
 module Workspace
@@ -651,7 +656,7 @@ module Workspace
   # @param transcript_summary [Workspace::TranscriptSummary] says whether the main agent wrote anything after its Stop
   # @param idle_prompt_check [Workspace::IdlePromptCheck] reads a pane's input box
   # @param pane_bindings [Workspace::PaneBindings, nil] says which run a pane is bound to; a restart for a run
-  #   stops typing once that changes
+  #   stops typing once that changes, and a hung turn is interrupted only for that run (nil: for none)
   # @param plan_paused_for [#call, nil] given the workspace name, whether its plan is paused, as the default
   #   handoff watcher's +plan_paused+; nil: never paused
   # @param hook_event_log_factory [#call, nil] given the workspace name, builds the {Workspace::HookEventLog}
@@ -686,7 +691,7 @@ module Workspace
   #   {Workspace::SentinelPoller} that watches a pipeline stage; nil builds the real one
   # @param workflow_nudger [Workspace::WorkflowNudger, nil] the shared nudger, wrapped per workspace in a {Workspace::WorkflowNudge}
   #   subscriber of the {Workspace::HookFanout}, that wakes a workflow run when a turn ends in its pane; nil wakes none
-  # @param workflow_store [Workspace::WorkflowRunStore, nil] the runs the work queue desks read; nil builds one over the config's run dirs
+  # @param workflow_store [Workspace::WorkflowRunStore, nil] the runs the work queue desks and the turn interrupt desk read; nil builds one over the config's run dirs
   # @param work_queue_desk_factory [#call, nil] given +workspace:+, builds the {Workspace::WorkQueueDesk} that starts the
   #   work queue's pass; nil builds the real one
   # @param work_queue_project_desk_factory [#call, nil] given +workspace:+, builds the {Workspace::WorkQueueProjectDesk}
@@ -813,6 +818,10 @@ module Workspace
       restarting = ->(pane_id) { registry.held?(pane_id) }
       status_desk = agent_status_desk_factory.call(workspace: workspace, session_name: session_name,
         session_monitor: monitor, hook_event_log: hook_event_log, delivery_lock: delivery_lock, restarting: restarting)
+      turn_interrupt_desk = TurnInterruptDesk.new(panes: PaneFactory.new(tmux: tmux, session_name: session_name), session_name: session_name,
+        run_store: workflow_store || WorkflowRunStore.new(dir: config.workflow_runs_dir, archive_dir: config.workflow_archive_dir),
+        monitor: monitor, registry: registry, delivery_lock: delivery_lock, idle_prompt_check: idle_prompt_check, logger: logger,
+        run_of: ->(pane_id) { pane_bindings && BoundRun.new(pane_bindings: pane_bindings, tmux: tmux, env: {"TMUX_PANE" => pane_id}).author_run_id })
       # A --clear-first delivery holds the pane in the registry from its clear
       # until its text is typed, so restart_agent and status requests keep out.
       queue_desk = prompt_queue_desk_factory.call(workspace: workspace, session_name: session_name,
@@ -853,7 +862,7 @@ module Workspace
       AgentdParts.new(hook_event_log: hook_event_log, monitor: monitor, restart_runner: restart_runner, restart_desk: restart_desk,
         ai_restart_desk: ai_restart_desk,
         plan_progress_watcher: plan_progress_watcher, spine_owner_report: spine_owner_report, spine_watcher: spine_watcher,
-        status_desk: status_desk, queue_desk: queue_desk, recovery_desk: recovery_desk, handoff_watcher: handoff_watcher,
+        status_desk: status_desk, turn_interrupt_desk: turn_interrupt_desk, queue_desk: queue_desk, recovery_desk: recovery_desk, handoff_watcher: handoff_watcher,
         pipeline_desk: pipeline_desk, work_queue_desk: work_queue_desk, work_queue_project_desk: work_queue_project_desk,
         hook_fanout: hook_fanout).freeze
     end
@@ -1230,8 +1239,9 @@ module Workspace
     sweep_default_stall = -> { workflow_config.default_stall }
     workflow_review_sweep = WorkflowReviewSweep.new(engine: workflow_engine, panes: workflow_panes, interrupter: workflow_interrupter,
       orphans: workflow_review_orphans, holder_alive: round_holder.method(:alive?))
+    workflow_stuck_sweep = WorkflowStuckSweep.new(engine: workflow_engine, client: agent_snapshot_client, panes: workflow_panes, mode: -> { workflow_config.turn_stuck })
     workflow_sweep = WorkflowSweep.new(store: workflow_store, engine: workflow_engine, panes: workflow_panes,
-      interrupter: workflow_interrupter, reviews: workflow_review_sweep, default_stall: sweep_default_stall,
+      interrupter: workflow_interrupter, reviews: workflow_review_sweep, stuck: workflow_stuck_sweep, default_stall: sweep_default_stall,
       turn_failed_after: -> { workflow_config.turn_failed_after }, infra_retry_max: -> { workflow_config.infra_retry_max },
       permission_wait_limit: -> { workflow_config.permission_wait_limit }, recovery_entry: workflow_recovery_entry, downtime: workflow_downtime, live_usage: workflow_live_usage,
       log_path: config.sweep_log_path, last_path: config.workflow_sweep_last_path, alerts: workflow_alerts,
@@ -1477,7 +1487,8 @@ module Workspace
     session_monitor_builder = SessionMonitorBuilder.new(tmux: tmux, logger: logger, error_output: error_output,
       agent_commands: agent_commands, alert_config: alert_config, agentd_config: agentd_config,
       lock_reaper: lock_reaper, ps_timeout: ps_timeout, event_log: event_log, context_reader: context_reader,
-      label_reader: TranscriptLabel.new, task_store: task_store, scan_slots: scan_slots)
+      label_reader: TranscriptLabel.new, task_store: task_store, scan_slots: scan_slots,
+      turn_stuck_after: -> { workflow_config.turn_stuck_after })
     notes_dir_of = ->(ws) { notes_command.info(name: ws)["dir"] }
     goal_delivery = DeliveryFacts.new(git: git)
     # Per workspace and per watch: WorkflowStatus#runs keeps per-call state, and a watch reads on its own thread,

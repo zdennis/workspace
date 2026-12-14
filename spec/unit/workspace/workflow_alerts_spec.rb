@@ -174,6 +174,16 @@ RSpec.describe Workspace::WorkflowAlerts do
       expect(lines.map { |line| line[:data].values_at("kind", "dedupe_key") }).to eq([%w[stalled wr_1/plan/stalled:agent_gone]])
     end
 
+    it "alerts once for agent_gone in an attempt whose turn hung in two panes" do
+      hung = {"step" => "plan", "attempt" => 2, "stalled" => {"turn_stuck" => "2026-12-05T09:20:00Z"},
+              "stuck_panes" => {"%5" => {"stalled" => "2026-12-05T09:10:00Z"}, "%9" => {"stalled" => "2026-12-05T09:20:00Z"}}}
+      gone = hung.merge("stalled" => hung["stalled"].merge("agent_gone" => "2026-12-05T09:40:00Z"))
+      alerts.fire(alerts.marks(plain("sweep" => hung)), plain("sweep" => gone))
+
+      expect(lines.map { |line| line[:data].values_at("kind", "dedupe_key") }).to eq([%w[stalled wr_1/plan/stalled:agent_gone]])
+      expect(sent.map { |env| env["WORKSPACE_ALERT_CAUSE"] }).to eq(["agent_gone"])
+    end
+
     it "writes a failed line with a nil reason when the run's state is failed with no reason code" do
       alerts.fire(alerts.marks(plain), plain("state" => "failed"))
 

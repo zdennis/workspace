@@ -23,6 +23,7 @@ module Workspace
     # @param detector [#call] finds the agent in a pane
     # @param question_check [Workspace::QuestionClosedCheck] reads whether a
     #   question dialog is gone from a pane's screen
+    # @param turn_stuck_check [Workspace::TurnStuckCheck] marks a pane whose turn has hung
     # @param idle_after [Numeric] seconds of unchanged output before idle
     # @param clock [#now] time source for a wait a screen opens
     # @param logger [Workspace::Logger] debug logger
@@ -30,7 +31,7 @@ module Workspace
     # @param event_log [Workspace::EventLog, nil] where each pane's last logged
     #   state and alerts are read back from; nil reads no history
     # @param project [String] the name events are recorded under
-    def initialize(tmux:, process_tree:, session_name:, providers:, detector:, question_check:,
+    def initialize(tmux:, process_tree:, session_name:, providers:, detector:, question_check:, turn_stuck_check:,
       idle_after:, clock:, logger:, error_output:, event_log:, project:)
       @tmux = tmux
       @process_tree = process_tree
@@ -38,6 +39,7 @@ module Workspace
       @providers = providers
       @detector = detector
       @question_check = question_check
+      @turn_stuck_check = turn_stuck_check
       @idle_after = idle_after
       @clock = clock
       @logger = logger
@@ -74,8 +76,8 @@ module Workspace
 
     # Brings one pane's record up to date: its logged state taken up after a
     # restart, its tmux fields, the agent in it, its activity, and what its
-    # screen says about a screen wait, an answered permission dialog and a
-    # question closed by Esc.
+    # screen says about a screen wait, an answered permission dialog, a
+    # question closed by Esc and a hung turn.
     #
     # @param pane [Hash] the pane's record, changed in place unless a logged
     #   alert mark is taken up, which answers a new one
@@ -109,6 +111,7 @@ module Workspace
       PaneScreenRules.screen_wait(pane, provider, screen, @clock.now)
       PaneScreenRules.end_answered_permission_waits(pane, provider, screen)
       refresh_question(pane, now)
+      refresh_turn_stuck(pane, tree, now)
       pane
     end
 
@@ -202,15 +205,22 @@ module Workspace
     # The styled capture is made only for a pane with a question tool open.
     def refresh_question(pane, now)
       tools = PaneScreenRules.question_tools(pane)
-      reading = tools.empty? ? nil : @question_check.reading(pane[:kind], question_capture(pane))
+      reading = tools.empty? ? nil : @question_check.reading(pane[:kind], styled_capture(pane, "question"))
       log_question_closed(pane) if PaneScreenRules.hold_question(pane, tools, reading, now)
     end
 
+    # Anything it raises is logged and swallowed: it must not end the scan thread.
+    def refresh_turn_stuck(pane, tree, now)
+      @turn_stuck_check.call(pane, tree, now, -> { styled_capture(pane, "hung-turn") })
+    rescue => e
+      @logger.debug { "session monitor: hung-turn check failed in #{pane[:pane_id]} (#{e.class}: #{e.message})" }
+    end
+
     # A failed capture proves nothing, so it reads as no screen.
-    def question_capture(pane)
+    def styled_capture(pane, purpose)
       @tmux.capture_screen_scrollback(pane[:pane_id])
     rescue => e
-      @logger.debug { "session monitor: question capture failed in #{pane[:pane_id]} (#{e.class}: #{e.message})" }
+      @logger.debug { "session monitor: #{purpose} capture failed in #{pane[:pane_id]} (#{e.class}: #{e.message})" }
       nil
     end
 

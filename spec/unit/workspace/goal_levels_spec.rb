@@ -78,6 +78,12 @@ RSpec.describe Workspace::GoalLevels do
       )
     end
 
+    it "carries what the run's step is stuck on, when the run's row says so" do
+      stuck = {"code" => "stalled", "cause" => "turn_stuck", "pane" => "%5"}
+      run = run_struct.new("r1", "rpiv", nil, {"step" => "plan", "attempt" => 2, "state" => "running", "reason" => nil, "flags" => [], "stuck" => stuck})
+      expect(described_class.step_of(run, plan)).to include("stuck" => stuck)
+    end
+
     it "takes the in-progress plan task before a todo one" do
       expect(described_class.step_of(nil, plan)).to eq("source" => "plan", "task" => {"id" => "2", "title" => "second", "state" => "in_progress", "owner" => "%2"})
     end

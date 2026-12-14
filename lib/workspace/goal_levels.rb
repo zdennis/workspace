@@ -40,12 +40,12 @@ module Workspace
 
     # @param run [Workspace::WorkflowStatus::Row, nil]
     # @param plan [Workspace::PlanFile::Plan, Symbol, nil]
-    # @return [Hash, nil] the run's current step, else the plan's current task
+    # @return [Hash, nil] the run's current step (with `stuck` when the run's row has one), else the plan's current task
     def self.step_of(run, plan)
       if run
         current = run.current
         return {"source" => "workflow", "run" => run.id, "workflow" => run.workflow, "step" => current["step"], "attempt" => current["attempt"],
-                "state" => current["state"], "reason" => current["reason"], "flags" => current["flags"]}
+                "state" => current["state"], "reason" => current["reason"], "flags" => current["flags"]}.merge(current["stuck"] ? {"stuck" => current["stuck"]} : {})
       end
       task = plan && plan != :missing && current_task(plan)
       return nil unless task

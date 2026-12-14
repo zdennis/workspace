@@ -29,6 +29,30 @@ module Workspace
     # Words that only a running turn shows.
     BUSY_WORDS = /esc to interrupt|Retrying in/
 
+    # A spinner row known by one of Claude Code's own glyphs at the left edge, so
+    # its text may be of any length and hold a colon or a bracket, which
+    # {SPINNER_ROW} must leave out. Only {#turn_reading} goes by it.
+    GLYPH_SPINNER_ROW = /\A[·✢✳✶✻✽*]\s+\S.*…\s*(\(.*)?\z/
+
+    # The agent's own status rows while it waits to retry an API call, which goes
+    # on by itself: the status row at the left edge, a `⎿` row that must touch the
+    # live spinner, and a row below the input box. Only an API error may stand
+    # before the words and a time must follow, since a spinner is named for its
+    # task and a `⎿` row may hold a task or a `Next:` line that quotes them.
+    RETRY_WAIT = /Retrying in \d+ ?(?:s|m|seconds?|minutes?)\b/
+    RETRY_STATUS = /(?:API [Ee]rror(?: \([^)]*\)|: [^·]*)? ?· )?#{RETRY_WAIT}/
+    GLYPH_RETRY_ROW = /\A[·✢✳✶✻✽*]\s+#{RETRY_STATUS}/
+    NESTED_RETRY_ROW = /\A\s*⎿\s+#{RETRY_STATUS}/
+    FOOTER_RETRY_ROW = /\A\s*#{RETRY_WAIT}/
+
+    # A row nested under another. A tool's `⎿  Running…` stays on an interrupted
+    # screen, so {#turn_reading} takes no such row for the spinner.
+    NESTED_ROW = /\A\s*⎿/
+
+    # The rule that closes the input box. Typed rows are indented, so a rule in a
+    # draft is not taken for it.
+    CLOSING_RULE = /\A─{3,}/
+
     # The line Claude Code draws when a turn ends: a glyph, a verb, `for` and the
     # elapsed time, then `· done`, which may be followed by the clock time and
     # `· 1 shell still running`.
@@ -59,12 +83,71 @@ module Workspace
       {reason: "turn_started", message: "a spinner or another sign of a running turn shows above the input box"}
     end
 
+    # What the screen says about the pane's turn, whatever the input box holds.
+    #
+    # A wrong `:clear` would erase a hang and a wrong `:running` only lets a long
+    # count go on, so `Retrying in` counts as a retry only on a row shaped and
+    # placed as the agent's own status. Anywhere else above the box (a reply, a
+    # prompt, tool output) it reads `:running`, as it does for {#refusal}.
+    #
+    # @param kind [String, nil] the agent's kind, such as "claude"
+    # @param styled_capture [String, #raw, nil] as for {#refusal}
+    # @return [Symbol, nil] `:clear` when no sign of a running turn shows, or the
+    #   agent's own status row says it is waiting to retry an API call; `:running`
+    #   for a spinner, `esc to interrupt` or any other `Retrying in`, text in the
+    #   input box left out; nil when nothing can be said: no capture, or no input
+    #   box on screen
+    def turn_reading(kind, styled_capture)
+      screen = StyledScreen.parse(styled_capture)
+      pattern = @providers.find { |provider| provider.key == kind }&.ready_pattern
+      return nil unless screen && pattern
+
+      above, below = rows_around_box(screen, pattern)
+      return nil unless above
+      closing_rule = below.index { |row| row.match?(CLOSING_RULE) }
+      footer = closing_rule ? below[(closing_rule + 1)..] : []
+      return :clear if retrying?(above, footer)
+
+      # With no closing rule on screen the draft can't be told from what is below it.
+      busy = above.any? { |row| running_row?(row) } || (closing_rule ? footer : below).any? { |row| row.match?(BUSY_WORDS) }
+      busy ? :running : :clear
+    end
+
     private
 
     def busy_row?(screen, kind)
-      pattern = @providers.find { |provider| provider.key == kind }.ready_pattern
+      above, below = rows_around_box(screen, @providers.find { |provider| provider.key == kind }.ready_pattern)
+      above.nil? || busy_rows?(above, below)
+    end
+
+    def running_row?(row)
+      row.match?(BUSY_WORDS) || row.match?(GLYPH_SPINNER_ROW) || (row.match?(SPINNER_ROW) && !row.match?(NESTED_ROW))
+    end
+
+    def retrying?(above, footer)
+      return true if footer.any? { |row| row.match?(FOOTER_RETRY_ROW) }
+
+      live = above.rindex { |row| row.match?(GLYPH_SPINNER_ROW) || row.match?(GLYPH_RETRY_ROW) }
+      return false unless live
+
+      above[live].match?(GLYPH_RETRY_ROW) || above[live + 1].to_s.match?(NESTED_RETRY_ROW) || retry_row_over?(above, live)
+    end
+
+    # A tool's output also starts with `⎿`, right under the tool's own row, so a
+    # row over the spinner counts only with a blank one above it.
+    def retry_row_over?(above, live)
+      live >= 2 && above[live - 1].match?(NESTED_RETRY_ROW) && above[live - 2].strip.empty?
+    end
+
+    def busy_rows?(above, below)
+      above.any? { |row| row.match?(SPINNER_ROW) || row.match?(BUSY_WORDS) } || below.any? { |row| row.match?(BUSY_WORDS) }
+    end
+
+    # The rows searched above the input box, those up to the last finished turn
+    # left out, and the rows below its opening rule; nil when no box is on screen.
+    def rows_around_box(screen, pattern)
       box = screen.input_box(pattern)
-      return true if box.nil?
+      return nil if box.nil?
 
       text = screen.text
       opening_rule = text[0...box.begin(0)].count("\n")
@@ -72,8 +155,7 @@ module Workspace
       above = lines[[opening_rule - ROWS_ABOVE, 0].max...opening_rule]
       done = above.rindex { |row| row.match?(DONE_ROW) }
       above = above[(done + 1)..] if done
-      above.any? { |row| row.match?(SPINNER_ROW) || row.match?(BUSY_WORDS) } ||
-        lines[(opening_rule + 1)..].any? { |row| row.match?(BUSY_WORDS) }
+      [above, lines[(opening_rule + 1)..]]
     end
   end
 end

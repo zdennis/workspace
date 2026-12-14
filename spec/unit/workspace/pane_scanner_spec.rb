@@ -13,13 +13,14 @@ RSpec.describe Workspace::PaneScanner do
   let(:err) { StringIO.new }
   let(:logger) { Workspace::Logger.new(output: StringIO.new) }
   let(:detail) { {id: "%2", index: 1, pid: 200, command: "node", cwd: "/project", title: "Claude"} }
+  let(:turn_stuck_check) { instance_double(Workspace::TurnStuckCheck, call: nil) }
   let(:new_pane) { Workspace::PaneEvents.new_pane("%2") }
 
   def pane = @pane ||= new_pane
 
   subject(:scanner) do
     described_class.new(tmux: tmux, process_tree: process_tree, session_name: "proj", providers: Workspace::AgentProvider.all,
-      detector: detector, question_check: Workspace::QuestionClosedCheck.new, idle_after: 30, clock: clock,
+      detector: detector, question_check: Workspace::QuestionClosedCheck.new, turn_stuck_check: turn_stuck_check, idle_after: 30, clock: clock,
       logger: logger, error_output: err, event_log: event_log, project: "proj")
   end
 
@@ -138,6 +139,34 @@ RSpec.describe Workspace::PaneScanner do
       refresh(now + 60)
 
       expect(pane[:open_tools].keys).to eq(["t1"])
+    end
+  end
+
+  describe "the hung-turn check" do
+    it "sees the pane as this scan left it, with the process table and the scan's time" do
+      seen = nil
+      allow(turn_stuck_check).to receive(:call) { |pane, tree, at, _capture| seen = [pane.slice(:kind, :agent_pid, :last_activity_at), tree, at] }
+
+      refresh
+
+      expect(seen).to eq([{kind: "claude", agent_pid: 250, last_activity_at: now}, snapshot, now])
+    end
+
+    it "gets a capture that reads the styled screen only when called, and reads a failed one as none" do
+      captures = []
+      allow(turn_stuck_check).to receive(:call) { |_pane, _tree, _at, capture| captures << capture }
+      refresh
+
+      allow(tmux).to receive(:capture_screen_scrollback).with("%2").and_return("styled")
+      expect(captures.last.call).to eq("styled")
+      allow(tmux).to receive(:capture_screen_scrollback).and_raise(Workspace::Error, "no server")
+      expect(captures.last.call).to be_nil
+    end
+
+    it "doesn't end the scan when it raises" do
+      allow(turn_stuck_check).to receive(:call).and_raise(Errno::EACCES, "config.yml")
+
+      expect(refresh).to include(kind: "claude")
     end
   end
 

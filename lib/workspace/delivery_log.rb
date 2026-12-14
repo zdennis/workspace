@@ -12,12 +12,18 @@ module Workspace
   class DeliveryLog
     # Bytes after which the log is rotated.
     LIMIT = 256 * 1024
+
+    # Seconds to wait for the log's lock.
+    LOCK_WAIT = 1
+
     # Seconds a repeat of the same key is held back.
     THROTTLE = 300
 
     # @param path [String] the log file
     # @param clock [#call] returns the current time
-    def initialize(path:, clock: -> { Time.now })
+    # @param lock_wait [Numeric] seconds to wait for the lock; past it nothing is written
+    def initialize(path:, clock: -> { Time.now }, lock_wait: LOCK_WAIT)
+      @lock_wait = lock_wait
       @path = path
       @clock = clock
     end
@@ -28,7 +34,7 @@ module Workspace
     def record(message, key: nil)
       FileUtils.mkdir_p(File.dirname(@path))
       File.open("#{@path}.lock", File::WRONLY | File::CREAT, 0o644) do |lock|
-        lock.flock(File::LOCK_EX)
+        return false unless FileLock.poll(lock, @lock_wait)
         prune_markers
         return false if key && throttled?(key)
 

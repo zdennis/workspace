@@ -339,6 +339,12 @@ RSpec.describe Workspace::WorkQueueLook do
       end
     end
 
+    # `workflows.turn_stuck` is not read here, so the queue waits the margin on a hung step whose sweep presses nothing too.
+    it "gives a hung turn the same two sweeps, whatever workflows.turn_stuck says" do
+      expect(see(shown: status_row(current: {"stuck" => stuck("stalled", ago(599), cause: "turn_stuck")}))).to going
+      expect(see(shown: status_row(current: {"stuck" => stuck("stalled", ago(600), cause: "turn_stuck")}))).to stopped("stalled")
+    end
+
     it "holds with no time to go by, and at once for any other cause" do
       expect(see(shown: status_row(current: {"stuck" => stuck("stalled", nil, cause: "timed_out")}))).to stopped("stalled")
       expect(see(shown: status_row(current: {"stuck" => stuck("stalled", ago(1), cause: "permission_wait")}))).to stopped("stalled")

@@ -5,10 +5,18 @@ module Workspace
   # A step failed or a review round stopped at a dialog nobody answered (cause `permission_wait`) gives `focus` on the
   # dialog's pane, `workflow resume` and `workflow cancel`.
   #
-  # Rows that clear themselves, `refused` (the caller is the run's own pane), `failed` and closed orphan review
+  # A step whose pane has a hung turn (cause `turn_stuck`) gives the same three, for the pane the step waits on, also on a
+  # later pass and when its interrupt key was not pressed, `refused` too: `focus` is first because `resume` can't help while
+  # the hung agent holds the pane. While a live park waits on that pane it gives only `focus` and `workflow cancel`: the
+  # daemon carries the park out, and a plain resume would take its place.
+  #
+  # Rows that clear themselves, any other `refused` (the caller is the run's own pane), `failed` and closed orphan review
   # windows give none. `launch` needs a workspace name, so a row without one gets none; a row without a run id,
   # or whose run or pane cannot be read, gets none of the actions that name the run or its pane.
   class WorkflowSweepActions
+    # The reasons of a row that says a pane is still hung and changed nothing of its own ({WorkflowStuckSweep}).
+    STUCK_REASONS = %w[already_recorded no_interrupt_key interrupt_refused interrupt_unconfirmed refused].freeze
+
     # @param store [WorkflowRunStore] reads a run for its limits and current step
     # @param panes [WorkflowPanes] finds the pane a `prompt` row waits on
     # @param status [WorkflowStatus] gives the needs of a spent budget or time limit ({WorkflowStatus#limit_needs})
@@ -46,6 +54,7 @@ module Workspace
       id = row["run_id"]
       return [] unless id
       return scheduled_actions(id, row["cause"], row["step"]) if row["outcome"] == "recorded" && row["action"] == "infra_retry_scheduled"
+      return stuck_actions(row, id) if row["cause"] == WorkflowTurnStuck::CAUSE && (row["outcome"] == "recorded" || STUCK_REASONS.include?(row["reason"]))
       return recorded_actions(id, why, row["step"]) if row["outcome"] == "recorded"
       return dialog_actions(row, id) if row["cause"] == "permission_wait" && %w[timed_out stopped].include?(row["outcome"])
       return [] unless row["outcome"] == "nothing"
@@ -76,9 +85,20 @@ module Workspace
     # A step failed, or a review round stopped, at a dialog nobody answered (cause `permission_wait`): the dialog is
     # still up, so first focus its pane to deny or close it (or stop the agent), then resume or cancel the run. A
     # pane that can't be read gives no focus.
-    def dialog_actions(row, id)
+    def dialog_actions(row, id) = pane_actions(row, id, lookup { dialog_pane(id, row["step"]) })
+
+    # A hung turn in the pane the step waits on: focus it to try Escape or stop its agent, then resume or cancel; no
+    # resume for a live park, which is one already.
+    def stuck_actions(row, id)
+      stored = lookup { @store.run(id).to_h }
+      pane = stored && lookup { WorkflowTurnStuck.waiting_pane(WorkflowTransitions.at_step(stored, row["step"])) }
+      actions = pane_actions(row, id, pane)
+      return actions unless stored && WorkflowEngine.parked(stored, @clock.call) == :waiting
+      actions.reject { |each| each["action"] == "workflow resume" }
+    end
+
+    def pane_actions(row, id, pane)
       why = row["cause"]
-      pane = lookup { dialog_pane(id, row["step"]) }
       focus = (row["workspace"] && pane) ? [NextAction.build("focus", row["workspace"], "--pane", pane, why: why)] : []
       focus + [NextAction.build("workflow resume", id, why: why), NextAction.build("workflow cancel", id, why: why)]
     end

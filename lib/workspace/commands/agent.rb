@@ -122,6 +122,7 @@ module Workspace
         @spine_watcher.owner_report = parts.spine_owner_report if @spine_watcher.respond_to?(:owner_report=)
         @spine_watcher&.start
         @agent_status_desk = parts.status_desk
+        @turn_interrupt_desk = parts.turn_interrupt_desk
         @prompt_queue_desk = parts.queue_desk
         @agent_recovery_desk = parts.recovery_desk
         @hook_fanout = parts.hook_fanout
@@ -231,7 +232,8 @@ module Workspace
             @router.reply(client, AgentProtocol.ok)
           end,
           AgentProtocol::HANDOFF_WATCH => ->(message, client) { @router.reply(client, handle_handoff_watch(message)) },
-          AgentProtocol::STATUS_REQUEST => ->(message, client) { handle_status_request(message, client) },
+          AgentProtocol::STATUS_REQUEST => ->(message, client) { answer_on_worker(client) { @agent_status_desk.request(message) } },
+          AgentProtocol::INTERRUPT_TURN => ->(message, client) { answer_on_worker(client) { @turn_interrupt_desk.interrupt(message) } },
           AgentProtocol::PROMPT_SEND => ->(message, client) { handle_prompt_send(message, client) },
           AgentProtocol::PROMPT_INTERRUPT_SEND => ->(message, client) { handle_prompt_send(message, client, :interrupt_send) },
           AgentProtocol::STATUS_POST => ->(message, client) { @router.reply(client, @agent_status_desk.post(message)) },
@@ -243,15 +245,15 @@ module Workspace
         }
       end
 
-      # Answers a status request from a worker thread, which owns +client+:
-      # checking and typing take seconds, and the accept loop keeps serving
-      # hook events meanwhile.
+      # Answers with the block's reply from a worker thread, which owns
+      # +client+: checking a pane and typing into it take seconds, and the
+      # accept loop keeps serving hook events meanwhile.
       #
       # @return [Symbol] :handed_off
-      def handle_status_request(message, client)
+      def answer_on_worker(client)
         Thread.new do
           reply = begin
-            @agent_status_desk.request(message)
+            yield
           rescue => e
             AgentProtocol.error(AgentProtocol::INTERNAL_ERROR, e.message)
           end

@@ -1825,6 +1825,22 @@ RSpec.describe Workspace::Commands::Agent do
         end
       end
 
+      it "answers an interrupt_turn from a worker, serving hook events while a delivery holds it up" do
+        allow(monitor).to receive(:turn_stuck?).and_return(true)
+
+        run_agent do
+          delivery_lock = built.first[:delivery_lock]
+          delivery_lock.lock
+          reply = Thread.new { send_message("type" => "interrupt_turn", "pane_id" => "%5", "run_id" => "wr_1") }
+          Thread.pass until restart_registry.held?("%5")
+
+          expect(send_event("stop")).to eq("ok" => true)
+          expect(reply).to be_alive
+          delivery_lock.unlock
+          expect(reply.value).to include("ok" => false, "error" => "pane_not_ready", "reason" => "unknown", "pane_id" => "%5")
+        end
+      end
+
       it "answers internal_error when the request raises, and keeps serving" do
         allow(desk).to receive(:request).and_raise(IOError, "tmux went away")
 

@@ -27,6 +27,8 @@ RSpec.describe Workspace::WorkflowGraphNow do
       [{reason: {"code" => "retry_backoff"}}, "retry_backoff", "agent", /backoff/],
       [{reason: {"code" => "turn_ended_background"}}, "turn_ended_background", "agent", /background/],
       [{reason: {"code" => "waiting_you", "details" => {"kind" => "delivery"}}}, "waiting_you", "agent", /on its way/],
+      [{reason: {"code" => "waiting_you", "details" => {"kind" => "delivery", "turn_stuck" => true}}}, "waiting_you", "person", /looks hung, so the step's line may not have arrived\.\z/],
+      [{reason: {"code" => "waiting_you", "details" => {"kind" => "dispatch", "turn_stuck" => true}}}, "waiting_you", "person", /looks hung, so the step's line was not typed\.\z/],
       [{reason: {"code" => "waiting_you", "details" => {"kind" => "gate", "step" => "plan"}}, state: "waiting"}, "waiting_you", "person", /gate plan/],
       [{reason: {"code" => "waiting_you", "details" => {"kind" => "gate"}}, state: "waiting"}, "waiting_you", "person", /waits for a person/],
       [{reason: {"code" => "turn_ended_incomplete"}}, "turn_ended_incomplete", "person", /without finishing/],
@@ -43,7 +45,7 @@ RSpec.describe Workspace::WorkflowGraphNow do
       [{reason: {"code" => "pane_gone"}}, "pane_gone", "person", /pane is gone/],
       [{reason: {"code" => "mystery"}}, "mystery", "person", /mystery/]
     ].each do |args, code, waiting_on, text|
-      it "reads #{code}#{args.dig(:reason, "details", "kind")&.then { " #{_1}" }} (#{args[:state] || "running"}) as waiting on #{waiting_on}" do
+      it "reads #{code}#{args.dig(:reason, "details", "kind")&.then { " #{_1}" }}#{" in a hung pane" if args.dig(:reason, "details", "turn_stuck")} (#{args[:state] || "running"}) as waiting on #{waiting_on}" do
         result = now(row: row(**args))
         expect(result["reason"]["code"]).to eq(code)
         expect(result["reason"]["text"]).to match(text)

@@ -93,6 +93,16 @@ RSpec.describe Workspace::SessionMonitorBuilder do
     expect(built).to include(scan_slots: scan_slots)
   end
 
+  it "hands the hung-turn limit on unread, so a change applies without a restart" do
+    limit = -> { raise "read while the monitor was built" }
+
+    expect(built(turn_stuck_after: limit)).to include(turn_stuck_after: limit)
+  end
+
+  it "turns hung-turn detection off when no limit is wired" do
+    expect(built[:turn_stuck_after].call).to be_nil
+  end
+
   it "builds a Notifier that reports to its error output when no notifier_factory is given" do
     alert_config = instance_double(Workspace::AlertConfig, for_workspace: {notify: "say hi", idle_after: 600})
 

@@ -737,6 +737,45 @@ RSpec.describe Workspace::WorkflowPanes do
                                               "prompt" => "Read plan.md and follow it.", "force" => false, "wait" => true}])
     end
 
+    describe "a pane whose turn is marked as hung" do
+      let(:message) do
+        "the agent in pane %5 looks hung: its screen shows a running turn, but it has sent no events for 45m; " \
+          "the step's line was not typed. Try Escape in pane %5; if its agent doesn't answer, stop it. Only then resume the run"
+      end
+
+      before do
+        allow(tmux).to receive(:deliver)
+        shown.merge!("state" => "working", "turn_stuck" => true, "turn_stuck_since" => "2026-10-04T11:45:30.000Z", "last_event_at" => "2026-10-04T11:15:30Z")
+      end
+
+      it "says so for a continuing step's line, with what it saw, typing nothing" do
+        result = panes.kick(workspace: "app", pane: "%5", text: "x", fresh: false)
+
+        expect(result).to include(ok: false, code: "pane_busy", reason: "turn_stuck", message: message)
+        expect(result[:seen]).to include("state" => "working", "turn_stuck" => true, "turn_stuck_since" => "2026-10-04T11:45:30.000Z",
+          "last_event_at" => "2026-10-04T11:15:30Z", "refusal_reason" => "turn_stuck")
+        expect(tmux).not_to have_received(:deliver)
+      end
+
+      it "keeps the daemon's own words and reason for a fresh step, and what the pane showed after" do
+        replies << JSON.generate("ok" => false, "error" => "pane_busy", "message" => "the agent in pane %5 looks hung", "reason" => "turn_stuck") + "\n"
+
+        result = panes.kick(workspace: "app", pane: "%5", text: "x", fresh: true)
+
+        expect(result).to include(code: "pane_busy", reason: "turn_stuck", message: "the agent in pane %5 looks hung")
+        expect(result[:seen]).to include("turn_stuck" => true, "turn_stuck_since" => "2026-10-04T11:45:30.000Z", "read_after" => true)
+      end
+
+      it "reads as before while the pane waits on a person, where Escape would answer the question" do
+        shown["state"] = "waiting"
+
+        result = panes.kick(workspace: "app", pane: "%5", text: "x", fresh: false)
+
+        expect(result).to include(code: "pane_busy", message: "the agent in pane %5 is in the middle of a turn; resume the run when it is done")
+        expect(result).not_to have_key(:reason)
+      end
+    end
+
     it "passes on when the daemon confirmed the new conversation" do
       replies << JSON.generate("ok" => true, "status" => "restarted", "cleared_at" => "2026-11-14T12:00:03.000Z") + "\n"
 
@@ -1081,6 +1120,27 @@ RSpec.describe Workspace::WorkflowPanes do
 
       expect(kick[:seen]).to include("state" => "done", "changed_by" => "screen", "refusal_reason" => "turn_started",
         "kind" => "claude", "seen_at" => "2026-10-04T12:00:35Z")
+    end
+
+    it "says the pane is hung when the screen refuses a pane marked so, whose last turn reads as done" do
+      shown.merge!("turn_stuck" => true, "turn_stuck_since" => "2026-10-04T12:00:00.000Z", "last_event_at" => "2026-10-04T11:30:30Z")
+      screen[0] = box("✽ Frosting… (3s)", "")
+
+      result = kick
+
+      expect(result).to include(ok: false, code: "pane_busy", reason: "turn_stuck", message: a_string_including("pane %5 looks hung", "no events for 30m"))
+      expect(result[:seen]).to include("state" => "done", "turn_stuck" => true, "refusal_reason" => "turn_stuck")
+      expect(tmux).not_to have_received(:deliver)
+    end
+
+    it "keeps the screen's reason for a marked pane the daemon reads as waiting on a person" do
+      shown.merge!("turn_stuck" => true, "activity_state" => "waiting")
+      screen[0] = box("✽ Frosting… (3s)", "")
+
+      result = kick
+
+      expect(result).to include(ok: false, code: "pane_busy")
+      expect(result[:reason].to_s).not_to eq("turn_stuck")
     end
 
     it "refuses a draft with its reason, typing nothing" do

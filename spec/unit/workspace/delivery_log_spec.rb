@@ -11,6 +11,19 @@ RSpec.describe Workspace::DeliveryLog do
 
   after { FileUtils.remove_entry(tmpdir) }
 
+  it "writes nothing and answers false when another handle holds the lock past the wait" do
+    FileUtils.mkdir_p(File.dirname(path))
+    File.open("#{path}.lock", File::WRONLY | File::CREAT) do |other|
+      other.flock(File::LOCK_EX)
+      started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+
+      expect(described_class.new(path: path, clock: clock, lock_wait: 0.05).record("blocked")).to be(false)
+
+      expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started).to be < 1
+    end
+    expect(File.exist?(path)).to be(false)
+  end
+
   it "writes one timestamped line per record, with newlines in the message replaced" do
     log.record("a\nb\r\nc")
 

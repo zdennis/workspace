@@ -263,8 +263,25 @@ module Workspace
         "idle" => "Workflow #{title}: step #{step} is idle, its turn is over"
       }.fetch(code)
       row(id: "workflow:#{code}:#{run.id}", kind: "workflow_#{code}", fingerprint: "#{found["step"]}:#{found["attempt"]}:#{found["since"]}",
-        scope: workspace_scope(run.workspace), title: one_line(summary), body: nil, since: found["since"],
+        scope: workspace_scope(run.workspace), title: one_line(summary), body: hung_body(run, found["step"]), since: found["since"],
         links: {"run_id" => run.id, "step" => found["step"], "attempt" => found["attempt"], "next_action" => found["next_action"]})
+    end
+
+    # The hung turn of +step+ in words and what to do, nil when its agent's turn does not look hung.
+    def hung_body(run, step)
+      current = (run.current&.dig("step") == step) ? run.current : Array(run.steps).find { |each| each["id"] == step }
+      hang = WorkflowStatus.hung_turn(current)
+      hang && hung_body_text(hang)
+    end
+
+    def hung_body_text(hang) = WorkflowStatus.hung_advice(hang).sub(/\A[a-z]/, &:upcase)
+
+    # The stored message of a line that was not typed, after the hang that stands in its pane; only the hang when the
+    # message says the same.
+    def undelivered_body(current, reason)
+      hang = WorkflowStatus.hung_turn(current)
+      return reason.dig("details", "message") unless hang
+      [hung_body_text(hang), (reason.dig("details", "message") unless hang["said"])].compact.join(" ")
     end
 
     # A step whose line never reached an agent: a stored `pane_gone` or `waiting_you` of kind `dispatch`
@@ -291,7 +308,7 @@ module Workspace
     def undelivered_row(run, current, reason)
       row(id: "workflow:undelivered:#{run.id}", kind: "workflow_undelivered", fingerprint: "#{current["step"]}:#{reason["since"]}",
         scope: workspace_scope(run.workspace), title: "Workflow #{run.title || run.workflow}: step #{current["step"]} was not started",
-        body: reason.dig("details", "message"), since: reason["since"],
+        body: undelivered_body(current, reason), since: reason["since"],
         links: {"run_id" => run.id, "step" => current["step"], "attempt" => current["attempt"]})
     end
 
