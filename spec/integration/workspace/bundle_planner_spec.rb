@@ -469,6 +469,17 @@ RSpec.describe Workspace::BundlePlanner do
       expect([planned.interrupted?, planned.projects.map(&:name), planned.skipped_projects.keys]).to eq([true, ["blog"], ["shop"]])
     end
 
+    it "leaves alone a project whose file an earlier install made, when it went away after an interrupted update" do
+      install
+      write_bundle("project-defaults/project.yml" => "commands:\n  test: bin/new\n")
+      store.save(plan.installing_record)
+      settings.remove("shop")
+
+      planned = plan(working_dir: make_checkout("cafe"))
+
+      expect([planned.projects.map(&:name), planned.skipped_projects.keys]).to eq([["cafe"], ["shop"]])
+    end
+
     it "keeps the oldest value of a project whose settings file went away after it" do
       settings.save("shop", "notes" => {"dir" => "x"})
       install

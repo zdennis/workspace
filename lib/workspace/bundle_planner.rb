@@ -21,9 +21,10 @@ module Workspace
     # - `settings_path`: the settings file, whether or not it exists
     # - `checkout`: the project's `checkout` for the record
     # - `created_file`: whether the bundle made the settings file, or is about to
+    # - `make_file`: whether the settings file isn't there yet and has to be made
     # - `current`: the settings the plan was made from. The file may be edited meanwhile, so compare before a write.
     # - `result`: the {BundleSettings::Result}
-    ProjectPlan = Data.define(:name, :settings_name, :settings_path, :checkout, :created_file, :current, :result) do
+    ProjectPlan = Data.define(:name, :settings_name, :settings_path, :checkout, :created_file, :make_file, :current, :result) do
       # @return [Boolean] whether the settings file has to be written
       def change? = result.change?
     end
@@ -80,7 +81,7 @@ module Workspace
         record(BundleStore::INSTALLING, installed_before,
           workflows: known.merge(new_workflows) { |_, old, new| {"digests" => new["digests"] | old["digests"]} },
           library: library.installing_record,
-          projects: project_records(&:installing_record).merge(skipped_records { |each| each.merge("absent" => true) }))
+          projects: installing_projects.merge(skipped_records { |each| each.merge("absent" => true) }))
       end
 
       # @param at [String, nil] the time of the install, ISO 8601 in UTC; not used when {#change?} is false
@@ -108,6 +109,12 @@ module Workspace
       end
 
       def new_workflows = workflows.select(&:digest).to_h { |row| [row.name, {"digests" => [row.digest]}] }
+
+      # `make_file` tells a run that finishes this install which files it may still have to make.
+      def installing_projects
+        making = projects.select(&:make_file).to_h { |each| [each.name, {"make_file" => true}] }
+        project_records(&:installing_record).to_h { |name, entry| [name, entry.merge(making.fetch(name, {}))] }
+      end
 
       def project_records
         projects.to_h { |each| [each.name, {"checkout" => each.checkout, "created_file" => each.created_file, "settings" => yield(each.result)}] }
@@ -316,8 +323,8 @@ module Workspace
         own = name == place.project && !refresh
         existing = @project_settings.existing_name(name)
         # An interrupted install may not have got to a file it was about to make.
-        if existing.nil? && entry && !own && !(interrupted && entry["created_file"])
-          # The file it made is gone. Left true, this would read as a file still to be made after an interrupted install.
+        if existing.nil? && entry && !own && !(interrupted && entry["make_file"])
+          # The file it made is gone, so one that is there later is the person's.
           skipped[name] = entry.merge("created_file" => false)
           next
         end
@@ -325,7 +332,8 @@ module Workspace
         result = BundleSettings.plan(current: current, wanted: defaults, recorded: entry ? entry["settings"] : {}, repair: own, interrupted: interrupted)
         ProjectPlan.new(name: name, settings_name: existing || name, settings_path: @project_settings.project_config_path(existing || name),
           checkout: (own || entry.nil?) ? place.checkout : entry["checkout"],
-          created_file: existing ? !entry.nil? && entry["created_file"] : result.change?, current: current, result: result)
+          created_file: existing ? !entry.nil? && entry["created_file"] : result.change?,
+          make_file: existing.nil? && result.change?, current: current, result: result)
       end
       [projects, skipped]
     end
