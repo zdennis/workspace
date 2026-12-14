@@ -615,11 +615,13 @@ RSpec.describe Workspace::WorkQueueAdvance do
     end
 
     it "adopts the run a dead holder made instead of starting again" do
+      worktrees_start
       enabled_queue(1, worktree: true)
       left_by_dead_holder
       run_store.add("id" => "found", "state" => "running", "workspace" => "api.fix-it-aaaa1111", "note" => "Started by work-queue item aaaa1111 (claim #{item("aaaa1111")["claim"]})")
 
       expect(pass).to contain_exactly(include("outcome" => "active", "run_id" => "found", "checkout" => chosen))
+      expect(made).to be_empty
     end
 
     %w[paused disabled run_going].each do |reason|

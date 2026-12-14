@@ -329,8 +329,10 @@ RSpec.describe "a work queue's items with worktrees of their own" do
     told = reader.wait_readable(50) ? reader.gets : "nothing was heard of the pass"
     expect(told).to eq("there\n")
   ensure
-    Process.kill("KILL", pid)
-    Process.wait(pid)
+    if pid
+      Process.kill("KILL", pid)
+      Process.wait(pid)
+    end
     reader.close
   end
 
@@ -481,7 +483,7 @@ RSpec.describe "a work queue's items with worktrees of their own" do
           before = main_checkout
           tip = push_from_other
           add("failing", on_fail: "continue")
-          add
+          add(kind: "go", spec: {"argument" => "Fix it", "workflow" => "plain"})
 
           first = run_of(pass.call.first)
           commit_file("half.rb", "x\n", "half the task", dir: first.worktree)

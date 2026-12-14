@@ -121,7 +121,7 @@ A daemon that stops while an item is `starting` or `active` starts nothing twice
 An item is `queued`, `starting`, `active` or `held`. At most one item is not `queued`, and it comes first. A finished item leaves the queue for history with an outcome: `succeeded`, `failed`, `cancelled`, `skipped`, `interrupted` or `launch_failed`. History is kept for 365 days.
 
 - `starting`: a pass has claimed the item and is starting its run. The claim names the process that holds it. While that process is alive, another pass says the start is in progress and does nothing; run `advance` again once it lands. `rm`, `move`, `skip` and `cancel` refuse a starting item with `item_starting`.
-- `interrupted`: a pass found a `starting` item whose process had died and no run carrying its claim. The item goes to history as `interrupted` and the queue pauses with that reason, since it is not known whether the start did anything. If the run did get made, the pass adopts it and the item goes on as `active`. An item with `--worktree` goes back to `queued` in its place instead, and starts again in the same worktree once the queue is on, not paused and not blocked. It gets 3 starts; when the third is interrupted too, it ends `interrupted`.
+- `interrupted`: a pass found a `starting` item whose process had died and no run carrying its claim. The item goes to history as `interrupted` and the queue pauses with that reason, since it is not known whether the start did anything. If the run did get made, the pass adopts it and the item goes on as `active`. An item with `--worktree` goes back to `queued` in its place instead, and starts again in the same worktree once the queue is on, not paused and not blocked. It gets 3 starts; when the third is interrupted too, it ends `interrupted`. Stopping a hand-run `advance` with Ctrl-C during a start counts as an interruption too, so run `work-queue disable` as well if the item should not start again.
 - `active`: the item's run is going. When the run completes the item finishes `succeeded`; when it fails or is cancelled the item finishes with that outcome.
 - `held`: the item waits on a person, and `reason` says for what. A held item moves on when its run does, or when you `work-queue skip` it. Which holds pause the queue is under [Holds](#holds-and-pauses).
 
@@ -197,7 +197,7 @@ None of this applies with `--worktree`, which runs nothing in place: `add go ARG
 
 **The worktree stays** when the item ends, with its branch and its agent session, and so does one a failed start had made. The output says where it is. Remove it with `workspace finish` or `workspace kill`, or with `workspace prune` once its pull request is merged or closed. Making a worktree also adds `.worktrees` to the main checkout's `.gitignore` when that file exists without it, which leaves an uncommitted change there.
 
-In a project's queue, the member that is picked or named by `--target` is only where the start is made from. An item without `--worktree` is never put in a worktree this queue made for another item, unless `--target` names it. The queue knows those worktrees from its items and its history; it does not know the ones a member's own queue made.
+In a project's queue, the member that is picked or named by `--target` is only where the start is made from. An item without `--worktree` is never put in a worktree this queue made for another item, unless `--target` names it. The queue knows those worktrees from its items and its history, so one is an ordinary member again once its item's history is gone, after 365 days. It does not know the ones a member's own queue made.
 
 The run's turns end in another workspace, so a workspace's queue starts the next item on its daemon's next scan, not right after the turn.
 
@@ -317,7 +317,7 @@ A list that is taken can still come with warnings, each with a [code](README.jso
 ### Values and flags per kind
 
 - `--on-fail` is `stop` (the default) or `continue`; anything else is a usage error. `--input` needs `KEY=VALUE`, and the value may hold `=`. `--if-revision` needs a whole number.
-- `--base` needs `--worktree`.
+- `--base` needs the `--worktree` flag, also with a task list whose file says `"worktree": true`.
 - `--ref` and `--prompt` belong to `add workflow`; `--text` and `--workflow` belong to `add go`. The other kind refuses them. `--input`, `--headless`, `--on-fail`, `--worktree`, `--base`, `--dedupe-key` and the position flags work for both.
 - `add go` needs an ARG: a ticket, pull request or branch, or with `--text` the text itself. `add workflow` needs a workflow ID.
 
