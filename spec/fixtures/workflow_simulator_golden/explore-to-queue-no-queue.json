@@ -275,7 +275,7 @@
       "at": 3,
       "type": "step_skipped",
       "step": "enqueue",
-      "reason": "No queue was named, so nothing was queued. To queue the approved list, run `workspace work-queue add --from-run RUN --name QUEUE` with this run's id.",
+      "reason": "No queue was named, so nothing was queued. To queue the approved list, run `workspace work-queue add --from-run RUN --name QUEUE` with this run's id and a workspace's name.",
       "input": "queue",
       "value": "",
       "from_state": "waiting",

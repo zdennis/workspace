@@ -282,6 +282,23 @@ RSpec.describe "the checks and commands of the explore-to-queue preset" do
       expect([code, document.dig("details", "reason")]).to eq([1, "checkout_differs"])
     end
 
+    it "holds the run when tasks reports stuck, and starts the step again only on a resume from it" do
+      engine.start(actor: "person", definition: catalog.find("explore-to-queue"), workspace: "app", worktree: checkout, inputs: {"task" => "x", "queue" => "other"}, pane: "%5")
+      end_turn("survey.md")
+      engine.approve("wr_1", actor: "person")
+      end_turn("report.md")
+      engine.report("wr_1", actor: "agent", status: "stuck", summary: "the queue is full")
+      engine.turn_ended("wr_1", actor: "agent", pane: "%5")
+      expect(store.run("wr_1").to_h).to include("state" => "waiting", "current" => "tasks", "reason" => include("code" => "waiting_agent_input"))
+
+      engine.resume("wr_1", actor: "person")
+      expect(store.run("wr_1").step("tasks").attempts.size).to eq(1)
+
+      engine.resume("wr_1", actor: "person", from: "tasks")
+      expect(store.run("wr_1").to_h).to include("state" => "running", "current" => "tasks")
+      expect(store.run("wr_1").step("tasks").attempts.size).to eq(2)
+    end
+
     it "ends the run after the gate when no queue was named, and the approval text's command then queues the list" do
       run_to_list(queue: "")
       expect(engine.approve("wr_1", actor: "person")["state"]).to eq("completed")

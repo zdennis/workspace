@@ -3,8 +3,8 @@ id: explore-to-queue
 title: Explore, report and queue the tasks
 description: Read-only research as in explore, then its recommendations as a task list, put on the work queue that
   `queue` names. Changes no code itself. A person still gives three approvals (the survey, the list, and
-  turning the queue on), and the run never turns a queue on. With no `queue` it ends once the list is
-  approved, and the person adds the list to a queue with one command.
+  turning the queue on when it is off), and the run never turns a queue on. With no `queue` it ends once
+  the list is approved, and the person adds the list to a queue with one command.
 extends: explore
 
 use_when: A question whose answer should become tasks on a work queue, run by other agents once a person approves
@@ -67,7 +67,8 @@ steps:
          }
 
          - Keep the list short: a queue holds 50 items, with those already in it. `queue_full`
-           from the dry run in 2 says how many places are free: cut the list to fit.
+           from the dry run in 2 says how many places are free: cut the list to fit. When none is
+           free, report `stuck`, as for an unknown workspace, and say that the queue is full.
          - The list's `id` is {{run}}, which is new for every run. The queue knows a task by the
            list's id and the task's id, so a repeated pair queues nothing.
          - `text` is all the task's agent is told. Say what to change, where, why, and how to tell
@@ -79,6 +80,10 @@ steps:
            gate, such as `rpiv-auto-approve-v2`, since nobody is there to approve one. It must take
            a `task` input, which `text` fills. `workspace workflow show ID --name NAME` lists its other inputs:
            give every required one under `inputs`. One task can name its own `workflow`.
+         - The dry run doesn't check that the workflow can start in that workspace.
+           `rpiv-auto-approve-v2` runs the project's tests, so it needs `commands.test`. When
+           `workspace config commands.test --name NAME` shows none, say so in "What approving
+           means": the first task can't start until it is set.
 
       2. Run `workspace work-queue add --from {{artifacts}}/tasks.json --name NAME --dry-run --json`.
          It queues nothing. Fix what it lists and run it again until every row says `would_add`. When
@@ -96,9 +101,11 @@ steps:
            is refused.
          - The queue is not turned on. This one command turns it on:
            `workspace work-queue enable --name QUEUE --max-runs N --max-tokens N`. Suggest numbers
-           that fit this list. When a queue was named, write its name in place of QUEUE. When
-           `work-queue list` says `"enabled": true` for it, say instead that the queue is on
-           already, so approving starts the tasks.
+           that fit this list. When a queue was named, write its name in place of QUEUE, and read
+           its `state` from `work-queue list`. When that is `on`, say instead that the queue is on
+           already, so approving starts the tasks. When it is `paused`, say instead that nothing
+           starts while it is paused, and give its `paused_reason` and the commands its
+           `next_actions` name, with every flag their `needs` list and a number for each.
          - Only when no queue was named: the list is not queued. After approving, run
            `workspace work-queue add --from-run {{run}} --name QUEUE`. Here and in the enable
            command, leave the word QUEUE for the person to fill in.
@@ -147,7 +154,7 @@ steps:
       3. End with the command that turns the queue on, for the person to run, with the numbers
          {{artifacts}}/tasks.md suggests: `workspace work-queue enable --name {{inputs.queue}}
          --max-runs N --max-tokens N`. Never run `work-queue enable` yourself. When tasks.md says
-         the queue is on already, say that instead.
+         the queue is on already or paused, say what it says instead.
 
       Don't edit tasks.json: the command refuses a list that changed after the run checked it.
       Don't use `--from` or `--retry-failed` to get past a refusal. Do none of the tasks.
@@ -172,4 +179,4 @@ steps:
     timeout: 15m
     skip_when: {queue: ""}
     skip_reason: No queue was named, so nothing was queued. To queue the approved list, run
-      `workspace work-queue add --from-run RUN --name QUEUE` with this run's id.
+      `workspace work-queue add --from-run RUN --name QUEUE` with this run's id and a workspace's name.

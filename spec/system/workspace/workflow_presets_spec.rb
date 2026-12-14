@@ -316,6 +316,11 @@ RSpec.describe "the shipped workflow presets" do
       expect(prompt).to include("`workspace work-queue add --from-run {{run}} --name QUEUE`")
     end
 
+    it "tells the person apart a queue that is on from a paused one, which starts nothing" do
+      expect(prompt).to include("When that is `on`, say instead").and include("When it is `paused`, say instead that nothing").and include("`paused_reason`")
+      expect(prompt).not_to include('"enabled": true')
+    end
+
     it "says that approving also queues the list, which holds only when a queue was named" do
       expect(prompt).to include("Only when a queue was named: approving also puts the list on that queue.")
     end
