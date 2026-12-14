@@ -96,7 +96,7 @@ module Workspace
       # @param branch [String, nil] the branch a new workspace started from free text works on; it takes the place of the branch namer and the combined name,
       #   goes through {#refuse_slug!} and reaches {WorkflowStart#call} as +own_branch+, so the text is never read for a ref there. A ref read out of the text still wins, with its own branch
       # @return [Hash{String=>Object}] the row of `workflow run` or `workflow start` (of `plan task add` on the task path, route `task`), plus "decision" (+workflow+, +source+,
-      #   +kind+, +route+, +reason+, +extracted+: the token read out of the text, else nil) and "warnings"
+      #   +kind+, +route+, +reason+, +extracted+: the token read out of the text, else nil, +ref+: the ref go settled on, such as `PROJ-101` for `proj-101`, nil for free text) and "warnings"
       # @raise [Workspace::UsageError] an empty argument, +project+ with +here+, +checkout+ or no argument, an ambiguous +project+, no argument where `go` can't run in place, `--here` with a ref for another branch, or free text with no letters or digits for a new branch, or `--text` with no argument or one holding no whitespace
       # @raise [Workspace::Error] outside a git repository; code `go_here_unavailable` (`--here` where this checkout can't run in place), `unknown_project`, `unknown_ref`, `unknown_base`, `branch_not_allowed`, `branch_exists`, `workflow_needs_claude`, or any of {WorkflowStart#call} and {Workflow#run}
       def call(argument: nil, workflow: nil, inputs: {}, headless: false, dry_run: false, caller_pane: nil, here: false, base: nil, text: false, file: nil, checkout: nil, note: nil, project: nil, branch: nil)
@@ -187,7 +187,7 @@ module Workspace
         else
           start_from_text(reading.text, project_ref, definition, headless: headless, derived_branch: derived_branch, own_branch: branch, root: root, project_name: project, **shared)
         end
-        decision = {"workflow" => id, "source" => source, "kind" => reading.kind, "route" => route, "reason" => reason, "extracted" => reading.extracted}
+        decision = {"workflow" => id, "source" => source, "kind" => reading.kind, "route" => route, "reason" => reason, "extracted" => reading.extracted, "ref" => reading.ref&.input}
         row.merge("decision" => decision, "warnings" => Array(row["warnings"]) + warnings + pick_warnings)
       end
 

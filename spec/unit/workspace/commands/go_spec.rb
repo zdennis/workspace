@@ -202,7 +202,7 @@ RSpec.describe Workspace::Commands::Go do
 
       expect(picker).not_to have_received(:call)
       expect(workflow_start).to have_received(:call).with(id: "rpiv", prompt: "fix the bug", headless: false, inputs: {}, derived_branch: nil, own_branch: "item-1", dry_run: true, root: root, note: nil)
-      expect(row["decision"]["route"]).to eq("start")
+      expect(row["decision"]).to include("route" => "start", "ref" => nil)
     end
 
     it "refuses a protected branch" do
@@ -216,8 +216,9 @@ RSpec.describe Workspace::Commands::Go do
     end
 
     it "still answers a ref the text names, with the ref's own branch" do
-      command.call(argument: "fix PROJ-1 login", branch: "item-1")
+      row = command.call(argument: "fix PROJ-1 login", branch: "item-1")
 
+      expect(row["decision"]["ref"]).to eq("PROJ-1")
       expect(workflow_start).to have_received(:call).with(hash_including(ref: "PROJ-1"))
       expect(workflow_start).not_to have_received(:call).with(hash_including(own_branch: anything))
     end
@@ -608,7 +609,7 @@ RSpec.describe Workspace::Commands::Go do
       it "is the ticket once the ticket is found" do
         row = command.call(argument: "proj-1")
 
-        expect(row["decision"]).to include("kind" => "jira", "route" => "start")
+        expect(row["decision"]).to include("kind" => "jira", "route" => "start", "ref" => "PROJ-1", "extracted" => nil)
         expect(ticket_source).to have_received(:fetch).with(have_attributes(key: "PROJ-1", branch: "PROJ-1"), chdir: root)
         expect(workflow_start).to have_received(:call).with(hash_including(ref: "PROJ-1"))
       end
@@ -1880,7 +1881,7 @@ RSpec.describe Workspace::Commands::Go do
       dry = command.call(argument: "other", dry_run: true)
 
       expect(dry["decision"]).to eq(real["decision"])
-      expect(dry["decision"]).to eq("workflow" => "rpiv", "source" => "built_in", "kind" => "branch", "route" => "start", "reason" => "built in for branch", "extracted" => nil)
+      expect(dry["decision"]).to eq("workflow" => "rpiv", "source" => "built_in", "kind" => "branch", "route" => "start", "reason" => "built in for branch", "extracted" => nil, "ref" => "other")
     end
   end
 end
