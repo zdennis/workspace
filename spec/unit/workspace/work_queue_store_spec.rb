@@ -913,4 +913,178 @@ RSpec.describe Workspace::WorkQueueStore do
       end
     end
   end
+
+  describe "needs" do
+    let(:other_ids) { %w[feed0001 feed0002 beef0003 dddd4444 eeee5555].each }
+    let(:store) { described_class.new(path: path, history: history, clock: clock, id_generator: -> { other_ids.next }, max_items: max_items) }
+
+    def finish_entry(id, outcome: "succeeded", **extra)
+      history.append({"id" => id, "outcome" => outcome, "finished_at" => "2026-11-20T11:00:00.000Z"}.merge(extra))
+    end
+
+    def need(item, untill = "completed")
+      {"item" => item, "until" => untill}
+    end
+
+    it "stores the full id of a pending item with its list and task from the source" do
+      add({"workflow" => "a"}, source: {"list" => "export", "task" => "T1"})
+      item = add({"workflow" => "b"}, needs: [need("feed")]).then { |_, i| i }
+      expect(item["needs"]).to eq([{"item" => "feed0001", "until" => "completed", "list" => "export", "task" => "T1"}])
+      expect(store.snapshot["items"].last["needs"]).to eq(item["needs"])
+    end
+
+    it "leaves the key out without needs, so the snapshot shape is unchanged" do
+      add
+      expect(store.snapshot["items"].first).not_to have_key("needs")
+      add(needs: [])
+      expect(store.snapshot["items"].last).not_to have_key("needs")
+    end
+
+    it "finds a finished item and keeps its list and task" do
+      finish_entry("abcd9999", source: {"list" => "x", "task" => "T2"})
+      _, item = add(needs: [need("abcd", "merged")])
+      expect(item["needs"]).to eq([{"item" => "abcd9999", "until" => "merged", "list" => "x", "task" => "T2"}])
+    end
+
+    it "stores one item named twice once, merged winning" do
+      add
+      _, item = add(needs: [need("feed0001", "merged"), need("feed", "completed")])
+      expect(item["needs"]).to eq([{"item" => "feed0001", "until" => "merged"}])
+    end
+
+    it "takes a pending item and history entries of one id as one match" do
+      add
+      finish_entry("feed0001")
+      finish_entry("feed0001")
+      _, item = add(needs: [need("feed")])
+      expect(item["needs"].map { |n| n["item"] }).to eq(["feed0001"])
+    end
+
+    it "raises unknown_queue_item, naming finished items too" do
+      error = begin
+        add(needs: [need("zzzz")])
+      rescue Workspace::Error => e
+        e
+      end
+      expect(error.code).to eq("unknown_queue_item")
+      expect(error.message).to include("finished")
+      expect(order).to eq([])
+    end
+
+    it "raises ambiguous_queue_item across pending and finished ids" do
+      add
+      finish_entry("feed9999")
+      error = begin
+        add(needs: [need("feed")])
+      rescue Workspace::Error => e
+        e
+      end
+      expect(error.code).to eq("ambiguous_queue_item")
+      expect(error.details[:matches]).to eq(%w[feed0001 feed9999])
+    end
+
+    it "prefers an exact id over longer ones" do
+      add
+      finish_entry("feed0001a")
+      _, item = add(needs: [need("feed0001")])
+      expect(item["needs"].first["item"]).to eq("feed0001")
+    end
+
+    it "refuses an until that is not completed or merged" do
+      add
+      expect { add(needs: [need("feed", "soon")]) }.to raise_error(ArgumentError)
+    end
+
+    it "still answers :unchanged for a repeated dedupe key and keeps the stored needs" do
+      add
+      _, first = add(dedupe_key: "k", needs: [need("feed")])
+      result, same = add(dedupe_key: "k", needs: [])
+      expect(result).to eq(:unchanged)
+      expect(same["needs"]).to eq(first["needs"])
+    end
+
+    it "refuses a cycle and leaves the file as it was" do
+      add
+      store.transaction do |q|
+        q.items.first["needs"] = [{"item" => "feed0002", "until" => "completed"}]
+      end
+      before = File.read(path)
+      error = begin
+        add(needs: [need("feed0001")])
+      rescue Workspace::Error => e
+        e
+      end
+      expect(error.code).to eq("queue_needs_cycle")
+      expect(File.read(path)).to eq(before)
+    end
+
+    it "reads the history at most once per transaction and not for an add without needs" do
+      reads = []
+      counting = Class.new(Workspace::WorkQueueHistory) do
+        define_method(:entries) do |**options|
+          reads << options
+          super(**options)
+        end
+      end
+      counted = described_class.new(path: path, history: counting.new(path: history_path, clock: clock), clock: clock, id_generator: -> { other_ids.next })
+      counted.add(kind: "workflow", spec: {})
+      expect(reads).to eq([])
+      counted.transaction do |q|
+        2.times { q.add(kind: "workflow", spec: {}, needs: [need("feed0001")]) }
+      end
+      expect(reads).to eq([{prune: false}])
+    end
+
+    it "keeps needs through claim, requeue and into the history" do
+      needs = [{"item" => "feed0001", "until" => "completed"}]
+      add
+      _, item = add(needs: [need("feed")], worktree: true)
+      store.transaction { |q| q.claim_next(claimed_by: {"pid" => 1}, where: ->(i) { i["id"] == item["id"] }) }
+      expect(store.find(item["id"])).to include("state" => "starting", "needs" => needs)
+      store.transaction { |q| q.requeue(item["id"]) }
+      expect(store.find(item["id"])).to include("state" => "queued", "needs" => needs)
+      store.transaction { |q| q.finish(item["id"], outcome: "cancelled") }
+      expect(history.entries.last["needs"]).to eq(needs)
+    end
+
+    describe "Transaction#finished" do
+      it "gives history entries oldest first, then this transaction's" do
+        finish_entry("old00001")
+        add
+        add
+        seen = store.transaction do |q|
+          q.finish("feed0001", outcome: "succeeded")
+          q.finished.map { |e| e["id"] }
+        end
+        expect(seen).to eq(%w[old00001 feed0001])
+      end
+
+      it "lets a follower added after a finish in the same transaction find it" do
+        add
+        _, item = store.transaction do |q|
+          q.finish("feed0001", outcome: "succeeded")
+          q.add(kind: "workflow", spec: {}, needs: [need("feed0001")])
+        end
+        expect(item["needs"].first["item"]).to eq("feed0001")
+      end
+    end
+
+    describe "Transaction#meet" do
+      it "stamps met_at once and bumps the revision once" do
+        add
+        add(needs: [need("feed", "merged")])
+        stored = store.snapshot["items"].last["needs"]
+        revision = store.snapshot["revision"]
+        stamped = store.transaction { |q| q.meet(q.items.last["needs"]) }
+        expect(stamped.size).to eq(1)
+        snap = store.snapshot
+        expect(snap["items"].last["needs"].first["met_at"]).to eq("2026-11-20T12:00:00.000Z")
+        expect(snap["revision"]).to eq(revision + 1)
+        again = store.transaction { |q| q.meet(q.items.last["needs"]) }
+        expect(again).to eq([])
+        expect(store.snapshot["revision"]).to eq(revision + 1)
+        expect(stored.first).not_to have_key("met_at")
+      end
+    end
+  end
 end

@@ -108,10 +108,15 @@ module Workspace
       # @param source [Hash, nil] where the item came from, such as a task list; the key is left out when nil
       # @param worktree [Boolean] whether the item runs in a worktree of its own; the key is left out when false
       # @param base [String, nil] the ref that worktree starts from; the key is left out when nil
+      # @param needs [Array<Hash>] `{"item" => id or unique prefix, "until" => "completed" or "merged"}`, each
+      #   looked up over the pending items and the finished ones. The full id is stored, with `list` and `task` when
+      #   that item's `source` has both. One item named twice is stored once, `merged` winning. The key is left out
+      #   when there are none.
       # @return [Array(Symbol, Hash, Integer)] `:added` or `:unchanged`, the item and its position from 1
       # @raise [Workspace::Error] `queue_full`, `invalid_queue_target`, `unknown_queue_item`,
-      #   `ambiguous_queue_item` or `item_active` for a `before:` target that is not queued
-      def add(kind:, spec:, position: :bottom, headless: false, on_fail: "stop", dedupe_key: nil, added_by: nil, target: nil, source: nil, worktree: false, base: nil)
+      #   `ambiguous_queue_item`, `queue_needs_cycle` or `item_active` for a `before:` target that is not queued
+      # @raise [ArgumentError] for a need whose `until` is neither `completed` nor `merged`
+      def add(kind:, spec:, position: :bottom, headless: false, on_fail: "stop", dedupe_key: nil, added_by: nil, target: nil, source: nil, worktree: false, base: nil, needs: [])
         if dedupe_key
           same = items.find { |i| i["dedupe_key"] == dedupe_key }
           return [:unchanged, same, items.index(same) + 1] if same
@@ -125,6 +130,7 @@ module Workspace
           raise Workspace::Error.new("An item's target is \"any\" or the name of a workspace, not #{target.inspect}.",
             code: "invalid_queue_target", details: {target: target})
         end
+        stored = stored_needs(needs)
         item = {"id" => @store.unused_id(items), "kind" => kind, "spec" => spec, "headless" => headless,
                 "on_fail" => on_fail, "added_at" => @store.now, "added_by" => added_by,
                 "dedupe_key" => dedupe_key, "target" => target, "state" => "queued", "started_at" => nil,
@@ -132,9 +138,29 @@ module Workspace
         item["source"] = source if source
         item["worktree"] = true if worktree
         item["base"] = base if base
+        item["needs"] = stored if stored.any?
+        WorkQueueNeeds.check_cycle!(items, item) if stored.any?
         index = insertion_index(position)
         items.insert(index, item)
         [:added, item, index + 1]
+      end
+
+      # The finished entries a need may name: the history, then the items this transaction has finished. The history is
+      # read once, when first asked for, under the queue's lock.
+      #
+      # @return [Array<Hash>] oldest first
+      def finished
+        @history_entries ||= @store.history.entries(prune: false)
+        @history_entries + @pending
+      end
+
+      # Stamps `met_at` on needs a pass has proven. A need that has it keeps it.
+      #
+      # @param needs [Array<Hash>] the stored need Hashes of queued items, such as {WorkQueueNeeds#proven} gives
+      # @return [Array<Hash>] the needs that were stamped
+      def meet(needs)
+        stamp = @store.now
+        needs.reject { |need| need["met_at"] }.each { |need| need["met_at"] = stamp }
       end
 
       # Removes queued items, all or none.
@@ -418,6 +444,45 @@ module Workspace
       end
 
       private
+
+      def stored_needs(needs)
+        found = {}
+        needs.each do |need|
+          level = need["until"]
+          unless level == WorkQueueNeeds::COMPLETED || level == WorkQueueNeeds::MERGED
+            raise ArgumentError, "a need's until is completed or merged, not #{level.inspect}"
+          end
+          id, source = needed_item(need["item"])
+          entry = found[id] ||= {"item" => id, "until" => level}
+          entry["until"] = WorkQueueNeeds::MERGED if level == WorkQueueNeeds::MERGED
+          list, task = source&.values_at("list", "task")
+          if list && task
+            entry["list"] = list
+            entry["task"] = task
+          end
+        end
+        found.values
+      end
+
+      # The id and `source` of the one pending or finished item the prefix names. A pending item and entries of the
+      # same id are one match.
+      def needed_item(prefix)
+        entries = items + finished
+        found = prefix.to_s.empty? ? [] : entries.select { |i| i["id"].to_s.start_with?(prefix) }
+        ids = found.map { |i| i["id"] }.uniq
+        ids = [prefix] if ids.include?(prefix)
+        if ids.empty?
+          raise Workspace::Error.new("No queued or finished item has an id starting with #{prefix.inspect}.",
+            code: "unknown_queue_item", details: {id: prefix})
+        end
+        if ids.size > 1
+          raise Workspace::Error.new("#{prefix.inspect} starts more than one queued or finished item; give more of the id.",
+            code: "ambiguous_queue_item", details: {id: prefix, matches: ids})
+        end
+        id = ids.first
+        match = items.find { |i| i["id"] == id } || finished.reverse_each.find { |i| i["id"] == id }
+        [id, match["source"]]
+      end
 
       def activate(item, run_id)
         CLAIM_KEYS.each { |key| item.delete(key) }
