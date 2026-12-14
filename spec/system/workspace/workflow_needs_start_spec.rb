@@ -59,10 +59,15 @@ RSpec.describe "a workflow's needs, checked before anything is made" do
     Workspace::Commands::Workflow.new(lint: nil, catalog: catalog, engine: engine, status: status, store: store, panes: panes, files: nil, run_files: nil,
       process_tree: nil, lock_holder: nil, output: gate, error_output: err)
   end
+  let(:copy_files) { [] }
+  let(:start_file_copies) do
+    settings = CLITestHelpers::FakeProjectSettings.new(loader: ->(_) { {"start" => {"copy_files" => copy_files}} })
+    Workspace::StartFileCopies.new(config_resolver: Workspace::ConfigResolver.new(project_settings: settings))
+  end
   let(:real_start) do
     Workspace::Commands::Start.new(git: git, lineage: lineage, project_settings: CLITestHelpers::FakeProjectSettings.new, launch_command: instance_double(Workspace::Commands::Launch),
       project_config: instance_double(Workspace::ProjectConfig, existing_name: nil, create_worktree: "app.worktree-x", settle_worktree_name: "app.worktree-x", check_agent_kind!: nil),
-      which: ->(_) { false }, output: gate, input: StringIO.new, error_output: err)
+      start_file_copies: start_file_copies, which: ->(_) { false }, output: gate, input: StringIO.new, error_output: err)
   end
   let(:start) do
     instance_double(Workspace::Commands::Start).tap do |spy|
@@ -76,7 +81,7 @@ RSpec.describe "a workflow's needs, checked before anything is made" do
     Workspace::Commands::WorkflowStart.new(catalog: catalog, workflow_defaults: workflow_defaults, engine: engine, start_ref: start_ref, ticket_source: ticket_source, git: git,
       project_config: project_config, workflow_project: workflow_project, start: start, workflow: workflow, readiness: readiness, tmux: tmux,
       agent_commands: instance_double(Workspace::AgentCommands, detector: :detector, kind: "claude"), excludes: Workspace::GitExclude.new(git: git), ssh_hosts: ssh_hosts,
-      router: instance_double(Workspace::WorkflowRouter), new_checkout_commit: new_checkout_commit, start_file_copies: Workspace::StartFileCopies.new, output: gate)
+      router: instance_double(Workspace::WorkflowRouter), new_checkout_commit: new_checkout_commit, start_file_copies: start_file_copies, output: gate)
   end
 
   around do |example|
@@ -326,6 +331,40 @@ RSpec.describe "a workflow's needs, checked before anything is made" do
       expect(File.exist?(File.join(main, needed))).to be(false)
       expect(File.exist?(File.join(worktree, needed))).to be(true)
       expect(head(worktree)).to eq(tip)
+    end
+  end
+
+  describe "a needed file in the main checkout that is in no commit" do
+    let(:needed) { ".env" }
+    let(:argv) { ["go", "try the thing", "--workflow", "needy", "--base", "origin/main"] }
+
+    before { write(main, needed) }
+
+    context "when start.copy_files lists it" do
+      let(:copy_files) { [".env"] }
+
+      it "starts, and the new worktree holds the copy" do
+        worktree = expect_started(*argv)
+
+        expect(File.read(File.join(worktree, needed))).to eq(File.read(File.join(main, needed)))
+        expect { sh(worktree, "cat-file", "-e", "HEAD:#{needed}") }.to raise_error(/failed/)
+      end
+
+      it "refuses it when the main checkout has no such file to copy" do
+        File.delete(File.join(main, needed))
+
+        expect_file_missing(*argv, where: "origin/main")
+      end
+    end
+
+    context "when start.copy_files lists only another file" do
+      let(:copy_files) { [".env.local"] }
+
+      it "refuses it, judged against the base alone" do
+        write(main, ".env.local")
+
+        expect_file_missing(*argv, where: "origin/main")
+      end
     end
   end
 
