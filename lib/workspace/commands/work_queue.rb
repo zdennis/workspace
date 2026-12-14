@@ -555,7 +555,8 @@ module Workspace
       #
       # @param id [String] an id or unique prefix
       # @return [Hash] `"workspace"` or `"project"`, `"entry"` and `"next_actions"` (the command that adds it again, with a
-      #   `why` when it had to differ from the entry; none when `add` would refuse the item)
+      #   `why` when it had to differ from the entry; none when `add` would refuse the item, or with an
+      #   `add_again_unavailable` warning when the queue can't be read to tell)
       # @raise [Workspace::Error] `unknown_queue_item` or `ambiguous_queue_item`
       def history_show(id:, name: nil, project: nil)
         return project_history_show(id, project) if project
@@ -563,8 +564,8 @@ module Workspace
         workspace = found["workspace"]
         entry = @history_factory.call(workspace).find(id)
         @output.puts JSON.pretty_generate(entry)
-        again = add_again(entry, workspace, @store_factory.call(workspace), path: found["path"])
-        {"workspace" => workspace, "entry" => entry, "next_actions" => [again].compact, "warnings" => []}
+        owner = {"workspace" => workspace}
+        owner.merge("entry" => entry).merge(again_or_warning(entry, owner) { add_again(entry, workspace, @store_factory.call(workspace), path: found["path"]) })
       end
 
       # Removes history.
@@ -1299,7 +1300,18 @@ module Workspace
         store = @project_store_factory.call(proj.name)
         entry = store.history.find(id)
         @output.puts JSON.pretty_generate(entry)
-        {"project" => proj.name, "entry" => entry, "next_actions" => [add_again(entry, proj.name, store, project: proj)].compact, "warnings" => []}
+        owner = {"project" => proj.name}
+        owner.merge("entry" => entry).merge(again_or_warning(entry, owner) { add_again(entry, proj.name, store, project: proj) })
+      end
+
+      # The `next_actions` and `warnings` of a shown entry. The entry was read from the history, so a queue that can't be
+      # read costs only the command that adds it again: an `add_again_unavailable` warning, also printed.
+      def again_or_warning(entry, owner)
+        {"next_actions" => [yield].compact, "warnings" => []}
+      rescue Workspace::Error => e
+        message = "The command that adds item #{entry["id"]} again can't be worked out: #{e.message}"
+        @error_output.puts "Warning: #{message}"
+        {"next_actions" => [], "warnings" => [{"code" => "add_again_unavailable", **owner, "message" => message}]}
       end
 
       def read_queues(name, project)

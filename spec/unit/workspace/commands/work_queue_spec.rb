@@ -2355,6 +2355,48 @@ RSpec.describe Workspace::Commands::WorkQueue do
       expect(action["why"]).to include("--worktree")
     end
 
+    describe "when the queue file can't be read" do
+      def add_unstarted(history, **fields)
+        history.append({"id" => "hq", "kind" => "workflow", "spec" => {"workflow" => "rpiv"}, "outcome" => "cancelled", "finished_at" => now.iso8601(3)}.merge(fields.transform_keys(&:to_s)))
+      end
+
+      def expect_entry_with_warning(doc, queue, owner)
+        message = "The command that adds item hq again can't be worked out: The work queue #{queue.path} can't be read (it is not valid JSON); nothing was changed. Fix or move it aside and retry."
+        expect(doc).to include("entry" => include("id" => "hq"), "next_actions" => [], "warnings" => [{"code" => "add_again_unavailable", **owner, "message" => message}])
+        expect(output.string).to include('"id": "hq"')
+        expect(error_output.string).to eq("Warning: #{message}\n")
+      end
+
+      it "still shows a workspace's entry that has needs, with a warning in place of the add-again command" do
+        add_unstarted(history, needs: [{"item" => "h1", "until" => "completed"}])
+        File.write(store.path, "{not json")
+
+        expect_entry_with_warning(command.history_show(id: "hq"), store, {"workspace" => "api-w"})
+      end
+
+      it "still shows a project's entry, with a warning in place of the add-again command" do
+        add_unstarted(histories["api"])
+        File.write(project_stores["api"].path, "{not json")
+
+        expect_entry_with_warning(command.history_show(id: "hq", project: "api"), project_stores["api"], {"project" => "api"})
+      end
+
+      it "still offers the command for an entry whose command does not depend on the queue" do
+        File.write(store.path, "{not json")
+
+        expect(command.history_show(id: "h1")).to include("next_actions" => [include("action" => "work-queue add")], "warnings" => [])
+      end
+    end
+
+    it "shows an entry of a checkout on a detached HEAD" do
+      detached = Workspace::WorkspaceCheckout.new(git: instance_double(Workspace::Git, worktree_branch: nil),
+        project_config: instance_double(Workspace::ProjectConfig, project_root_for: "/repo/api-w"), project_detector: instance_double(Workspace::ProjectDetector, detect: "api-w"))
+      allow(checkout).to receive(:resolve) { |name, **options| detached.resolve(name, **options) }
+      allow(go).to receive(:in_place_checkout).and_return(nil)
+
+      expect(command.history_show(id: "h2")).to include("workspace" => "api-w", "entry" => include("id" => "h2"), "next_actions" => [include("args" => include("--worktree"))], "warnings" => [])
+    end
+
     it "clears before a date" do
       expect(command.history_clear(before: Time.utc(2026, 6, 1), yes: true).first).to include("outcome" => "cleared", "count" => 1)
       expect(history.entries.map { |e| e["id"] }).to eq(["h2"])
