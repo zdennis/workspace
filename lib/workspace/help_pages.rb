@@ -895,8 +895,8 @@ module Workspace
           "recorded, for a going or finished run. OK: the copy matches. CHANGED, MISSING, REPLACED: the copy no longer",
           "holds what was recorded, and the command exits 1. PRUNED: the run's evidence was removed on purpose (see",
           "`workflows.archive.keep_evidence`), so the copy is gone; that is not a mismatch and exits 0.",
-          "NOT COPIED, TOO LARGE: nothing was kept, which is not tampering. 'checkout copy differs' notes a prompt or check log edited since it was copied (a",
-          "cancelled check may legitimately differ). An attempt from before evidence existed is listed as having none.",
+          "NOT COPIED, TOO LARGE: nothing was kept, which is not tampering. 'checkout copy differs' notes a prompt or check log edited",
+          "since it was copied (a cancelled check may legitimately differ). An attempt from before evidence existed is listed as having none.",
           "History lines the run could not write (logged to event-errors.log) are reported on one line and in",
           "event_errors with --json; they change neither the result nor the exit code.",
           "Reads the run file, the evidence directory and the error log, and writes nothing.",
@@ -1043,7 +1043,7 @@ module Workspace
           "When reflection.md already exists the command prints its text and path and starts nothing; delete the file to reflect again.",
           "reflection.md and reflection.prompt.md live in the run's evidence directory, <state dir>/.workflows/evidence/RUN/ (the",
           "state dir is ~/.local/state/workspace unless XDG_STATE_HOME says otherwise). Nothing ever reads reflection.md into another",
-          "prompt, and it is removed with the run's evidence."
+          "prompt. Both files stay when the run's other evidence is pruned, and go when the run is (`workflows.archive.keep_runs`)."
         ],
         options: [
           ["--agent KIND", "The coding agent the pane runs: #{AGENT_KINDS} (default: the workspace's main agent)"],
@@ -1053,6 +1053,33 @@ module Workspace
           ["workspace workflow learn reflect wr_261117195535omsd", "start a reflection pane on a finished run, or print the one already written"],
           ["workspace workflow learn reflect wr_261117195535omsd --agent claude", "choose the agent kind instead of the workspace's main agent"],
           ["workspace workflow learn reflect wr_261117195535omsd --agent codex --json", "for a script: the pane id and the path the agent will write"]
+        ]
+      },
+      "learn backfill" => {
+        usage: ["workflow learn backfill [--json]"],
+        summary: "Give every archived run that has none a line in the permanent runs summary file",
+        about: [
+          "Reads every archived run and, for each one the runs summary file (<state dir>/.workflows/runs-summary.jsonl) holds no",
+          "readable line for, builds the line and adds them all in one append. Takes no RUN. It deletes nothing, and a second run",
+          "adds nothing. A damaged line is never taken as proof, so a run with only a damaged line counts as failed, since the",
+          "file will not take a second line for that id. Lines added here carry no workspace version, because the version that",
+          "ran them is unknown. `workspace self-update` runs this as its last step.",
+          "",
+          "It prints four counts that add up to the archived runs: added (lines written now), present (runs that already had a",
+          "readable line), unreadable (archived files that are not readable runs, so no line can be built) and failed (runs whose",
+          "line could not be built or written). The runs behind the last two are named. With --json the document holds",
+          "schema_version, ok, status (ok or partial), the four counts, unsummarised (the ids of those runs) and path.",
+          "",
+          "Exit codes: 0 when every archived run has a line, 3 when some could not be summarised (unreadable or failed above 0),",
+          "1 for a usage error or when the summary file cannot be written (the error says why; no partial result is printed)."
+        ],
+        options: [
+          JSON_OPT
+        ],
+        examples: [
+          ["workspace workflow learn backfill", "add the missing summary lines and say how many runs were added, already there or not summarised"],
+          ["workspace workflow learn backfill --json", "for a script: the counts, the status and the summary file's path"],
+          ["workspace workflow learn backfill --json | jq .status", "ok when every run has a line, partial when some could not be summarised"]
         ]
       },
       "sweep" => {

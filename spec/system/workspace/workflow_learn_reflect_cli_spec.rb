@@ -25,8 +25,8 @@ RSpec.describe "workspace workflow learn reflect through bin/workspace" do
     expect(status.exitstatus).to eq(1)
   end
 
-  it "shows the page for `learn --help`" do
-    out, _err, status = workspace("workflow", "learn", "--help")
+  it "shows the page for `learn reflect --help`" do
+    out, _err, status = workspace("workflow", "learn", "reflect", "--help")
 
     expect(out).to start_with("Usage: workspace workflow learn reflect RUN [--agent KIND] [--json]")
     expect(status.exitstatus).to eq(0)

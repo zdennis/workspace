@@ -54,7 +54,7 @@ module HelpExamplesSpec
     "ui", "ui open", "ui open task", "ui open notes", "ui open inbox", "ui status",
     "wait-until-content", "whereis", "work",
     "workflow", "workflow list", "workflow show", "workflow graph", "workflow validate", "workflow add", "workflow update", "workflow remove", "workflow edit", "workflow install", "workflow uninstall",
-    "workflow run", "workflow render", "workflow check", "workflow simulate", "workflow start", "workflow status", "workflow events", "workflow files", "workflow attempts", "workflow trace", "workflow audit", "workflow stats", "workflow compare", "workflow insights", "workflow learn", "workflow learn reflect", "workflow sweep", "workflow recover", "workflow resume",
+    "workflow run", "workflow render", "workflow check", "workflow simulate", "workflow start", "workflow status", "workflow events", "workflow files", "workflow attempts", "workflow trace", "workflow audit", "workflow stats", "workflow compare", "workflow insights", "workflow learn backfill", "workflow learn reflect", "workflow sweep", "workflow recover", "workflow resume",
     "workflow cancel", "workflow pause", "workflow unpause", "workflow approve", "workflow reject", "workflow advance",
     "work-queue", "work-queue add", "work-queue list", "work-queue show", "work-queue active", "work-queue rm", "work-queue move",
     "work-queue cancel", "work-queue enable", "work-queue disable", "work-queue resume", "work-queue skip", "work-queue advance",

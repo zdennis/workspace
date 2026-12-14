@@ -50,7 +50,7 @@ RSpec.describe "help pages end with examples" do
     {
       "daemon" => Workspace::CLI::Agent::DAEMON_SUBCOMMANDS,
       "library" => Workspace::CLI::LIBRARY_SUBCOMMANDS,
-      "workflow" => Workspace::CLI::Workflow::SUBCOMMANDS
+      "workflow" => Workspace::CLI::Workflow::SUBCOMMANDS - ["learn"] # its verbs are `learn reflect` and `learn backfill`
     }.each do |command, verbs|
       expect(verbs - pages.filter_map { |p| p.delete_prefix("#{command} ") if p.start_with?("#{command} ") }).to eq([])
     end

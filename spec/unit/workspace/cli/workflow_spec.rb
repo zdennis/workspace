@@ -577,11 +577,11 @@ RSpec.describe Workspace::CLI::Workflow do
     end
 
     it "needs a verb" do
-      expect { run("learn", workflow_reflect_command: reflect) }.to raise_error(Workspace::UsageError, "workflow learn needs a verb: reflect (see `workspace workflow learn reflect --help`).")
+      expect { run("learn", workflow_reflect_command: reflect) }.to raise_error(Workspace::UsageError, "workflow learn needs a verb: reflect or backfill (see `workspace workflow learn reflect --help`).")
     end
 
     it "refuses an unknown verb" do
-      expect { run("learn", "ponder", "wr_1", workflow_reflect_command: reflect) }.to raise_error(Workspace::UsageError, "Unknown workflow learn verb: ponder. Run 'workspace workflow learn --help'.")
+      expect { run("learn", "ponder", "wr_1", workflow_reflect_command: reflect) }.to raise_error(Workspace::UsageError, "Unknown workflow learn verb: ponder. Use reflect or backfill (see `workspace workflow learn reflect --help`).")
     end
 
     it "needs a RUN id" do
@@ -611,7 +611,54 @@ RSpec.describe Workspace::CLI::Workflow do
     end
 
     it "points an extra argument at the learn page" do
-      expect { run("learn", "reflect", "wr_1", "extra", workflow_reflect_command: reflect) }.to raise_error(Workspace::UsageError, "Unexpected argument: extra. Run 'workspace workflow learn --help'.")
+      expect { run("learn", "reflect", "wr_1", "extra", workflow_reflect_command: reflect) }.to raise_error(Workspace::UsageError, "Unexpected argument: extra. Run 'workspace workflow learn reflect --help'.")
+    end
+  end
+
+  describe "workflow learn backfill" do
+    let(:command) { double("workflow command") }
+    let(:counts) { {exit_code: 0, status: "ok", added: 1, present: 2, unreadable: 0, failed: 0, path: "/s/runs-summary.jsonl"} }
+
+    before { allow(command).to receive(:backfill_summaries).and_return(counts) }
+
+    it "passes json to the command and exits normally when every run has a line" do
+      expect(run("learn", "backfill", "--json", workflow_command: command)).to be_nil
+
+      expect(command).to have_received(:backfill_summaries).with(json: true)
+    end
+
+    it "passes json false by default" do
+      run("learn", "backfill", workflow_command: command)
+
+      expect(command).to have_received(:backfill_summaries).with(json: false)
+    end
+
+    it "exits with the command's code when some runs could not be summarised" do
+      allow(command).to receive(:backfill_summaries).and_return(counts.merge(exit_code: 3, status: "partial", failed: 1))
+
+      expect(run("learn", "backfill", workflow_command: command)).to eq(3)
+    end
+
+    it "takes no RUN, even when a run would be the default" do
+      expect { run("learn", "backfill", "wr_1", workflow_command: command) }.to raise_error(Workspace::UsageError, "workflow learn backfill takes no RUN; it looks at every archived run.")
+      expect(command).not_to have_received(:backfill_summaries)
+    end
+
+    it "refuses every flag but --json, and --agent" do
+      expect { run("learn", "backfill", "--dry-run", workflow_command: command) }.to raise_error(Workspace::UsageError, /workflow learn backfill takes only --json \(not --dry-run\)\. Run 'workspace workflow learn backfill --help'/)
+      expect { run("learn", "backfill", "--agent", "codex", workflow_command: command) }.to raise_error(Workspace::UsageError, /--agent is for `workflow learn reflect RUN`/)
+      expect(command).not_to have_received(:backfill_summaries)
+    end
+
+    it "refuses a RUN, and points a second argument at its help page" do
+      expect { run("learn", "backfill", "one", "two", workflow_command: command) }.to raise_error(Workspace::UsageError, /takes no RUN/)
+      expect { run("learn", "backfill", "extra", workflow_command: command) }.to raise_error(Workspace::UsageError, "workflow learn backfill takes no RUN; it looks at every archived run.")
+    end
+
+    it "gives a usage error as an envelope under --json" do
+      run("learn", "backfill", "wr_1", "--json", workflow_command: command)
+
+      expect(JSON.parse(out.string)).to include("ok" => false, "code" => "usage")
     end
   end
 

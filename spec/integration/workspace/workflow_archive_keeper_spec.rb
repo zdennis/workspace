@@ -316,4 +316,72 @@ RSpec.describe Workspace::WorkflowArchiveKeeper do
     expect(archived).to include("wr_going.json")
     expect(summary_log.ids).not_to include("wr_going")
   end
+
+  describe "#backfill" do
+    it "adds a line, with no workspace version, for each archived run that has none, and a second pass adds nothing" do
+      archive("wr_1", 300, summary: false)
+      archive("wr_2", 200, summary: false)
+      archive("wr_3", 100)
+
+      expect(keeper.backfill).to eq(added: 2, present: 1, unreadable: 0, failed: 0, unsummarised: [])
+      expect(summary_log.ids).to contain_exactly("wr_1", "wr_2", "wr_3")
+      expect(summary_log.entries(["wr_1"]).first).to include("workspace_version" => nil, "workflow" => "rpiv")
+      expect(summary_log.entries(["wr_3"]).first["workspace_version"]).to be_nil
+      before = File.binread(summary_path)
+
+      expect(keeper.backfill).to eq(added: 0, present: 3, unreadable: 0, failed: 0, unsummarised: [])
+      expect(File.binread(summary_path)).to eq(before)
+      expect(archived).to include("wr_1.json", "wr_2.json", "wr_3.json")
+    end
+
+    it "counts an archived file that is not a run as unreadable and does not summarise it" do
+      archive("wr_1", 200, summary: false)
+      File.write(File.join(archive_dir, "wr_2.json"), "{not json")
+
+      expect(keeper.backfill).to eq(added: 1, present: 0, unreadable: 1, failed: 0, unsummarised: ["wr_2"])
+      expect(summary_log.ids).to eq(["wr_1"])
+    end
+
+    it "counts a run whose id holds only a damaged line as failed, since the log will not take a second line for it" do
+      archive("wr_1", 200, summary: false)
+      File.write(summary_path, %({"id":"wr_1","oops\n))
+
+      expect(keeper.backfill).to eq(added: 0, present: 0, unreadable: 0, failed: 1, unsummarised: ["wr_1"])
+      expect(File.read(summary_path)).to eq(%({"id":"wr_1","oops\n))
+    end
+
+    it "counts a run whose line can't be built as failed" do
+      archive("wr_1", 200, summary: false)
+      allow(loader).to receive(:resumes).and_raise(Workspace::Error.new("no history"))
+
+      expect(keeper.backfill).to eq(added: 0, present: 0, unreadable: 0, failed: 1, unsummarised: ["wr_1"])
+    end
+
+    it "raises with the reason and the path when the summary file can't be written" do
+      archive("wr_1", 200, summary: false)
+      allow(summary_log).to receive(:add).and_raise(Errno::ENOSPC)
+
+      expect { keeper.backfill }.to raise_error(Workspace::Error, /could not read or write #{Regexp.escape(summary_path)} \(No space left on device/)
+    end
+
+    it "raises with the reason when the summary file can't be read" do
+      archive("wr_1", 200, summary: false)
+      FileUtils.mkdir_p(summary_path)
+
+      expect { keeper.backfill }.to raise_error(Workspace::Error, /could not read or write #{Regexp.escape(summary_path)}/)
+    end
+
+    it "has counts that add up to the archived runs and deletes nothing" do
+      archive("wr_1", 400, summary: false)
+      archive("wr_2", 300)
+      archive("wr_3", 200, summary: false)
+      File.write(File.join(archive_dir, "wr_4.json"), "")
+      limits_before = archived
+
+      counts = keeper.backfill
+
+      expect(counts).to eq(added: 2, present: 1, unreadable: 1, failed: 0, unsummarised: ["wr_4"])
+      expect(archived).to eq(limits_before)
+    end
+  end
 end

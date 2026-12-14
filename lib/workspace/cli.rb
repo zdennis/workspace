@@ -620,7 +620,7 @@ module Workspace
           report-run-status  Internal: write run result for --wait (called by shell wrapper)
           hooks           Remove workspace's hooks from a coding agent's settings (hooks uninstall)
           session-event   Forward one agent hook event to its daemon (installed by init)
-          self-update     Restart agent daemons, then re-install library and workflow sources, to match the installed version
+          self-update     Restart agent daemons, then refresh library and workflow sources and run summaries, to match the installed version
           shell-init      Print shell functions (wf) to load from your shell rc file
           review          Show a workspace's finished work for review, or list the ones ready
           sessions        Show coding-agent sessions and sub-agents in a workspace
@@ -4636,7 +4636,8 @@ module Workspace
         opts.separator ""
         opts.separator "Bring the running system in line with the installed binary, in this order:"
         opts.separator "restart every agent daemon, re-install the library sources, re-install the"
-        opts.separator "workflow sources. A failed step does not stop the next; the command exits"
+        opts.separator "workflow sources, then add a summary line for every archived workflow run that has"
+        opts.separator "none (`workflow learn backfill`). A failed step does not stop the next; the command exits"
         opts.separator "non-zero when any step failed (3 when only some did, with --json)."
         opts.separator ""
         opts.on("--json", "Print one JSON action document with a row per step") { options[:json] = true }

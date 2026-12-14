@@ -11,6 +11,9 @@ module Workspace
     ID_AT_START = /\A\{"id":"([^"\\]+)"/
     private_constant :FILE_MODE, :ID_AT_START
 
+    # @return [String] the `.jsonl` file
+    attr_reader :path
+
     # @param path [String] the `.jsonl` file; its lock is `<path>.lock`
     def initialize(path:)
       @path = path

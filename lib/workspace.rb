@@ -1302,6 +1302,7 @@ module Workspace
       Commands::Workflow.new(
         watch_loop: watch_loop,
         infra_retry: workflow_infra_retry,
+        archive_keeper: workflow_archive_keeper,
         source_installer: workflow_source_installer,
         workflow_config: workflow_config,
         branch_inputs: branch_inputs,

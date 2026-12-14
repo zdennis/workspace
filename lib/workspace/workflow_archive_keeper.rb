@@ -40,6 +40,37 @@ module Workspace
       nil
     end
 
+    # Builds the summary line of every archived run that has none and adds them in one append. A line counts as
+    # present only when it parses: a damaged line is never proof, and a run whose id has only a damaged line can't
+    # be added, so it counts as failed. The lines carry no workspace version, since the version that ran them is
+    # unknown. Nothing is deleted.
+    #
+    # @return [Hash{Symbol=>Object}] `added`, `present`, `unreadable` (archived files that are not runs) and
+    #   `failed` (runs whose line could not be built or written); they add up to the archived runs;
+    #   and `unsummarised`, the ids behind the last two
+    # @raise [Workspace::Error] when the summary file can't be read or written
+    def backfill
+      @warned = []
+      ids = @store.archived_ids_by_age
+      before = parsed(ids).keys
+      todo = ids - before
+      runs = todo.filter_map { |id| stored_run(id) }
+      lines = runs.filter_map { |run| backfill_line(run) }
+      added = @summary_log.add(lines)
+      after = lines.empty? ? [] : parsed(lines.map { |line| line["id"] }).keys
+      landed = lines.map { |line| line["id"] }.select { |id| after.include?(id) }
+      fresh = added & landed
+      {added: fresh.size, present: before.size + landed.size - fresh.size, unreadable: todo.size - runs.size,
+       failed: runs.size - landed.size, unsummarised: todo - landed}
+    rescue SystemCallError, IOError => e
+      raise Workspace::Error.new("could not read or write #{@summary_log.path} (#{e.message})")
+    end
+
+    # @return [String] the summary file's path
+    def summary_path
+      @summary_log.path
+    end
+
     private
 
     def append_summary(run)
@@ -48,8 +79,14 @@ module Workspace
       warn_log_problem("could not write the summary of run #{run.id} (#{e.message})")
     end
 
-    def summary_of(run)
-      WorkflowRunSummary.build(run, resumes: @loader.resumes(run), workspace_version: @workspace_version)
+    def summary_of(run, workspace_version: @workspace_version)
+      WorkflowRunSummary.build(run, resumes: @loader.resumes(run), workspace_version: workspace_version)
+    end
+
+    def backfill_line(run)
+      summary_of(run, workspace_version: nil)
+    rescue
+      nil
     end
 
     def read_limits

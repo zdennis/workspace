@@ -6329,4 +6329,58 @@ RSpec.describe Workspace::Commands::Workflow do
       }
     end
   end
+  describe "#backfill_summaries" do
+    let(:keeper) { instance_double(Workspace::WorkflowArchiveKeeper, summary_path: "/state/.workflows/runs-summary.jsonl") }
+    let(:backfill_command) do
+      described_class.new(lint: nil, catalog: catalog, engine: engine, status: status, store: store, panes: panes, files: nil, run_files: nil, archive_keeper: keeper, process_tree: process_tree, lock_holder: lock_holder, output: output)
+    end
+
+    it "prints the counts and the path, and exits 0 when every run has a line" do
+      allow(keeper).to receive(:backfill).and_return(added: 3, present: 5, unreadable: 0, failed: 0, unsummarised: [])
+
+      result = backfill_command.backfill_summaries
+
+      expect(output.string).to eq("Run summaries: 3 added, 5 already there. File: /state/.workflows/runs-summary.jsonl\n")
+      expect(result).to include(exit_code: 0, status: "ok", added: 3, present: 5)
+    end
+
+    it "says in plain words what could not be summarised, and exits 3" do
+      allow(keeper).to receive(:backfill).and_return(added: 0, present: 1, unreadable: 2, failed: 1, unsummarised: %w[wr_1 wr_2 wr_3])
+
+      result = backfill_command.backfill_summaries
+
+      expect(output.string).to include("2 finished runs could not be read, so they have no summary line.")
+      expect(output.string).to include("1 finished run could not be summarised: the line could not be built, or only a damaged line is in the file.")
+      expect(output.string).to include("Not summarised: wr_1, wr_2, wr_3\n")
+      expect(result).to include(exit_code: 3, status: "partial")
+    end
+
+    it "names the first five runs that could not be summarised and counts the rest" do
+      allow(keeper).to receive(:backfill).and_return(added: 0, present: 0, unreadable: 7, failed: 0, unsummarised: (1..7).map { |n| "wr_#{n}" })
+
+      backfill_command.backfill_summaries
+
+      expect(output.string).to include("Not summarised: wr_1, wr_2, wr_3, wr_4, wr_5 and 2 more (--json lists them all)\n")
+    end
+
+    it "prints one document with the counts, the status and the path under --json" do
+      allow(keeper).to receive(:backfill).and_return(added: 0, present: 1, unreadable: 0, failed: 1, unsummarised: ["wr_1"])
+
+      backfill_command.backfill_summaries(json: true)
+
+      expect(JSON.parse(output.string)).to eq("schema_version" => 1, "ok" => true, "status" => "partial", "added" => 0, "present" => 1,
+        "unreadable" => 0, "failed" => 1, "unsummarised" => ["wr_1"], "path" => "/state/.workflows/runs-summary.jsonl")
+    end
+
+    it "lets the error of an unwritable file through, and prints nothing" do
+      allow(keeper).to receive(:backfill).and_raise(Workspace::Error, "could not write /x (denied)")
+
+      expect { backfill_command.backfill_summaries }.to raise_error(Workspace::Error, "could not write /x (denied)")
+      expect(output.string).to eq("")
+    end
+
+    it "says so when no keeper was wired" do
+      expect { command.backfill_summaries }.to raise_error(Workspace::Error, /no archive keeper was wired/)
+    end
+  end
 end

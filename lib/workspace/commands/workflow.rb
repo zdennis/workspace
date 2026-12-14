@@ -65,7 +65,7 @@ module Workspace
       # @param input [IO] read for `validate -` and `add ID -`
       # @param error_output [IO] gets the problems `show --source` finds in a file's text
       # @param env [Hash] the environment; a non-empty `NO_COLOR` turns graph color off
-      def initialize(lint:, catalog:, engine:, status:, store:, panes:, files:, run_files:, process_tree:, lock_holder:, workspace_facts: nil, attempts: nil, trace: nil, downtime: nil, audit: nil, sweep: nil, recover: nil, sweep_actions: nil, schedule: nil, needs_me: nil, branch_inputs: nil, stats: nil, compare: nil, insights: nil, step_check: nil, simulator: nil, expect_fail: nil, check_ids: nil, source_installer: nil, workflow_config: nil, infra_retry: nil, graph_renderers: DEFAULT_GRAPH_RENDERERS, pid: Process.pid,
+      def initialize(lint:, catalog:, engine:, status:, store:, panes:, files:, run_files:, process_tree:, lock_holder:, workspace_facts: nil, attempts: nil, trace: nil, downtime: nil, audit: nil, sweep: nil, recover: nil, sweep_actions: nil, schedule: nil, needs_me: nil, branch_inputs: nil, stats: nil, compare: nil, insights: nil, step_check: nil, simulator: nil, expect_fail: nil, check_ids: nil, source_installer: nil, workflow_config: nil, infra_retry: nil, archive_keeper: nil, graph_renderers: DEFAULT_GRAPH_RENDERERS, pid: Process.pid,
         clock: -> { Time.now }, columns: -> { ENV.fetch("COLUMNS", "100").to_i }, sleeper: ->(seconds) { sleep(seconds) }, watch_loop: nil, output: $stdout, input: $stdin, error_output: $stderr, env: ENV)
         @process_tree = process_tree
         @lock_holder = lock_holder
@@ -94,6 +94,7 @@ module Workspace
         @source_installer = source_installer
         @workflow_config = workflow_config
         @infra_retry = infra_retry
+        @archive_keeper = archive_keeper
         @graph_renderers = graph_renderers
         @engine = engine
         @status = status
@@ -889,6 +890,27 @@ module Workspace
           print_audit(run, step, result, event_errors)
         end
         {exit_code: result["clean"] ? 0 : 1}
+      end
+
+      # `workflow learn backfill`: gives every archived run that has none a line in the runs summary file, and
+      # deletes nothing. Prints the counts, or one JSON document.
+      #
+      # @param json [Boolean]
+      # @return [Hash{Symbol=>Object}] `exit_code` (3 when a run could not be summarised), `status` (`ok` or `partial`),
+      #   `added`, `present`, `unreadable`, `failed`, `unsummarised` (run ids) and `path`
+      # @raise [Workspace::Error] when the summary file can't be written
+      def backfill_summaries(json: false)
+        raise Workspace::Error, "workflow learn backfill is not available: no archive keeper was wired" unless @archive_keeper
+        counts = @archive_keeper.backfill
+        path = @archive_keeper.summary_path
+        partial = counts[:unreadable].positive? || counts[:failed].positive?
+        status = partial ? "partial" : "ok"
+        if json
+          document({"status" => status}.merge(counts.transform_keys(&:to_s)).merge("path" => path))
+        else
+          print_backfill(counts, path)
+        end
+        {exit_code: partial ? 3 : 0, status: status, path: path, **counts}
       end
 
       # One pass over the runs still going (see {Workspace::WorkflowSweep}): records the ones whose pane or
@@ -2266,6 +2288,18 @@ module Workspace
           since = page["next_since"]
         end
         [events, warnings]
+      end
+
+      def some_ids(ids)
+        ids.first(5).join(", ") + ((ids.size > 5) ? " and #{ids.size - 5} more (--json lists them all)" : "")
+      end
+
+      def print_backfill(counts, path)
+        runs = ->(count) { "#{count} finished #{(count == 1) ? "run" : "runs"}" }
+        @output.puts "Run summaries: #{counts[:added]} added, #{counts[:present]} already there. File: #{TerminalText.escape(path)}"
+        @output.puts "#{runs.call(counts[:unreadable]).capitalize} could not be read, so #{(counts[:unreadable] == 1) ? "it has" : "they have"} no summary line." if counts[:unreadable].positive?
+        @output.puts "#{runs.call(counts[:failed]).capitalize} could not be summarised: the line could not be built, or only a damaged line is in the file." if counts[:failed].positive?
+        @output.puts "Not summarised: #{some_ids(counts[:unsummarised])}" if counts[:unsummarised].any?
       end
 
       def document(body)
