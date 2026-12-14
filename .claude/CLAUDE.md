@@ -306,6 +306,7 @@ New per-file detail goes there, never here.
 - `lib/workspace/bundle_yaml.rb` — Reads a bundle's YAML text, refusing what YAML readers disagree on.
 - `lib/workspace/bundle_manifest.rb` — Parses `bundle.yml`: id, version, needs and description.
 - `lib/workspace/bundle_contents.rb` — Refuses what a bundle may never install: hooks, loosened permissions, agent settings files, links.
+- `lib/workspace/bundle_fetcher.rb` — Copies a whole bundle, from GitHub at one commit or a local directory, into a staging directory.
 - `lib/workspace/bundle_commands.rb` — Lists every command a bundle holds, by place, and what changed between two lists.
 - `lib/workspace/bundle_settings.rb` — Pure merge and undo of a bundle's settings in one project's settings.
 

@@ -6,9 +6,9 @@ require "timeout"
 module Workspace
   # The `gh api` mechanics a fetcher of a GitHub-hosted source shares, whatever the source holds:
   # the injected runner with its time limit, the `/tree/` split resolution, the contents endpoint,
-  # raw file reads, directory listings and the manifest shape. What a source's files are, which of
-  # them to keep and where they go stay with the fetcher (`WorkflowSourceFetcher`,
-  # `LibrarySourceFetcher`). Credentials stay with `gh`; none is read here.
+  # raw file reads, directory and whole-tree listings and the manifest shape. What a source's files
+  # are, which of them to keep and where they go stay with the fetcher (`WorkflowSourceFetcher`,
+  # `LibrarySourceFetcher`, `BundleFetcher`). Credentials stay with `gh`; none is read here.
   class GithubSourceClient
     # Seconds one `gh` call may take.
     DEFAULT_TIMEOUT = 30.0
@@ -17,6 +17,9 @@ module Workspace
     MANIFEST = "manifest.json".freeze
 
     RAW_ACCEPT = "Accept: application/vnd.github.raw".freeze
+
+    # The largest file the raw media type serves.
+    RAW_MAX_BYTES = 100 * 1024 * 1024
 
     SHA_ACCEPT = "Accept: application/vnd.github.sha".freeze
 
@@ -81,8 +84,26 @@ module Workspace
       raise failed(entry, "gh returned an unreadable directory listing", nil)
     end
 
+    # Lists everything below the directory of +parsed+ in one call, at its commit.
+    #
+    # @param parsed [WorkflowSource::Parsed] a split {#resolve} gave, with its +commit+
+    # @return [Array<Hash>] GitHub's entries: `path` (relative to the directory), `mode` (`100755` is executable,
+    #   `120000` a link), `type` (`blob`, `tree`, or `commit` for a submodule) and, for a blob, `size`
+    # @raise [Workspace::Error] `<kind>_source_failed`, also when GitHub cut the listing short
+    def tree(entry, parsed)
+      object = ERB::Util.url_encode("#{parsed.commit}:#{parsed.path}")
+      doc = JSON.parse(gh(entry, ["gh", "api", "repos/#{parsed.owner}/#{parsed.repo}/git/trees/#{object}?recursive=1"]))
+      entries = doc["tree"] if doc.is_a?(Hash)
+      raise failed(entry, "gh returned an unreadable file listing", nil) unless entries.is_a?(Array) && entries.all? { |each| each.is_a?(Hash) && each["path"].is_a?(String) }
+      raise failed(entry, "#{parsed.path} holds too many files for GitHub to list in full", nil) unless doc["truncated"] == false
+
+      entries
+    rescue JSON::ParserError
+      raise failed(entry, "gh returned an unreadable file listing", nil)
+    end
+
     # @param path [String] a file's path inside the repository
-    # @return [String] the file's text
+    # @return [String] the file's bytes, unchanged, whatever its encoding says
     def raw(entry, parsed, path)
       gh(entry, ["gh", "api", "-H", RAW_ACCEPT, endpoint(parsed, path)])
     end

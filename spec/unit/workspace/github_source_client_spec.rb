@@ -98,6 +98,33 @@ RSpec.describe Workspace::GithubSourceClient do
     end
   end
 
+  describe "#tree" do
+    let(:endpoint) { "repos/acme/widgets/git/trees/#{commit}%3Aa%20b%2Fwf?recursive=1" }
+    let(:parsed) { Workspace::WorkflowSource::Parsed.new(kind: :github, owner: "acme", repo: "widgets", path: "a b/wf", commit: commit) }
+
+    it "lists the directory at the commit in one call" do
+      entries = [{"path" => "x.yml", "mode" => "100644", "type" => "blob", "size" => 3}]
+      replies[endpoint] = [JSON.generate("tree" => entries, "truncated" => false), "", true]
+
+      expect(client.tree(entry, parsed)).to eq(entries)
+      expect(calls).to eq([["gh", "api", endpoint]])
+    end
+
+    it "refuses a listing GitHub cut short" do
+      replies[endpoint] = [JSON.generate("tree" => [], "truncated" => true), "", true]
+
+      expect { client.tree(entry, parsed) }.to raise_error(Workspace::Error, /too many files/) { |e| expect(e.code).to eq("workflow_source_failed") }
+    end
+
+    ["<html>", "[]", "{}", '{"tree":[1],"truncated":false}', '{"tree":[{"mode":"100644"}],"truncated":false}'].each do |reply|
+      it "refuses the reply #{reply}" do
+        replies[endpoint] = [reply, "", true]
+
+        expect { client.tree(entry, parsed) }.to raise_error(Workspace::Error, /unreadable file listing/)
+      end
+    end
+  end
+
   describe "#manifest" do
     it "holds the ref as typed and the commit" do
       parsed, = client.resolve(entry, parse(entry)) { |candidate| candidate }

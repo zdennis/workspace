@@ -6,6 +6,16 @@ RSpec.describe Workspace::TimedProcess do
     expect(described_class.run(["sh", "-c", "echo out; echo err >&2"], chdir: Dir.pwd, timeout: 5)).to eq(["out\n", "err\n", true])
   end
 
+  it "keeps every byte of output that is not text" do
+    Dir.mktmpdir do |dir|
+      bytes = (0..255).to_a.pack("C*") * 1000
+      File.binwrite(File.join(dir, "image"), bytes)
+      out, = described_class.run(["cat", "image"], chdir: dir, timeout: 5)
+
+      expect(out.b).to eq(bytes)
+    end
+  end
+
   it "reports a failing command as not successful" do
     expect(described_class.run(["sh", "-c", "exit 3"], chdir: Dir.pwd, timeout: 5).last).to be(false)
   end

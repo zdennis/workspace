@@ -44,6 +44,12 @@ A bundle is one directory of workflow definitions, library entries and project d
   - The text is the command as written. A number or boolean is its printed form, which is what the settings' readers run. No command is written as a list or a mapping, so one raises.
   - `bundle_invalid` for whatever it can't list for certain: a file that can't be read, steps of another shape, a step id that isn't one, text that isn't UTF-8, or two commands at one place. It never leaves such a thing out.
   - Not listed: prompts, plays, skills and agents, with the scripts in a skill. They are text the person trusts. A listed command that runs such a script doesn't change when the script does.
+- `lib/workspace/bundle_fetcher.rb` — `BundleFetcher#fetch(source, into:, working_dir:) { |dir| }` copies one bundle into a directory the caller owns and answers `dir`, `source`, `ref` and `commit`. It copies `bundle.yml`, `workflows/`, `library/` and `project-defaults/`, every file of them with its bytes and whether its owner can execute it, and leaves out everything else at the top, and `.DS_Store` files.
+  - It writes `bundle.yml` first and yields, so the caller can parse it, check the needs and stop the fetch by raising. Only the list of files has been read by then. A bundle without a `bundle.yml` yields too, and `BundleManifest.load` refuses it.
+  - A GitHub source is read by `GithubSourceClient`: one commit lookup, one listing of the whole directory, then one raw read per file, all at that commit. `source` is as given. GitHub gives no file over 100 MB, so a larger one is refused from the listing.
+  - A local source is copied, never used in place. One that starts with `.` or `..` starts from `working_dir`, and `source` is the absolute path. The directory itself may be reached through a link; nothing inside it may be one.
+  - Before it writes anything it refuses, in `details.problems` as `BundleContents` gives them, what can't be copied as it is: `bundle_forbidden` for a link or a submodule, and `bundle_invalid` for a path with an empty, `.` or `..` part, something that isn't a file (such as a pipe), and two names that are the same on a Mac disk, which ignores letter case and how an accent is stored. A file is only ever created, never written over, so a clash this misses is an error too.
+  - A part whose name has other letter case (`Workflows/`) is copied, so that `BundleContents` can name the mistake.
 
 ## On disk
 
