@@ -62,6 +62,23 @@ RSpec.describe Workspace::Commands::Start, "with --queue and --enable-queue" do
     expect(ensurer).to have_received(:call).with(name: name)
   end
 
+  it "warns that --enable-queue removed a queue's limits and then runs without them" do
+    adapter.store_for(name).transaction { |q| q.set_limits(max_runs: 2, max_tokens: nil) }
+
+    command.call("PROJ-123", no_launch: true, enable_queue: true, json: true)
+
+    doc = JSON.parse(output.string)
+    expect(stores.fetch(name).snapshot["limits"]).to be_nil
+    expect(doc["queue"]["enabled"]).to be(true)
+    expect(doc["warnings"].first).to include("at most 2 runs", "`workspace work-queue enable --max-runs N --name #{name}`")
+  end
+
+  it "does not warn for a queue without limits" do
+    command.call("PROJ-123", no_launch: true, enable_queue: true, json: true)
+
+    expect(JSON.parse(output.string)["warnings"]).to be_nil
+  end
+
   it "reports the queue key in --json under --no-launch and launches nothing" do
     command.call("PROJ-123", no_launch: true, queue: %w[rpiv], json: true)
 

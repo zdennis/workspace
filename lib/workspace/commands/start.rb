@@ -538,7 +538,11 @@ module Workspace
           return
         end
         begin
-          @queue_adapter.store_for(config_name).transaction { |queue| queue.set_enabled(true) }
+          dropped = @queue_adapter.store_for(config_name).transaction do |queue|
+            before = queue.limits
+            queue.set_enabled(true)
+            before if before && queue.limits.nil?
+          end
         rescue Workspace::Error, SystemCallError => e
           result["enabled"] = false
           result["error"] = e.code if e.respond_to?(:code) && e.code
@@ -547,6 +551,7 @@ module Workspace
         end
         result["enabled"] = true
         log(quiet, "Enabled the queue of #{config_name}")
+        queue_limits_warn(config_name, dropped, result, quiet) if dropped
         ensured = begin
           @queue_adapter.agent_ensurer.call(name: config_name)
         rescue Workspace::Error, SystemCallError => e
@@ -556,7 +561,19 @@ module Workspace
         detail = (ensured.status == :invalid_config) ? "its pipeline config can't be used" : ensured.detail
         message = "Could not start the agent daemon of '#{config_name}' (#{detail}); the queue moves only on " \
           "`workspace work-queue advance` until `workspace agentd --ensure --name #{config_name}` starts it."
-        result["warnings"] = [message]
+        (result["warnings"] ||= []) << message
+        queue_warn(message, quiet)
+      end
+
+      # Turning a queue on drops its limits; the warning names them and the command that sets them again.
+      def queue_limits_warn(config_name, limits, result, quiet)
+        parts = []
+        parts << "at most #{limits["max_runs"]} #{(limits["max_runs"] == 1) ? "run" : "runs"}" if limits["max_runs"]
+        parts << "at most #{limits["max_tokens"]} tokens" if limits["max_tokens"]
+        action = WorkQueueLimits.enable_action(limits, ["--name", config_name], why: "queue_limits_removed")
+        message = "The queue of '#{config_name}' had limits (#{parts.join(", ")}) and turning it on removed them. " \
+          "To set limits again, run `#{WorkQueueLimits.enable_hint(action)}`."
+        (result["warnings"] ||= []) << message
         queue_warn(message, quiet)
       end
 
