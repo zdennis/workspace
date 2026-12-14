@@ -1,8 +1,8 @@
 require "spec_helper"
 
 RSpec.describe Workspace::BundleSettings do
-  def plan(current, wanted, recorded = {}, repair: true)
-    described_class.plan(current: deep_freeze(current), wanted: deep_freeze(wanted), recorded: deep_freeze(recorded), repair: repair)
+  def plan(current, wanted, recorded = {}, repair: true, interrupted: false)
+    described_class.plan(current: deep_freeze(current), wanted: deep_freeze(wanted), recorded: deep_freeze(recorded), repair: repair, interrupted: interrupted)
   end
 
   def undo(current, recorded)
@@ -189,6 +189,23 @@ RSpec.describe Workspace::BundleSettings do
           expect(result.settings).to eq(test_key("b"))
           expect(result.installed_record).to eq("commands.test" => owned("b"))
         end
+      end
+
+      it "writes a missing key without repair, unless it was planned to stay out" do
+        taken_out = plan({}, test_key("b"), {"commands.test" => owned("a")}, repair: false).installing_record
+        expect(taken_out).to eq("commands.test" => owned("a").merge("absent" => true))
+
+        again = plan({}, test_key("b"), taken_out, repair: false, interrupted: true)
+        expect(outcomes(again)).to eq("commands.test" => :absent)
+        expect(again.installing_record).to eq(taken_out)
+        expect(again.installed_record).to eq("commands.test" => owned("a"))
+        expect(outcomes(plan({}, test_key("b"), {"commands.test" => owned("a")}, repair: false, interrupted: true))).to eq("commands.test" => :set)
+      end
+
+      it "writes a key that was planned to stay out with repair, and marks it no more" do
+        result = plan({}, test_key("b"), {"commands.test" => owned("a").merge("absent" => true)}, repair: true, interrupted: true)
+        expect(outcomes(result)).to eq("commands.test" => :set)
+        expect(result.installing_record).to eq("commands.test" => owned("b", "a"))
       end
 
       it "still lists every earlier value when the bundle changes again" do

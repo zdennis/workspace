@@ -3543,9 +3543,10 @@ RSpec.describe Workspace::CLI do
 
   describe "#run with self-update" do
     let(:fake_command_class) do
-      Struct.new(:report, :calls) do
-        def call
+      Struct.new(:report, :calls, :yes) do
+        def call(yes: false)
           self.calls += 1
+          self.yes = yes
           report
         end
       end
@@ -3587,6 +3588,19 @@ RSpec.describe Workspace::CLI do
       doc = JSON.parse(output.string)
       expect(doc).to include("action" => "self-update", "status" => "ok")
       expect(doc["results"].map { |r| r["step"] }).to eq(%w[daemons library workflows])
+    end
+
+    it "hands --yes on, and adds the rows of the bundles to their step only" do
+      rows = steps("ok", "ok", "ok")
+      rows.last["bundles"] = [{"id" => "team", "outcome" => "updated"}]
+      command = fake_command_class.new({"status" => "ok", "steps" => rows}, 0)
+      cli, output, = build_test_cli(self_update_command: command)
+      cli.run(["self-update", "--yes", "--json"])
+      expect(command.yes).to be(true)
+      expect(JSON.parse(output.string)["results"].map { |row| row["bundles"] }).to eq([nil, nil, [{"id" => "team", "outcome" => "updated"}]])
+
+      build_test_cli(self_update_command: command).first.run(["self-update"])
+      expect(command.yes).to be(false)
     end
 
     it "reports partial with exit 3 under --json" do

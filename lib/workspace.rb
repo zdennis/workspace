@@ -1377,7 +1377,6 @@ module Workspace
       )
     end
     workflow_command = build_workflow_command.call(output: output, error_output: error_output)
-    self_update_command = Commands::SelfUpdate.new(daemon: daemon_command, library: library_command, workflow: workflow_command, output: output, error_output: error_output, env: env)
     workflow_nudger = WorkflowNudger.new(store: workflow_store, panes: workflow_panes, executable: File.expand_path("../bin/workspace", __dir__),
       log_path: ->(workspace) { config.agent_log_path(workspace) }, holder_alive: round_holder.method(:alive?), downtime: workflow_downtime, logger: logger, error_output: error_output)
     kill_command = Commands::Kill.new(git: git, pr_status: PullRequestStatus.new, project_config: project_config, project_settings: project_settings, stop_command: stop_command, window_positions: window_positions, notes: notes_command, project_detector: project_detector, task_store: task_store, event_log: event_log, workflow_runs: workflow_engine, dev: dev_command, tmux: tmux, locks: name_migration, leftovers: workspace_leftovers, output: output, input: input)
@@ -1701,7 +1700,8 @@ module Workspace
     bundle_settings_file = BundleSettingsFile.new(project_settings: project_settings, file_backup: file_backup)
     bundle_installer = BundleInstaller.new(store: bundle_store, planner: bundle_planner, library_installer: library_source_installer, settings_file: bundle_settings_file)
     bundle_remover = BundleRemover.new(store: bundle_store, library_installer: library_source_installer, project_settings: project_settings, settings_file: bundle_settings_file)
-    bundle_command = Commands::Bundle.new(installer: bundle_installer, status: bundle_status, remover: bundle_remover, output: output, error_output: error_output)
+    bundle_command = Commands::Bundle.new(installer: bundle_installer, status: bundle_status, remover: bundle_remover, store: bundle_store, output: output, error_output: error_output)
+    self_update_command = Commands::SelfUpdate.new(daemon: daemon_command, library: library_command, workflow: workflow_command, bundle: bundle_command, output: output, error_output: error_output, env: env)
     bundle_family = CLI::Bundle.new(bundle_command: bundle_command, common: common, working_dir: working_dir)
     plan_spine_family = CLI::PlanSpine.new(plan_command: plan_command, plan_dispatch_command: plan_dispatch_command, plan_task_command: plan_task_command,
       spine_command: spine_command, spine_init_command: spine_init_command, spine_start_command: spine_start_command, goal_command: goal_command,

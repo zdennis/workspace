@@ -32,9 +32,12 @@ module Workspace
       # @return [Boolean] whether the settings file has to be written
       def change? = rows.any?(&:change?)
 
-      # @return [Hash] the project's `settings` mapping for the record saved before the write
+      # @return [Hash] the project's `settings` mapping for the record saved before the write. A key that isn't there
+      #   and stays that way is marked `absent`, so it isn't taken for one the install didn't get to.
       def installing_record
-        rows.select(&:ownership).to_h { |row| [row.key, {"values" => row.values, "ownership" => row.ownership}] }
+        rows.select(&:ownership).to_h do |row|
+          [row.key, {"values" => row.values, "ownership" => row.ownership, "absent" => (true if row.outcome == :absent)}.compact]
+        end
       end
 
       # @return [Hash] the project's `settings` mapping for the record saved at the end: one value for each key, and
@@ -52,16 +55,17 @@ module Workspace
     # @param current [Hash] the project's settings
     # @param wanted [Hash] the bundle's defaults, nested as in `project.yml`
     # @param recorded [Hash] the project's `settings` mapping in the bundle record; empty when it has none
-    # @param repair [Boolean] whether to write a recorded key that is no longer there. Pass true for a record that is
-    #   still `installing`: its missing keys may be ones the interrupted install didn't get to.
+    # @param repair [Boolean] whether to write a recorded key that is no longer there
+    # @param interrupted [Boolean] whether +recorded+ is from a record that is still `installing`: a missing key not
+    #   marked `absent` may be one the install didn't get to, so it is written without +repair+ too
     # @return [Result]
-    def self.plan(current:, wanted:, recorded:, repair:)
+    def self.plan(current:, wanted:, recorded:, repair:, interrupted: false)
       leaves = ProjectDefaults.leaves(wanted).compact
       keys = (recorded.keys - leaves.keys) + leaves.keys
       settings = current
       rows = keys.map do |key|
         spot = find(settings, key)
-        row = leaves.key?(key) ? wanted_row(key, spot, leaves[key], recorded[key], repair) : dropped_row(key, spot, recorded[key])
+        row = leaves.key?(key) ? wanted_row(key, spot, leaves[key], recorded[key], repair, interrupted) : dropped_row(key, spot, recorded[key])
         settings = put(settings, key.split("."), row.new) if row.outcome == :set
         settings = take(settings, key.split(".")) if row.outcome == :unset
         row
@@ -78,9 +82,9 @@ module Workspace
       plan(current: current, wanted: {}, recorded: recorded, repair: false)
     end
 
-    def self.wanted_row(key, spot, wanted, entry, repair)
+    def self.wanted_row(key, spot, wanted, entry, repair, interrupted)
       if spot.value.nil?
-        return recorded_row(key, :absent, spot, wanted, entry) if entry && !repair
+        return recorded_row(key, :absent, spot, wanted, entry) if entry && !repair && (!interrupted || entry["absent"])
       elsif !spot.blocked && spot.value == wanted && !bundles?(spot, entry)
         return Row.new(key: key, outcome: :shared, old: wanted, new: wanted, wanted: wanted, ownership: BundleStore::SHARED, values: [wanted])
       elsif !bundles?(spot, entry)

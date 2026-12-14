@@ -129,6 +129,24 @@ RSpec.describe "workspace bundle through build_cli" do
     expect(workspace("bundle", "list").first).to end_with(": installed\n")
   end
 
+  it "brings a bundle up to date with self-update, which needs --yes for a changed command" do
+    workspace("bundle", "install", "acme/bundles/team", "--yes")
+    files["workflows/ship.yml"] = files["workflows/ship.yml"].sub("bin/test", "bin/test --all")
+    bundles = ->(out) { JSON.parse(out)["results"].find { |row| row["step"] == "bundles" } }
+
+    out, err, status = workspace("self-update", "--json")
+    expect(status).to eq(3)
+    expect(err).to include("==> Bundles: ", "    | bin/test --all\n")
+    expect(bundles.call(out)).to include("outcome" => "failed", "reason" => include("run `workspace bundle install acme/bundles/team --yes`"),
+      "bundles" => [include("id" => "team", "outcome" => "failed", "code" => "confirmation_required", "commit" => commit, "new_commit" => commit,
+        "commands" => [{"place" => "workflows/ship.yml steps.test.status", "change" => "changed", "old" => "bin/test", "new" => "bin/test --all"}])])
+
+    out, _err, status = workspace("self-update", "--yes", "--json")
+    expect(status).to eq(0)
+    expect(bundles.call(out)).to include("outcome" => "ok", "bundles" => [include("outcome" => "updated", "code" => nil, "commands" => [], "projects" => [],
+      "accepted_commands" => [{"place" => "workflows/ship.yml steps.test.status", "change" => "changed", "old" => "bin/test", "new" => "bin/test --all"}])])
+  end
+
   context "with settings" do
     let(:shop) { File.join(@home, "shop") }
     let(:settings_path) { File.join(@home, ".config", "workspace", "projects", "shop.yml") }

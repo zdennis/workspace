@@ -1,3 +1,5 @@
+require "shellwords"
+
 module Workspace
   module Commands
     # The `bundle` verbs. It takes parsed values, hands them to the class that does the work and prints
@@ -11,12 +13,14 @@ module Workspace
       # @param installer [Workspace::BundleInstaller]
       # @param status [Workspace::BundleStatus]
       # @param remover [Workspace::BundleRemover]
+      # @param store [Workspace::BundleStore] names the bundles {#refresh} installs again
       # @param output [IO] receives what was installed, listed or removed
       # @param error_output [IO] receives warnings, and the commands of a refused install beside its error
-      def initialize(installer:, status:, remover:, output: $stdout, error_output: $stderr)
+      def initialize(installer:, status:, remover:, store:, output: $stdout, error_output: $stderr)
         @installer = installer
         @status = status
         @remover = remover
+        @store = store
         @output = output
         @error_output = error_output
       end
@@ -38,6 +42,23 @@ module Workspace
       rescue Error => e
         print_refusal(e.details || {}) unless json
         raise
+      end
+
+      # Installs every recorded bundle again from its recorded source, for the checkout it was installed in, and
+      # prints what came of each. One that fails doesn't stop the next. A bundle with new or changed commands
+      # without +yes+ fails and is left as it is; the commands are printed.
+      #
+      # @param yes [Boolean] accept the new and changed commands of every bundle
+      # @return [Array<Hash{String=>Object}>] a row per bundle, sorted by id: "id", "version", "source", "ref" and
+      #   "commit" (for a failed one, as recorded before), "outcome" (`installed`, `updated`, `unchanged` or `failed`),
+      #   "code" and "message" (nil unless it failed), "commands" (those that wait for a yes) and "new_commit" (where
+      #   they were read), "accepted_commands" (the new and changed ones that +yes+ accepted), "projects" and
+      #   "skipped_projects" (as {BundleInstaller#install} has them), "warnings" and "backups"; empty when no bundle is installed
+      # @raise [Workspace::Error] `bundle_record_unreadable`
+      def refresh(yes: false)
+        records = @store.all
+        @output.puts "No bundles are installed." if records.empty?
+        records.map { |record| refresh_one(record, yes) }
       end
 
       # Lists the installed bundles, each with what is missing, changed or can't be read. It needs no network.
@@ -71,8 +92,59 @@ module Workspace
 
       private
 
+      def refresh_one(record, yes)
+        row = @installer.install(record["source"], working_dir: record["checkout"], yes: yes, expected_id: record["id"], refresh: true)
+        print_install(row)
+        refresh_row(row, row.slice("outcome", "projects", "skipped_projects", "warnings", "backups")
+          .merge("accepted_commands" => row["commands"].reject { |each| each["change"] == BundleCommands::REMOVED }))
+      rescue Error => e
+        details = e.details
+        message = refresh_message(record, e, details)
+        print_refusal(details)
+        "Bundle #{record["id"]}: #{message}".each_line(chomp: true) { |line| @error_output.puts safe(line) }
+        refresh_row(record, "outcome" => "failed", "code" => e.code, "message" => message, "commands" => details["commands"] || [],
+          "new_commit" => (details["commit"] if details["commands"]), "accepted_commands" => details["accepted_commands"] || [], "backups" => details["backups"] || [])
+      end
+
+      def refresh_row(bundle, changes)
+        bundle.slice("id", "version", "source", "ref", "commit")
+          .merge("outcome" => nil, "code" => nil, "message" => nil, "commands" => [], "new_commit" => nil, "accepted_commands" => [],
+            "projects" => [], "skipped_projects" => [], "warnings" => [], "backups" => []).merge(changes)
+      end
+
+      # The installer words these for a person who runs the install in some directory, which nobody did here.
+      def refresh_message(record, error, details)
+        install = "workspace bundle install #{Shellwords.escape(record["source"])}"
+        checkout = record["checkout"]
+        case error.code
+        when "confirmation_required"
+          count = details["commands"].size
+          "#{count} new or changed #{(count == 1) ? "command needs" : "commands need"} your yes, so the bundle was left as it is. " \
+            "Read #{(count == 1) ? "it" : "them"}, then run `#{install} --yes`#{install_place(record)}."
+        when "bundle_needs_unmet"
+          return error.message if details["missing"].none? { |each| each["problem"] == BundlePlanner::NOT_CHECKED }
+          names = details["missing"].map { |each| "#{each["kind"]} #{each["name"]}" }.join(", ")
+          place = checkout ? "no git checkout was found at #{checkout}, where it was installed" : "it was installed outside any git checkout"
+          "#{place}, and it needs things that are missing or could not be looked for: #{names}. " \
+            "Run `#{install}` inside a git checkout of the project."
+        when "bundle_project_unknown"
+          place = checkout ? "#{checkout}, where it was installed, is in no project workspace knows" : "it was installed outside any project"
+          "it has project settings now, and #{place}. Run `#{install}` inside the project's checkout, " \
+            "after `workspace add PATH` when workspace doesn't know it yet."
+        else error.message
+        end
+      end
+
+      def install_place(record)
+        names = record["projects"].keys.sort
+        return " inside the project #{names.first}, since the bundle has settings" if names.size == 1
+        return " inside one of the projects #{names.join(", ")}, since the bundle has settings" if names.any?
+        (record["checkout"] && File.directory?(record["checkout"])) ? " inside #{record["checkout"]}" : ""
+      end
+
       def print_listed(row)
         @output.puts "#{row["id"]} #{safe(row["version"])} from #{origin(row.merge("commit" => row["commit"]&.slice(0, 12)))}: #{row["state"]}"
+        @output.puts "  its removal never finished: run `workspace bundle remove #{row["id"]}` to finish it" if row["state"] == BundleStore::REMOVING
         {"missing" => "missing", "changed" => "changed", "unreadable" => "can't be read"}.each do |key, text|
           row[key].each { |item| @output.puts "  #{text}: #{safe(item)}" }
         end
@@ -177,6 +249,10 @@ module Workspace
         if details["commands"]
           @error_output.puts "Bundle #{safe(details["bundle"])} from #{origin(details)} has these new or changed commands:"
           print_commands(@error_output, details["commands"])
+        end
+        if details["accepted_commands"]
+          @error_output.puts "These new or changed commands were accepted:"
+          print_commands(@error_output, details["accepted_commands"])
         end
         print_backups(@error_output, details["backups"] || [])
       end

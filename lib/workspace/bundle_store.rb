@@ -7,7 +7,8 @@ module Workspace
   # (`snapshots/ID/`) and the lock an install, refresh or remove holds (`install.lock`).
   # The record says what a bundle wrote outside its snapshot, so a remove takes back only
   # that. It is written as `installing` before the first of those writes, naming the old
-  # and the new contents, so an interrupted install can be run again or removed. Its exact
+  # and the new contents, so an interrupted install can be run again or removed, and as
+  # `removing` before a removal takes anything out. Its exact
   # shape is in `docs/architecture/bundle.md`.
   class BundleStore
     # The store's directory under the state root.
@@ -16,9 +17,10 @@ module Workspace
     # The `version` of `bundles.json` this class reads and writes.
     VERSION = 1
 
-    # A bundle's `state`: its install has started, or has finished.
+    # A bundle's `state`: its install has started, or has finished, or its removal has started.
     INSTALLING = "installing".freeze
     INSTALLED = "installed".freeze
+    REMOVING = "removing".freeze
 
     # The `ownership` of a library entry or setting: the bundle wrote it, or it was already there and the same.
     OWNED = "owned".freeze
@@ -202,7 +204,7 @@ module Workspace
     def fault_of(record)
       return "it is not a mapping" unless record.is_a?(Hash)
       return "id" unless record["id"].is_a?(String) && record["id"].match?(IdPatterns::BUNDLE_ID)
-      return "state" unless [INSTALLING, INSTALLED].include?(record["state"])
+      return "state" unless [INSTALLING, INSTALLED, REMOVING].include?(record["state"])
       %w[version source digest].each { |key| return key unless record[key].is_a?(String) }
       %w[ref commit checkout installed_at].each { |key| return key unless record[key].nil? || record[key].is_a?(String) }
       one = record["state"] == INSTALLED
@@ -232,7 +234,7 @@ module Workspace
 
     def project?(row, one)
       row.is_a?(Hash) && (row["checkout"].nil? || row["checkout"].is_a?(String)) && [true, false].include?(row["created_file"]) &&
-        mapping_of?(row["settings"]) { |each| each.is_a?(Hash) && contents?(each["values"], one) && ownership?(each) }
+        mapping_of?(row["settings"]) { |each| each.is_a?(Hash) && contents?(each["values"], one) && ownership?(each) && [nil, true].include?(each["absent"]) }
     end
 
     # A list of old and new contents; an installed bundle has only the one it installed.

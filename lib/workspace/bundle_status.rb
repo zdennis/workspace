@@ -9,7 +9,8 @@ module Workspace
     # One bundle's record against the disk.
     #
     # - `id`, `version`, `source`, `ref`, `commit`: as the record has them
-    # - `state`: `installed`, `incomplete` (installed, with something missing) or `interrupted` (its install was never finished)
+    # - `state`: `installed`, `incomplete` (installed, with something missing), `interrupted` (its install
+    #   was never finished) or `removing` (its removal was never finished)
     # - `missing`: what is not there: `snapshot`, `workflow ID`, `library KIND/NAME`, `setting PROJECT KEY`
     # - `changed`: what no longer matches the record, named the same way; a snapshot that differs without a workflow
     #   that does is `workflows`
@@ -53,6 +54,7 @@ module Workspace
 
     def state_of(record, missing)
       return INTERRUPTED if record["state"] == BundleStore::INSTALLING
+      return BundleStore::REMOVING if record["state"] == BundleStore::REMOVING
       missing.empty? ? BundleStore::INSTALLED : INCOMPLETE
     end
 

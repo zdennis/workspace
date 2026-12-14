@@ -57,8 +57,17 @@ module Workspace
       # @return [Boolean] whether the last install of this bundle was interrupted
       def interrupted? = !recorded.nil? && recorded["state"] == BundleStore::INSTALLING
 
-      # @return [Boolean] whether there is anything to install: a file to write or delete, or an interrupted install to finish
-      def change? = recorded.nil? || interrupted? || snapshot_change || library.change? || projects.any?(&:change?)
+      # @return [Boolean] whether a removal of this bundle was started and never finished
+      def removing? = !recorded.nil? && recorded["state"] == BundleStore::REMOVING
+
+      # An install that was interrupted is still a first one, and so is one after a removal that had started.
+      #
+      # @return [Boolean] whether this is a first install
+      def first? = installed_before.nil?
+
+      # @return [Boolean] whether there is anything to install: a file to write or delete, an interrupted install to finish, or a
+      #   removal to undo
+      def change? = recorded.nil? || interrupted? || removing? || snapshot_change || library.change? || projects.any?(&:change?)
 
       # True for a newer commit of the same files too, when {#change?} is false.
       #
@@ -68,20 +77,18 @@ module Workspace
       # @return [Hash] the record to save before the first write outside it
       def installing_record
         known = recorded ? recorded["workflows"] : {}
-        record(BundleStore::INSTALLING, recorded && recorded["installed_at"],
+        record(BundleStore::INSTALLING, installed_before,
           workflows: known.merge(new_workflows) { |_, old, new| {"digests" => new["digests"] | old["digests"]} },
           library: library.installing_record,
-          projects: project_records(&:installing_record).merge(skipped_projects))
+          projects: project_records(&:installing_record).merge(skipped_records { |each| each.merge("absent" => true) }))
       end
 
       # @param at [String, nil] the time of the install, ISO 8601 in UTC; not used when {#change?} is false
       # @return [Hash] the record to save at the end
       def installed_record(at:)
         # The oldest value: an interrupted install may never have written the newer ones.
-        skipped = skipped_projects.transform_values do |entry|
-          entry.merge("settings" => entry["settings"].transform_values { |each| each.merge("values" => each["values"].last(1)) })
-        end
-        record(BundleStore::INSTALLED, change? ? at : recorded["installed_at"],
+        skipped = skipped_records { |each| each.merge("values" => each["values"].last(1)).except("absent") }
+        record(BundleStore::INSTALLED, change? ? at : installed_before,
           workflows: new_workflows, library: library.installed_record, projects: project_records(&:installed_record).merge(skipped))
       end
 
@@ -91,6 +98,13 @@ module Workspace
         {"id" => id, "version" => manifest.version, "source" => source, "ref" => ref, "commit" => commit, "state" => state,
          "digest" => digest, "workflows" => workflows, "library" => library, "projects" => projects, "commands" => commands,
          "checkout" => checkout, "installed_at" => installed_at}
+      end
+
+      # @return [String, nil] the time of the last finished install
+      def installed_before = removing? ? nil : recorded && recorded["installed_at"]
+
+      def skipped_records(&block)
+        skipped_projects.transform_values { |entry| entry.merge("settings" => entry["settings"].transform_values(&block)) }
       end
 
       def new_workflows = workflows.select(&:digest).to_h { |row| [row.name, {"digests" => [row.digest]}] }
@@ -105,6 +119,9 @@ module Workspace
 
     # The needs {WorkflowNeeds} can't judge outside a checkout, by the kind it names.
     CHECKOUT_NEEDS = {"file" => "files", "remote" => "remotes"}.freeze
+
+    # The `problem` of a need that could not be looked for.
+    NOT_CHECKED = "could not be checked, since this directory is in no git checkout".freeze
 
     SHIPPED_PLAY = %r{\Alibrary/play/([^/]+)\.md\z}
 
@@ -152,10 +169,12 @@ module Workspace
     # @return [Plan]
     # @raise [Workspace::Error] what {BundleFetcher#fetch}, {BundleManifest.load} and {BundleContents#check} raise;
     #   `bundle_needs_unmet`; `bundle_invalid`, `bundle_conflict` or `library_entry_exists` with every fault in
-    #   `details.problems`; `bundle_project_unknown`; `bundle_record_unreadable`
+    #   `details.problems`; `bundle_project_unknown`; `bundle_record_unreadable`; `bundle_not_found` for a refresh of an
+    #   +expected_id+ that is not installed, `bundle_removal_unfinished` for one whose removal was started
     # @raise [Workspace::ConfigParseError] when a project's settings file can't be read
     def call(source, working_dir:, expected_id: nil, refresh: false)
       records = @store.all
+      check_still_installed(records, expected_id) if refresh && expected_id
       place = place_of(working_dir)
       staged = @store.staging_dir
       FileUtils.rm_rf(staged)
@@ -175,6 +194,17 @@ module Workspace
       return Place.new(checkout: nil, project: nil) unless dir && File.directory?(dir)
       project = @workflow_project.for_directory(dir)&.project
       Place.new(checkout: @git.checkout_layout(dir)&.fetch(:toplevel), project: WorkspaceName.normalize(project))
+    end
+
+    # A refresh must not bring a bundle back that the person is removing, or removed since the caller read its id.
+    def check_still_installed(records, id)
+      if records.any? { |record| record["id"] == id && record["state"] == BundleStore::REMOVING }
+        raise Error.new("The removal of the bundle #{id} never finished. Run `workspace bundle remove #{id}` to finish it.",
+          code: "bundle_removal_unfinished", details: {"bundle" => id})
+      end
+      installed = records.map { |record| record["id"] }
+      return if installed.include?(id)
+      raise Error.new("The bundle #{id} is not installed any more.", code: "bundle_not_found", details: {"bundle" => id, "installed" => installed})
     end
 
     def check_id(manifest, source, expected)
@@ -200,7 +230,7 @@ module Workspace
         needs["packs"].select { |name| @needs.call({"packs" => [name]}, cwd: nil, place: nil).not_checked.any? }
       end
       names.map do |name|
-        {"kind" => kind, "name" => name, "problem" => "could not be checked, since this directory is in no git checkout",
+        {"kind" => kind, "name" => name, "problem" => NOT_CHECKED,
          "fix" => "Run `workspace bundle install` for this bundle inside a git checkout of the project."}
       end
     end
@@ -227,8 +257,13 @@ module Workspace
         staged: staged, digest: digest, recorded: recorded, snapshot_change: digest != digest_of(snapshot),
         workflows: workflows, steps: workflow_rows(File.join(workflow_dir, "steps"), snapshot && File.join(snapshot, "workflows/steps")),
         library: library, projects: projects, skipped_projects: skipped,
-        commands: commands, command_changes: BundleCommands.changes(recorded ? recorded["commands"] : {}, commands),
+        commands: commands, command_changes: BundleCommands.changes(accepted_commands(recorded), commands),
         warnings: source_warnings(recorded, fetched) + check.shadowing(workflow_dir, workflows.select(&:digest).map(&:name)))
+    end
+
+    # Starting to remove a bundle takes the yes back.
+    def accepted_commands(recorded)
+      (recorded.nil? || recorded["state"] == BundleStore::REMOVING) ? {} : recorded["commands"]
     end
 
     # Reads the staged definitions in the place they will have, beside every other layer.
@@ -276,7 +311,7 @@ module Workspace
           next
         end
         current = existing ? @project_settings.load(existing) : {}
-        result = BundleSettings.plan(current: current, wanted: defaults, recorded: entry ? entry["settings"] : {}, repair: own || interrupted)
+        result = BundleSettings.plan(current: current, wanted: defaults, recorded: entry ? entry["settings"] : {}, repair: own, interrupted: interrupted)
         ProjectPlan.new(name: name, settings_name: existing || name, settings_path: @project_settings.project_config_path(existing || name),
           checkout: (own || entry.nil?) ? place.checkout : entry["checkout"],
           created_file: existing ? !entry.nil? && entry["created_file"] : result.change?, current: current, result: result)

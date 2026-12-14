@@ -621,7 +621,7 @@ module Workspace
           report-run-status  Internal: write run result for --wait (called by shell wrapper)
           hooks           Remove workspace's hooks from a coding agent's settings (hooks uninstall)
           session-event   Forward one agent hook event to its daemon (installed by init)
-          self-update     Restart agent daemons, then refresh library and workflow sources and run summaries, to match the installed version
+          self-update     Restart agent daemons, then refresh library and workflow sources, bundles and run summaries, to match the installed version
           shell-init      Print shell functions (wf) to load from your shell rc file
           review          Show a workspace's finished work for review, or list the ones ready
           sessions        Show coding-agent sessions and sub-agents in a workspace
@@ -4647,22 +4647,29 @@ module Workspace
     end
 
     def cmd_self_update(args)
-      options = {json: false, help: false}
+      options = {json: false, yes: false, help: false}
       given = args.dup
       parser = OptionParser.new do |opts|
-        opts.banner = "Usage: workspace self-update [--json]"
+        opts.banner = "Usage: workspace self-update [--yes] [--json]"
         opts.separator ""
         opts.separator "Bring the running system in line with the installed binary, in this order:"
         opts.separator "restart every agent daemon, re-install the library sources, re-install the"
-        opts.separator "workflow sources, then add a summary line for every archived workflow run that has"
-        opts.separator "none (`workflow learn backfill`). A failed step does not stop the next; the command exits"
-        opts.separator "non-zero when any step failed (3 when only some did, with --json)."
+        opts.separator "workflow sources, install every installed bundle again from its source, then add a"
+        opts.separator "summary line for every archived workflow run that has none (`workflow learn backfill`)."
+        opts.separator "A failed step does not stop the next; the command exits non-zero when any step failed"
+        opts.separator "(3 when only some did, with --json)."
         opts.separator ""
+        opts.separator "A bundle with new or changed commands is left as it is and fails its step: the commands"
+        opts.separator "are printed, with the install that accepts them. --yes accepts them for every bundle,"
+        opts.separator "without a chance to read them first."
+        opts.separator ""
+        opts.on("--yes", "Accept the new and changed commands of every installed bundle") { options[:yes] = true }
         opts.on("--json", "Print one JSON action document with a row per step") { options[:json] = true }
         opts.on("-h", "--help", "Show this help") { options[:help] = true }
         opts.separator ""
         opts.separator "Examples:"
-        opts.separator "  workspace self-update    # after upgrading workspace, restart daemons and re-sync library and workflows"
+        opts.separator "  workspace self-update    # after upgrading workspace, restart daemons and re-sync library, workflows and bundles"
+        opts.separator "  workspace self-update --yes    # the same, when you trust every bundle's source to change its commands"
         opts.separator "  workspace self-update --json | jq -r '.results[] | select(.outcome == \"failed\") | .reason'    # why a step failed"
         opts.separator "  workspace self-update --json > /dev/null || echo 'some step failed'    # a script's check: exit 1 when all failed, 3 when some did"
       end
@@ -4673,9 +4680,9 @@ module Workspace
       raise Error, "self-update is not available: no self-update command was wired" unless @self_update_command
 
       run_action("self-update", json: options[:json]) do
-        report = @self_update_command.call
+        report = @self_update_command.call(yes: options[:yes])
         rows = report["steps"].map do |step|
-          action_row(nil, step["outcome"], reason: step["reason"], message: step["title"], step: step["id"], command: step["command"])
+          action_row(nil, step["outcome"], reason: step["reason"], message: step["title"], step: step["id"], command: step["command"], **step.slice("bundles"))
         end
         {exit_code: (report["status"] == "ok") ? 0 : 1, results: rows, status: report["status"]}
       end

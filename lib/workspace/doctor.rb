@@ -725,7 +725,7 @@ module Workspace
     end
 
     # Names the installed bundles, and warns for each one that has something missing or unreadable or whose install
-    # never finished. What the person changed is a hint only. Adds no row when no bundle is installed, and a record
+    # or removal never finished. What the person changed is a hint only. Adds no row when no bundle is installed, and a record
     # that can't be read is one warning. Read only, and `--fix` leaves it: an install can bring new commands.
     def check_bundles
       return unless @bundle_status
@@ -747,6 +747,10 @@ module Workspace
     end
 
     def broken_bundle_row(row)
+      if row.state == BundleStore::REMOVING
+        command = "workspace bundle remove #{row.id}"
+        return add_row("bundles", "warn", "bundle #{bundle_name(row)} was not removed to the end", fix: "run '#{command}'", fix_command: command, hints: ["fix: run '#{command}'"])
+      end
       interrupted = row.state == BundleStatus::INTERRUPTED
       state = if interrupted then "was not installed to the end"
       else

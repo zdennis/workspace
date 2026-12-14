@@ -72,6 +72,15 @@ RSpec.describe Workspace::BundleStore do
       expect(store.find("team")).to eq(going)
     end
 
+    it "takes a bundle that is being removed, with one or more contents, and still counts it" do
+      going = record(state: "removing", library: {"play/review" => {"digests" => %w[new old], "ownership" => "owned"}},
+        projects: {"shop" => {"checkout" => nil, "created_file" => false, "settings" => {"a.b" => {"values" => [1], "ownership" => "owned", "absent" => true}}}})
+      store.save(going)
+
+      expect(store.find("team")).to eq(going)
+      expect(store.library_owners).to eq("play/review" => "team")
+    end
+
     it "replaces a saved record whole" do
       store.save(record)
       store.save(record(version: "2", library: {}))
@@ -118,6 +127,7 @@ RSpec.describe Workspace::BundleStore do
       "an installed setting with two values" => {projects: {"shop" => {"checkout" => nil, "created_file" => true, "settings" => {"a" => {"values" => [1, 2], "ownership" => "owned"}}}}},
       "a workflow list" => {workflows: ["ship"]},
       "a setting with no value" => {projects: {"shop" => {"checkout" => nil, "created_file" => true, "settings" => {"a" => {"values" => [], "ownership" => "owned"}}}}},
+      "an absent mark that isn't true" => {projects: {"shop" => {"checkout" => nil, "created_file" => true, "settings" => {"a" => {"values" => [1], "ownership" => "owned", "absent" => "no"}}}}},
       "a command that isn't text" => {commands: {"place" => nil}}
     }.each do |what, changes|
       it "refuses to save #{what}" do

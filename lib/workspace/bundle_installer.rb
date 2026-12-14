@@ -40,21 +40,24 @@ module Workspace
     # @raise [Workspace::Error] `library_entry_exists` or `bundle_settings_changed` when an entry or a settings file
     #   changed after the plan was made, `bundle_install_failed` when a file can't be written. Some parts may be
     #   installed then; the same install, run again, finishes it. The last two have the backups made until then in `details.backups`.
+    #   All three have the new and changed commands that count as accepted from then on in `details.accepted_commands`, when there are any.
     def install(source, working_dir:, yes: false, dry_run: false, expected_id: nil, refresh: false)
       backups = []
+      accepted = []
       @store.with_lock do
         plan = @planner.call(source, working_dir: working_dir, expected_id: expected_id, refresh: refresh)
         check_accepted(plan) unless yes || dry_run
-        apply(plan, backups) unless dry_run
+        apply(plan, backups, accepted) unless dry_run
         report(plan, dry_run, backups)
       ensure
         FileUtils.rm_rf(@store.staging_dir)
       end
     rescue Error => e
-      raise BundleSettingsFile.with_backups(e, backups)
+      raise with_accepted(BundleSettingsFile.with_backups(e, backups), accepted)
     rescue SystemCallError => e
-      raise Error.new("The install of the bundle from #{source} stopped: #{e.message}. Parts of it may be installed. Run the same install again to finish it.",
+      error = Error.new("The install of the bundle from #{source} stopped: #{e.message}. Parts of it may be installed. Run the same install again to finish it.",
         code: "bundle_install_failed", details: {"source" => source, "reason" => e.message, "backups" => backups})
+      raise with_accepted(error, accepted)
     end
 
     private
@@ -70,15 +73,23 @@ module Workspace
         retry_with: {"flags" => ["--yes"], "destructive" => false})
     end
 
+    # The next run doesn't ask for these again, so this is the last time they can be named.
+    def with_accepted(error, commands)
+      return error if commands.empty?
+      Error.new(error.message, code: error.code, details: error.details.merge("accepted_commands" => commands), retry_with: error.retry)
+    end
+
     # The library comes before the swap: its rows read the staged files.
     #
     # @param backups [Array<String>] gets the path of each backup as it is made
-    def apply(plan, backups)
+    # @param accepted [Array<Hash>] gets the new and changed commands once the record has them
+    def apply(plan, backups, accepted)
       unless plan.change?
         @store.save(plan.installed_record(at: nil)) if plan.record_change?
         return
       end
       @store.save(plan.installing_record)
+      accepted.concat(plan.commands_to_accept)
       @library_installer.apply_directory(plan.library)
       @store.swap_snapshot(plan.id, plan.staged) if plan.snapshot_change
       plan.projects.select(&:change?).each do |project|
@@ -97,10 +108,9 @@ module Workspace
        "commands" => plan.command_changes, "warnings" => plan.warnings + kept_warnings(plan), "backups" => backups}
     end
 
-    # A first install that was interrupted has no `installed_at`, and is still a first install.
     def outcome(plan)
       return "unchanged" unless plan.change?
-      (plan.recorded.nil? || plan.recorded["installed_at"].nil?) ? "installed" : "updated"
+      plan.first? ? "installed" : "updated"
     end
 
     def definition_rows(rows)

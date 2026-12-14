@@ -117,6 +117,13 @@ RSpec.describe Workspace::BundleStatus do
     expect(row).to have_attributes(state: "interrupted", missing: [], changed: [])
   end
 
+  it "reports an unfinished removal as removing, with what is gone" do
+    install(state: "removing")
+    expect(row.state).to eq("removing")
+    library_store.delete("play", "review")
+    expect(row).to have_attributes(state: "removing", missing: ["library play/review"])
+  end
+
   it "reports a settings file it can't read without raising, and goes on" do
     install
     File.write(settings_path, ": : :\n- [")

@@ -2,8 +2,8 @@ module Workspace
   module Commands
     # `workspace self-update`: brings the running system in line with the
     # installed binary by restarting every agent daemon, re-installing the
-    # library sources, re-installing the workflow sources and summarising the archived runs that have no summary
-    # line, in that order.
+    # library sources, re-installing the workflow sources, installing every installed bundle again from its source
+    # and summarising the archived runs that have no summary line, in that order.
     #
     # Each step calls an existing collaborator (never `bin/workspace`) and
     # runs even when an earlier step failed. A step's verdict comes from the
@@ -21,29 +21,34 @@ module Workspace
       # @param library [#install_sources] answers a report Hash, as {Commands::Library#install_sources}
       # @param workflow [#install, #backfill_summaries] `install` answers an action row Hash, as {Commands::Workflow#install};
       #   `backfill_summaries` answers a Hash with `exit_code`, `unreadable` and `failed`, as {Commands::Workflow#backfill_summaries}
+      # @param bundle [#refresh] answers a row Hash per bundle, as {Commands::Bundle#refresh}
       # @param output [IO] where headers, verdicts and the collaborators' lines go
       # @param error_output [IO] where a step's raised error message goes
       # @param env [Hash] the environment; a non-empty NO_COLOR turns color off
-      def initialize(daemon:, library:, workflow:, output: $stdout, error_output: $stderr, env: ENV)
+      def initialize(daemon:, library:, workflow:, bundle:, output: $stdout, error_output: $stderr, env: ENV)
         @daemon = daemon
         @library = library
         @workflow = workflow
+        @bundle = bundle
         @output = output
         @error_output = error_output
         @env = env
       end
 
-      # Runs the four steps in order and prints each one's header and verdict.
+      # Runs the five steps in order and prints each one's header and verdict.
       #
+      # @param yes [Boolean] accept the new and changed commands of the bundles
       # @return [Hash] `"status"` (`"ok"` when every step passed, `"failed"` when
       #   none did, else `"partial"`) and `"steps"`, one row per step with
       #   `"id"`, `"title"`, `"command"`, `"outcome"` (`"ok"` or `"failed"`) and,
-      #   when failed, a `"reason"`
-      def call
+      #   when failed, a `"reason"`. The `bundles` row also has `"bundles"`, the rows of {Commands::Bundle#refresh},
+      #   unless the bundle record can't be read
+      def call(yes: false)
         steps = [
           step("daemons", "Agent daemons", "workspace daemon restart --all") { daemon_verdict(@daemon.restart_all) },
           step("library", "Library sources", "workspace library install") { library_verdict(@library.install_sources) },
           step("workflows", "Workflow sources", "workspace workflow install") { workflow_verdict(@workflow.install) },
+          bundles_step(yes),
           step("summaries", "Run summaries", "workspace workflow learn backfill") { summaries_verdict(@workflow.backfill_summaries) }
         ]
         failed = steps.count { |row| row["outcome"] == "failed" }
@@ -79,6 +84,12 @@ module Workspace
         row
       end
 
+      def bundles_step(yes)
+        rows = nil
+        row = step("bundles", "Bundles", "workspace bundle install SOURCE") { bundles_verdict(rows = @bundle.refresh(yes: yes)) }
+        rows ? row.merge("bundles" => rows) : row
+      end
+
       def daemon_verdict(results)
         bad = results.reject { |_name, result| result.ok? }
         return nil if bad.empty?
@@ -95,6 +106,13 @@ module Workspace
 
       def workflow_verdict(row)
         (row["outcome"] == "failed") ? "install failed" : nil
+      end
+
+      # One line, safe to print: a message can hold text from the bundle.
+      def bundles_verdict(rows)
+        failed = rows.select { |row| row["outcome"] == "failed" }
+        return nil if failed.empty?
+        failed.map { |row| TerminalText.escape("#{row["id"]}: #{row["message"].split.join(" ")}") }.join(" ")
       end
 
       def summaries_verdict(result)

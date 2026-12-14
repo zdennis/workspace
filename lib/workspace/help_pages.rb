@@ -4843,12 +4843,13 @@ module Workspace
           "network, so it doesn't say whether the source has a newer version.",
           "",
           "The state is installed, incomplete (something is missing) or interrupted (the install never finished). Run the same",
-          "`bundle install` again to put back what is missing or to finish. What you changed is named too; that is no fault."
+          "`bundle install` again to put back what is missing or to finish. What you changed is named too; that is no fault.",
+          "For removing (the removal never finished), run `bundle remove` again."
         ],
         options: [JSON_OPT],
         examples: [
           ["workspace bundle list", "see which bundles you have, at which version, and whether they are whole"],
-          ["workspace bundle list --json | jq -r '.bundles[] | select(.state != \"installed\") | .id'", "for a script: the bundles that need another install"],
+          ["workspace bundle list --json | jq -r '.bundles[] | select(.state == \"incomplete\" or .state == \"interrupted\") | .id'", "for a script: the bundles that need another install"],
           ["workspace bundle list --json | jq -r '.bundles[] | \"\\(.id) \\(.source)\"'", "for a script: where each installed bundle came from"]
         ]
       },

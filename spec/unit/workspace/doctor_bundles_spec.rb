@@ -76,6 +76,13 @@ RSpec.describe Workspace::Doctor, "bundles" do
       hints: ["fix: run 'workspace bundle install acme/bundles/team' inside one of the projects blog, shop, since the bundle has settings"]))
   end
 
+  it "warns about an unfinished removal with the removal as the fix, not an install" do
+    found << bundle(state: "removing", projects: %w[shop], missing: ["setting shop commands.test", "snapshot"])
+
+    expect(rows).to contain_exactly(include(status: "warn", message: "bundle team 1.0 was not removed to the end", fix: "run 'workspace bundle remove team'",
+      fix_command: "workspace bundle remove team", hints: ["fix: run 'workspace bundle remove team'"]))
+  end
+
   it "warns about a part that can't be read, with no command when nothing is missing" do
     found << bundle(unreadable: ["settings shop"])
 

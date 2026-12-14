@@ -373,7 +373,7 @@ RSpec.describe Workspace::BundleRemover do
     def expect_finished_by_another_run(**changed)
       error = refusal { remover_with(**changed).remove("team") }
       expect(error).to have_attributes(code: "bundle_remove_failed", details: include("bundle" => "team", "reason" => /no/))
-      expect(store.find("team")).not_to be_nil
+      expect(store.find("team")["state"]).to eq("removing")
 
       remover.remove("team")
       expect(tree).to eq({})
@@ -437,6 +437,14 @@ RSpec.describe Workspace::BundleRemover do
       expect(changed).to have_attributes(code: "bundle_settings_changed", details: include("project" => "shop", "path" => settings_path))
       expect(changed.details["backups"]).to eq(backups.last(1))
       expect(backups.size).to eq(2)
+    end
+
+    it "marks the record before the first file goes, and changes nothing else in it" do
+      record = store.find("team")
+      expect_finished_by_another_run(settings_file: hooked.new(settings_file, {delete: -> {
+        expect(store.find("team")).to eq(record.merge("state" => "removing"))
+        raise Errno::EACCES, "no"
+      }}))
     end
 
     it "is finished by another run when the record stayed" do

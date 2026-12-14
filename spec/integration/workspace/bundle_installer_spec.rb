@@ -347,7 +347,8 @@ RSpec.describe Workspace::BundleInstaller do
 
     error = refusal(yes: true)
 
-    expect(error).to have_attributes(code: "bundle_install_failed", details: {"source" => bundle, "reason" => "No space left on device", "backups" => []})
+    expect(error).to have_attributes(code: "bundle_install_failed", details: {"source" => bundle, "reason" => "No space left on device", "backups" => [],
+                                                                              "accepted_commands" => include("place" => "workflows/ship.yml steps.test.status", "change" => "new", "old" => nil, "new" => "bin/test")})
     expect(File.exist?(store.staging_dir)).to be false
     expect(install).to include("outcome" => "installed")
   end
@@ -410,6 +411,146 @@ RSpec.describe Workspace::BundleInstaller do
     expect(settings.load("shop")).to eq("commands" => {"test" => "bin/test"})
   end
 
+  it "doesn't bring back a bundle that was removed before the refresh got the lock" do
+    write_bundle
+    expect(refusal(yes: true, expected_id: "team", refresh: true)).to have_attributes(code: "bundle_not_found", details: {"bundle" => "team", "installed" => []})
+    expect(store.all).to eq([])
+  end
+
+  describe "a refresh of every bundle, as self-update runs it" do
+    let(:printed) { StringIO.new }
+    let(:command) { Workspace::Commands::Bundle.new(installer: installer, status: nil, remover: nil, store: store, output: printed, error_output: printed) }
+
+    def refresh(**options) = command.refresh(**options).first
+
+    before do
+      write_bundle
+      install(yes: true)
+    end
+
+    it "changes nothing when the source is the same" do
+      before = tree
+      expect(refresh).to include("outcome" => "unchanged", "version" => "1.0")
+      expect(tree).to eq(before)
+    end
+
+    it "keeps the installed version when a command changed, and installs the new one with a yes" do
+      write_bundle(changes)
+      before = tree
+
+      failed = refresh
+      expect(failed).to include("outcome" => "failed", "version" => "1.0", "code" => "confirmation_required", "message" => include("workspace bundle install #{bundle} --yes` inside the project shop"))
+      expect(failed["commands"]).to include("place" => "workflows/ship.yml steps.test.status", "change" => "changed", "old" => "bin/test", "new" => "bin/test --all")
+      expect(printed.string).to include("    | bin/test --all\n")
+      expect(tree).to eq(before)
+
+      expect(refresh(yes: true)).to include("outcome" => "updated", "version" => "2.0", "commands" => [])
+      expect(settings.load("shop")["commands"]).to eq("test" => "bin/test --all", "lint" => "bin/lint")
+    end
+
+    it "needs no yes for a removed command" do
+      write_bundle("workflows/old.yml" => nil)
+      expect(refresh).to include("outcome" => "updated")
+      expect(store.find("team")["workflows"].keys).to eq(["ship"])
+    end
+
+    it "finishes an install that was interrupted" do
+      write_bundle(changes)
+      after_step << ->(name) { raise Interrupt if name == :swap_snapshot }
+      expect { install(yes: true) }.to raise_error(Interrupt)
+      after_step.clear
+
+      expect(refresh).to include("outcome" => "updated", "version" => "2.0")
+      expect(store.find("team")["state"]).to eq("installed")
+    end
+
+    it "leaves a setting the person took out alone when it finishes an interrupted refresh, until they install in the project" do
+      settings.save("shop", "locks" => {"idle_grace" => "5m"})
+      write_bundle(changes.merge("project-defaults/project.yml" => "commands:\n  test: bin/test --all\n  lint: bin/lint\nlocks:\n  idle_grace: 5m\n"))
+      stop_after(:apply_directory, 1)
+      expect { refresh(yes: true) }.to raise_error(Interrupt)
+      after_step.clear
+
+      expect(refresh).to include("outcome" => "updated")
+      expect(settings.load("shop")).to eq("commands" => {"lint" => "bin/lint"}, "locks" => {"idle_grace" => "5m"})
+      expect(store.find("team").to_s).not_to include("absent")
+
+      install
+      expect(settings.load("shop")["commands"]).to eq("lint" => "bin/lint", "test" => "bin/test --all")
+    end
+
+    it "writes the settings of a new version in the project it was installed in, when the version before had none" do
+      FileUtils.rm_rf([state_dir, config_dir])
+      write_bundle("project-defaults/project.yml" => nil)
+      install(yes: true)
+      write_bundle("project-defaults/project.yml" => "locks:\n  idle_grace: 5m\n")
+
+      expect(refresh["projects"]).to contain_exactly(include("project" => "shop", "settings" => [include("key" => "locks.idle_grace", "outcome" => "set")]))
+      expect(settings.load("shop")).to eq("locks" => {"idle_grace" => "5m"})
+    end
+
+    describe "of a bundle whose removal stopped partway" do
+      def remover(store) = Workspace::BundleRemover.new(store: store, library_installer: library_installer, project_settings: settings, settings_file: settings_file)
+
+      before do
+        stuck = Class.new(SimpleDelegator) { def delete(_id) = raise(Errno::EACCES) }.new(store)
+        expect { remover(stuck).remove("team") }.to raise_error(Workspace::Error)
+      end
+
+      it "brings nothing back, not even with a yes, and names the removal, which finishes it" do
+        before = tree
+        expect(refresh(yes: true)).to include("outcome" => "failed", "code" => "bundle_removal_unfinished", "message" => include("Run `workspace bundle remove team` to finish it"))
+        expect(tree).to eq(before)
+
+        remover(store).remove("team")
+        expect(store.all).to eq([])
+      end
+
+      it "lets an install bring it back, which asks for every command again" do
+        error = refusal
+        expect([error.code, error.details["commands"].map { |row| row["change"] }.uniq, error.details["commands"].size]).to eq(["confirmation_required", ["new"], 4])
+        expect(store.find("team")["state"]).to eq("removing")
+
+        expect(install(yes: true)).to include("outcome" => "installed")
+        expect(store.find("team")).to include("state" => "installed", "installed_at" => "2026-12-15T18:00:00Z")
+        expect(settings.load("shop")["commands"]).to eq("test" => "bin/test")
+        expect(File.exist?(library.global_store.path_for("play", "review"))).to be true
+      end
+
+      it "still holds its parts against another bundle" do
+        other = File.join(@root, "another")
+        FileUtils.mkdir_p(File.join(other, "library/play"))
+        File.write(File.join(other, "bundle.yml"), "id: another\nversion: \"1.0\"\n")
+        File.write(File.join(other, "library/play/review.md"), "# Other\n")
+
+        expect(refusal(source: other).code).to eq("bundle_conflict")
+      end
+    end
+
+    it "goes on after a bundle whose source is gone" do
+      other = File.join(@root, "another")
+      FileUtils.mkdir_p(File.join(other, "library/play"))
+      File.write(File.join(other, "bundle.yml"), "id: another\nversion: \"1.0\"\n")
+      File.write(File.join(other, "library/play/other.md"), "# Other\n")
+      install(source: other)
+      FileUtils.rm_rf(other)
+      write_bundle("library/play/review.md" => "# Review 2\n")
+
+      expect(command.refresh.map { |row| row.values_at("id", "outcome", "code") })
+        .to eq([["another", "failed", "bundle_source_local_missing"], ["team", "updated", nil]])
+    end
+
+    it "still works when the checkout is gone, unless the bundle needs files or remotes" do
+      FileUtils.rm_rf(checkout)
+      write_bundle("library/play/review.md" => "# Review 2\n")
+      expect(refresh).to include("outcome" => "updated")
+
+      write_bundle("bundle.yml" => "id: team\nversion: \"2.0\"\nneeds:\n  files: [bin/test]\n")
+      expect(refresh).to include("outcome" => "failed", "version" => "1.0", "code" => "bundle_needs_unmet",
+        "message" => "no git checkout was found at #{checkout}, where it was installed, and it needs things that are missing or could not be looked for: file bin/test. Run `workspace bundle install #{bundle}` inside a git checkout of the project.")
+    end
+  end
+
   context "with a source that has a commit" do
     # A local source, answered as a GitHub one is.
     let(:fetcher) do
@@ -419,6 +560,17 @@ RSpec.describe Workspace::BundleInstaller do
           super(*args, **options, &block).tap { |result| result.ref, result.commit = "main", commit.dup }
         end
       }.new(Workspace::BundleFetcher.new(runner: gh, home: @root))
+    end
+
+    it "brings a branch that moved up to date in a refresh, and records the commit" do
+      write_bundle
+      install(yes: true)
+      commit.replace("b" * 40)
+      write_bundle("library/play/review.md" => "# Review 2\n")
+      command = Workspace::Commands::Bundle.new(installer: installer, status: nil, remover: nil, store: store, output: StringIO.new)
+
+      expect(command.refresh).to contain_exactly(include("outcome" => "updated", "ref" => "main", "commit" => "b" * 40))
+      expect(store.find("team")["commit"]).to eq("b" * 40)
     end
 
     it "records a newer commit of the same files and keeps the time of the install" do

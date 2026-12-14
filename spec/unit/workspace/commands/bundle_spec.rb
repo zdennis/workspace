@@ -11,7 +11,8 @@ RSpec.describe Workspace::Commands::Bundle do
   let(:installer) { instance_double(Workspace::BundleInstaller) }
   let(:status) { instance_double(Workspace::BundleStatus) }
   let(:remover) { instance_double(Workspace::BundleRemover) }
-  let(:command) { described_class.new(installer: installer, status: status, remover: remover, output: out, error_output: err) }
+  let(:store) { instance_double(Workspace::BundleStore) }
+  let(:command) { described_class.new(installer: installer, status: status, remover: remover, store: store, output: out, error_output: err) }
 
   def install(changes = {}, **options)
     allow(installer).to receive(:install).and_return(row.merge(changes))
@@ -175,6 +176,12 @@ RSpec.describe Workspace::Commands::Bundle do
       TEXT
     end
 
+    it "says how to finish a removal that stopped" do
+      allow(status).to receive(:call).and_return([listed(state: "removing", missing: ["snapshot"])])
+      command.list
+      expect(out.string).to eq("team 1.0 from /src/team: removing\n  its removal never finished: run `workspace bundle remove team` to finish it\n  missing: snapshot\n")
+    end
+
     it "says when there is none, and how to install one" do
       allow(status).to receive(:call).and_return([])
 
@@ -253,6 +260,78 @@ RSpec.describe Workspace::Commands::Bundle do
       expect { command.remove("team") }.to raise_error(Workspace::Error, "damaged")
 
       expect([out.string, err.string]).to eq(["", "Backed up the old settings to /p/shop.yml.bak\n"])
+    end
+  end
+
+  describe "#refresh" do
+    let(:record) do
+      {"id" => "team", "version" => "1.0", "source" => "acme/my bundles/team", "ref" => nil, "commit" => "old", "checkout" => nil, "projects" => {}}
+    end
+    let(:records) { [record] }
+
+    before { allow(store).to receive(:all).and_return(records) }
+
+    def fail_with(code, details)
+      allow(installer).to receive(:install).and_raise(Workspace::Error.new("refused:\n  why\e[2J", code: code, details: details))
+      command.refresh.first
+    end
+
+    it "installs each bundle again from its record, and prints and answers what came of it" do
+      record["checkout"] = "/src/shop"
+      allow(installer).to receive(:install).and_return(row.merge("version" => "2.0", "commit" => "new", "outcome" => "updated", "backups" => ["/b"],
+        "commands" => [change("a", "x", "y"), change("b", "x", nil, change: "removed")], "projects" => [{"project" => "shop", "path" => "/p", "settings" => []}], "skipped_projects" => ["old"]))
+
+      expect(command.refresh(yes: true)).to eq([{"id" => "team", "version" => "2.0", "source" => "/src/team", "ref" => nil, "commit" => "new", "outcome" => "updated",
+                                                 "code" => nil, "message" => nil, "commands" => [], "new_commit" => nil, "accepted_commands" => [change("a", "x", "y")],
+                                                 "projects" => [{"project" => "shop", "path" => "/p", "settings" => []}], "skipped_projects" => ["old"], "warnings" => [], "backups" => ["/b"]}])
+      expect(installer).to have_received(:install).with("acme/my bundles/team", working_dir: "/src/shop", yes: true, expected_id: "team", refresh: true)
+      expect(out.string).to start_with("Updated bundle team 2.0 from /src/team (commit new).\n")
+    end
+
+    it "says when no bundle is installed" do
+      records.clear
+      expect(command.refresh).to eq([])
+      expect(out.string).to eq("No bundles are installed.\n")
+    end
+
+    it "prints the commands that need a yes and names the install, with the recorded version in the row" do
+      commands = [change("a", "x", "y")]
+      failed = fail_with("confirmation_required", {"bundle" => "team", "source" => "acme/my bundles/team", "commit" => "new", "commands" => commands})
+
+      message = "1 new or changed command needs your yes, so the bundle was left as it is. Read it, then run `workspace bundle install acme/my\\ bundles/team --yes`."
+      expect(failed).to include("version" => "1.0", "commit" => "old", "outcome" => "failed", "code" => "confirmation_required", "message" => message,
+        "commands" => commands, "new_commit" => "new")
+      expect(err.string).to eq("Bundle team from acme/my bundles/team (commit new) has these new or changed commands:\n  changed: a\n    before:\n    | x\n    now:\n    | y\nBundle team: #{message}\n")
+      expect(out.string).to eq("")
+    end
+
+    it "says where to run that install: in the project of a bundle with settings, else in its checkout while that is there" do
+      details = {"commands" => [change("a", "x", "y"), change("b", "x", "y")]}
+      record["checkout"] = PROJECT_ROOT
+      expect(fail_with("confirmation_required", details)["message"]).to start_with("2 new or changed commands need").and end_with("--yes` inside #{PROJECT_ROOT}.")
+      record["checkout"] = "/gone"
+      expect(fail_with("confirmation_required", details)["message"]).to end_with("--yes`.")
+      record["projects"] = {"shop" => {}}
+      expect(fail_with("confirmation_required", details)["message"]).to end_with("--yes` inside the project shop, since the bundle has settings.")
+      record["projects"] = {"shop" => {}, "blog" => {}}
+      expect(fail_with("confirmation_required", details)["message"]).to end_with("--yes` inside one of the projects blog, shop, since the bundle has settings.")
+    end
+
+    it "names the install to run in the project when it was installed outside any" do
+      expect(fail_with("bundle_project_unknown", {})["message"]).to start_with("it has project settings now, and it was installed outside any project. Run `workspace bundle install acme/my\\ bundles/team` inside")
+    end
+
+    it "names the commands that count as accepted when an install stopped partway" do
+      commands = [change("a", nil, "y", change: "new")]
+      expect(fail_with("bundle_install_failed", {"accepted_commands" => commands})).to include("accepted_commands" => commands, "commands" => [], "projects" => [], "skipped_projects" => [])
+      expect(err.string).to start_with("These new or changed commands were accepted:\n  new: a\n    | y\nBundle team: refused:\n")
+    end
+
+    it "keeps any other message, prints it safely, and lists the backups made before it" do
+      failed = fail_with("bundle_install_failed", {"backups" => ["/b"]})
+
+      expect(failed).to include("code" => "bundle_install_failed", "message" => "refused:\n  why\e[2J", "backups" => ["/b"], "new_commit" => nil)
+      expect(err.string).to eq("Backed up the old settings to /b\nBundle team: refused:\n  why\\e[2J\n")
     end
   end
 end

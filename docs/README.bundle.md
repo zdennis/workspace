@@ -75,6 +75,8 @@ A bundle at the root of a repository is not accepted: `acme/bundles` alone is re
 
 Run the same command again to update. Files the new version dropped are deleted, unless you edited them. When nothing is different, nothing is written. If an install was interrupted, the same command finishes it.
 
+[`workspace self-update`](README.self-update.md#bundles) does the same for every installed bundle, from any directory. It does not put back a setting you took out. It updates the settings in every project that has them, and also looks at the project of the checkout you installed the bundle from: when a new version is the first one with settings, they are written there.
+
 ### Commands need your yes
 
 A workflow can hold shell commands that workspace runs later. The install prints each one that is new or changed since the last install, with its place, and the old text of a changed one. Without `--yes` it stops there, installs nothing and exits 1 (`confirmation_required`). It never asks a question.
@@ -99,6 +101,8 @@ These are listed: a step's `status`, `guard`, `require` (`exec` and `command`) a
 
 - Install from a commit: `https://github.com/acme/bundles/tree/COMMIT/team`. The first run shows the commit.
 - Compare the `commit` of the dry run with the `commit` of the install, in `--json` or in the text. This tells you afterwards.
+
+`self-update` follows the same rule. A bundle with new or changed commands is left as it is, and the output names the install to run. `self-update --yes` accepts the commands of every bundle at once.
 
 ### What is not in that list
 
@@ -160,16 +164,18 @@ team 1.2.0 from /src/team: incomplete
 | `installed` | Everything the bundle installed is there |
 | `incomplete` | Something is missing. Run the same install again to put it back |
 | `interrupted` | The last install never finished. Run the same install again to finish it, or remove the bundle |
+| `removing` | A removal was started and never finished. Run `workspace bundle remove ID` to finish it |
 
 Below a bundle, each line names one thing: what is `missing`, what was `changed` since the install, and what `can't be read`. They are called `workflow ID`, `library KIND/NAME`, `setting PROJECT KEY` and `settings PROJECT` (a whole settings file). `snapshot` is the copy of the bundle that workspace keeps, with its workflows; `workflows` means that another file in there changed, such as a step library. A change is no fault when you made it.
 
 Good to know before you install again:
 
+- To bring every bundle up to date at once, run [`workspace self-update`](README.self-update.md#bundles).
 - The install reads what the source holds now. A source without a fixed tag or commit can bring a newer version, and then needs `--yes` for its new commands.
 - A missing setting is put back only in the project you run the install in. So a setting you took out on purpose comes back. To keep it out of use, give it a value of your own: `workspace config set --scope project --name shop commands.lint VALUE`. It then counts as changed, and an install leaves it alone.
 - A library entry you edited stops the install (`library_entry_exists`). Rename or delete yours first.
 
-[`workspace doctor`](README.doctor.md#bundles) has a row for the installed bundles, and warns about the last two states.
+[`workspace doctor`](README.doctor.md#bundles) has a row for the installed bundles, and warns about the last three states.
 
 ### Take a bundle out
 
@@ -193,7 +199,7 @@ A removal works from any directory, needs no network and covers every project th
 - **What is gone already** is no error. The line says so.
 - **A settings file** is copied aside before it is written. It is deleted only when the bundle made it and nothing else is in it.
 
-If a removal stops partway, run the same command again to finish. The bundle stays in the list until then.
+If a removal stops partway, run the same command again to finish. The bundle stays in the list until then, as `removing`, and still holds its workflows, library entries and settings against other bundles. `self-update` leaves it alone and says how to finish. If you changed your mind, install the bundle again: it asks for every command, as a first install does. Settings that were already taken out come back only in the project you run that install in.
 
 A few cases you may meet:
 
@@ -253,10 +259,13 @@ Nothing is changed after an error, except for the last three.
 | `bundle_project_unknown` | The bundle has settings, and the directory is in no project. Run it inside the project's checkout, after `workspace add PATH` when workspace doesn't know it yet |
 | `bundle_conflict`, `library_entry_exists` | Another bundle, or your own library, holds the same thing. `details.problems` |
 | `bundle_record_unreadable` | The record of installed bundles is damaged |
+| `bundle_removal_unfinished` | Only in `self-update`: a removal of the bundle never finished. Run `workspace bundle remove ID` |
 | `bundle_not_found` | `remove`: no installed bundle has that id. `details.installed` lists the ids |
 | `bundle_settings_changed` | A settings file was edited during the install or removal. Run it again to finish |
 | `bundle_install_failed` | A file could not be written. Run it again to finish |
 | `bundle_remove_failed` | A file could not be read or deleted. Run the removal again to finish |
+
+When an install stops after it began to write, the commands you accepted with `--yes` count as accepted, and the next run doesn't ask for them again. They are printed with the error, and are in `details.accepted_commands`.
 
 The full list is in [README.json.md](README.json.md).
 
@@ -273,7 +282,7 @@ workspace bundle install https://github.com/acme/bundles/tree/v1.2.0/team --yes
 workspace bundle install acme/bundles/team --json | jq -r '.details.commands[]? | "\(.change) \(.place): \(.new)"'
 
 # The bundles that need another install, with where they came from
-workspace bundle list --json | jq -r '.bundles[] | select(.state != "installed") | "\(.id) \(.source)"'
+workspace bundle list --json | jq -r '.bundles[] | select(.state == "incomplete" or .state == "interrupted") | "\(.id) \(.source)"'
 
 # See what a removal would leave behind
 workspace bundle remove team --dry-run

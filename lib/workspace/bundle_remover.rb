@@ -5,7 +5,8 @@ module Workspace
   # entries it wrote, and last its record. What the person changed since stays, and so does what was there
   # before the bundle.
   #
-  # The record goes last, so a removal that stopped partway is finished by running it again: what is gone
+  # The record is marked `removing` before anything goes, so nothing but an install the person runs brings the
+  # bundle back. It goes last, so a removal that stopped partway is finished by running it again: what is gone
   # already is `absent`. An interrupted install is removed the same way, since its record lists the old and
   # the new contents.
   class BundleRemover
@@ -60,6 +61,7 @@ module Workspace
         # The null device holds no entries, so every recorded one counts as dropped.
         library = @library_installer.check_directory(File::NULL, owned: record["library"]).rows
         unless dry_run
+          @store.save(record.merge("state" => BundleStore::REMOVING))
           FileUtils.rm_rf(@store.staging_dir)
           projects.each { |project| backups.concat([apply(project)].compact) }
           @store.delete_snapshot(id)

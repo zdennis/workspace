@@ -39,9 +39,16 @@ RSpec.describe Workspace::Commands::SelfUpdate do
   let(:daemon) { double("daemon") }
   let(:library) { double("library") }
   let(:workflow) { double("workflow") }
+  let(:bundle) { double("bundle") }
+  let(:bundle_impl) do
+    -> {
+      output.puts "bundle detail"
+      []
+    }
+  end
 
   subject(:command) do
-    described_class.new(daemon: daemon, library: library, workflow: workflow,
+    described_class.new(daemon: daemon, library: library, workflow: workflow, bundle: bundle,
       output: output, error_output: error_output, env: env)
   end
 
@@ -49,19 +56,20 @@ RSpec.describe Workspace::Commands::SelfUpdate do
     allow(daemon).to receive(:restart_all) { calls << :daemon && daemon_impl.call }
     allow(library).to receive(:install_sources) { calls << :library && library_impl.call }
     allow(workflow).to receive(:install) { calls << :workflow && workflow_impl.call }
+    allow(bundle).to receive(:refresh) { calls << :bundle && bundle_impl.call }
     allow(workflow).to receive(:backfill_summaries) { calls << :summaries && summaries_impl.call }
   end
 
-  it "runs daemon, library, workflow, then summaries" do
+  it "runs daemon, library, workflow, bundle, then summaries" do
     command.call
-    expect(calls).to eq(%i[daemon library workflow summaries])
+    expect(calls).to eq(%i[daemon library workflow bundle summaries])
   end
 
   it "reports ok when every step passes" do
     result = command.call
     expect(result["status"]).to eq("ok")
     expect(result["steps"].map { |s| [s["id"], s["outcome"]] }).to eq(
-      [["daemons", "ok"], ["library", "ok"], ["workflows", "ok"], ["summaries", "ok"]]
+      [["daemons", "ok"], ["library", "ok"], ["workflows", "ok"], ["bundles", "ok"], ["summaries", "ok"]]
     )
   end
 
@@ -77,6 +85,9 @@ RSpec.describe Workspace::Commands::SelfUpdate do
       ==> Workflow sources: workspace workflow install
       workflow detail
       ✓ Workflow sources ok
+      ==> Bundles: workspace bundle install SOURCE
+      bundle detail
+      ✓ Bundles ok
       ==> Run summaries: workspace workflow learn backfill
       summaries detail
       ✓ Run summaries ok
@@ -88,7 +99,7 @@ RSpec.describe Workspace::Commands::SelfUpdate do
 
     it "still runs the later steps and reports partial" do
       result = command.call
-      expect(calls).to eq(%i[daemon library workflow summaries])
+      expect(calls).to eq(%i[daemon library workflow bundle summaries])
       expect(result["status"]).to eq("partial")
       expect(result["steps"].first).to include("outcome" => "failed", "reason" => "no socket")
       expect(output.string).to include("✗ Agent daemons failed: no socket")
@@ -101,6 +112,7 @@ RSpec.describe Workspace::Commands::SelfUpdate do
     let(:library_impl) { -> { raise Workspace::Error, "b" } }
     let(:workflow_impl) { -> { raise Workspace::Error, "c" } }
     let(:summaries_impl) { -> { raise Workspace::Error, "d" } }
+    let(:bundle_impl) { -> { raise Workspace::Error, "e" } }
 
     it "reports failed" do
       expect(command.call["status"]).to eq("failed")
@@ -124,7 +136,7 @@ RSpec.describe Workspace::Commands::SelfUpdate do
     it "fails the library step and runs the later steps" do
       result = command.call
       expect(result["steps"][1]).to include("outcome" => "failed", "reason" => "1 source(s) refused")
-      expect(calls).to eq(%i[daemon library workflow summaries])
+      expect(calls).to eq(%i[daemon library workflow bundle summaries])
     end
   end
 
@@ -143,6 +155,45 @@ RSpec.describe Workspace::Commands::SelfUpdate do
       result = command.call
       expect(result["steps"][2]["outcome"]).to eq("failed")
       expect(result["status"]).to eq("partial")
+    end
+  end
+
+  describe "the bundles step" do
+    let(:rows) do
+      [{"id" => "ops", "outcome" => "failed", "message" => "it needs things:\n  file\e[2J a"}, {"id" => "team", "outcome" => "updated", "message" => nil},
+        {"id" => "web", "outcome" => "failed", "message" => "no network."}]
+    end
+    let(:bundle_impl) { -> { rows } }
+
+    it "fails with each failed bundle and its message on one safe line, carries every row, and goes on" do
+      step = command.call["steps"][3]
+      expect(step).to include("id" => "bundles", "outcome" => "failed", "reason" => "ops: it needs things: file\\e[2J a web: no network.", "bundles" => rows)
+      expect(calls.last).to eq(:summaries)
+    end
+
+    it "is ok without a failed bundle, also without any" do
+      rows.select! { |row| row["outcome"] == "updated" }
+      expect(command.call["steps"][3]).to include("outcome" => "ok", "bundles" => rows)
+      rows.clear
+      expect(command.call["steps"][3]).to include("outcome" => "ok", "bundles" => [])
+    end
+
+    it "passes the yes on, which is no unless it was given" do
+      command.call
+      command.call(yes: true)
+      expect(bundle).to have_received(:refresh).with(yes: false).ordered
+      expect(bundle).to have_received(:refresh).with(yes: true).ordered
+    end
+
+    context "when the bundle record can't be read" do
+      let(:bundle_impl) { -> { raise Workspace::Error, "Can't use the bundle record" } }
+
+      it "fails with the message and runs the last step" do
+        step = command.call["steps"][3]
+        expect(step).to include("outcome" => "failed", "reason" => "Can't use the bundle record")
+        expect(step).not_to have_key("bundles")
+        expect(calls.last).to eq(:summaries)
+      end
     end
   end
 
@@ -168,7 +219,7 @@ RSpec.describe Workspace::Commands::SelfUpdate do
     it "fails the step with that reason and keeps the earlier steps' results" do
       result = command.call
       expect(result["steps"].last).to include("outcome" => "failed", "reason" => "could not write /s/runs-summary.jsonl (No space left on device)")
-      expect(result["steps"].first(3).map { |step| step["outcome"] }).to eq(%w[ok ok ok])
+      expect(result["steps"].first(4).map { |step| step["outcome"] }).to eq(%w[ok ok ok ok])
     end
   end
 
