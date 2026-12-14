@@ -47,14 +47,21 @@ RSpec.describe "script/r2-reboot-drill" do
 
   def git(*args) = Open3.capture2("git", "-C", PROJECT_ROOT, *args).first
 
+  # Only the lines that name the lab: other checkouts may add worktrees and refs to the repository while the example runs.
+  def lab_lines(text) = text.lines.select { |line| line.include?(@lab) || line.include?("r2lab") }
+
+  def lab_worktree_lines = lab_lines(git("worktree", "list", "--porcelain"))
+
+  def lab_ref_lines = lab_lines(git("for-each-ref", "--format=%(refname) %(objectname)"))
+
   describe "setup --dry-run" do
     it "plans the lab checkout and its git common dir under the lab, and leaves the real repository and the parent HOME alone" do
       sentinel = File.join(@parent, ".local", "state", "workspace", "sentinel")
       FileUtils.mkdir_p(File.dirname(sentinel))
       File.write(sentinel, "untouched\n")
       before = tree
-      worktrees = git("worktree", "list", "--porcelain")
-      refs = git("for-each-ref", "--format=%(refname) %(objectname)")
+      worktrees = lab_worktree_lines
+      refs = lab_ref_lines
 
       out, err, status = drill("setup", "--dry-run")
 
@@ -63,8 +70,8 @@ RSpec.describe "script/r2-reboot-drill" do
       expect(plan["checkout"]).to eq(File.join(@lab, "repo", ".worktrees", "r2lab"))
       expect(plan["git_common_dir"]).to start_with("#{@lab}/")
       expect(Dir.exist?(File.join(@lab, "repo"))).to be(false)
-      expect(git("worktree", "list", "--porcelain")).to eq(worktrees)
-      expect(git("for-each-ref", "--format=%(refname) %(objectname)")).to eq(refs)
+      expect(lab_worktree_lines).to eq(worktrees)
+      expect(lab_ref_lines).to eq(refs)
       expect(File.read(sentinel)).to eq("untouched\n")
       expect(tree).to eq(before)
     end
