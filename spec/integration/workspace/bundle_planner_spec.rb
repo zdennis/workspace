@@ -500,6 +500,16 @@ RSpec.describe Workspace::BundlePlanner do
       expect(planned.installed_record(at: "now")["projects"]["shop"]["settings"]["commands.test"]["values"]).to eq(["bin/test"])
     end
 
+    it "forgets the file it was about to make in a project that a later install leaves alone" do
+      store.save(plan.installing_record.merge("state" => "removing"))
+      expect(store.find("team")["projects"]["shop"]).to include("make_file" => true)
+
+      planned = plan(working_dir: make_checkout("blog"))
+
+      expect(planned.skipped_projects.keys).to eq(["shop"])
+      expect(planned.installed_record(at: "now")["projects"]["shop"]).not_to include("make_file")
+    end
+
     it "is a change even when every file is in place" do
       install(record: :installing)
 

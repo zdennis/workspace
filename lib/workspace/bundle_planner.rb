@@ -327,7 +327,7 @@ module Workspace
         # An interrupted install may not have got to a file it was about to make.
         if existing.nil? && entry && !own && !(interrupted && entry["make_file"])
           # The file it made is gone, so one that is there later is the person's.
-          skipped[name] = entry.merge("created_file" => false)
+          skipped[name] = entry.except("make_file").merge("created_file" => false)
           next
         end
         current = existing ? @project_settings.load(existing) : {}
