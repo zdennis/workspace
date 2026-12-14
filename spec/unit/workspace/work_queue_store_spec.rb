@@ -293,6 +293,30 @@ RSpec.describe Workspace::WorkQueueStore do
   describe "#put_on_hold and #release" do
     before { 3.times { add } }
 
+    it "writes who held, released and edited when given, and nothing when not" do
+      via = {"kind" => "claude", "pane" => "%2", "session" => nil}
+      stamp = {"actor" => "agent", "via" => via, "at" => "2026-11-20T12:00:00.000Z"}
+      expect(store.put_on_hold("aaaa", actor: "agent", via: via).last["held_by"]).to eq(stamp)
+      expect(store.release("aaaa", actor: "agent", via: via).last).to include("released_by" => stamp)
+      expect(store.release("aaaa", actor: "agent", via: via).last).not_to have_key("held_by")
+      expect(store.edit("aaaa", on_fail: "continue", actor: "person").last["edited_by"]).to eq(stamp.merge("actor" => "person", "via" => nil))
+      expect(store.put_on_hold("bbbb").last).not_to have_key("held_by")
+    end
+
+    it "writes actor and via on a finished history entry, and neither when not given" do
+      store.transaction do |queue|
+        queue.finish("aaaa1111", outcome: "skipped", actor: "person", via: nil)
+        queue.finish("bbbb2222", outcome: "skipped")
+      end
+      expect(history.entries.first).to include("actor" => "person", "via" => nil)
+      expect(history.entries.last).not_to have_key("actor")
+    end
+
+    it "stores added_via only when given" do
+      _, item, = add({}, added_via: {"kind" => "claude"})
+      expect(item["added_via"]).to eq("kind" => "claude")
+    end
+
     def on_hold_ids
       store.snapshot["items"].select { |i| i["on_hold"] }.map { |i| i["id"] }
     end

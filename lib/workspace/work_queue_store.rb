@@ -103,6 +103,7 @@ module Workspace
       # @param on_fail [String] `stop` or `continue`
       # @param dedupe_key [String, nil]
       # @param added_by [String, nil]
+      # @param added_via [Hash, nil] the caller's `via`; the key `added_via` is left out when nil
       # @param target [String, nil] `"any"` or the workspace to run the item in; nil means
       #   the item's own queue's workspace
       # @param source [Hash, nil] where the item came from, such as a task list; the key is left out when nil
@@ -116,7 +117,7 @@ module Workspace
       # @raise [Workspace::Error] `queue_full`, `invalid_queue_target`, `unknown_queue_item`,
       #   `ambiguous_queue_item`, `queue_needs_cycle` or `item_active` for a `before:` target that is not queued
       # @raise [ArgumentError] for a need whose `until` is neither `completed` nor `merged`
-      def add(kind:, spec:, position: :bottom, headless: false, on_fail: "stop", dedupe_key: nil, added_by: nil, target: nil, source: nil, worktree: false, base: nil, needs: [])
+      def add(kind:, spec:, position: :bottom, headless: false, on_fail: "stop", dedupe_key: nil, added_by: nil, target: nil, source: nil, worktree: false, base: nil, needs: [], added_via: nil)
         if dedupe_key
           same = items.find { |i| i["dedupe_key"] == dedupe_key }
           return [:unchanged, same, items.index(same) + 1] if same
@@ -135,6 +136,7 @@ module Workspace
                 "on_fail" => on_fail, "added_at" => @store.now, "added_by" => added_by,
                 "dedupe_key" => dedupe_key, "target" => target, "state" => "queued", "started_at" => nil,
                 "reason" => nil, "result" => {"run_id" => nil, "log_path" => nil, "error" => nil}}
+        item["added_via"] = added_via if added_via
         item["source"] = source if source
         item["worktree"] = true if worktree
         item["base"] = base if base
@@ -213,11 +215,13 @@ module Workspace
       # @param inputs [Hash{String=>String}] inputs to set; the others stay
       # @param on_fail [String, nil] `stop` or `continue`
       # @param if_revision [Integer, nil] refuse unless the queue is at this revision
+      # @param actor [String, nil] who edited it, stored as `edited_by` (`actor`, `via`, `at`); nothing when nil
+      # @param via [Hash, nil] the agent's `via`
       # @return [Array(Symbol, Hash)] `:edited` or `:unchanged` (the same values), and the item
       # @raise [Workspace::Error] `stale_revision`, `unknown_queue_item`, `ambiguous_queue_item`, `item_starting`,
       #   `item_active` or `item_not_editable`
       # @raise [Workspace::UsageError] when the new text of a `go` item is one word
-      def edit(id, prompt: nil, inputs: {}, on_fail: nil, if_revision: nil)
+      def edit(id, prompt: nil, inputs: {}, on_fail: nil, if_revision: nil, actor: nil, via: nil)
         check_revision(if_revision)
         item = find(id)
         refuse_unless_queued(item, "edit")
@@ -225,6 +229,7 @@ module Workspace
         return [:unchanged, item] if spec == item["spec"] && new_on_fail == item["on_fail"]
         item["spec"] = spec
         item["on_fail"] = new_on_fail
+        item["edited_by"] = stamp(actor, via) if actor
         [:edited, item]
       end
 
@@ -234,11 +239,12 @@ module Workspace
       # @param id [String] an id or a unique prefix
       # @return [Array(Symbol, Hash)] `:on_hold` or `:unchanged` (already on hold), and the item
       # @raise [Workspace::Error] `unknown_queue_item`, `ambiguous_queue_item`, `item_starting` or `item_active`
-      def put_on_hold(id)
+      def put_on_hold(id, actor: nil, via: nil)
         item = find(id)
         refuse_unless_queued(item, "hold")
         return [:unchanged, item] if item["on_hold"]
         item["on_hold"] = {"at" => @store.now}
+        item["held_by"] = stamp(actor, via) if actor
         [:on_hold, item]
       end
 
@@ -247,11 +253,13 @@ module Workspace
       # @param id [String] an id or a unique prefix
       # @return [Array(Symbol, Hash)] `:released` or `:unchanged` (not on hold), and the item
       # @raise [Workspace::Error] `unknown_queue_item`, `ambiguous_queue_item`, `item_starting` or `item_active`
-      def release(id)
+      def release(id, actor: nil, via: nil)
         item = find(id)
         refuse_unless_queued(item, "release")
         return [:unchanged, item] unless item["on_hold"]
         item.delete("on_hold")
+        item.delete("held_by")
+        item["released_by"] = stamp(actor, via) if actor
         [:released, item]
       end
 
@@ -463,9 +471,11 @@ module Workspace
       # @param error [String, nil] stored as `result.error`
       # @param commit [String, nil] a succeeded run's final commit, stored as `commit`; the key is left out when nil
       # @param claim [String, nil] when given, the item must still carry this claim
+      # @param actor [String, nil] who finished it, stored as `actor` with `via`; neither key when nil
+      # @param via [Hash, nil] the agent's `via`
       # @return [Hash, Symbol, nil] the history entry; `:lost` when a claim was given and the item is
       #   gone or carries another (nothing changes); nil when no claim was given and the item is gone
-      def finish(id, outcome:, reason: nil, error: nil, commit: nil, claim: nil)
+      def finish(id, outcome:, reason: nil, error: nil, commit: nil, claim: nil, actor: nil, via: nil)
         item = items.find { |i| i["id"] == id }
         return (claim ? :lost : nil) unless item
         return :lost if claim && item["claim"] != claim
@@ -475,6 +485,10 @@ module Workspace
           .merge(item.reject { |k, _| CLAIM_KEYS.include?(k) || k == "state" || k == "on_hold" })
           .merge("result" => result, "outcome" => outcome, "reason" => reason)
         entry["commit"] = commit if commit
+        if actor
+          entry["actor"] = actor
+          entry["via"] = via
+        end
         @pending << entry
         @events << [EventLog::WORK_QUEUE_ITEM_FINISHED, {"id" => id, "outcome" => outcome, "reason" => reason, "run_id" => result["run_id"]}]
         entry
@@ -493,6 +507,10 @@ module Workspace
       end
 
       private
+
+      def stamp(actor, via)
+        {"actor" => actor, "via" => via, "at" => @store.now}
+      end
 
       def stored_needs(needs)
         found = {}
@@ -673,13 +691,13 @@ module Workspace
     end
 
     # @see Transaction#put_on_hold
-    def put_on_hold(id)
-      transaction { |queue| queue.put_on_hold(id) }
+    def put_on_hold(id, **options)
+      transaction { |queue| queue.put_on_hold(id, **options) }
     end
 
     # @see Transaction#release
-    def release(id)
-      transaction { |queue| queue.release(id) }
+    def release(id, **options)
+      transaction { |queue| queue.release(id, **options) }
     end
 
     # @see Transaction#set_enabled
