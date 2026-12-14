@@ -1699,7 +1699,7 @@ module Workspace
       workflow_project: workflow_project, git: git, config: config, workflow_sources: workflow_source_dirs)
     bundle_settings_file = BundleSettingsFile.new(project_settings: project_settings, file_backup: file_backup)
     bundle_installer = BundleInstaller.new(store: bundle_store, planner: bundle_planner, library_installer: library_source_installer, settings_file: bundle_settings_file)
-    bundle_remover = BundleRemover.new(store: bundle_store, library_installer: library_source_installer, project_settings: project_settings, settings_file: bundle_settings_file)
+    bundle_remover = BundleRemover.new(store: bundle_store, library_installer: library_source_installer, project_settings: project_settings, settings_file: bundle_settings_file, catalog: workflow_catalog)
     bundle_command = Commands::Bundle.new(installer: bundle_installer, status: bundle_status, remover: bundle_remover, store: bundle_store, output: output, error_output: error_output)
     self_update_command = Commands::SelfUpdate.new(daemon: daemon_command, library: library_command, workflow: workflow_command, bundle: bundle_command, output: output, error_output: error_output, env: env)
     bundle_family = CLI::Bundle.new(bundle_command: bundle_command, common: common, working_dir: working_dir)

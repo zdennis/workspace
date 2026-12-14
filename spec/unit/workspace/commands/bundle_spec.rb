@@ -209,7 +209,13 @@ RSpec.describe Workspace::Commands::Bundle do
        "projects" => [{"project" => "gone", "path" => "/p/gone.yml", "file" => "absent", "settings" => settings.first(1)},
          {"project" => "quiet", "path" => "/p/quiet.yml", "file" => "unchanged", "settings" => []},
          {"project" => "shop", "path" => "/p/shop.yml", "file" => "written", "settings" => settings}],
-       "backups" => ["/p/shop.yml.bak"]}
+       "warnings" => [], "backups" => ["/p/shop.yml.bak"]}
+    end
+
+    it "prints the warnings" do
+      allow(remover).to receive(:remove).and_return(removal.merge("warnings" => [{"code" => "c", "message" => "mine\e extends ship"}]))
+      command.remove("team")
+      expect(err.string).to eq("Warning: mine\\e extends ship\n")
     end
 
     it "names each part with what came of it, the reason it stays, and the backups" do

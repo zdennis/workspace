@@ -490,7 +490,10 @@ RSpec.describe Workspace::BundleInstaller do
     end
 
     describe "of a bundle whose removal stopped partway" do
-      def remover(store) = Workspace::BundleRemover.new(store: store, library_installer: library_installer, project_settings: settings, settings_file: settings_file)
+      def remover(store)
+        Workspace::BundleRemover.new(store: store, library_installer: library_installer, project_settings: settings, settings_file: settings_file,
+          catalog: Workspace::WorkflowCatalog.new(config: config, bundles: -> { store.workflow_dirs }))
+      end
 
       before do
         stuck = Class.new(SimpleDelegator) { def delete(_id) = raise(Errno::EACCES) }.new(store)

@@ -202,6 +202,7 @@ A removal works from any directory, needs no network and covers every project th
 
 - **What you changed stays**, and so does what was there before the bundle. Each has a line with the reason.
 - **The bundle's workflows always go**, also when you edited the installed copy.
+- **Workflows of yours or of another bundle that extend one of the bundle's, or import one of its step libraries,** are named in a warning, in a dry run too. They can't run any more, unless another place has the same id or name.
 - **What is gone already** is no error. The line says so.
 - **A settings file** is copied aside before it is written. It is deleted only when the bundle made it and nothing else is in it.
 
@@ -231,6 +232,8 @@ A run keeps the workflow it started with, so an install or a removal does not ch
 | `library` | `ref` and `outcome` |
 | `projects` | `project`, `path` (the settings file), `file` (`deleted`, `written`, `unchanged` or `absent`) and `settings`: `key`, `outcome`, `old` and `new` |
 | `backups` | Paths of the settings files copied aside |
+
+A warning in the document's `warnings` has the code `bundle_part_in_use`.
 
 Each part's `outcome` is `removed`, `kept` (you changed it, or it can't be read), `shared` (it was there before the bundle) or `absent` (gone already).
 

@@ -273,6 +273,17 @@ module Workspace
       found
     end
 
+    # Whether the user's or the preset's +id+ that a lookup finds first builds on the one of the same id in +layer+, by
+    # extending its own id.
+    #
+    # @param id [String]
+    # @param layer [String] such as `bundle:ID`
+    # @return [Boolean]
+    def extends_own_id_in?(id, layer)
+      source = locate(id)&.first
+      !source.nil? && declared_parent(id) == id && parent(id, below: source)&.fetch("source") == layer
+    end
+
     # Which directory a definition file sits in, for a file read by path (`validate`).
     #
     # @param path [String]

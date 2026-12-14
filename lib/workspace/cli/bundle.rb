@@ -82,7 +82,7 @@ module Workspace
         json = options[:json] || false
         @common.run_action(invocation, "bundle remove", json: json) do
           row = @command.remove(id, dry_run: options[:dry_run] || false, json: json)
-          {exit_code: 0, results: [@common.action_row(nil, "removed", **row.transform_keys(&:to_sym))], status: row["dry_run"] ? "dry_run" : nil}
+          {exit_code: 0, results: [@common.action_row(nil, "removed", **row.except("warnings").transform_keys(&:to_sym))], warnings: row["warnings"], status: row["dry_run"] ? "dry_run" : nil}
         end
       end
 

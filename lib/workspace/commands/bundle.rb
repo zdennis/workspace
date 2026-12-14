@@ -155,6 +155,7 @@ module Workspace
         part_rows(row).each { |name, outcome| @output.puts "  #{safe(name)}: #{removal_text(outcome, row["dry_run"])}" }
         row["projects"].each { |project| print_project_removal(project, row["dry_run"]) }
         print_backups(@output, row["backups"])
+        print_warnings(row["warnings"])
         @output.puts "This was a dry run. Nothing was removed." if row["dry_run"]
       end
 
@@ -192,7 +193,7 @@ module Workspace
           print_commands(@output, row["commands"])
         end
         print_backups(@output, row["backups"])
-        row["warnings"].each { |warning| Warn.puts(@error_output, "Warning: #{safe(warning["message"])}") }
+        print_warnings(row["warnings"])
         @output.puts dry_run_note(row["commands"]) if row["dry_run"]
       end
 
@@ -268,6 +269,10 @@ module Workspace
             lines.each { |line| io.puts "    | #{TerminalText.escape(line, keep_tabs: true)}" }
           end
         end
+      end
+
+      def print_warnings(warnings)
+        warnings.each { |warning| Warn.puts(@error_output, "Warning: #{safe(warning["message"])}") }
       end
 
       def print_backups(io, paths)

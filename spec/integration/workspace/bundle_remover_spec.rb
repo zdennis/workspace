@@ -18,6 +18,11 @@ RSpec.describe Workspace::BundleRemover do
   let(:library) { Workspace::LibraryStore.new(dir: File.join(@root, "config/library"), scope: "global") }
   let(:library_installer) { Workspace::LibrarySourceInstaller.new(source_dirs: nil, fetcher: nil, store: library, state_dir: state_dir) }
   let(:settings) { Workspace::ProjectSettings.new(config: config) }
+  let(:catalog) do
+    config = instance_double(Workspace::Config, workflows_dir: File.join(@root, "config/workflows"), project_workflows_dir: nil,
+      workspace_projects_dir: File.join(@root, "config/projects"), builtin_workflows_dir: File.join(@root, "presets"))
+    Workspace::WorkflowCatalog.new(config: config, bundles: -> { store.workflow_dirs })
+  end
   let(:settings_file) do
     Workspace::BundleSettingsFile.new(project_settings: settings, file_backup: Workspace::FileBackup.new(output: StringIO.new))
   end
@@ -44,7 +49,7 @@ RSpec.describe Workspace::BundleRemover do
   def settings_path(project = "shop") = settings.project_config_path(project)
 
   def remover_with(**changed)
-    described_class.new(store: store, library_installer: library_installer, project_settings: settings, settings_file: settings_file, **changed)
+    described_class.new(store: store, library_installer: library_installer, project_settings: settings, settings_file: settings_file, catalog: catalog, **changed)
   end
 
   def put(path, text)
@@ -125,7 +130,7 @@ RSpec.describe Workspace::BundleRemover do
         {"project" => "blog", "path" => settings_path("blog"), "file" => "written", "settings" => [{"key" => "commands.test", "outcome" => "removed", "old" => "bin/test", "new" => nil}]},
         {"project" => "shop", "path" => settings_path, "file" => "deleted", "settings" => [{"key" => "commands.test", "outcome" => "removed", "old" => "bin/test", "new" => nil}]}
       ],
-      "backups" => backups
+      "warnings" => [], "backups" => backups
     )
     expect(backups.map { |path| YAML.load_file(path) }).to eq([{"layouts" => {"wide" => "x"}}.merge(defaults)])
   end
@@ -357,6 +362,43 @@ RSpec.describe Workspace::BundleRemover do
       expect([result["workflows"], result["library"], result["projects"].first["settings"]].flatten.map { |row| row["outcome"] }).to all(eq("absent"))
       expect(tree).to eq({})
       expect(store.all).to eq([])
+    end
+  end
+
+  describe "a workflow that others extend" do
+    let(:mine) { File.join(@root, "config/workflows/mine.yml") }
+
+    before { install }
+
+    it "is named in a warning, in a dry run too, and goes" do
+      put(mine, "extends: ship\n")
+      warning = {"code" => "bundle_part_in_use", "message" => "mine extends the workflow ship, directly or through another, which this bundle holds."}
+
+      expect(remover.remove("team", dry_run: true)["warnings"]).to eq([warning])
+      expect(remover.remove("team")["warnings"]).to eq([warning])
+      expect(tree.keys).to eq(["config/workflows/mine.yml"])
+    end
+
+    it "is named when the person's own of the same id builds on it" do
+      put(File.join(@root, "config/workflows/ship.yml"), "extends: ship\n")
+      expect(remover.remove("team", dry_run: true)["warnings"].map { |each| each["message"] }).to eq(["ship extends the workflow ship, directly or through another, which this bundle holds."])
+    end
+
+    it "is joined by a step library that others import" do
+      put(mine, "steps:\n  a:\n    import: lint\n")
+      put(File.join(store.current_snapshot_dir("team"), "workflows/kid.yml"), "steps:\n  a:\n    import: lint\n")
+
+      expect(remover.remove("team")["warnings"]).to eq([{"code" => "bundle_part_in_use", "message" => "mine imports the step library lint, which this bundle holds."}])
+    end
+
+    it "is not, when only the bundle itself extends it or the person's own ship is in effect" do
+      put(File.join(store.current_snapshot_dir("team"), "workflows/kid.yml"), "extends: ship\n")
+      store.save(store.find("team").merge("workflows" => store.find("team")["workflows"].merge("kid" => {"digests" => ["d"]})))
+      expect(remover.remove("team", dry_run: true)["warnings"]).to eq([])
+
+      put(mine, "extends: ship\n")
+      put(File.join(@root, "config/workflows/ship.yml"), "title: Mine\n")
+      expect(remover.remove("team", dry_run: true)["warnings"]).to eq([])
     end
   end
 
