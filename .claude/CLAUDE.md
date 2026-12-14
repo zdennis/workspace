@@ -137,6 +137,7 @@ New per-file detail goes there, never here.
 - `lib/workspace/library_source_installer.rb` — Installs the `library.sources` entries into the global library, refusing a bad or conflicting source whole.
 - `lib/workspace/workflow_source_fetcher.rb` — Gets the files of one `workflows.sources` entry.
 - `lib/workspace/workflow_source_installer.rb` — Installs the `workflows.sources` entries: stages each one, checks every `.yml` file in it and refuses a source with any bad file whole.
+- `lib/workspace/workflow_source_check.rb` — Checks one staged directory of workflow definitions as a named catalog layer, and says which ids it would shadow.
 
 ### Agent daemon (`docs/architecture/agentd.md`)
 

@@ -1,0 +1,107 @@
+require "spec_helper"
+require "tmpdir"
+require "fileutils"
+
+RSpec.describe Workspace::WorkflowSourceCheck do
+  around do |example|
+    Dir.mktmpdir("wf-check") do |dir|
+      @dir = File.realpath(dir)
+      example.run
+    end
+  end
+
+  let(:layer) { "bundle:acme" }
+  let(:located) { {} }
+  let(:hidden) { {} }
+  let(:catalog) do
+    dir = @dir
+    double("catalog", parent_lookup: ->(_id, below: nil) {}, import_lookup: ->(name, layer:) { {"path" => nil, "searched" => [], "shadows" => []} },
+      locate: nil).tap do |double|
+      allow(double).to receive(:confine_dir) { |name| (name == "bundle:acme") ? dir : nil }
+      allow(double).to receive(:locate) { |id| located[id] }
+      allow(double).to receive(:parent) { |id, below:| hidden[id] }
+    end
+  end
+  let(:check) { described_class.new(catalog: catalog, layer: layer) }
+
+  def write(path, text)
+    full = File.join(@dir, path)
+    FileUtils.mkdir_p(File.dirname(full))
+    File.write(full, text)
+  end
+
+  def codes = check.problems(@dir).map { |p| [p["file"], p["code"]] }
+
+  it "lists the ids of the yml files, sorted" do
+    write("b.yml", "")
+    write("a.yml", "")
+    write("steps/x.yml", "")
+    expect(check.names(@dir)).to eq(%w[a b])
+  end
+
+  it "finds no problem in a sound directory under a bundle layer" do
+    write("ship.yml", "title: T\nsteps:\n  a:\n    prompt: P\n")
+    expect(check.problems(@dir)).to eq([])
+  end
+
+  it "refuses a file name that is not a workflow id" do
+    write("Bad Name.yml", "title: T\n")
+    expect(codes).to eq([["Bad Name.yml", "invalid_workflow"]])
+  end
+
+  it "refuses text that is not valid UTF-8" do
+    File.binwrite(File.join(@dir, "ship.yml"), "title: \xFF\n")
+    expect(codes).to eq([["ship.yml", "invalid_workflow"]])
+  end
+
+  it "refuses a prompt_file: anywhere in a definition" do
+    write("ship.yml", "title: T\nsteps:\n  a:\n    prompt_file: p.md\n")
+    expect(codes).to eq([["ship.yml", "workflow_source_prompt_file"]])
+  end
+
+  it "reports a definition the parser refuses, every problem of it" do
+    write("ship.yml", "title: T\nsteps: nope\n")
+    expect(check.problems(@dir)).to all(include("file" => "ship.yml"))
+    expect(check.problems(@dir)).not_to be_empty
+  end
+
+  it "checks the steps/ library: a link, a prompt_file: and a bad shape" do
+    write("elsewhere.yml", "steps:\n  a:\n    prompt: P\n")
+    write("steps/pf.yml", "steps:\n  a:\n    prompt_file: p.md\n")
+    write("steps/shape.yml", "steps: nope\n")
+    File.symlink(File.join(@dir, "elsewhere.yml"), File.join(@dir, "steps", "link.yml"))
+    expect(codes).to include(["steps/pf.yml", "workflow_source_prompt_file"], ["steps/link.yml", "invalid_workflow"], ["steps/shape.yml", "invalid_workflow"])
+  end
+
+  it "refuses a steps/ that is a link" do
+    FileUtils.mkdir_p(File.join(@dir, "real"))
+    File.symlink(File.join(@dir, "real"), File.join(@dir, "steps"))
+    expect(codes).to eq([["steps", "invalid_workflow"]])
+  end
+
+  describe "#shadowing" do
+    before { write("ship.yml", "title: T\nsteps:\n  a:\n    prompt: P\n") }
+
+    it "says nothing when no other layer has the id" do
+      expect(check.shadowing(@dir, %w[ship])).to eq([])
+    end
+
+    it "names the layer found first when it is not this one" do
+      located["ship"] = ["global", "/g/ship.yml"]
+      expect(check.shadowing(@dir, %w[ship]).first["message"]).to eq("A global definition of ship (/g/ship.yml) is found first, so bundle:acme ship is not the one a run reads.")
+    end
+
+    it "names the lower definition this layer hides, using the layer's own name" do
+      located["ship"] = [layer, File.join(@dir, "ship.yml")]
+      hidden["ship"] = {"source" => "builtin", "path" => "/b/ship.yml"}
+      expect(check.shadowing(@dir, %w[ship])).to eq([{"code" => "shadowed", "message" => "bundle:acme ship shadows the builtin definition of the same id (/b/ship.yml)."}])
+    end
+
+    it "says nothing for a definition that extends its own id" do
+      write("ship.yml", "extends: ship\n")
+      located["ship"] = [layer, File.join(@dir, "ship.yml")]
+      hidden["ship"] = {"source" => "builtin", "path" => "/b/ship.yml"}
+      expect(check.shadowing(@dir, %w[ship])).to eq([])
+    end
+  end
+end

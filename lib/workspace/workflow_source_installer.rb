@@ -1,7 +1,6 @@
 require "digest"
 require "fileutils"
 require "json"
-require "yaml"
 
 module Workspace
   # Installs the `workflows.sources` entries: fetches each one into a staging directory
@@ -11,9 +10,6 @@ module Workspace
   # cache directory. A source with any invalid file is refused whole and the cache keeps
   # the version it had. Writes only to the state-directory cache.
   class WorkflowSourceInstaller
-    # Code of a problem entry for a definition that sets `prompt_file:`.
-    PROMPT_FILE_CODE = "workflow_source_prompt_file".freeze
-
     # @param config [Workspace::Config] names the global and preset directories
     # @param source_dirs [Workspace::WorkflowSourceDirs] lists the entries and the directories they are read from now
     # @param fetcher [Workspace::WorkflowSourceFetcher]
@@ -52,7 +48,7 @@ module Workspace
         dirs = entries.each_index.map { |i| staged[i + 1]&.dir || current[i] }
         catalog = WorkflowCatalog.new(config: @config, sources: -> { dirs })
         rows = targets.map { |n| check(n, entries[n - 1], staged[n], catalog) }
-        warnings = rows.flat_map { |row| row["problems"].empty? ? shadowing(row, staged[row["index"]], catalog) : [] }
+        warnings = rows.flat_map { |row| row["problems"].empty? ? WorkflowSourceCheck.new(catalog: catalog, layer: "source:#{row["index"]}").shadowing(staged[row["index"]].dir, row["workflows"]) : [] }
         rows.each { |row| swap(row, staged[row["index"]]) }
         {"sources" => rows, "warnings" => warnings, "failed" => rows.any? { |row| row["outcome"] == "refused" }}
       ensure
@@ -129,8 +125,9 @@ module Workspace
     end
 
     def check(index, entry, staged, catalog)
-      names = Dir.glob(File.join(staged.dir, "*.yml")).map { |path| File.basename(path, ".yml") }.sort
-      problems = names.flat_map { |id| problems_of(id, index, staged.dir, catalog) } + library_problems_of(staged.dir)
+      source_check = WorkflowSourceCheck.new(catalog: catalog, layer: "source:#{index}")
+      names = source_check.names(staged.dir)
+      problems = source_check.problems(staged.dir)
       row = {"index" => index, "source" => entry, "kind" => staged.local ? "local" : "github", "path" => staged.local ? staged.dir : staged.target,
              "ref" => staged.manifest&.fetch("ref", nil), "commit" => staged.manifest&.fetch("commit", nil),
              "workflows" => names, "installed" => [], "changed" => [], "removed" => [],
@@ -138,72 +135,6 @@ module Workspace
       return row.merge("outcome" => "refused") unless problems.empty?
       return row.merge("outcome" => "local") if staged.local
       diff(row, previous_files(staged.target), staged.manifest.fetch("files"))
-    end
-
-    def problems_of(id, index, dir, catalog)
-      file = "#{id}.yml"
-      path = File.join(dir, file)
-      unless IdPatterns::WORKFLOW_ID.match?(id)
-        return [problem(file, "invalid_workflow", "the file's name must be a workflow id: #{IdPatterns::WORKFLOW_ID_RULE}")]
-      end
-      text = File.read(path, encoding: Encoding::UTF_8)
-      return [problem(file, "invalid_workflow", "is not valid UTF-8 text")] unless text.valid_encoding?
-      return [problem(file, PROMPT_FILE_CODE, "sets prompt_file:, which a workflow source may not (use prompt:)")] if prompt_file?(text)
-      WorkflowDefinition.parse(text, id: id, source: "source:#{index}", path: path, parent_lookup: catalog.parent_lookup,
-        import_lookup: catalog.import_lookup, confine_dir: catalog.confine_dir("source:#{index}"))
-      []
-    rescue Workspace::Error => e
-      (e.details["problems"] || [e.message]).map { |message| problem(file, (e.code == "error") ? "invalid_workflow" : e.code, message) }
-    rescue SystemCallError => e
-      [problem(file, "invalid_workflow", "can't be read (#{e.class})")]
-    end
-
-    # Every file of the source's `steps/` library is checked, used or not: a link anywhere in the directory,
-    # a `prompt_file:` and any fault of the library's shape refuse the source.
-    def library_problems_of(dir)
-      steps_dir = File.join(dir, "steps")
-      return [] unless File.exist?(steps_dir) || File.symlink?(steps_dir)
-      return [problem("steps", "invalid_workflow", "is a link; a source's steps/ must be a real directory")] if File.symlink?(steps_dir)
-      return [problem("steps", "invalid_workflow", "is not a directory")] unless File.directory?(steps_dir)
-      Dir.children(steps_dir).sort.flat_map do |child|
-        file = "steps/#{child}"
-        path = File.join(steps_dir, child)
-        if File.symlink?(path)
-          [problem(file, "invalid_workflow", "is a link; a source's step library files must be real files")]
-        elsif child.end_with?(".yml") && File.file?(path)
-          library_file_problems(file, path)
-        else
-          []
-        end
-      end
-    end
-
-    def library_file_problems(file, path)
-      text = File.read(path, encoding: Encoding::UTF_8)
-      return [problem(file, PROMPT_FILE_CODE, "sets prompt_file:, which a workflow source may not (use prompt:)")] if text.valid_encoding? && prompt_file?(text)
-      WorkflowImports.library_problems(text, dir: File.dirname(path)).map { |message| problem(file, "invalid_workflow", message) }
-    rescue SystemCallError => e
-      [problem(file, "invalid_workflow", "can't be read (#{e.class})")]
-    end
-
-    def problem(file, code, message)
-      {"file" => file, "code" => code, "message" => message}
-    end
-
-    # Any `prompt_file:` anywhere in the file, including inside a `replace:` step a later
-    # `extends:` would merge in, refuses the source — the resolved definition a run reads
-    # must not carry one.
-    def prompt_file?(text)
-      found = ->(node) do
-        case node
-        when Hash then node.any? { |key, value| key == "prompt_file" || found.call(value) }
-        when Array then node.any? { |each| found.call(each) }
-        else false
-        end
-      end
-      found.call(YAML.safe_load(text))
-    rescue Psych::Exception, ArgumentError
-      false
     end
 
     def previous_files(target)
@@ -243,29 +174,6 @@ module Workspace
         raise
       end
       FileUtils.rm_rf(aside)
-    end
-
-    # A source file hides the preset or a later source's file of its id, unless it extends that id on purpose.
-    def shadowing(row, staged, catalog)
-      source = "source:#{row["index"]}"
-      row["workflows"].filter_map do |id|
-        found = catalog.locate(id)
-        text = File.read(File.join(staged.dir, "#{id}.yml"), encoding: Encoding::UTF_8)
-        if found && found.first != source
-          {"code" => "shadowed", "message" => "A #{found.first} definition of #{id} (#{found.last}) is found first, so #{source} #{id} is not the one a run reads."}
-        elsif extends_self?(text, id)
-          nil
-        elsif (hidden = catalog.parent(id, below: source))
-          {"code" => "shadowed", "message" => "#{source} #{id} shadows the #{hidden["source"]} definition of the same id (#{hidden["path"]})."}
-        end
-      end
-    end
-
-    def extends_self?(text, id)
-      doc = YAML.safe_load(text)
-      doc.is_a?(Hash) && doc["extends"] == id
-    rescue Psych::Exception, ArgumentError
-      false
     end
   end
 end
