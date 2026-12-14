@@ -528,6 +528,47 @@ RSpec.describe Workspace::WorkQueueLook do
       not_ended
     end
 
+    describe "of a worktree item" do
+      before { item["worktree"] = true }
+
+      it "ends the run without asking about the checkout" do
+        expect(decision).to unknown
+
+        expect(branch_check).not_to have_received(:call)
+        expect(engine).to have_received(:fail_run).with("wr_1", step: "build", attempt: 3, since: since, actor: "daemon").once
+      end
+
+      it "still holds while the queue is paused over its leftover work" do
+        snapshots.replace([queue_of(item.merge("state" => "held", "reason" => "failed_work_on_branch"), paused: "failed_work_on_branch")])
+
+        expect(decision).to in_the_way({"problem" => "cleared"})
+        expect(branch_check).not_to have_received(:call)
+        not_ended
+      end
+
+      it "still holds and pauses for a question, a spent budget, spent review rounds and a timeout" do
+        %w[waiting_agent_input budget_spent run_timed_out].push(*Workspace::WorkflowTransitions::REVIEW_STOPS).each do |code|
+          expect(see(stored: run_hash, shown: status_row(current: {"reason" => reason(code, since: ago(0))}))).to stopped(code)
+        end
+        expect(branch_check).not_to have_received(:call)
+        not_ended
+      end
+
+      it "does not end the run of an item skipped meanwhile" do
+        snapshots.replace([queue_of(item), queue_of])
+
+        expect(decision).to unknown
+        not_ended
+      end
+
+      it "asks the check of an item without worktree" do
+        item["worktree"] = nil
+
+        expect(decision).to unknown
+        expect(branch_check).to have_received(:call).once
+      end
+    end
+
     it "does not end the run of an item skipped, cancelled or changed while git was read" do
       [queue_of, queue_of({"id" => "i2", "state" => "queued"}), queue_of(item.merge("state" => "held", "reason" => "paused"))].each do |later|
         snapshots.replace([queue_of(item), later])

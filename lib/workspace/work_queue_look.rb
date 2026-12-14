@@ -139,8 +139,9 @@ module Workspace
     # skipped or changed meanwhile, and the engine ends the run only as it was read here. The answer is then unknown
     # whether the run was ended or not: the pass reads a `failed` run itself, as one does after a pass that died here.
     def after_giving_up(store, queue, item, run)
-      checked = check_checkout(item, run)
-      return failed_work(run, checked.detail) unless checked.safe?
+      # A worktree item has a checkout of its own, so what it left there is in no one's way.
+      checked = check_checkout(item, run) unless item["worktree"]
+      return failed_work(run, checked.detail) if checked && !checked.safe?
       return failed_work(run, {"problem" => "cleared"}) if left_to_person?(queue, item)
       latest = store.snapshot
       return UNKNOWN if current_item(latest) != item || left_to_person?(latest, item)
