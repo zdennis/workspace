@@ -156,4 +156,43 @@ RSpec.describe Workspace::WorkflowBudget do
     expect(described_class.reading(run(attempts, extra: "500"))).to include("allowance" => 1000, "spent" => true, "extra_tokens" => 0)
     expect(described_class.reading(run(attempts, extra: -5))).to include("allowance" => 1000)
   end
+
+  describe ".tally" do
+    let(:round) { {"pane" => "%9", "usage" => {"input_tokens" => 40}} }
+
+    it "counts a run with no budget" do
+      stored = run([ended({"input_tokens" => 100, "output_tokens" => 20})], budget: nil)
+
+      expect(described_class.tally(stored)).to eq("used" => 120, "counted" => 1, "uncounted" => 0, "estimated" => 0)
+    end
+
+    it "counts a missing usage as uncounted" do
+      expect(described_class.tally(run([ended(nil), ended({"input_tokens" => 7})], budget: nil)))
+        .to eq("used" => 7, "counted" => 1, "uncounted" => 1, "estimated" => 0)
+    end
+
+    it "adds review rounds" do
+      attempt = ended({"input_tokens" => 100}, outcome: "checks_passed").merge("rounds" => [round, {"pane" => "%8", "usage" => nil}])
+
+      expect(described_class.tally(run([attempt], budget: nil))).to include("used" => 140, "counted" => 2, "uncounted" => 1)
+    end
+
+    it "leaves a running attempt out with live: true and counts it with live: false" do
+      stored = run([ended({"input_tokens" => 500}, outcome: nil)], budget: nil, state: "running")
+
+      expect(described_class.tally(stored)).to include("used" => 0)
+      expect(described_class.tally(stored, live: false)).to include("used" => 500, "counted" => 1)
+    end
+
+    it "counts a budget_interrupt estimate" do
+      attempt = ended(nil, outcome: "interrupted").merge("budget_interrupt" => {"tokens" => 1200})
+
+      expect(described_class.tally(run([attempt], budget: nil))).to eq("used" => 1200, "counted" => 1, "uncounted" => 0, "estimated" => 1)
+    end
+
+    it "is nil when the stored steps are not readable" do
+      expect(described_class.tally({"definition" => {}, "steps" => nil})).to be_nil
+      expect(described_class.tally({})).to be_nil
+    end
+  end
 end

@@ -43,9 +43,33 @@ module Workspace
       run = WorkflowRun.from_h(run)
       budget = WorkflowDefinition.budget(run.definition)
       return nil unless budget
-      raise TypeError, "a run's steps are a Hash" unless run.to_h["steps"].is_a?(Hash)
       extra = run.extra_tokens.is_a?(Integer) ? [run.extra_tokens, 0].max : 0
       allowance = budget["tokens"] + extra
+      tally = self.tally(run, live: live)
+      return nil unless tally
+      used = tally["used"]
+      counted = tally["counted"]
+      uncounted = tally["uncounted"]
+      estimated = tally["estimated"]
+      spent = used >= allowance
+      needed = spent ? used - allowance + 1 : nil
+      {"tokens" => budget["tokens"], "action" => budget["action"], "extra_tokens" => extra, "allowance" => allowance,
+       "used" => used, "counted" => counted, "uncounted" => uncounted, "estimated" => estimated, "measured" => !(counted.zero? && uncounted.positive?),
+       "spent" => spent, "needed" => needed, "suggested" => needed && (needed.fdiv(ROUND_TO).ceil * ROUND_TO)}
+    rescue NoMethodError, TypeError
+      nil
+    end
+
+    # The token count of {.reading} with no budget in play: what a run's ended attempts and review rounds used, by
+    # the rules in the class comment.
+    #
+    # @param run [WorkflowRun, Hash{String=>Object}] a stored run
+    # @param live [Boolean] false when the attempt in progress is about to be replaced, so its tokens count too
+    # @return [Hash{String=>Integer}, nil] "used" (a minimum), "counted", "uncounted" and "estimated" as in
+    #   {.reading}; nil when the stored steps are not readable
+    def self.tally(run, live: true)
+      run = WorkflowRun.from_h(run)
+      raise TypeError, "a run's steps are a Hash" unless run.to_h["steps"].is_a?(Hash)
       used = 0
       counted = 0
       uncounted = 0
@@ -72,11 +96,7 @@ module Workspace
           end
         end
       end
-      spent = used >= allowance
-      needed = spent ? used - allowance + 1 : nil
-      {"tokens" => budget["tokens"], "action" => budget["action"], "extra_tokens" => extra, "allowance" => allowance,
-       "used" => used, "counted" => counted, "uncounted" => uncounted, "estimated" => estimated, "measured" => !(counted.zero? && uncounted.positive?),
-       "spent" => spent, "needed" => needed, "suggested" => needed && (needed.fdiv(ROUND_TO).ceil * ROUND_TO)}
+      {"used" => used, "counted" => counted, "uncounted" => uncounted, "estimated" => estimated}
     rescue NoMethodError, TypeError
       nil
     end
