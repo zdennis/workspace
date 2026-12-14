@@ -2398,7 +2398,11 @@ module Workspace
         summary: "Show one line per queue: on or off, pause, active item",
         about: [
           "The line says on, off or paused (and why), the active item, how many are queued and whether the agent",
-          "daemon is up; an enabled queue whose daemon is down gets a warning (`daemon_not_running`)."
+          "daemon is up; an enabled queue whose daemon is down gets a warning (`daemon_not_running`).",
+          "A queue with limits gets a line below it with when the count started and what its runs have used, such as",
+          "`2 of 5 runs, 300000 of 900000 tokens`; `at least` and a count of attempts mean some attempts",
+          "recorded no tokens, so the real figure may be higher. The figures are read from the runs each time.",
+          "With --json the same is the row's `limits` (`runs`, `tokens`, `reached`, `set_at`); a queue without limits has no such key."
         ],
         options: [NAME_OPT, WQ_PROJECT_OPT, JSON_OPT],
         examples: [

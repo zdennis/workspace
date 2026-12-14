@@ -95,6 +95,8 @@ Giving either flag replaces both limits: `enable --max-runs 5` on a queue that a
 
 `work-queue resume` does not lift a limit. On a queue paused at its limit it fails with `queue_limit_reached`, changes nothing, and gives the figures and the `enable` command to go on. `work-queue skip` with no held item names the same command there. While an off queue has limits, `add`, `list` and `advance` give the `enable` command with its limit flags and say that without them the limits are removed.
 
+`work-queue status` shows when the count started and what is used, such as `limits since 2026-12-14T09:00:00.000Z: 2 of 5 runs, 300000 of 900000 tokens`. Its `--json` rows carry the same figures as `limits`. They are read from the runs each time. `list` does not show them.
+
 ### A project's own queue dispatches work across its workspaces
 
 `--project NAME` (or `--project` alone, for the project of the current workspace) reaches a queue that belongs to the whole project instead of one workspace: one document per project, kept next to the per-workspace ones in the state directory. `add --project` queues into it, `--target WS` pins the item to one member, and the default `target` is `any` — the pass picks. `enable`, `disable`, `resume` and `history show` take the project queue the same way; the action verbs still carry `--name WS` for the workspace whose queue they act on.

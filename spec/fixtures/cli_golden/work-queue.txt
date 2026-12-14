@@ -493,6 +493,10 @@ Show one line per queue: on or off, pause, active item.
 
 The line says on, off or paused (and why), the active item, how many are queued and whether the agent
 daemon is up; an enabled queue whose daemon is down gets a warning (`daemon_not_running`).
+A queue with limits gets a line below it with when the count started and what its runs have used, such as
+`2 of 5 runs, 300000 of 900000 tokens`; `at least` and a count of attempts mean some attempts
+recorded no tokens, so the real figure may be higher. The figures are read from the runs each time.
+With --json the same is the row's `limits` (`runs`, `tokens`, `reached`, `set_at`); a queue without limits has no such key.
 
 Options:
     --name NAME                  Workspace (default: detected from the current directory)
@@ -509,7 +513,7 @@ Examples:
 ### workspace work-queue status --help --json
 --- exit 0
 --- stdout
-{"usage":["workspace work-queue status [--name WORKSPACE | --project [NAME]] [--json]"],"description":"Show one line per queue: on or off, pause, active item.\n\nThe line says on, off or paused (and why), the active item, how many are queued and whether the agent\ndaemon is up; an enabled queue whose daemon is down gets a warning (`daemon_not_running`).","options":[{"flags":"--name NAME","description":"Workspace (default: detected from the current directory)"},{"flags":"--project [NAME]","description":"Every workspace of a project (NAME, or the project of the current workspace), read only"},{"flags":"--json","description":"Print one JSON document"},{"flags":"-h, --help","description":"Show this help"}],"examples":[{"command":"workspace work-queue status","scenario":"the queue of the workspace you are in"},{"command":"workspace work-queue status --project","scenario":"one line per workspace of the project"},{"command":"workspace work-queue status --json","scenario":"one JSON document, with next actions"}]}
+{"usage":["workspace work-queue status [--name WORKSPACE | --project [NAME]] [--json]"],"description":"Show one line per queue: on or off, pause, active item.\n\nThe line says on, off or paused (and why), the active item, how many are queued and whether the agent\ndaemon is up; an enabled queue whose daemon is down gets a warning (`daemon_not_running`).\nA queue with limits gets a line below it with when the count started and what its runs have used, such as\n`2 of 5 runs, 300000 of 900000 tokens`; `at least` and a count of attempts mean some attempts\nrecorded no tokens, so the real figure may be higher. The figures are read from the runs each time.\nWith --json the same is the row's `limits` (`runs`, `tokens`, `reached`, `set_at`); a queue without limits has no such key.","options":[{"flags":"--name NAME","description":"Workspace (default: detected from the current directory)"},{"flags":"--project [NAME]","description":"Every workspace of a project (NAME, or the project of the current workspace), read only"},{"flags":"--json","description":"Print one JSON document"},{"flags":"-h, --help","description":"Show this help"}],"examples":[{"command":"workspace work-queue status","scenario":"the queue of the workspace you are in"},{"command":"workspace work-queue status --project","scenario":"one line per workspace of the project"},{"command":"workspace work-queue status --json","scenario":"one JSON document, with next actions"}]}
 --- stderr
 --- end
 ### workspace work-queue history list --help

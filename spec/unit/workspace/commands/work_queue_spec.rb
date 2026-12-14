@@ -562,6 +562,54 @@ RSpec.describe Workspace::Commands::WorkQueue do
         }
       end
 
+      it "shows fresh limits in status, with an uncounted attempt, and not in list" do
+        limited(max_runs: 5, max_tokens: 900_000, runs: 1)
+        allow(run_store).to receive(:run) do |id|
+          Workspace::WorkflowRun.from_h("id" => id, "state" => "completed", "definition" => {}, "current" => "a",
+            "steps" => {"a" => {"state" => "passed", "attempts" => [{"n" => 1, "outcome" => "passed", "usage" => {"input_tokens" => 600}}, {"n" => 2, "outcome" => "passed"}]}})
+        end
+        output.truncate(0)
+        output.rewind
+        row = doc(:status)
+
+        expect(row["limits"]).to eq("set_at" => "2026-11-20T12:00:00.000Z", "runs" => {"used" => 1, "allowed" => 5},
+          "tokens" => {"used" => 600, "allowed" => 900_000, "uncounted" => 1}, "reached" => false)
+        expect(output.string).to include("  limits since 2026-11-20T12:00:00.000Z: 1 of 5 runs, at least 600 of 900000 tokens (1 attempt with no recorded tokens)\n")
+        expect(doc(:list)).not_to have_key("limits")
+      end
+
+      it "shows status for a queue whose run file is gone" do
+        limited(max_runs: 5, runs: 1)
+        allow(run_store).to receive(:run).and_raise(Errno::ENOENT)
+        expect(doc(:status)["limits"]["tokens"]).to include("used" => 0, "uncounted" => 1)
+      end
+
+      it "gives a queue without limits no limits key or line" do
+        queue.transaction { |q| q.set_enabled(true) }
+        expect(doc(:status)).not_to have_key("limits")
+        expect(output.string.lines.grep(/queued/).size).to eq(output.string.lines.size)
+      end
+
+      it "shows a token limit on its own in status" do
+        limited(max_tokens: 900_000, runs: 1)
+        output.truncate(0)
+        output.rewind
+
+        expect(doc(:status)["limits"]).to eq(reading(nil, 900_000, 1, reached: false))
+        expect(output.string).to include("  limits since 2026-11-20T12:00:00.000Z: 1 run, 600 of 900000 tokens\n")
+      end
+
+      it "marks a reached limit in status, and reads without writing the queue" do
+        limited(max_runs: 1, runs: 1)
+        revision = queue.snapshot["revision"]
+        output.truncate(0)
+        output.rewind
+
+        expect(doc(:status)["limits"]).to include("reached" => true)
+        expect(output.string).to match(/limits since \S+: 1 of 1 runs, .*\(reached\)$/)
+        expect(queue.snapshot["revision"]).to eq(revision)
+      end
+
       it "refuses to resume a limit pause whose file holds no limits, from the figures of the pause" do
         queue.set_enabled(true)
         queue.pause("queue_limit_reached", detail: reading(nil, 600, 1, reached: true))

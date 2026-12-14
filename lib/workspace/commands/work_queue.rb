@@ -317,16 +317,21 @@ module Workspace
       #
       # @param project [nil, true, String] as {Workspace::StatusScope#resolve}
       # @return [Hash] `"queues"` (`workspace`, `state`, `paused_reason`, `daemon_running`, `active`, `queued`, `revision`,
-      #   `next_actions`, and, for the project's own row, `project` and `scope`) and `"warnings"`, as {#list} gives them
+      #   `next_actions`, `limits` while the queue has any (a fresh {Workspace::WorkQueueLimits#reading}, read from the
+      #   counted runs here and nowhere else), and, for the project's own row, `project` and `scope`) and `"warnings"`,
+      #   as {#list} gives them
       def status(name: nil, project: nil)
         queues, warnings = read_queues(name, project)
         rows = queues.map do |queue|
           current = queue["items"].find { |i| WorkQueueStore::CURRENT_STATES.include?(i["state"]) }
           line = queue.slice("workspace", "state", "paused_reason", "daemon_running", "revision", "next_actions", "project", "scope")
-          line.merge("active" => current, "queued" => queue["items"].count { |i| i["state"] == "queued" })
+          line = line.merge("active" => current, "queued" => queue["items"].count { |i| i["state"] == "queued" })
+          reading = limits_reading(queue)
+          reading ? line.merge("limits" => reading) : line
         end
         rows.each do |r|
           @output.puts status_line(r)
+          @output.puts limits_line(r["limits"]) if r["limits"]
           note = r["active"] && WorkQueueItem.detail_text(r["active"], flags: queue_flags_of(r))
           @output.puts "  #{note}" if note
         end
@@ -939,6 +944,20 @@ module Workspace
         @output.puts "  #{note}" if note
         @output.puts "  log #{item.dig("result", "log_path")}" if item.dig("result", "log_path")
         @output.puts "  error #{TerminalText.escape(item.dig("result", "error"))}" if item.dig("result", "error")
+      end
+
+      # The queue's limits read fresh from its counted runs, for `status` alone; nil when it has none.
+      def limits_reading(queue)
+        snapshot = if queue["scope"] == "project"
+          @project_store_factory.call(queue["project"]).snapshot
+        else
+          @store_factory.call(queue["workspace"]).snapshot
+        end
+        @limits.reading(snapshot["limits"])
+      end
+
+      def limits_line(reading)
+        "  limits since #{reading["set_at"]}: #{WorkQueueLimits.text(reading)}#{" (reached)" if reading["reached"]}"
       end
 
       def status_line(line)
