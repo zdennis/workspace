@@ -181,4 +181,28 @@ RSpec.describe Workspace::WorkQueueStore, "events" do
     expect(data).to include("project" => "api", "id" => id, "outcome" => "succeeded")
     expect(project_store.history.entries.first).to include("id" => id, "project" => "api")
   end
+
+  it "records work_queue_paused with detail and a null id for a pause with no current item, and without detail otherwise" do
+    store.pause("queue_limit_reached", detail: {"reached" => true})
+    store.resume
+    store.pause("failed")
+    expect(event_log.events.select { |e| e[0] == "work_queue_paused" }.map { |e| e[2] }).to eq([
+      {"reason" => "queue_limit_reached", "id" => nil, "detail" => {"reached" => true}, "workspace" => "api-w"},
+      {"reason" => "failed", "id" => nil, "workspace" => "api-w"}
+    ])
+  end
+
+  it "records one work_queue_resumed when set_limits lifts a limit pause" do
+    store.transaction { |q| q.set_limits(max_runs: 1, max_tokens: nil) }
+    store.pause("queue_limit_reached")
+    store.transaction { |q| q.set_limits(max_runs: 2, max_tokens: nil) }
+    expect(event_log.types.count("work_queue_resumed")).to eq(1)
+  end
+
+  it "records one work_queue_resumed when turning the queue on lifts a limit pause" do
+    store.transaction { |q| q.set_limits(max_runs: 1, max_tokens: nil) }
+    store.pause("queue_limit_reached")
+    store.set_enabled(true)
+    expect(event_log.types.count("work_queue_resumed")).to eq(1)
+  end
 end
