@@ -1631,6 +1631,7 @@ module Workspace
     # verdict only when its exit code is 1 to 125 ({VERDICT_EXIT_CODES}); any other, or none, waits for a person, as
     # does a proof that could not be decided (`unproven`), an open attempt or a waiting gate. In a fan_out group every
     # sibling must have ended, each failed one with such a failure and no retry still owed ({GAVE_UP_MOVE_ERRORS}).
+    # A failure the definition itself leaves to a person ({.left_to_person?}) is never one of these.
     #
     # @param run [WorkflowRun, Hash{String=>Object}] a stored run
     # @return [Boolean]
@@ -1655,9 +1656,20 @@ module Workspace
       last = Array(state["attempts"]).last
       return false if last && !last["ended_at"]
       reason = slot(run, "reason", id)
-      SIBLING_DONE.include?(state["state"]) ? reason.nil? : state["state"] == "failed" && own_failure?(reason)
+      SIBLING_DONE.include?(state["state"]) ? reason.nil? : state["state"] == "failed" && own_failure?(reason) && !left_to_person?(run, id, reason["details"])
     end
     private_class_method :ended_without_person?
+
+    # Whether the definition says a person decides this failure: the step's `on_fail: stop`, or an `except:` of its goto,
+    # or of its group's when it has none, that names the failure's code or cause.
+    def self.left_to_person?(run, id, failure)
+      step = run["definition"]["steps"].find { |each| each["id"] == id }
+      on_fail = step["on_fail"]
+      return true if on_fail == "stop"
+      on_fail = WorkflowDefinition.group_on_fail(run["definition"], step["group"]) if on_fail.nil? && grouped?(step)
+      on_fail.is_a?(Hash) && goto_excepted?(on_fail, failure)
+    end
+    private_class_method :left_to_person?
 
     def self.own_failure?(reason)
       return false unless reason.is_a?(Hash) && reason["code"] == "failed_check"

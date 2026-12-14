@@ -2191,7 +2191,7 @@ module Workspace
           ["--before ID", "Put the item before this item"],
           ["--after ID", "Put the item after this item"],
           ["--headless", "Run the item without a pane"],
-          ["--on-fail MODE", "stop (pause the queue when it fails, the default) or continue (go on to the next item once the run has run out of attempts, if the checkout is as the item found it)"],
+          ["--on-fail MODE", "stop (pause the queue when it fails, the default) or continue (go on to the next item once the run has failed with no retry left, if the checkout is as the item found it)"],
           ["--dedupe-key KEY", "Adding the same key again changes nothing"],
           ["--ref REF", "workflow: the ticket, pull request or branch to start from"],
           ["--prompt TEXT", "workflow: the task text"],

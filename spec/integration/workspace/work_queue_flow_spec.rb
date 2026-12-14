@@ -91,6 +91,15 @@ RSpec.describe "a work queue from add to history over real runs" do
             prompt: Test {{inputs.task}}.
             status: {command: test, timeout: 5m}
       YAML
+      "refusing" => <<~YAML,
+        inputs:
+          task: {description: What the run is about., required: true}
+        steps:
+          verify:
+            prompt: Test {{inputs.task}}.
+            status: {command: test, timeout: 5m}
+            on_fail: stop
+      YAML
       "filed" => <<~YAML,
         inputs:
           task: {description: What the run is about., required: true}
@@ -645,6 +654,16 @@ RSpec.describe "a work queue from add to history over real runs" do
           expect(run("wr_1")["state"]).to eq("failed")
           expect(store.going).to be_empty
         end
+      end
+
+      it "holds and pauses as failed_check for a step whose workflow says on_fail: stop, and leaves the run to be resumed" do
+        start_one("refusing", "continue")
+        check_results << {exit_code: 1, timed_out: false}
+        end_turn
+
+        expect_held_and_paused("failed_check")
+        expect(run("wr_1")["state"]).to eq("waiting")
+        expect(engine.resume("wr_1", actor: "person")["state"]).to eq("running")
       end
 
       it "holds as failed_check under --on-fail stop, and looks at no checkout" do

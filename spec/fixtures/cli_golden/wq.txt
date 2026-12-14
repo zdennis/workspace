@@ -64,7 +64,7 @@ Run `workspace work-queue VERB --help` for a verb's options.
         --after ID                   add and move: place the item after this item id
         --if-revision N              move: refuse with stale_revision unless the queue's revision is N
         --headless                   add: run the item without a pane
-        --on-fail MODE               add: stop (pause the queue when it fails, the default) or continue (go on to the next item once the run has run out of attempts, if the checkout is as the item found it)
+        --on-fail MODE               add: stop (pause the queue when it fails, the default) or continue (go on to the next item once the run has failed with no retry left, if the checkout is as the item found it)
         --dedupe-key KEY             add: adding the same key again changes nothing
         --ref REF                    add workflow: the ticket, pull request or branch to start from
         --prompt TEXT                add workflow: the task text

@@ -141,7 +141,7 @@ module Workspace
           opts.on("--after ID", "add and move: place the item after this item id") { |v| take(options, :after, v) }
           opts.on("--if-revision N", "move: refuse with stale_revision unless the queue's revision is N") { |v| take(options, :if_revision, v) }
           opts.on("--headless", "add: run the item without a pane") { take(options, :headless, true) }
-          opts.on("--on-fail MODE", "add: stop (pause the queue when it fails, the default) or continue (go on to the next item once the run has run out of attempts, if the checkout is as the item found it)") { |v| take(options, :on_fail, v) }
+          opts.on("--on-fail MODE", "add: stop (pause the queue when it fails, the default) or continue (go on to the next item once the run has failed with no retry left, if the checkout is as the item found it)") { |v| take(options, :on_fail, v) }
           opts.on("--dedupe-key KEY", "add: adding the same key again changes nothing") { |v| take(options, :dedupe_key, v) }
           opts.on("--ref REF", "add workflow: the ticket, pull request or branch to start from") { |v| take(options, :ref, v) }
           opts.on("--prompt TEXT", "add workflow: the task text") { |v| take(options, :prompt, v) }

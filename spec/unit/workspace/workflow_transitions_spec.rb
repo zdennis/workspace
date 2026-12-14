@@ -1213,6 +1213,37 @@ RSpec.describe Workspace::WorkflowTransitions do
       expect(described_class.gave_up?(gated)).to be(false)
     end
 
+    context "when the definition leaves the failure to a person" do
+      def with_on_fail(on_fail, run = stopped(failure("reported", code: "note_changed")), id: "plan")
+        run["definition"]["steps"].find { |each| each["id"] == id }["on_fail"] = on_fail
+        run
+      end
+
+      it "is false for a step that says on_fail: stop, whatever the failure" do
+        %w[check require reported].each { |cause| expect(described_class.gave_up?(with_on_fail("stop", stopped(failure(cause))))).to be(false), cause }
+      end
+
+      it "is false for a code or cause the goto excepts, and true for any other" do
+        goto = {"goto" => "plan", "max" => 1}
+
+        expect(described_class.gave_up?(with_on_fail(goto.merge("except" => ["note_changed"])))).to be(false)
+        expect(described_class.gave_up?(with_on_fail(goto.merge("except" => ["reported"])))).to be(false)
+        expect(described_class.gave_up?(with_on_fail(goto.merge("except" => ["no_note"])))).to be(true)
+        expect(described_class.gave_up?(with_on_fail(goto))).to be(true)
+      end
+
+      it "is false for a group with one sibling that says stop, or whose group's goto excepts its failure" do
+        siblings = -> { group("lint" => step("failed", ended).merge("reason" => failure("check")), "test" => step("failed", ended).merge("reason" => failure("reported", code: "stale"))) }
+        excepting = siblings.call
+        excepting["definition"]["groups"] = {"checks" => {"on_fail" => {"goto" => "plan", "max" => 1, "except" => ["stale"]}, "steps" => %w[lint test]}}
+        own = with_on_fail({"goto" => "lint", "max" => 1}, Marshal.load(Marshal.dump(excepting)), id: "test")
+
+        expect(described_class.gave_up?(with_on_fail("stop", siblings.call, id: "test"))).to be(false)
+        expect(described_class.gave_up?(excepting)).to be(false)
+        expect(described_class.gave_up?(own)).to be(true)
+      end
+    end
+
     it "is true for a fan_out group whose every failed sibling has an allowed cause" do
       run = group("lint" => step("failed", ended).merge("reason" => failure("check")), "test" => step("passed", ended(1, "passed")),
         "docs" => step("failed", ended).merge("reason" => failure("reported")), "skip" => step("skipped"))
