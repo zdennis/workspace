@@ -71,6 +71,13 @@ RSpec.describe Workspace::WorkflowEngine do
     expect(Workspace::WorkflowRun.from_h(run).reboot_recoveries).to eq(2)
   end
 
+  it "marks only the recovery's run_resumed with reboot_recovery" do
+    recover
+    engine.resume("wr_1", actor: "person", restart_step: true, bound: "shell")
+
+    expect(lines("run_resumed").map { |e| e["reboot_recovery"] }).to eq([true, nil])
+  end
+
   it "does not count a plain restart" do
     engine.resume("wr_1", actor: "person", restart_step: true, bound: "shell")
 

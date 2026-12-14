@@ -878,7 +878,7 @@ module Workspace
       WorkflowRun.add_context(stored, stored["current"], interrupted_brief(stored, closed), first: true)
       WorkflowRun.add_context(stored, stored["current"], WorkflowRun.resume_note(note)) if note
       count_reboot_recovery(stored, reboot_recovery) if reboot_recovery
-      event(stored, "run_resumed", {"step" => step, "state" => "running", "restart_step" => true}.merge(retry_n ? {"infra_retry" => retry_n} : {}))
+      event(stored, "run_resumed", {"step" => step, "state" => "running", "restart_step" => true}.merge(retry_n ? {"infra_retry" => retry_n} : {}).merge(reboot_recovery ? {"reboot_recovery" => true} : {}))
       dispatch(stored, ctx, "resume", context: "fresh", budgeted: true, retry_of: {"attempt" => n})
       WorkflowRun.from_h(stored)
     end
