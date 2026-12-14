@@ -869,6 +869,57 @@ RSpec.describe Workspace::WorkflowPanes do
     end
   end
 
+  describe "#type_if_idle" do
+    def type_line = panes.type_if_idle(workspace: "app", pane: "%5", text: "Stop any background work.")
+
+    def reply(fields) = replies << (JSON.generate(fields) + "\n")
+
+    it "sends one prompt_send that types now or not at all, and answers ok when the daemon delivered it" do
+      reply("ok" => true, "delivered" => true, "submitted" => true)
+
+      expect(type_line).to eq(ok: true)
+      expect(sockets.first.last.sent).to eq([{"type" => "prompt_send", "workspace" => "app", "pane_id" => "%5",
+                                              "text" => "Stop any background work.", "when_idle" => false}])
+      expect(ensured).to be_empty
+    end
+
+    {
+      "pane_busy" => "not_ready",
+      "pane_waiting" => "question_open",
+      "not_submitted" => nil,
+      "not_delivered" => "cancelled",
+      "pane_not_ready" => "unknown"
+    }.each do |code, reason|
+      it "answers the daemon's #{code} with its code, message and reason" do
+        reply({"ok" => false, "error" => code, "message" => "refused", "reason" => reason}.compact)
+
+        expect(type_line).to eq({ok: false, code: code, message: "refused", reason: reason}.compact)
+      end
+    end
+
+    it "answers not_delivered for an ok reply that does not say delivered, such as a queued one" do
+      reply("ok" => true, "queued" => true, "id" => "q1", "position" => 1)
+
+      expect(type_line).to include(ok: false, code: "not_delivered")
+    end
+
+    it "answers no_daemon when there is no socket to open, and starts no daemon" do
+      expect(type_line).to include(ok: false, code: "no_daemon")
+      expect(ensured).to be_empty
+    end
+
+    it "answers connection_failed for a dropped connection, a silent daemon and an unreadable reply" do
+      replies << nil
+      expect(type_line).to include(ok: false, code: "connection_failed")
+
+      replies << :silent
+      expect(type_line).to include(ok: false, code: "connection_failed")
+
+      replies << "not json\n"
+      expect(type_line).to include(ok: false, code: "unreadable_reply")
+    end
+  end
+
   def box(*above, input: "")
     rule = "─" * 40
     [*above, rule, "❯ #{input}", rule, "  [Model] status", ""].join("\n")

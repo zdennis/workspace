@@ -584,6 +584,25 @@ module Workspace
       {ok: false, code: e.code, message: e.message.lines.first.to_s.strip}
     end
 
+    # Types one line through the agent daemon's `prompt_send` with `when_idle: false`: the daemon types it now,
+    # after its own checks of the pane, or types nothing. Starts no daemon.
+    #
+    # @param workspace [String]
+    # @param pane [String] a pane id
+    # @param text [String] one line
+    # @return [Hash] `{ok: true}` only when the daemon says it delivered the line; otherwise `ok: false` with :code
+    #   (the daemon's, or `no_daemon` when nothing was sent, `connection_failed` or `unreadable_reply` when the
+    #   request may have gone out, `not_delivered` for an `ok` reply that does not say delivered), :message and
+    #   :reason when the daemon gave one. Never raises a {Workspace::Error}.
+    def type_if_idle(workspace:, pane:, text:)
+      reply = request(workspace, AgentProtocol.prompt_send(workspace: workspace, pane_id: pane, text: text, when_idle: false))
+      return {ok: true} if reply["ok"] && reply["delivered"] == true
+      return {ok: false, code: "not_delivered", message: "The agent daemon did not say it delivered the line."} if reply["ok"]
+      {ok: false, code: reply["error"].to_s, message: reply["message"].to_s, reason: reply["reason"]}.compact
+    rescue Workspace::Error => e
+      {ok: false, code: e.code, message: e.message.lines.first.to_s.strip}
+    end
+
     private
 
     # A path too long for a binding field, made relative to the checkout when it lies inside it.

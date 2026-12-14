@@ -42,6 +42,16 @@
       "transport_workspace": true,
       "wire": "{\"type\":\"prompt_send\",\"pane_id\":\"%5\",\"text\":\"hello\",\"workspace\":\"pf\"}"
     },
+    "prompt_send#when_idle_false": {
+      "builder": "prompt_send",
+      "args": {
+        "pane_id": "%5",
+        "text": "hello",
+        "when_idle": false
+      },
+      "transport_workspace": true,
+      "wire": "{\"type\":\"prompt_send\",\"pane_id\":\"%5\",\"text\":\"hello\",\"when_idle\":false,\"workspace\":\"pf\"}"
+    },
     "prompt_send#clear_first": {
       "builder": "prompt_send",
       "args": {

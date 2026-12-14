@@ -4,7 +4,7 @@
 # (`stale`), and a kick that types nothing when it reports a failure.
 class FakeWorkflowPanes
   CONTROL_METHODS = %i[changed kicks bound stale idle turn_over gone agents_gone rows respawns restarted kick_result kick_result= bind_error bind_error=
-    daemon daemon= respawn_result respawn_result= on_row on_row= session session= queue_kicks pids spawns spawn_results].freeze
+    daemon daemon= respawn_result respawn_result= on_row on_row= session session= queue_kicks pids spawns spawn_results typed type_results].freeze
 
   attr_reader :changed, :kicks, :bound, :stale, :idle, :turn_over, :gone, :agents_gone, :rows, :respawns, :restarted, :pids
 
@@ -13,6 +13,12 @@ class FakeWorkflowPanes
 
   # @return [Array<Hash>] what each +spawn_author+ answers, in order; once used up, a new pane %101, %102, ...
   attr_reader :spawn_results
+
+  # @return [Array<Hash>] each +type_if_idle+ call's keywords, apart from +kicks+
+  attr_reader :typed
+
+  # @return [Array<Hash>] what each +type_if_idle+ answers, in order; once used up, `{ok: true}`
+  attr_reader :type_results
   attr_accessor :kick_result, :bind_error, :daemon, :respawn_result, :on_row, :session
 
   def initialize
@@ -35,6 +41,8 @@ class FakeWorkflowPanes
     @respawn_result = {ok: true}
     @spawns = []
     @spawn_results = []
+    @typed = []
+    @type_results = []
   end
 
   def run_on(pane)
@@ -132,6 +140,11 @@ class FakeWorkflowPanes
   def kick(**args)
     @kicks << args
     @kick_queue.shift || @kick_result
+  end
+
+  def type_if_idle(workspace:, pane:, text:)
+    @typed << {workspace: workspace, pane: pane, text: text}
+    @type_results.shift || {ok: true}
   end
 end
 
