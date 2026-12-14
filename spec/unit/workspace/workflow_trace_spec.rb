@@ -493,7 +493,7 @@ RSpec.describe Workspace::WorkflowTrace do
 
     it "gives table rows matching the header, with - for unknowns" do
       rows = described_class.table_rows(doc)
-      expect(rows.first(1)).to eq([%w[1 2026-11-01T09:00:00Z transition - pending running - - - - -]])
+      expect(rows.first(1)).to eq([%w[1 2026-11-01T09:00:00Z transition - pending running - - - - - -]])
       expect(rows.all? { |row| row.size == described_class::TABLE_HEADER.size }).to be(true)
     end
   end
@@ -502,6 +502,41 @@ RSpec.describe Workspace::WorkflowTrace do
     it "uses the k and M tiers" do
       expect([950, 20_000, 1_500_000].map { |count| described_class.format_tokens(count) }).to eq(%w[950 20k 1.5M])
       expect(described_class.token_text({total: 1_500_000})).to eq("1.5M")
+    end
+  end
+
+  describe "via and reboot recovery" do
+    let(:run) { {"id" => "wr_v", "steps" => {}} }
+
+    def rows_of(events) = described_class.new.read(run, events, now: now)[:transitions]
+
+    it "shows via on an agent resume, in text, table and row" do
+      events = [{"n" => 1, "ts" => "2026-10-01T10:00:00Z", "type" => "run_resumed", "actor" => "agent", "via" => {"kind" => "claude", "pane" => "%12", "session" => "s"}}]
+      doc = described_class.new.read(run, events, now: now)
+      expect(doc[:transitions].first).to include(via: {"kind" => "claude", "pane" => "%12", "session" => "s"}, reboot_recovery: false)
+      expect(described_class.row_text(doc[:transitions].first)).to include("actor=agent  via=claude:%12")
+      expect(described_class.table_rows(doc).first[described_class::TABLE_HEADER.index("VIA")]).to eq("claude:%12")
+    end
+
+    it "prints nothing extra for a null or absent via" do
+      events = [{"n" => 1, "ts" => "2026-10-01T10:00:00Z", "type" => "run_resumed", "actor" => "person", "via" => nil},
+        {"n" => 2, "ts" => "2026-10-01T10:01:00Z", "type" => "run_paused"}]
+      rows = rows_of(events)
+      expect(rows.map { |row| row[:via] }).to eq([nil, nil])
+      expect(rows.map { |row| described_class.row_text(row) }.join).not_to match(/via=|reboot_recovery/)
+    end
+
+    it "marks a resume that carries reboot_recovery" do
+      row = rows_of([{"n" => 1, "ts" => "2026-10-01T10:00:00Z", "type" => "run_resumed", "reboot_recovery" => true}]).first
+      expect(row[:reboot_recovery]).to be(true)
+      expect(described_class.row_text(row)).to include("reboot_recovery")
+    end
+
+    it "marks an old run_resumed that follows reboot_recovered, and no other" do
+      events = [{"n" => 1, "ts" => "2026-10-01T10:00:00Z", "type" => "reboot_recovered"},
+        {"n" => 2, "ts" => "2026-10-01T10:00:01Z", "type" => "run_resumed"},
+        {"n" => 3, "ts" => "2026-10-01T10:05:00Z", "type" => "run_resumed"}]
+      expect(rows_of(events).map { |row| row[:reboot_recovery] }).to eq([false, true, false])
     end
   end
 
