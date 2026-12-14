@@ -222,7 +222,7 @@ The reading verbs print a success document with a `warnings` list and their payl
 - `error`: the error code when the store itself could not be used — the items it could not add are `failed` rows; the key is absent when the failure carries no code (a file error, for example).
 - `warnings`: present only when the queue is on but the agent daemon could not be started; a list of messages. The queue moves only on `work-queue advance` until `agentd --ensure` starts it. The document's own `warnings` carries the same text.
 
-An item row, as `list`, `status` and `active` give it, is `{id, position, state, kind, what, headless, on_fail, added_at, started_at, reason, run_id, dedupe_key}`; `state` is `queued`, `starting`, `active` or `held`. `show` gives the whole item, with `spec`, `added_by` and `result` (`run_id`, `log_path`, `error`). See [`work-queue`](README.work-queue.md).
+An item row, as `list`, `status` and `active` give it, is `{id, position, state, kind, what, headless, on_fail, added_at, started_at, reason, run_id, dedupe_key}`; `state` is `queued`, `starting`, `active` or `held`. `show` gives the whole item, with `spec`, `added_by`, `result` (`run_id`, `log_path`, `error`) and, once started, `start_branch` (the branch the checkout was on just before the start, `HEAD` when detached; absent for an item adopted after its starter died, or one already running before this was recorded). See [`work-queue`](README.work-queue.md).
 
 ## Tmuxinator templates
 

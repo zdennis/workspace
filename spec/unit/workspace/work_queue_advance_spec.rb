@@ -117,6 +117,54 @@ RSpec.describe Workspace::WorkQueueAdvance do
       expect(seen["claim"]).to match(/\A\h{16}\z/)
     end
 
+    describe "the start branch" do
+      let(:branches) { [] }
+      let(:branch_of) { ->(path) { branches << [path, item(first_id)&.dig("state")] && "feature" } }
+      let(:first_id) { "aaaa1111" }
+      let(:advance) do
+        described_class.new(store_factory: ->(_name) { store }, run_store: run_store, starters: starters, lock_holder: lock_holder,
+          status: status, branch_of: branch_of, clock: clock)
+      end
+
+      it "reads the checkout's branch after the claim and before the starter, with the lock free, and records it" do
+        enabled_queue
+        starters["workflow"] = lambda do |_item, **|
+          expect(branches).to eq([["/repo/api-w", "starting"]])
+          store.snapshot
+          "run-9"
+        end
+        pass
+        expect(item(first_id)).to include("state" => "active", "start_branch" => "feature")
+      end
+
+      it "records the branch of a run a failed start still made" do
+        enabled_queue
+        starters["workflow"] = lambda do |item, **|
+          run_store.add("id" => "made", "state" => "running", "workspace" => "api-w", "note" => "Started by work-queue item #{first_id} (claim #{item["claim"]})")
+          raise Workspace::Error.new("typing failed", code: "error")
+        end
+        pass
+        expect(item(first_id)).to include("state" => "active", "start_branch" => "feature")
+      end
+
+      it "leaves the key out when the branch can't be read" do
+        enabled_queue
+        branch_of_nil = described_class.new(store_factory: ->(_name) { store }, run_store: run_store, starters: starters,
+          lock_holder: lock_holder, status: status, branch_of: ->(_path) {}, clock: clock)
+        branch_of_nil.call(workspace: "api-w", checkout: checkout)
+        expect(item(first_id).keys).not_to include("start_branch")
+      end
+
+      it "gives an adopted item no start branch" do
+        enabled_queue(2)
+        claim = nil
+        store.transaction { |q| claim = q.claim_next(claimed_by: {"pid" => 999_999, "started" => "then"})["claim"] }
+        run_store.add("id" => "found", "state" => "running", "workspace" => "api-w", "note" => "Started by work-queue item #{first_id} (claim #{claim})")
+        pass
+        expect(item(first_id).keys).not_to include("start_branch")
+      end
+    end
+
     it "claims with no start time when the process table can't be read" do
       allow(lock_holder).to receive(:start_time).and_raise(Workspace::Error, "ps failed")
       first = enabled_queue.first

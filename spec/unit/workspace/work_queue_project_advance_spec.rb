@@ -302,6 +302,46 @@ RSpec.describe Workspace::WorkQueueProjectAdvance do
     end
   end
 
+  describe "the start branch" do
+    let(:reads) { [] }
+    let(:advance) do
+      described_class.new(store_factory: ->(_name) { store }, run_store: run_store, starters: starters, lock_holder: lock_holder, status: status,
+        catalog: catalog, lock_namespace: lock_namespace, workflow_catalog: workflow_catalog, agent_running: agent_running,
+        here: ->(member) { Workspace::Commands::WorkflowStart::Here.new(workspace: member.workspace, path: member.path, caller_pane: nil) },
+        lock_names: lock_names, branch_of: ->(path) { store.snapshot && reads << path && "topic" }, clock: clock)
+    end
+
+    it "reads the picked member's checkout before the starter runs, with the lock free, and records it" do
+      first = enabled_queue.first
+      starters["workflow"] = lambda do |_item, **|
+        expect(reads).to eq(["/repo/app"])
+        "run-1"
+      end
+      pass
+      expect(item(first)).to include("state" => "active", "start_branch" => "topic")
+    end
+
+    it "records the branch of a run a failed start still made" do
+      first = enabled_queue.first
+      starters["workflow"] = lambda do |item, workspace:, **|
+        run_store.add("id" => "made", "state" => "running", "workspace" => workspace, "note" => "Started by work-queue item #{item["id"]} (claim #{item["claim"]}) in #{workspace}")
+        raise Workspace::Error.new("typing failed", code: "error")
+      end
+      pass
+      expect(item(first)).to include("start_branch" => "topic")
+    end
+
+    it "gives no start_branch when no reader is injected" do
+      first = enabled_queue.first
+      advance_without = described_class.new(store_factory: ->(_name) { store }, run_store: run_store, starters: starters, lock_holder: lock_holder,
+        status: status, catalog: catalog, lock_namespace: lock_namespace, workflow_catalog: workflow_catalog, agent_running: agent_running,
+        here: ->(member) { Workspace::Commands::WorkflowStart::Here.new(workspace: member.workspace, path: member.path, caller_pane: nil) },
+        lock_names: lock_names, clock: clock)
+      advance_without.call(project: project, members: members)
+      expect(item(first).keys).not_to include("start_branch")
+    end
+  end
+
   it "leaves the per-workspace pass's rows without a workspace key" do
     ws_store = Workspace::WorkQueueStore.new(path: File.join(dir, "ws-queue.json"), history: history, clock: clock, id_generator: -> { ids.next })
     ws_store.set_enabled(true)

@@ -216,11 +216,14 @@ module Workspace
       # @param id [String] the item's exact id
       # @param claim [String] the token {#claim_next} gave
       # @param run_id [String, nil]
+      # @param branch [String, nil] the branch the checkout was on just before the start (`HEAD` when detached);
+      #   stored as `start_branch`, and the key is left out when nil
       # @return [Symbol] `:recorded`, or `:lost` when the item is gone, no longer `starting` or carries another claim
-      def record_run(id, claim:, run_id:)
+      def record_run(id, claim:, run_id:, branch: nil)
         item = items.find { |i| i["id"] == id && i["state"] == "starting" && i["claim"] == claim }
         return :lost unless item
         activate(item, run_id)
+        item["start_branch"] = branch if branch
         :recorded
       end
 

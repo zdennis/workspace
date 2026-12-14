@@ -401,6 +401,20 @@ RSpec.describe Workspace::WorkQueueStore do
       expect(stored.keys & %w[claim claimed_at claimed_by]).to eq([])
     end
 
+    it "stores the start branch on the item and keeps it in the history entry" do
+      item = store.transaction { |q| q.claim_next(claimed_by: holder) }
+      store.transaction { |q| q.record_run("aaaa1111", claim: item["claim"], run_id: "run-9", branch: "feature") }
+      expect(store.find("aaaa")).to include("start_branch" => "feature")
+      store.transaction { |q| q.finish("aaaa1111", outcome: "succeeded") }
+      expect(history.entries.first).to include("start_branch" => "feature")
+    end
+
+    it "leaves the start_branch key out when no branch is given" do
+      item = store.transaction { |q| q.claim_next(claimed_by: holder) }
+      store.transaction { |q| q.record_run("aaaa1111", claim: item["claim"], run_id: "run-9") }
+      expect(store.find("aaaa").keys).not_to include("start_branch")
+    end
+
     it "refuses to record when the claim no longer matches" do
       store.transaction { |q| q.claim_next(claimed_by: holder) }
       expect(store.transaction { |q| q.record_run("aaaa1111", claim: "other", run_id: "r") }).to eq(:lost)

@@ -22,9 +22,13 @@ module Workspace
     #   (`build_cli`), which names the {Commands::WorkflowStart::Here} class this file may not
     # @param lock_names [#call, nil] item and project name to the lock names its workflow's `uses:` name;
     #   nil collects them from the definition's steps through {RunResources.names}
+    # @param branch_of [#call, nil] checkout path to the branch checked out there (`HEAD` when detached) or nil;
+    #   read from the picked member's checkout just before a starter runs and recorded as the item's
+    #   `start_branch`. Nil records none.
     # @param clock [#now]
     def initialize(store_factory:, run_store:, starters:, lock_holder:, status:, catalog:, lock_namespace:,
-      workflow_catalog:, agent_running:, here:, lock_names: nil, clock: Time)
+      workflow_catalog:, agent_running:, here:, lock_names: nil, branch_of: nil, clock: Time)
+      @branch_of = branch_of
       @store_factory = store_factory
       @run_store = run_store
       @starters = starters
@@ -166,14 +170,15 @@ module Workspace
       starter = @starters[item["kind"]]
       return launch_failed(store, item, project, member, "unknown_kind", "No starter for queue items of kind #{item["kind"].inspect}.") unless starter
       checkout = @here.call(member)
+      branch = @branch_of&.call(checkout.path)
       begin
         run_id = starter.call(item, workspace: member.workspace, checkout: checkout,
           note: "Started by work-queue item #{id} (claim #{claim}) in #{member.workspace}")
       rescue Workspace::Error => e
-        return launch_failed(store, item, project, member, @reconcile.launch_reason(e), e.message, run: @reconcile.claimed_run(item))
+        return launch_failed(store, item, project, member, @reconcile.launch_reason(e), e.message, run: @reconcile.claimed_run(item), branch: branch)
       end
       store.transaction do |queue|
-        if queue.record_run(id, claim: claim, run_id: run_id) == :recorded
+        if queue.record_run(id, claim: claim, run_id: run_id, branch: branch) == :recorded
           next row("started", item, workspace: member.workspace, run_id: run_id,
             next_actions: [NextAction.build("workflow status", run_id)])
         end
@@ -181,9 +186,9 @@ module Workspace
       end
     end
 
-    def launch_failed(store, item, project, member, reason, error, run: nil)
+    def launch_failed(store, item, project, member, reason, error, run: nil, branch: nil)
       store.transaction do |queue|
-        next recorded_or_lost(queue, item, project, run.id) if run
+        next recorded_or_lost(queue, item, project, run.id, branch) if run
         if queue.finish(item["id"], outcome: "launch_failed", reason: reason, error: error, claim: item["claim"]) == :lost
           next claim_lost(queue, item, project, member, nil)
         end
@@ -193,8 +198,8 @@ module Workspace
       end
     end
 
-    def recorded_or_lost(queue, item, project, run_id)
-      return claim_lost(queue, item, project, nil, run_id) if queue.record_run(item["id"], claim: item["claim"], run_id: run_id) == :lost
+    def recorded_or_lost(queue, item, project, run_id, branch)
+      return claim_lost(queue, item, project, nil, run_id) if queue.record_run(item["id"], claim: item["claim"], run_id: run_id, branch: branch) == :lost
       @reconcile.check_run(queue, queue.items.find { |each| each["id"] == item["id"] }, project.name)
     end
 
