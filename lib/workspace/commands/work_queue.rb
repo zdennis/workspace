@@ -383,10 +383,12 @@ module Workspace
       # @raise [Workspace::Error] `unknown_queue_item` or `ambiguous_queue_item`
       def show(id:, name: nil)
         workspace = workspace_of(name)
-        snapshot = @store_factory.call(workspace).snapshot
+        store = @store_factory.call(workspace)
+        snapshot = store.snapshot
         item = find_pending(workspace, id)
         position = snapshot["items"].index { |i| i["id"] == item["id"] } + 1
         doc = item.merge("position" => position, "what" => what(item), "run_id" => item.dig("result", "run_id"))
+        doc = doc.merge(needs_fields(item, need_verdicts(store, snapshot["items"])[snapshot["items"].find { |i| i["id"] == item["id"] }]))
         print_item(workspace, doc)
         {"workspace" => workspace, "item" => doc, "next_actions" => item_actions(item, workspace), "warnings" => []}
       end
@@ -566,10 +568,47 @@ module Workspace
           "Queue is paused#{" (#{why})" if why}; run `workspace work-queue resume`."
         when WorkQueueStore::LIMIT_REASON then "Queue is #{limit_sentence(r)}"
         when "empty" then "Queue is empty."
+        when WorkQueueNeeds::WAITING, WorkQueueNeeds::FAILED then needs_sentence(r)
         when "run_going" then "A run is going in this workspace (run #{r["run_id"]}); nothing started."
         when "starting" then "#{r["id"]} is being started by another pass; run advance again once it has landed."
         else "Nothing changed#{" (#{r["reason"]})" if r["reason"]}."
         end
+      end
+
+      # What a pass that started nothing says of the first item that waits for its needs, and why the default branch
+      # could not be looked at, when that is so.
+      def needs_sentence(r)
+        waiting = r["blocked_by"].to_a.empty? ? "waits for its needs" : needs_line(r["blocked_by"])
+        problem = " The default branch could not be checked: #{TerminalText.escape(r["problem"].chomp("."))}." if r["problem"]
+        "Nothing started: #{TerminalText.escape(r["id"])} #{waiting}.#{problem}"
+      end
+
+      # The one line of an item that waits: each blocker as {WorkQueueNeeds.text} words it.
+      def needs_line(blockers)
+        blockers.map { |blocker| WorkQueueNeeds.text(blocker) }.join(", and it ")
+      end
+
+      # Each queued item with needs of a queue's snapshot, to its {WorkQueueNeeds::Verdict}. The history is read, after
+      # the snapshot, only when such an item has a need no pending item answers. An item whose answer needs a history
+      # that can't be read is left out, so it is neither shown as failed nor as ready.
+      def need_verdicts(store, items)
+        queued = items.select { |item| item["state"] == "queued" && item["needs"].to_a.any? }
+        return {} if queued.empty?
+        resolver = WorkQueueNeeds.new(items: items, finished: -> { read_history(store) })
+        queued.each_with_object({}.compare_by_identity) do |item, verdicts|
+          verdicts[item] = resolver.verdict(item)
+        rescue UnreadableHistory
+          next
+        end
+      end
+
+      UnreadableHistory = Class.new(StandardError)
+      private_constant :UnreadableHistory
+
+      def read_history(store)
+        store.history.entries(prune: false)
+      rescue
+        raise UnreadableHistory
       end
 
       def run_enable(r, plain)
@@ -1057,7 +1096,8 @@ module Workspace
       # The project's own queue as one more row of a project read, next to its members' rows:
       # a member daemon answering is what runs its pass, so `daemon_running` says whether any does.
       def project_queue_doc(proj, members)
-        data = @project_store_factory.call(proj.name).snapshot
+        store = @project_store_factory.call(proj.name)
+        data = store.snapshot
         name = ["--project", proj.name]
         actions = queue_actions(data, name)
         running = members.any? { |workspace| daemon_running?(workspace) }
@@ -1066,12 +1106,13 @@ module Workspace
         end
         {"project" => proj.name, "scope" => "project", "state" => queue_state(data), "enabled" => data["enabled"] == true,
          "paused_reason" => data["paused"]&.dig("reason"), "daemon_running" => running, "revision" => data["revision"],
-         "items" => data["items"].each_with_index.map { |item, i| item_row(item, i + 1).merge("target" => item["target"]) },
+         "items" => item_rows(store, data).map { |row, item| row.merge("target" => item["target"]) },
          "next_actions" => actions}
       end
 
       def queue_doc(workspace)
-        data = @store_factory.call(workspace).snapshot
+        store = @store_factory.call(workspace)
+        data = store.snapshot
         state = queue_state(data)
         name = ["--name", workspace]
         actions = queue_actions(data, name)
@@ -1083,7 +1124,13 @@ module Workspace
         end
         {"workspace" => workspace, "state" => state, "enabled" => data["enabled"] == true, "paused_reason" => data["paused"]&.dig("reason"),
          "daemon_running" => running, "revision" => data["revision"],
-         "items" => data["items"].each_with_index.map { |item, i| item_row(item, i + 1) }, "next_actions" => actions}
+         "items" => item_rows(store, data).map(&:first), "next_actions" => actions}
+      end
+
+      # `[row, item]` for each item of the snapshot; the verdicts are worked out after it was read.
+      def item_rows(store, data)
+        verdicts = need_verdicts(store, data["items"])
+        data["items"].each_with_index.map { |item, i| [item_row(item, i + 1, verdicts[item]), item] }
       end
 
       # The one reading of a queue's state: paused beats the toggle, and an unset toggle is off.
@@ -1099,13 +1146,24 @@ module Workspace
         false
       end
 
-      def item_row(item, position)
+      def item_row(item, position, verdict = nil)
         row = {"id" => item["id"], "position" => position, "state" => item["state"], "kind" => item["kind"], "what" => what(item),
                "headless" => item["headless"], "on_fail" => item["on_fail"], "added_at" => item["added_at"], "started_at" => item["started_at"],
                "reason" => item["reason"], "run_id" => item.dig("result", "run_id"), "dedupe_key" => item["dedupe_key"]}
         row["detail"] = item["detail"] if item["detail"]
         row["source"] = item["source"] if item["source"]
-        row.merge(item.slice("worktree", "base", "checkout"))
+        row.merge(item.slice("worktree", "base", "checkout")).merge(needs_fields(item, verdict))
+      end
+
+      # `needs` and `blocked_by` of an item with needs; `reason` is the verdict too while the item waits. Nothing for an
+      # item without needs, and no `blocked_by` when its verdict could not be worked out.
+      def needs_fields(item, verdict)
+        return {} unless item["needs"]
+        fields = {"needs" => item["needs"]}
+        return fields.merge("blocked_by" => []) if item["state"] != "queued"
+        return fields unless verdict
+        fields = fields.merge("blocked_by" => verdict.blockers)
+        verdict.ready? ? fields : fields.merge("reason" => verdict.state)
       end
 
       def what(item) = shortened(WorkQueueItem.summary(item))
@@ -1147,9 +1205,15 @@ module Workspace
         queue["items"].each do |i|
           note = WorkQueueItem.detail_text(i, flags: queue_flags_of(queue))
           io.puts "  #{i["id"]}: #{note}" if note
+          io.puts "  #{i["id"]}: it #{needs_line(i["blocked_by"])}" if waiting?(i)
         end
         io.puts "#{queue_name(queue)}: #{queue["state"]}#{" (#{queue["paused_reason"]})" if queue["paused_reason"]}, daemon #{queue["daemon_running"] ? "up" : "down"}"
         io.puts off_hint(queue["next_actions"], (queue["project"] if queue["scope"] == "project")) if queue["state"] == "off"
+      end
+
+      # Whether a row is of a queued item that waits for its needs and has blockers to name.
+      def waiting?(row)
+        [WorkQueueNeeds::WAITING, WorkQueueNeeds::FAILED].include?(row["reason"]) && row["blocked_by"].to_a.any?
       end
 
       # One row per item. TARGET is a column of a project's queue, and TASK one of a queue with an item from a task list.
@@ -1215,6 +1279,7 @@ module Workspace
         @output.puts "  #{worktree}" if worktree
         @output.puts "  run #{item["run_id"]}" if item["run_id"]
         @output.puts "  reason #{item["reason"]}" if item["reason"]
+        @output.puts "  it #{needs_line(item["blocked_by"])}" if waiting?(item)
         note = WorkQueueItem.detail_text(item, flags: ["--name", workspace])
         @output.puts "  #{note}" if note
         @output.puts "  log #{item.dig("result", "log_path")}" if item.dig("result", "log_path")

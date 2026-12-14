@@ -2084,4 +2084,180 @@ RSpec.describe Workspace::Commands::WorkQueue do
       end
     end
   end
+
+  describe "needs in list, show, active and the pass text" do
+    def finish_item(id, outcome, **options)
+      store.transaction { |queue| queue.finish(id, outcome: outcome, **options) }
+    end
+
+    def row_of(id, queues = command.list["queues"])
+      queues.first["items"].find { |item| item["id"] == id }
+    end
+
+    let(:first) { queue_item }
+    let(:follower) { queue_item(needs: [{"item" => first, "until" => "completed"}]) }
+
+    it "gives a waiting item its needs, blockers and reason, and one line below the table" do
+      follower
+      result = command.list
+
+      expect(row_of(follower, result["queues"])).to include("reason" => "need_waiting", "needs" => [{"item" => first, "until" => "completed"}],
+        "blocked_by" => [{"item" => first, "title" => "rpiv", "until" => "completed", "state" => "queued"}])
+      expect(row_of(first, result["queues"])).not_to include("needs", "blocked_by")
+      expect(output.string).to include("  #{follower}: it needs #{first} (rpiv) to succeed; it is queued\n")
+      expect(output.string.scan("  #{follower}: it needs").size).to eq(1)
+    end
+
+    it "gives a ready item an empty blocked_by and no line" do
+      follower
+      finish_item(first, "succeeded")
+      row = row_of(follower)
+
+      expect(row).to include("blocked_by" => [], "needs" => [{"item" => first, "until" => "completed"}])
+      expect(row["reason"]).to be_nil
+      expect(output.string).not_to include("it needs")
+    end
+
+    it "names a need that is not merged, with its commit" do
+      first
+      store.transaction { |queue| queue.claim_next(claimed_by: {"pid" => 1, "started" => nil}) }
+      finish_item(first, "succeeded", commit: "abcdef1234567890")
+      merged = queue_item(needs: [{"item" => first, "until" => "merged"}])
+
+      expect(row_of(merged)["blocked_by"]).to eq([{"item" => first, "title" => "rpiv", "until" => "merged", "state" => "not_merged", "commit" => "abcdef1234567890"}])
+      expect(output.string).to include("commit abcdef12 is not there yet")
+    end
+
+    it "says a need failed, removed or without a commit, and what helps" do
+      first
+      finish_item(first, "failed")
+      follower
+      expect(row_of(follower)).to include("reason" => "need_failed")
+      expect(output.string).to include("  #{follower}: it needs #{first} (rpiv) to succeed, but it ended as failed; ")
+    end
+
+    it "says a need on an item that was removed is failed" do
+      first
+      follower
+      store.transaction { |queue| queue.remove([first]) }
+      expect(row_of(follower)["blocked_by"]).to eq([{"item" => first, "title" => nil, "until" => "completed", "state" => "removed"}])
+      expect(output.string).to include("it is no longer in the queue or its history")
+    end
+
+    it "says a need that left no commit can't be checked" do
+      first
+      store.transaction { |queue| queue.claim_next(claimed_by: {"pid" => 1, "started" => nil}) }
+      finish_item(first, "succeeded")
+      merged = queue_item(needs: [{"item" => first, "until" => "merged"}])
+
+      expect(row_of(merged)).to include("reason" => "need_failed")
+      expect(output.string).to include("no commit was recorded for it")
+    end
+
+    it "does not read the history when no queued item has needs" do
+      queue_item
+      expect(histories["api-w"]).not_to receive(:entries)
+      command.list
+    end
+
+    it "does not read the history when a pending item answers every need" do
+      follower
+      expect(histories["api-w"]).not_to receive(:entries)
+      command.list
+    end
+
+    it "lists on, and claims no failure, when the history can't be read" do
+      first
+      store.transaction { |queue| queue.claim_next(claimed_by: {"pid" => 1, "started" => nil}) }
+      finish_item(first, "succeeded")
+      follower
+      allow(histories["api-w"]).to receive(:entries).and_raise(Errno::EACCES)
+      row = row_of(follower)
+
+      expect(row).to include("needs" => [{"item" => first, "until" => "completed"}])
+      expect(row).not_to include("blocked_by")
+      expect(row["reason"]).to be_nil
+      expect(output.string).not_to include("it needs")
+    end
+
+    it "reads the queue before the history, so an item that ends in between is still listed" do
+      first
+      store.transaction { |queue| queue.claim_next(claimed_by: {"pid" => 1, "started" => nil}) }
+      finish_item(first, "succeeded")
+      follower
+      allow(histories["api-w"]).to receive(:entries) do
+        store.transaction { |queue| queue.remove([follower]) }
+        [{"id" => first, "outcome" => "succeeded"}]
+      end
+
+      expect(row_of(follower)).to include("blocked_by" => [])
+    end
+
+    it "prints a queue without needs as before" do
+      queue_item
+      command.list
+      expect(output.string).not_to include("it needs")
+      expect(command.list["queues"].first["items"].first.keys).not_to include("needs", "blocked_by")
+    end
+
+    it "uses the same lines in a watch frame" do
+      follower
+      io = StringIO.new
+      loop = double("loop")
+      allow(loop).to receive(:run) { |**, &block| block.call(io) }
+      cmd = described_class.new(store_factory: ->(name) { stores[name] }, history_factory: ->(name) { histories[name] },
+        advance: advance, decisions: decisions, run_store: run_store, checkout: checkout, go: go, status_scope: status_scope,
+        agent_ensurer: agent_ensurer, agent_running: agent_running, clock: clock, working_dir: "/repo/api-w", output: output,
+        error_output: error_output, input: input, watch_loop: loop)
+      cmd.watch_list(name: "api-w")
+
+      expect(io.string).to include("  #{follower}: it needs #{first}")
+    end
+
+    it "gives a project's queue the same rows" do
+      lead = project_stores["api"].add(kind: "workflow", spec: {})[1]["id"]
+      project_stores["api"].add(kind: "workflow", spec: {}, needs: [{"item" => lead, "until" => "completed"}])
+      queues = command.list(project: "api")["queues"]
+      row = queues.find { |q| q["scope"] == "project" }["items"].last
+
+      expect(row).to include("reason" => "need_waiting")
+      expect(row["blocked_by"].first).to include("item" => lead, "state" => "queued")
+    end
+
+    it "shows the same lines and blockers for one item" do
+      follower
+      result = command.show(id: follower)
+
+      expect(result["item"]).to include("reason" => "need_waiting", "blocked_by" => [include("item" => first, "state" => "queued")])
+      expect(output.string).to include("  it needs #{first} (rpiv) to succeed; it is queued\n")
+    end
+
+    it "gives the active item its needs and an empty blocked_by" do
+      store.set_enabled(true)
+      first
+      follower
+      store.transaction { |queue| queue.claim_next(claimed_by: {"pid" => 1, "started" => nil}) }
+      finish_item(first, "succeeded")
+      store.transaction { |queue| queue.claim_next(claimed_by: {"pid" => 1, "started" => nil}) }
+      result = command.active
+
+      expect(result["item"]).to include("id" => follower, "blocked_by" => [], "needs" => [{"item" => first, "until" => "completed"}])
+    end
+
+    it "words a pass that started nothing for its needs, and the problem" do
+      allow(advance).to receive(:call).and_return([{"outcome" => "unchanged", "reason" => "need_waiting", "id" => "bbbb2222",
+                                                    "blocked_by" => [{"item" => "aaaa1111", "title" => "rpiv", "until" => "completed", "state" => "active"}], "problem" => "no network."}])
+      command.advance
+
+      expect(output.string).to eq("Nothing started: bbbb2222 needs aaaa1111 (rpiv) to succeed; it is active. The default branch could not be checked: no network.\n")
+    end
+
+    it "words a failed need's pass" do
+      allow(advance).to receive(:call).and_return([{"outcome" => "unchanged", "reason" => "need_failed", "id" => "bbbb2222",
+                                                    "blocked_by" => [{"item" => "aaaa1111", "title" => nil, "until" => "completed", "state" => "failed"}], "problem" => nil}])
+      command.advance
+
+      expect(output.string).to start_with("Nothing started: bbbb2222 needs aaaa1111 to succeed, but it ended as failed; ")
+    end
+  end
 end
