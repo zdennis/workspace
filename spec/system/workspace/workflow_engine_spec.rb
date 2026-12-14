@@ -302,7 +302,8 @@ RSpec.describe Workspace::WorkflowEngine do
       expect(run["reason"]["code"]).to eq("failed_check")
       expect(run["reason"]["details"]).to eq("step" => "verify", "attempt" => 3, "loops" => {"verify->build" => 2}, "attempts" => 7,
         "max_attempts" => 6, "cause" => "check", "exit_code" => 2, "timed_out" => false, "code" => "check_failed", "code_source" => "engine",
-        "log" => File.join(worktree, ".workflow", "wr_1", "steps", "verify.3.check.log"))
+        "log" => File.join(worktree, ".workflow", "wr_1", "steps", "verify.3.check.log"), "repeated" => true,
+        "repeated_attempts" => (1..3).map { |n| {"attempt" => n, "log" => File.join(worktree, ".workflow", "wr_1", "steps", "verify.#{n}.check.log")} })
       expect(lock_holder("test-db")).to be_nil
       expect(panes.bound["%5"]).to include(step: "verify", attempt: 3)
     end

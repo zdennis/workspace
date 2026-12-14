@@ -1152,6 +1152,117 @@ RSpec.describe Workspace::WorkflowTransitions do
     end
   end
 
+  describe "a failure that repeats" do
+    let(:failure) { {"cause" => "check", "code" => "check_failed"} }
+
+    def signed(n, digest = "same", outcome: "failed", blank: false)
+      signature = {"digest" => digest, "log" => "/logs/verify.#{n}.check.log"}
+      signature = {"digest" => digest, "blank" => true} if blank
+      {"n" => n, "outcome" => outcome, "failure_signature" => signature}
+    end
+
+    def blanks(count) = (1..count).map { |n| signed(n, blank: true) }
+
+    def unsigned(n, outcome) = {"n" => n, "outcome" => outcome}
+
+    def verify_run(*attempts, keys: {}, state: {}, **fields)
+      run_with(steps: {"implement" => step("passed", {"n" => 1}), "verify" => step("failed", *attempts).merge(state)}, current: "verify", **fields).merge("loops" => {}).tap do |run|
+        run["definition"]["max_attempts"] = 20
+        run["definition"]["steps"][1].merge!(keys)
+      end
+    end
+
+    def numbers(run) = described_class.repeated_attempts(run, "verify")&.map { |each| each["attempt"] }
+
+    describe ".repeated_attempts" do
+      it "names two equal failures in a row, oldest first, with their logs" do
+        expect(described_class.repeated_attempts(verify_run(signed(1), signed(2)), "verify"))
+          .to eq([{"attempt" => 1, "log" => "/logs/verify.1.check.log"}, {"attempt" => 2, "log" => "/logs/verify.2.check.log"}])
+      end
+
+      it "is nil for one failure, for a step with no attempt, and for two that differ" do
+        expect(numbers(verify_run(signed(1)))).to be_nil
+        expect(numbers(verify_run)).to be_nil
+        expect(numbers(verify_run(signed(1), signed(2, "other")))).to be_nil
+      end
+
+      it "needs three when the failures left no log to compare" do
+        expect(numbers(verify_run(*blanks(2)))).to be_nil
+        expect(described_class.repeated_attempts(verify_run(*blanks(3)), "verify")).to eq([{"attempt" => 1}, {"attempt" => 2}, {"attempt" => 3}])
+      end
+
+      %w[not_delivered interrupted cancelled].each do |outcome|
+        it "passes over an attempt that ended #{outcome}" do
+          expect(numbers(verify_run(signed(1), unsigned(2, outcome), signed(3)))).to eq([1, 3])
+        end
+      end
+
+      %w[passed overridden].each do |outcome|
+        it "ends the row at an attempt that ended #{outcome}" do
+          expect(numbers(verify_run(signed(1), unsigned(2, outcome), signed(3)))).to be_nil
+          expect(numbers(verify_run(signed(1), signed(2, outcome: outcome), signed(3)))).to be_nil
+        end
+      end
+
+      it "ends the row at a failure with no signature, as in a run stored before signatures, or with another digest" do
+        expect(numbers(verify_run(signed(1), unsigned(2, "failed"), signed(3)))).to be_nil
+        expect(numbers(verify_run(signed(1), signed(2, "other"), signed(3)))).to be_nil
+        expect(numbers(verify_run(signed(1), signed(2, "other"), signed(3), signed(4)))).to eq([3, 4])
+      end
+
+      it "is nil when the last failure has no signature" do
+        expect(numbers(verify_run(signed(1), signed(2), unsigned(3, "failed")))).to be_nil
+      end
+
+      it "does not look at or before the step's resume mark" do
+        expect(numbers(verify_run(signed(1), signed(2), state: {"repeats_after" => 1}))).to be_nil
+        expect(numbers(verify_run(signed(1), signed(2), signed(3), state: {"repeats_after" => 1}))).to eq([2, 3])
+        expect(numbers(verify_run(signed(1), signed(2), state: {"repeats_after" => 2}))).to be_nil
+      end
+
+      it "is nil for a step that says on_repeat: continue, and not for one that says stop" do
+        expect(numbers(verify_run(signed(1), signed(2), keys: {"on_repeat" => "continue"}))).to be_nil
+        expect(numbers(verify_run(signed(1), signed(2), keys: {"on_repeat" => "stop"}))).to eq([1, 2])
+      end
+    end
+
+    describe ".after_failure" do
+      let(:repeated) { [{"attempt" => 1, "log" => "/logs/verify.1.check.log"}, {"attempt" => 2, "log" => "/logs/verify.2.check.log"}] }
+
+      it "stops an explicit goto, with or without a backoff, that would have looped" do
+        [{"goto" => "implement", "max" => 9}, {"goto" => "implement", "max" => 9, "backoff" => 30}].each do |on_fail|
+          expect(described_class.after_failure(verify_run(signed(1), keys: {"on_fail" => on_fail}), failure)).to include(kind: :loop)
+          expect(described_class.after_failure(verify_run(signed(1), signed(2), keys: {"on_fail" => on_fail}), failure)).to eq(kind: :stop, repeated: repeated)
+        end
+      end
+
+      it "stops the implicit move to the step before" do
+        expect(described_class.after_failure(verify_run(signed(1), signed(2)), failure)).to eq(kind: :stop, repeated: repeated)
+      end
+
+      it "stops a require: failure's retry of the step itself" do
+        unmet = {"cause" => "require", "require" => "command", "code" => "require_command"}
+
+        expect(described_class.after_failure(verify_run(signed(1), signed(2, "other")), unmet)).to include(kind: :loop, to: "verify")
+        expect(described_class.after_failure(verify_run(signed(1), signed(2)), unmet)).to eq(kind: :stop, repeated: repeated)
+      end
+
+      it "says a stop repeats, keeping the limit it stopped at" do
+        stopping = verify_run(signed(1), signed(2), keys: {"on_fail" => "stop"})
+        looped_out = verify_run(signed(1), signed(2), keys: {"on_fail" => {"goto" => "implement", "max" => 1}}).merge("loops" => {"verify->implement" => 1})
+        capped = verify_run(signed(1), signed(2), keys: {"max_attempts" => 2})
+
+        expect(described_class.after_failure(stopping, failure)).to eq(kind: :stop, repeated: repeated)
+        expect(described_class.after_failure(looped_out, failure)).to eq(kind: :stop, repeated: repeated)
+        expect(described_class.after_failure(capped, failure)).to eq(kind: :stop, limit: :step, step: "verify", repeated: repeated)
+      end
+
+      it "loops on under on_repeat: continue" do
+        expect(described_class.after_failure(verify_run(signed(1), signed(2), keys: {"on_repeat" => "continue"}), failure)).to include(kind: :loop, to: "implement")
+      end
+    end
+  end
+
   describe ".after_failure with no on_fail (the implicit loop)" do
     let(:failure) { {"cause" => "check", "code" => "check_failed"} }
 

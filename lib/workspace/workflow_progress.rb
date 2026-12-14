@@ -194,7 +194,9 @@ module Workspace
 
     # Ends the current attempt as failed. The step goes back along its `on_fail` while it has loops left
     # and the run has attempts left (after the `on_fail` backoff, when it sets one); otherwise the run
-    # stops and waits for a person with the reason `failed_check`.
+    # stops and waits for a person with the reason `failed_check`. A failure that repeats the step's earlier ones
+    # ({WorkflowTransitions.repeated_attempts}) stops the run whatever loops are left, and the reason's details then hold
+    # `repeated` (true) and `repeated_attempts` (each one's "attempt" and "log").
     #
     # @param run [WorkflowRun, Hash{String=>Object}] left as it is
     # @param failure [Hash{String=>Object}] why: "cause", "code" and what the reason's details carry
@@ -730,7 +732,15 @@ module Workspace
         details["limit"] = "step"
         details["limit_step"] = next_move[:step]
       end
+      add_repeat(details, next_move)
       WorkflowRun.slots(run, step["id"])["reason"] = reason("failed_check", details.merge(failure))
+    end
+
+    # What a stop's details say when the failure repeats ({WorkflowTransitions.repeated_attempts}).
+    def add_repeat(details, next_move)
+      return unless next_move[:repeated]
+      details["repeated"] = true
+      details["repeated_attempts"] = next_move[:repeated]
     end
 
     # No attempt, pane binding or lock is held while the retry waits: the run reads `waiting` with the reason
@@ -798,6 +808,7 @@ module Workspace
         details["limit"] = "step"
         details["limit_step"] = next_move[:step]
       end
+      add_repeat(details, next_move)
       if next_move[:kind] == :loop && next_move[:group]
         hold_group_move(run, id, attempt, next_move)
       elsif next_move[:kind] == :loop

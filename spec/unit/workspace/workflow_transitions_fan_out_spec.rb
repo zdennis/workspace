@@ -258,4 +258,32 @@ RSpec.describe Workspace::WorkflowTransitions, "with a fan_out group" do
       expect(described_class.group_move_owed?(other, "reviews")).to be(false)
     end
   end
+
+  describe ".after_failure for a sibling that fails the same way again under its group's goto" do
+    let(:failure) { {"cause" => "check", "code" => "check_failed"} }
+    let(:repeated) { [{"attempt" => 1, "log" => "/logs/1.log"}, {"attempt" => 2, "log" => "/logs/2.log"}] }
+
+    def failing(digests, steps = {})
+      attempts = digests.each_with_index.map { |digest, index| {"n" => index + 1, "outcome" => "failed", "failure_signature" => {"digest" => digest, "log" => "/logs/#{index + 1}.log"}} }
+      run = grouped({"lint" => {"state" => "failed", "attempts" => attempts}}.merge(steps)).merge("loops" => {"checks->plan" => 1})
+      run["definition"]["steps"].unshift({"id" => "plan"})
+      run["definition"].merge!("max_attempts" => 20, "groups" => {"checks" => {"on_fail" => {"goto" => "plan", "max" => 5}}})
+      run["steps"]["plan"] = {"state" => "passed", "attempts" => [{"n" => 1}]}
+      run
+    end
+
+    let(:held_by_test) do
+      {"test" => {"state" => "failed", "attempts" => [{"n" => 1}], "pending_move" => {"group" => "checks", "to" => "plan", "edge" => "checks->plan", "count" => 1}}}
+    end
+
+    it "stops instead of taking the group's move" do
+      expect(described_class.after_failure(failing(%w[one two]), failure)).to include(kind: :loop, group: "checks", to: "plan")
+      expect(described_class.after_failure(failing(%w[one one]), failure)).to eq(kind: :stop, repeated: repeated)
+    end
+
+    it "stops instead of joining the move another sibling holds" do
+      expect(described_class.after_failure(failing(%w[one two], held_by_test), failure)).to eq(kind: :loop, group: "checks", joined: true)
+      expect(described_class.after_failure(failing(%w[one one], held_by_test), failure)).to eq(kind: :stop, repeated: repeated)
+    end
+  end
 end

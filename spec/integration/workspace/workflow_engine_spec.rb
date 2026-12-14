@@ -487,7 +487,7 @@ RSpec.describe Workspace::WorkflowEngine do
     it "alerts once when the loops are spent and the check's failure waits for a person, not for each retry" do
       to_verify
       sent.clear
-      3.times { check_results << {exit_code: 2, timed_out: false} }
+      [2, 3, 2].each { |code| check_results << {exit_code: code, timed_out: false} }
       2.times do
         engine.turn_ended("wr_1", actor: "agent", pane: "%5")
         engine.turn_ended("wr_1", actor: "agent", pane: "%5")
@@ -3624,6 +3624,7 @@ RSpec.describe Workspace::WorkflowEngine do
       now[0] += 120
       engine.tick("wr_1", actor: "daemon")
       engine.turn_ended("wr_1", actor: "agent", pane: "%5")
+      check_log << "spec line 7\n"
       second = engine.turn_ended("wr_1", actor: "agent", pane: "%5")
 
       expect(second).to include("state" => "waiting", "current" => "verify", "loops" => {"verify->build" => 2})
@@ -3633,6 +3634,7 @@ RSpec.describe Workspace::WorkflowEngine do
       third_try = engine.tick("wr_1", actor: "daemon")
       expect(third_try["steps"]["build"]["attempts"].last["context"].join).to include("time 2 of 2")
       engine.turn_ended("wr_1", actor: "agent", pane: "%5")
+      check_log << "spec line 8\n"
       third = engine.turn_ended("wr_1", actor: "agent", pane: "%5")
 
       expect(third).to include("state" => "waiting", "loops" => {"verify->build" => 2})
@@ -8019,6 +8021,245 @@ steps:
       engine.turn_ended("wr_1", actor: "agent", pane: "%5", transcript_path: transcript)
 
       expect(attempt).not_to have_key("status_report")
+    end
+  end
+
+  describe "a failure that repeats" do
+    let(:logs) { [] }
+    # Each check writes the next of +logs+ and fails; with none left it passes.
+    let(:checker) do
+      lambda do |log:, **|
+        text = logs.shift
+        next {exit_code: 0, timed_out: false} unless text
+        FileUtils.mkdir_p(File.dirname(log))
+        File.write(log, text)
+        {exit_code: 1, timed_out: false}
+      end
+    end
+    let(:same) { "1 failure\n" }
+
+    def flow(verify = "status: bin/check", on_fail: "{goto: implement, max: 9}")
+      definition("max_attempts: 40\nsteps:\n  implement:\n    prompt: Build it.\n  verify:\n    prompt: Verify it.\n#{verify.lines.map { |line| "    #{line.chomp}\n" }.join}    on_fail: #{on_fail}\n")
+    end
+
+    def turn = engine.turn_ended("wr_1", actor: "agent", pane: "%5")
+
+    def run = stored_run(store, "wr_1")
+
+    def verify_attempts = run["steps"]["verify"]["attempts"]
+
+    # Ends implement's turn when the run is there, then verify's with a check or proof that logs +text+.
+    def fail_verify(text = same)
+      turn if run["current"] == "implement"
+      logs << text
+      turn
+    end
+
+    def report_failure(summary)
+      turn if run["current"] == "implement"
+      engine.report("wr_1", actor: "agent", status: "fail", summary: summary)
+      turn
+    end
+
+    def repeated = run["reason"]&.dig("details", "repeated_attempts")&.map { |each| each["attempt"] }
+
+    def expect_looped = expect(run).to(include("state" => "running", "current" => "implement", "reason" => nil))
+
+    def expect_stopped(*attempts)
+      expect(run).to include("state" => "waiting", "current" => "verify", "reason" => include("code" => "failed_check", "details" => include("repeated" => true)))
+      expect(repeated).to eq(attempts)
+    end
+
+    it "stops the run at the second one, naming each attempt and its log, and starts no backoff" do
+      start(flow(on_fail: "{goto: implement, max: 9, backoff: 2m}"), inputs: {})
+      fail_verify
+      expect(run["reason"]).to include("code" => "retry_backoff")
+      now[0] += 120
+      engine.tick("wr_1", actor: "daemon")
+      fail_verify
+
+      expect_stopped(1, 2)
+      expect(run["reason"]["details"]["repeated_attempts"]).to eq((1..2).map { |n| {"attempt" => n, "log" => File.join(worktree, ".workflow", "wr_1", "steps", "verify.#{n}.check.log")} })
+      expect(run["loops"]).to eq("verify->implement" => 1)
+      expect(run).not_to have_key("backoff")
+    end
+
+    it "goes on while each failure differs from the last" do
+      start(flow, inputs: {})
+
+      ["1 failure\n", "2 failures\n", "1 failure\n"].each do |text|
+        fail_verify(text)
+        expect_looped
+      end
+    end
+
+    it "runs the step again on a person's resume and compares afresh: one more equal failure loops, the next stops" do
+      start(flow, inputs: {})
+      2.times { fail_verify }
+      expect_stopped(1, 2)
+
+      engine.resume("wr_1", actor: "person")
+      expect(run).to include("state" => "running", "current" => "verify")
+      expect(verify_attempts.size).to eq(3)
+      fail_verify
+      expect_looped
+      fail_verify
+
+      expect_stopped(3, 4)
+    end
+
+    it "compares the step afresh after a resume --from an earlier step" do
+      start(flow, inputs: {})
+      2.times { fail_verify }
+
+      engine.resume("wr_1", actor: "person", from: "implement")
+      fail_verify
+      expect_looped
+      fail_verify
+
+      expect_stopped(3, 4)
+    end
+
+    it "compares every step afresh, also one the run is not at when a person resumes it" do
+      start(flow, inputs: {})
+      fail_verify
+      expect_looped
+
+      engine.resume("wr_1", actor: "person", restart_step: true, bound: "idle")
+      fail_verify
+      expect_looped
+      fail_verify
+
+      expect_stopped(2, 3)
+    end
+
+    describe "with the step restarted between two equal failures" do
+      before do
+        start(flow, inputs: {})
+        fail_verify
+        turn
+        expect(run).to include("state" => "running", "current" => "verify")
+      end
+
+      it "still counts the first after an automatic infra restart" do
+        claimant = {"pid" => 4242, "started" => "Sun Oct  4 12:00:00 2026"}
+        engine.note_stall("wr_1", actor: "sweep", step: "verify", attempt: 2, cause: "agent_gone", infra_retry: {max: 2})
+        now[0] += 60
+        engine.claim_infra_retry("wr_1", actor: "daemon", step: "verify", attempt: 2, claimant: claimant, alive: ->(_) { true })
+        engine.resume("wr_1", actor: "daemon", restart_step: true, bound: "unknown", infra_retry: claimant)
+        fail_verify
+
+        expect(verify_attempts.map { |each| each["outcome"] }).to eq(%w[failed interrupted failed])
+        expect_stopped(1, 3)
+      end
+
+      it "still counts the first after a reboot recovery" do
+        engine.resume("wr_1", actor: "person", restart_step: true, bound: "idle", reboot_recovery: {"workspace" => "app.worktree-x", "attempt" => 2})
+        fail_verify
+
+        expect_stopped(1, 3)
+      end
+
+      it "does not count the first after a person's --restart-step" do
+        engine.resume("wr_1", actor: "person", restart_step: true, bound: "idle")
+        fail_verify
+
+        expect_looped
+      end
+    end
+
+    {"command" => "require:\n  - command: test", "exec" => "require:\n  - exec: /bin/sh check"}.each do |proof, yaml|
+      describe "of a require: #{proof} proof" do
+        before do
+          allow(guard).to receive(:changed_paths).and_return([])
+          allow(commands_config).to receive(:test_files).and_return([])
+          start(flow(yaml), inputs: {})
+        end
+
+        it "stops at the second one, though each proof's log has a name of its own" do
+          fail_verify
+          expect_looped
+          fail_verify
+
+          expect_stopped(1, 2)
+          expect(run["reason"]["details"]).to include("cause" => "require", "require" => proof)
+          expect(run["reason"]["details"]["repeated_attempts"].map { |each| each["log"][/\.(\h{8})\.log\z/, 1] }.uniq.size).to eq(2)
+        end
+
+        it "goes on when the second logs something else" do
+          fail_verify
+          fail_verify("2 failures\n")
+
+          expect_looped
+        end
+      end
+    end
+
+    describe "after an accepted guard stop" do
+      before do
+        allow(guard).to receive_messages(check: nil, config_change: nil)
+        start(flow("guard: unchanged\nstatus: bin/check", on_fail: "{goto: implement, max: 9, except: [guard]}"), inputs: {})
+        turn
+        allow(guard).to receive(:check).and_return({"code" => "head_moved", "base_sha" => "0" * 40, "head" => "2" * 40})
+        turn
+        expect(run["reason"]["details"]).to include("cause" => "guard")
+        allow(guard).to receive(:check).and_return(nil)
+      end
+
+      it "counts the accepted attempt's own failure, so the next equal one stops" do
+        logs << same
+        engine.resume("wr_1", actor: "person", accept_guard: true, note: "I rebased on purpose.")
+        expect_looped
+        fail_verify
+
+        expect_stopped(1, 2)
+      end
+
+      it "counts that failure too when a person has to resume once more before it is judged" do
+        edit_run(store, "wr_1") { |stored| stored["definition"]["steps"][1]["produces"] = ["verify.md"] }
+        engine.resume("wr_1", actor: "person", accept_guard: true, note: "I rebased on purpose.")
+        expect(run["reason"]).to include("code" => "turn_ended_incomplete")
+        artifact("verify.md")
+        logs << same
+        engine.resume("wr_1", actor: "person")
+        expect_looped
+        turn
+        now[0] += 1
+        artifact("verify.md")
+        fail_verify
+
+        expect_stopped(1, 2)
+      end
+
+      it "starts at the new attempt with --retry" do
+        engine.resume("wr_1", actor: "person", accept_guard: true, guard_retry: true, note: "Run it again.")
+        fail_verify
+        expect_looped
+        fail_verify
+
+        expect_stopped(2, 3)
+      end
+    end
+
+    it "stops at the third failure an agent reports with one summary, which leaves no log" do
+      start(flow, inputs: {})
+      2.times do
+        report_failure("The push was refused.")
+        expect_looped
+      end
+      report_failure("The push was refused.")
+
+      expect_stopped(1, 2, 3)
+      expect(run["reason"]["details"]["repeated_attempts"]).to eq([{"attempt" => 1}, {"attempt" => 2}, {"attempt" => 3}])
+    end
+
+    it "goes on when an agent reports three failures with different summaries" do
+      start(flow, inputs: {})
+
+      ["The push was refused.", "No remote.", "The hook failed."].each do |summary|
+        report_failure(summary)
+        expect_looped
+      end
     end
   end
 end

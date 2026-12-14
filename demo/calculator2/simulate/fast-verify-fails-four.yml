@@ -1,5 +1,5 @@
-# deliver-goal-fast: verify's test check fails four times. Its on_fail allows three loops back to implement, so the
-# fourth failure stops the run for a person at verify.
+# deliver-goal-fast: verify's test check fails four times, each time another way. Its on_fail allows
+# three loops back to implement, so the fourth failure stops the run for a person at verify.
 inputs:
   task: "Deliver the goal in goals/01.md"
   goal: goals/01.md
@@ -8,7 +8,7 @@ steps:
   plan:
     - reviews: {skeptical: approve}
   verify:
-    - {check: fail, log: "1 runs, 1 failures"}
-    - {check: fail, log: "1 runs, 1 failures"}
-    - {check: fail, log: "1 runs, 1 failures"}
-    - {check: fail, log: "1 runs, 1 failures"}
+    - {check: fail, log: "4 runs, 4 failures"}
+    - {check: fail, log: "4 runs, 3 failures"}
+    - {check: fail, log: "4 runs, 2 failures"}
+    - {check: fail, log: "4 runs, 1 failures"}

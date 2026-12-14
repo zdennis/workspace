@@ -95,9 +95,9 @@ RSpec.describe Workspace::WorkflowEngine, "with a fan_out group's on_fail goto" 
     engine.turn_ended("wr_1", actor: "agent", pane: pane(step), step: step)
   end
 
-  def fail(step)
+  def fail(step, summary: "#{step} broke")
     write(step)
-    engine.report("wr_1", actor: "agent", status: "fail", summary: "#{step} broke", step: step)
+    engine.report("wr_1", actor: "agent", status: "fail", summary: summary, step: step)
     engine.turn_ended("wr_1", actor: "agent", pane: pane(step), step: step)
   end
 
@@ -107,9 +107,9 @@ RSpec.describe Workspace::WorkflowEngine, "with a fan_out group's on_fail goto" 
 
   def dispatched = typed("step_dispatching").map { |line| [line["step"], line["cause"]] }
 
-  def round(failing: [])
+  def round(failing: [], how: "broke")
     passing = reviewers - failing
-    failing.each { |id| fail(id) }
+    failing.each { |id| fail(id, summary: "#{id} #{how}") }
     passing.each { |id| pass(id) }
   end
 
@@ -171,7 +171,7 @@ RSpec.describe Workspace::WorkflowEngine, "with a fan_out group's on_fail goto" 
     pass("plan")
     round(failing: %w[r2])
     pass("plan")
-    round(failing: %w[r2])
+    round(failing: %w[r2], how: "broke elsewhere")
     expect(run["loops"]).to eq("reviews->plan" => 2)
     pass("plan")
 
@@ -343,7 +343,7 @@ RSpec.describe Workspace::WorkflowEngine, "with a fan_out group's on_fail goto" 
       expect(dispatched.last).to eq(%w[plan loop])
       expect(attempts("r3").size).to eq(1)
       pass("plan")
-      round(failing: %w[r2])
+      round(failing: %w[r2], how: "broke elsewhere")
       expect(run["loops"]).to eq("reviews->plan" => 2)
       pass("plan")
       round(failing: %w[r2])
@@ -371,6 +371,47 @@ RSpec.describe Workspace::WorkflowEngine, "with a fan_out group's on_fail goto" 
     expect(run["steps"]["r1"]).not_to have_key("pending_move")
     expect(run["steps"]["r1"]["reason"]).to include("code" => "failed_check",
       "details" => include("limit" => "step", "limit_step" => "r1", "group" => "reviews", "failed" => %w[r1]))
+  end
+
+  describe "a reviewer whose check fails the same way twice" do
+    before do
+      failing_checks << "bin/check-r1"
+      start(flow({"r1" => "status: bin/check-r1\n"}, on_fail: "{goto: plan, max: 5}", max_attempts: 40))
+      pass("plan")
+      round
+      expect(run["loops"]).to eq("reviews->plan" => 1)
+      pass("plan")
+    end
+
+    def expect_stopped_on_the_repeat
+      expect(run).to include("state" => "waiting", "current" => "r1", "loops" => {"reviews->plan" => 1})
+      expect(run["steps"]["r1"]["reason"]).to include("code" => "failed_check", "details" => include("group" => "reviews", "failed" => %w[r1 r2],
+        "repeated" => true, "repeated_attempts" => [include("attempt" => 1, "log" => /r1\.1\.check\.log\z/), include("attempt" => 2, "log" => /r1\.2\.check\.log\z/)]))
+      expect(run["steps"]["r2"]["reason"]["details"]).not_to have_key("repeated")
+      expect(attempts("r2").last["group_move"]).to include("failed" => "sibling_stopped")
+      expect(typed("step_retry_blocked")).to match([include("from" => "r2", "to" => "plan", "code" => "sibling_stopped", "group" => "reviews")])
+      expect(attempts("plan").size).to eq(2)
+    end
+
+    it "blocks the group's move when it fails first, and takes back the loop the other's failure counted" do
+      pass("r1")
+      expect(run["loops"]).to eq("reviews->plan" => 1)
+      fail("r2")
+      expect(run["loops"]).to eq("reviews->plan" => 2)
+      pass("r3")
+
+      expect_stopped_on_the_repeat
+    end
+
+    it "blocks the move another reviewer holds instead of joining it, and takes back its loop" do
+      fail("r2")
+      expect(run["loops"]).to eq("reviews->plan" => 2)
+      pass("r1")
+      expect(attempts("r1").last).not_to have_key("group_move")
+      pass("r3")
+
+      expect_stopped_on_the_repeat
+    end
   end
 
   def give_up

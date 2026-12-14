@@ -559,6 +559,14 @@ module Workspace
     # `permission_wait_timeout` leaves a dialog up in the pane, which the next line a loop types would land in.
     STOP_CODES = %w[permission_wait_timeout].freeze
 
+    # How many equal failures in a row stop a run: two, or three when the failures left no log to compare
+    # (`blank` on their signature).
+    REPEATS_TO_STOP = 2
+    BLANK_REPEATS_TO_STOP = 3
+
+    # Outcomes of an attempt that ended with nothing judged: its line was never typed, or it was cut off.
+    UNJUDGED_OUTCOMES = %w[not_delivered interrupted cancelled].freeze
+
     # The spans a step stood stalled ({STALL_CAUSES}): every attempt's `stalls` entries, plus the current attempt's
     # raw `stalled` sweep marks ({.sweep_marks}) when +step+ is the current one, each ended by its `recovered` mark.
     # A span ends at the earliest of its `until`, its attempt's `ended_at` and the first attempt `started_at` after
@@ -1382,7 +1390,8 @@ module Workspace
     # `step:` the goto; only that step is checked, though a loop re-runs every step from it to the failing one), the
     # failure's code or cause is one of its `except:`, or the step says `on_fail: stop`
     # (so a run is never sent into a step that cannot pass against the same facts). A failure whose code is one of
-    # {STOP_CODES} stops ahead of all of it, a group's `on_fail` included.
+    # {STOP_CODES} stops ahead of all of it, a group's `on_fail` included. A failure that repeats the step's earlier ones
+    # ({.repeated_attempts}) stops whatever move it would have been granted, and a stop says it repeats beside its `limit`.
     #
     # @param run [Hash{String=>Object}] a stored run at the failed step
     # @param failure [Hash{String=>Object}] its "cause" and "code"
@@ -1390,10 +1399,40 @@ module Workspace
     #   since the cursor names only the sibling dispatched last. A sibling with no `on_fail` of its own, in a group whose
     #   `on_fail` is a goto, is decided by its group ({.group_failure_move}).
     # @return [Hash{Symbol=>Object}] `{kind: :loop, edge:, to:, count:, wait:}`, a group move ({.group_failure_move})
-    #   or `{kind: :stop}`
+    #   or `{kind: :stop}`, with `repeated:` (what {.repeated_attempts} answers) when the failure repeats
     def self.after_failure(run, failure, step: run["current"])
+      move = failure_move(run, failure, step)
+      repeated = repeated_attempts(run, step)
+      return move unless repeated
+      ((move[:kind] == :loop) ? {kind: :stop} : move).merge(repeated: repeated)
+    end
+
+    # The step's latest attempts that failed the same way in a row (equal `failure_signature` digests), once there are
+    # enough of them to stop the run ({REPEATS_TO_STOP}, {BLANK_REPEATS_TO_STOP}). Attempts that judged nothing
+    # ({UNJUDGED_OUTCOMES}) are passed over. The row ends at an attempt that passed (`overridden` included), that has
+    # no signature or another digest, or that failed before a person last resumed the run (the step's `repeats_after`).
+    #
+    # @param run [Hash{String=>Object}] a stored run
+    # @param step [String] a step id
+    # @return [Array<Hash{String=>Object}>, nil] "attempt" (its n) and "log" (when the failure has one) of each, oldest
+    #   first; nil when the failure does not repeat, or the step says `on_repeat: continue`
+    def self.repeated_attempts(run, step)
+      return nil unless WorkflowDefinition.stops_on_repeat?(run["definition"]["steps"].find { |each| each["id"] == step })
+      state = run["steps"][step]
+      after = state["repeats_after"].to_i
+      judged = state["attempts"].reverse.reject { |attempt| UNJUDGED_OUTCOMES.include?(attempt["outcome"]) }
+      signature = judged.first&.dig("failure_signature")
+      return nil unless signature
+      row = judged.take_while do |attempt|
+        attempt["n"].to_i > after && attempt["outcome"] == "failed" && attempt.dig("failure_signature", "digest") == signature["digest"]
+      end
+      return nil if row.size < (signature["blank"] ? BLANK_REPEATS_TO_STOP : REPEATS_TO_STOP)
+      row.reverse.map { |attempt| {"attempt" => attempt["n"], "log" => attempt.dig("failure_signature", "log")}.compact }
+    end
+
+    # {.after_failure}'s answer before it asks whether the failure repeats.
+    def self.failure_move(run, failure, step_id)
       return {kind: :stop} if STOP_CODES.include?(failure["code"])
-      step_id = step
       step = run["definition"]["steps"].find { |each| each["id"] == step_id }
       on_fail = step["on_fail"]
       if on_fail.nil? && grouped?(step) && WorkflowDefinition.group_on_fail(run["definition"], step["group"]).is_a?(Hash)
@@ -1404,6 +1443,7 @@ module Workspace
       edge = "#{step["id"]}->#{on_fail["goto"]}"
       goto_stop(run, on_fail, edge) || goto_loop(run, on_fail, edge)
     end
+    private_class_method :failure_move
 
     # @param on_fail [Hash{String=>Object}] a step's or a group's `on_fail` goto
     # @param failure [Hash{String=>Object}] a failure's "cause" and "code"

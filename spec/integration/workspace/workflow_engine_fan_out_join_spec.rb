@@ -78,9 +78,9 @@ RSpec.describe Workspace::WorkflowEngine do
     engine.turn_ended("wr_1", actor: "agent", pane: pane(step), step: step)
   end
 
-  def fail(step)
+  def fail(step, summary: "#{step} broke")
     write(step)
-    engine.report("wr_1", actor: "agent", status: "fail", summary: "#{step} broke", step: step)
+    engine.report("wr_1", actor: "agent", status: "fail", summary: summary, step: step)
     engine.turn_ended("wr_1", actor: "agent", pane: pane(step), step: step)
   end
 
@@ -359,8 +359,8 @@ RSpec.describe Workspace::WorkflowEngine do
       pass("lint")
       pass("test")
 
-      3.times do
-        fail("docs")
+      3.times do |n|
+        fail("docs", summary: "docs broke, #{n} pages left")
         pass("lint")
       end
       fail("docs")
@@ -371,6 +371,26 @@ RSpec.describe Workspace::WorkflowEngine do
       expect(run).to include("state" => "waiting", "current" => "docs")
       expect(run["steps"]["docs"]["reason"]).to include("code" => "failed_check", "details" => include("step" => "docs", "attempt" => 4))
       expect(state("report")).to eq("pending")
+    end
+
+    it "stops at the join, with loops left and none counted for it, once the sibling reports one failure three times" do
+      start(goto)
+      pass("lint")
+      pass("test")
+
+      2.times do
+        fail("docs")
+        pass("lint")
+      end
+      fail("docs")
+
+      expect(run["loops"]).to eq("docs->lint" => 2)
+      expect(run).to include("state" => "waiting", "current" => "docs")
+      expect(run["steps"]["docs"]).not_to have_key("pending_move")
+      expect(attempts("docs").last).not_to have_key("move")
+      expect(run["steps"]["docs"]["reason"]).to include("code" => "failed_check",
+        "details" => include("repeated" => true, "repeated_attempts" => [{"attempt" => 1}, {"attempt" => 2}, {"attempt" => 3}]))
+      expect(attempts("lint").size).to eq(3)
     end
   end
 

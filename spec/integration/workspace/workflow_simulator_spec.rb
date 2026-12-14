@@ -77,6 +77,59 @@ RSpec.describe Workspace::WorkflowSimulator do
     expect(result["steps"].first["attempts"].size).to eq(2)
   end
 
+  describe "a step that fails the same way again" do
+    let(:same_logs) { Array.new(15) { {"check" => "fail", "log" => "push refused\n"} } }
+
+    def shipping(ship_extra = "")
+      Workspace::WorkflowDefinition.parse(<<~YAML, id: "demo", source: "file", path: nil)
+        max_attempts: 12
+        steps:
+          verify:
+            prompt: verify it
+          ship:
+            prompt: ship it
+            status: {run: "true"}
+            #{ship_extra}
+      YAML
+    end
+
+    def ship(attempts, definition) = play(JSON.generate("steps" => {"ship" => attempts}), definition: definition)
+
+    def attempt_counts(result) = result["steps"].to_h { |step| [step["id"], step["attempts"].size] }
+
+    it "stops at the step's second attempt, though the step has no on_fail and the run has attempts left" do
+      result = ship(same_logs, shipping)
+
+      expect(result["stopped"]).to eq("step" => "ship", "attempt" => 2, "reason" => "failed_check")
+      expect(attempt_counts(result)).to eq("verify" => 2, "ship" => 2)
+    end
+
+    it "goes on to the run's max_attempts when the step says on_repeat: continue" do
+      result = ship(same_logs, shipping("on_repeat: continue"))
+
+      expect(result["stopped"]).to eq("step" => "ship", "attempt" => 6, "reason" => "failed_check")
+      expect(attempt_counts(result)).to eq("verify" => 6, "ship" => 6)
+    end
+
+    it "goes on to the run's max_attempts when the log differs each time" do
+      result = ship((1..15).map { |n| {"check" => "fail", "log" => "#{n} pushes refused\n"} }, shipping)
+
+      expect(result["stopped"]).to eq("step" => "ship", "attempt" => 6, "reason" => "failed_check")
+      expect(attempt_counts(result)).to eq("verify" => 6, "ship" => 6)
+    end
+
+    it "completes rpiv-auto-approve after its plan is turned down four times with an empty log and one summary" do
+      preset = PresetSimulation.definition("rpiv-auto-approve")
+      rejected = Array.new(4) { {"check" => "fail", "log" => "", "report" => "pass", "summary" => "The plan was turned down."} }
+      approved = {"correctness" => "approve", "tests" => "approve", "maintainability" => "approve"}
+
+      result = play(JSON.generate("steps" => {"plan_review" => rejected + [{}], "code_review" => [{"reviews" => approved}]}), definition: preset, inputs: PresetSimulation.inputs(preset))
+
+      expect(result).to include("outcome" => "completed", "stopped" => nil)
+      expect(result["run"]["loops"]).to eq("plan_review->plan" => 4)
+    end
+  end
+
   it "fails a step the agent reports as failed, with the agent's code" do
     result = play("steps:\n  build:\n    - {report: fail, summary: stuck, code: no_luck}\n", definition: definition)
     failed = result["transitions"].find { |each| each["type"] == "step_failed" }

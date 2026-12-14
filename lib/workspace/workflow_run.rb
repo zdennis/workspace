@@ -375,6 +375,12 @@ module Workspace
         to_h["redelivery_pending"]
       end
 
+      # @return [Integer, nil] the attempt up to which failures no longer count toward a repeat, since a person resumed
+      #   the run after it ({WorkflowTransitions.repeated_attempts}). Not one of {PER_STEP_KEYS}: it is no owed work.
+      def repeats_after
+        to_h["repeats_after"]
+      end
+
       # @return [Attempt, nil]
       def last_attempt
         attempts.last
