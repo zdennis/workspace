@@ -28,6 +28,9 @@ module Workspace
   # - `run-stuck:<run>:<reason>` (stuck): a run whose stored reason {WorkflowNeedsMe.stopped?} counts, except
   #   `waiting_lock` (`lock-wait:` covers it) and a `waiting_you` gate (`gate:` covers it); resolved when the
   #   reason differs or the run ends.
+  # - `run-paused:<run>` (need, reason `paused`): a going run whose view has `paused`; while it is open the run
+  #   has no `run-stuck:` (resume refuses a paused run), and unpausing resolves it so the stop shows again.
+  #   A pause writes no `workflow_changed` when the fingerprint does not move, so the reconcile may be what sees it.
   # - `gate:<run>:<step>` (need): a run whose re-read shows a gate waiting.
   # - `ask:<ws>:<id>` (default), `waiting:<pane>` (need), `queue-held:<ws>:<item or "paused">` (stuck).
   # - `lock-wait:<repo>:<lock>` (fyi, stuck after {LOCK_WAIT_LIMIT}).
@@ -279,13 +282,17 @@ module Workspace
       refs = {"run" => run_id}
       if view["terminal"] || TERMINAL_STATES.include?(view["state"])
         %W[run-stuck:#{run_id}: gate:#{run_id}:].each { |prefix| sync(pass, prefix, []) }
+        resolve(pass, "run-paused:#{run_id}")
         resolve(pass, "progress:#{run_id}")
         upsert(pass, "done:#{run_id}", "done", workspace, reason: "completed", refs: refs, bump: false) if view["state"] == "completed"
         return
       end
-      stuck = stuck_run?(view, pass) ? "run-stuck:#{run_id}:#{view["reason"]}" : nil
+      paused = view["paused"] ? "run-paused:#{run_id}" : nil
+      stuck = (!paused && stuck_run?(view, pass)) ? "run-stuck:#{run_id}:#{view["reason"]}" : nil
       resolve_prefix(pass, "run-stuck:#{run_id}:", except: stuck)
+      resolve(pass, "run-paused:#{run_id}") unless paused
       upsert(pass, stuck, "stuck", workspace, reason: view["reason"], refs: refs, bump: bump) if stuck
+      upsert(pass, paused, "need", workspace, reason: "paused", refs: refs, bump: bump) if paused
       gate(pass, run_id, workspace, view, bump: bump)
       run_progress(pass, run_id, workspace, view) if progress
     end
@@ -323,7 +330,7 @@ module Workspace
       runs.each { |run| apply_run(pass, run["id"], run["workspace"], run, progress: false, bump: false) }
       going = runs.map { |run| run["id"] }
       pass.state["situations"].values.each do |s|
-        next unless s["key"].start_with?("run-stuck:", "gate:")
+        next unless s["key"].start_with?("run-stuck:", "run-paused:", "gate:")
         resolve_situation(pass, s) unless going.include?(s["refs"]["run"])
       end
     end

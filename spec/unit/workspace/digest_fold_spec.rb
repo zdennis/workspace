@@ -246,6 +246,51 @@ RSpec.describe Workspace::DigestFold do
       end
     end
 
+    describe "a paused run" do
+      let(:pause) { {"since" => "2026-12-05T11:30:00Z", "by" => "person"} }
+
+      def view(paused: nil, reason: "failed_check", state_name: "waiting", terminal: false)
+        {"id" => "r1", "workspace" => "ws", "state" => state_name, "step" => "plan", "reason" => reason, "reason_kind" => nil,
+         "reason_since" => "2026-12-05T11:00:00Z", "paused" => paused, "gate_waiting" => false, "terminal" => terminal}
+      end
+
+      it "opens one run-paused need, and no run-stuck for the stop it holds, from a workflow_changed line" do
+        fold.fold(state, changed(reason: "failed_check"), facts: {"run" => view}, now: now)
+        expect(keys("stuck")).to eq(["run-stuck:r1:failed_check"])
+        changes = fold.fold(state, changed(reason: "failed_check"), facts: {"run" => view(paused: pause)}, now: now)
+        expect(kinds(changes)).to eq([[:resolved, "run-stuck:r1:failed_check"], [:opened, "run-paused:r1"]])
+        expect(state["situations"]["run-paused:r1"]).to include("class" => "need", "reason" => "paused", "refs" => include("run" => "r1"))
+        expect(keys("stuck")).to be_empty
+        expect(keys("need")).to eq(["run-paused:r1"])
+      end
+
+      it "is picked up by the reconcile when no workflow_changed line came (the fingerprint ignores paused)" do
+        fold.reconcile(state, {"runs" => [view]}, now: now)
+        changes = fold.reconcile(state, {"runs" => [view(paused: pause)]}, now: now)
+        expect(kinds(changes)).to eq([[:resolved, "run-stuck:r1:failed_check"], [:opened, "run-paused:r1"]])
+        expect(fold.reconcile(state, {"runs" => [view(paused: pause)]}, now: now)).to eq([])
+      end
+
+      it "opens no run-stuck while paused, whatever stop reason follows" do
+        fold.reconcile(state, {"runs" => [view(paused: pause, reason: "pane_gone")]}, now: now)
+        expect(keys).to eq(["run-paused:r1"])
+      end
+
+      it "resolves run-paused on unpause and shows the stop again" do
+        fold.reconcile(state, {"runs" => [view(paused: pause)]}, now: now)
+        changes = fold.reconcile(state, {"runs" => [view]}, now: now)
+        expect(kinds(changes)).to eq([[:resolved, "run-paused:r1"], [:opened, "run-stuck:r1:failed_check"]])
+      end
+
+      it "resolves run-paused when the run ends, by line or by reconcile" do
+        fold.reconcile(state, {"runs" => [view(paused: pause)]}, now: now)
+        changes = fold.fold(state, changed(state_name: "failed"), facts: {"run" => {"terminal" => true, "state" => "failed"}}, now: now)
+        expect(kinds(changes)).to include([:resolved, "run-paused:r1"])
+        fold.reconcile(state, {"runs" => [view(paused: pause)]}, now: now)
+        expect(kinds(fold.reconcile(state, {"runs" => []}, now: now))).to eq([[:resolved, "run-paused:r1"]])
+      end
+    end
+
     it "treats an unknown run as ended" do
       fold.fold(state, changed(reason: "failed_check"), now: now)
       fold.fold(state, changed, facts: {"run" => {"terminal" => true}}, now: now)
