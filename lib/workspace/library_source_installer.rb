@@ -75,14 +75,17 @@ module Workspace
     # @param state_dir [String] the state root the cache lives under
     # @param owners [#call] answers which bundle holds each entry (ref to bundle id), as {BundleStore#library_owners};
     #   what it raises stops {#install} before anything is written
+    # @param lock [#call] runs the block it is given while no bundle is installed or removed, as {BundleStore#with_lock};
+    #   held from the check to the last write of {#install}, not over the fetches and not for a dry run
     # @raise [ArgumentError] when +store+ is not the global scope
-    def initialize(source_dirs:, fetcher:, store:, state_dir:, owners: -> { {} })
+    def initialize(source_dirs:, fetcher:, store:, state_dir:, owners: -> { {} }, lock: ->(&block) { block.call })
       raise ArgumentError, "LibrarySourceInstaller writes only to the global library (got a #{store.scope} store)" unless store.scope == "global"
       @source_dirs = source_dirs
       @fetcher = fetcher
       @store = store
       @state_dir = state_dir
       @owners = owners
+      @lock = lock
     end
 
     # @param only [Integer, nil] the 1-based position of the one source to install; nil installs every one
@@ -107,12 +110,8 @@ module Workspace
         rescue Workspace::Error => e
           failures[n] = e
         end
-        claims = {}
-        # Read after the fetches, which can take long enough for a bundle to be installed meanwhile.
-        owners = targets.empty? ? {} : @owners.call
-        works = targets.map { |n| failures[n] ? failed_work(n, entries[n - 1], failures[n]) : check(n, entries[n - 1], staged[n], claims, owners, force) }
-        settle_removals(works, claims, owners, entries - targets.map { |n| entries[n - 1] })
-        works.each { |work| apply(work) } unless dry_run
+        settle = -> { check_and_apply(entries, targets, staged, failures, force, dry_run) }
+        works = (targets.empty? || dry_run) ? settle.call : @lock.call(&settle)
         rows = works.map { |work| row(work) }
         {"sources" => rows, "dry_run" => dry_run, "failed" => rows.any? { |each| each["outcome"] == "refused" }}
       ensure
@@ -154,7 +153,7 @@ module Workspace
         there = recheck(row)
         kind, name = row.ref.split("/", 2)
         if row.outcome == :removed
-          take_out(@store.path_for(kind, name)) if there
+          take_out(@store.path_for(kind, name), row.ref, there) if there
         else
           put(kind, name, row.source)
         end
@@ -167,6 +166,16 @@ module Workspace
     Staged = Struct.new(:dir, :local, :manifest, :staging, :target, keyword_init: true)
     Item = Struct.new(:kind, :name, :path, :outcome, :snapshot, keyword_init: true)
     Work = Struct.new(:index, :entry, :staged, :items, :problems, :previous, :removed, keyword_init: true)
+
+    def check_and_apply(entries, targets, staged, failures, force, dry_run)
+      claims = {}
+      # Read after the fetches, which can take long enough for a bundle to be installed meanwhile.
+      owners = targets.empty? ? {} : @owners.call
+      works = targets.map { |n| failures[n] ? failed_work(n, entries[n - 1], failures[n]) : check(n, entries[n - 1], staged[n], claims, owners, force) }
+      settle_removals(works, claims, owners, entries - targets.map { |n| entries[n - 1] })
+      works.each { |work| apply(work) } unless dry_run
+      works
+    end
 
     def targets_for(entries, only)
       unless only.nil?
@@ -276,10 +285,22 @@ module Workspace
 
     # Renamed aside first, so that a delete killed halfway doesn't leave part of a directory
     # that looks like an edited entry. Unlike the store's #delete, it raises when a file stays.
-    def take_out(path)
+    # The entry is put back when nothing in it was deleted yet.
+    def take_out(path, ref, digest)
       aside = "#{path}.old-#{Process.pid}"
       File.rename(path, aside)
       FileUtils.remove_entry(aside)
+    rescue SystemCallError => e
+      raise unless File.exist?(aside)
+      raise e.class, "part of #{ref} could not be deleted and is left in #{aside}, which you can delete by hand" unless whole?(aside, digest)
+      File.rename(aside, path)
+      raise
+    end
+
+    def whole?(path, digest)
+      LibraryStore.digest(path) == digest
+    rescue SystemCallError
+      false
     end
 
     # @return [DirectoryRow, nil] nil when the entry can't be installed, with the reason added to +problems+

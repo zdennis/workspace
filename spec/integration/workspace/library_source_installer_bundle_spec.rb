@@ -31,7 +31,8 @@ RSpec.describe Workspace::LibrarySourceInstaller do
   let(:bundle) { File.join(@root, "bundle") }
 
   subject(:installer) do
-    described_class.new(source_dirs: source_dirs, fetcher: fetcher, store: store, state_dir: state_dir, owners: -> { bundles.library_owners })
+    described_class.new(source_dirs: source_dirs, fetcher: fetcher, store: store, state_dir: state_dir, owners: -> { bundles.library_owners },
+      lock: ->(&block) { bundles.with_lock(&block) })
   end
 
   def put(dir, files)
@@ -406,6 +407,29 @@ RSpec.describe Workspace::LibrarySourceInstaller do
       allow(bundles).to receive(:library_owners).and_raise("read")
 
       expect(installer.install["sources"]).to eq([])
+      expect(Dir.exist?(File.join(state_dir, ".bundles"))).to be(false)
+    end
+
+    it "holds the bundles' install lock from the check to the last write, and not over the fetch" do
+      held = {}
+      lock = File.join(state_dir, ".bundles/install.lock")
+      look = ->(step) { held[step] = File.exist?(lock) && File.open(lock) { |file| !file.flock(File::LOCK_EX | File::LOCK_NB) } }
+      put(source, "play/more.md" => "more\n")
+      allow(fetcher).to receive(:fetch) do
+        look.call(:fetch)
+        Workspace::LibrarySourceFetcher::Result.new(dir: source, local: true, manifest: nil)
+      end
+      allow(bundles).to receive(:library_owners) { look.call(:check).then { {} } }
+      after_write["more.md"] = -> { look.call(:write) }
+
+      installer.install
+
+      expect(held).to eq(fetch: false, check: true, write: true)
+    end
+
+    it "makes no lock file in a dry run" do
+      serve("play/more.md" => "more\n")
+      expect(installer.install(dry_run: true)["sources"].first["outcome"]).to eq("installed")
       expect(Dir.exist?(File.join(state_dir, ".bundles"))).to be(false)
     end
   end

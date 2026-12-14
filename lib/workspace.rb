@@ -308,6 +308,8 @@ require_relative "workspace/bundle_fetcher"
 require_relative "workspace/bundle_commands"
 require_relative "workspace/bundle_settings"
 require_relative "workspace/bundle_planner"
+require_relative "workspace/bundle_settings_file"
+require_relative "workspace/bundle_installer"
 require_relative "workspace/bundle_status"
 require_relative "workspace/focus_config"
 require_relative "workspace/workflow_defaults"
@@ -1182,7 +1184,7 @@ module Workspace
     ui_app_probe = UiAppProbe.new(osascript: ui_osascript || OsascriptRunner.new(command: ["osascript", "-l", "JavaScript"]))
     ui_command = Commands::Ui.new(output: output, notes: notes_command, app_probe: ui_app_probe)
     workspace_checkout = WorkspaceCheckout.new(git: git, project_config: project_config, project_detector: project_detector)
-    library_source_installer = LibrarySourceInstaller.new(store: library.global_store, state_dir: config.state_dir, owners: bundle_store.method(:library_owners),
+    library_source_installer = LibrarySourceInstaller.new(store: library.global_store, state_dir: config.state_dir, owners: bundle_store.method(:library_owners), lock: bundle_store.method(:with_lock),
       source_dirs: LibrarySourceDirs.new(config_resolver: config_resolver, state_dir: config.state_dir),
       fetcher: LibrarySourceFetcher.new(runner: library_source_runner || GithubSourceClient.method(:run)))
     library_command = Commands::Library.new(library: library, output: output, input: input, event_log: event_log,
