@@ -120,6 +120,67 @@ RSpec.describe Workspace::AlertConfig do
     end
   end
 
+  describe "#unset_keys" do
+    it "lists both keys when no layer sets them" do
+      expect(alert_config.unset_keys("app")).to eq(%w[alerts.notify alerts.workflow])
+    end
+
+    it "counts a key set in the global layer" do
+      project_settings.save_global("alerts" => {"notify" => "say hi"})
+
+      expect(alert_config.unset_keys("app")).to eq(%w[alerts.workflow])
+    end
+
+    it "counts a key set in the project layer, for the project and for a worktree of it" do
+      project_settings.save("app", {"alerts" => {"workflow" => "gate"}})
+
+      expect(alert_config.unset_keys("app")).to eq(%w[alerts.notify])
+      expect(alert_config.unset_keys("app.worktree-x")).to eq(%w[alerts.notify])
+    end
+
+    it "counts a key set in the worktree's own layer" do
+      project_settings.save("app.worktree-x", {"alerts" => {"notify" => "say hi", "workflow" => "gate"}})
+
+      expect(alert_config.unset_keys("app.worktree-x")).to eq([])
+      expect(alert_config.unset_keys("app")).to eq(%w[alerts.notify alerts.workflow])
+    end
+
+    it "reads the global layer alone for an empty name, even when a project sets the keys" do
+      project_settings.save("", {"alerts" => {"notify" => "x"}})
+      project_settings.save_global("alerts" => {"workflow" => "gate"})
+
+      expect(alert_config.unset_keys("")).to eq(%w[alerts.notify])
+      expect(alert_config.unset_keys(nil)).to eq(%w[alerts.notify])
+    end
+
+    it "lets a config file that cannot be parsed through" do
+      FileUtils.mkdir_p(File.join(dir, "projects"))
+      File.write(File.join(dir, "projects", "app.yml"), "a: [\n")
+
+      expect { alert_config.unset_keys("app") }.to raise_error(Workspace::ConfigParseError)
+    end
+
+    it "lets a malformed global file through for a workspace, though for_workspace still reads it as empty" do
+      File.write(File.join(dir, "config.yml"), "a: [\n")
+
+      expect { alert_config.unset_keys("app") }.to raise_error(Workspace::ConfigParseError)
+      expect { alert_config.unset_keys("") }.to raise_error(Workspace::ConfigParseError)
+      expect(alert_config.for_workspace("app")).to eq(notify: nil, idle_after: 600, workflow: [])
+    end
+
+    it "resolves a worktree to its parent project through the lineage" do
+      root = Dir.mktmpdir("ws-alert-root")
+      project_config = instance_double(Workspace::ProjectConfig, project_root_for: root)
+      lineage = instance_double(Workspace::WorkspaceLineage, resolve: Workspace::WorkspaceLineage::Lineage.new(name: "app"))
+      resolving = described_class.new(config_resolver: Workspace::ConfigResolver.new(project_settings: project_settings), project_config: project_config, lineage: lineage)
+      project_settings.save("app", {"alerts" => {"notify" => "say hi"}})
+
+      expect(resolving.unset_keys("app-PROJ-1")).to eq(%w[alerts.workflow])
+    ensure
+      FileUtils.remove_entry(root)
+    end
+  end
+
   describe "a worktree workspace with no lineage wired" do
     it "reads the worktree's own file over the parent project's, key by key" do
       project_settings.save("app", {"alerts" => {"notify" => "notify-project", "idle_after" => "2m"}})
