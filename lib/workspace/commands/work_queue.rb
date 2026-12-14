@@ -1276,7 +1276,7 @@ module Workspace
         proj = resolve_project(project)
         entry = @project_store_factory.call(proj.name).history.find(id)
         @output.puts JSON.pretty_generate(entry)
-        {"project" => proj.name, "entry" => entry, "next_actions" => [add_again(entry, nil, project: proj.name)], "warnings" => []}
+        {"project" => proj.name, "entry" => entry, "next_actions" => [add_again(entry, nil, project: proj)], "warnings" => []}
       end
 
       def read_queues(name, project)
@@ -1567,8 +1567,9 @@ module Workspace
         flags += worktree_flags(entry["worktree"], entry["base"])
         # An item that started had its needs met; one that ended before it ever started (as `cleanup --leftovers` does) did not.
         (entry["needs"] || []).each { |need| flags += ["--needs", "#{need["item"]}:#{need["until"]}"] } unless entry["started_at"]
-        flags += ["--target", entry["target"]] if project && entry["target"].to_s.strip != "" && entry["target"] != "any"
-        tail = project ? ["--project", project] : ["--name", workspace]
+        # `add` refuses a target that is no member any more, as when its workspace was killed.
+        flags += ["--target", entry["target"]] if project&.members&.any? { |member| member.workspace && member.workspace == entry["target"] }
+        tail = project ? ["--project", project.name] : ["--name", workspace]
         NextAction.build("work-queue add", entry["kind"], *words.compact, *flags, *tail)
       end
 

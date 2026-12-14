@@ -2253,6 +2253,14 @@ RSpec.describe Workspace::Commands::WorkQueue do
       expect(doc["next_actions"].first["args"]).to include("--project", "api", "--target", "other")
     end
 
+    it "leaves out a target that is no longer a member, which add would refuse" do
+      histories["api"].append("id" => "hp2", "kind" => "workflow", "spec" => {"workflow" => "rpiv"}, "outcome" => "cancelled", "reason" => "workspace_gone",
+        "finished_at" => "2026-01-01T00:00:00.000Z", "target" => "gone-w")
+      args = command.history_show(id: "hp2", project: "api")["next_actions"].first["args"]
+      expect(args).to include("--project", "api")
+      expect(args).not_to include("--target")
+    end
+
     it "clears before a date" do
       expect(command.history_clear(before: Time.utc(2026, 6, 1), yes: true).first).to include("outcome" => "cleared", "count" => 1)
       expect(history.entries.map { |e| e["id"] }).to eq(["h2"])
