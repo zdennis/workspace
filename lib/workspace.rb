@@ -1688,7 +1688,7 @@ module Workspace
       starters: work_queue_starters.to_h, worktrees: work_queue_worktree, lock_holder: lock_holder, status: workflow_status, look: work_queue_look, catalog: project_catalog,
       lock_namespace: lock_namespace, workflow_catalog: workflow_catalog, agent_running: config.method(:agent_running?),
       here: ->(member) { Commands::WorkflowStart::Here.new(workspace: member.workspace, path: member.path, caller_pane: nil) },
-      branch_of: git.method(:head_name))
+      branch_of: git.method(:head_name), merged_check: work_queue_merged_check)
     work_queue_command = Commands::WorkQueue.new(store_factory: work_queue_store_for, history_factory: work_queue_history_for, advance: work_queue_advance,
       project_advance: work_queue_project_advance, project_store_factory: project_work_queue_store_for,
       task_lists: WorkQueueTaskListSource.new(catalog: workflow_catalog, workflow_project: workflow_project, run_store: workflow_store, evidence: workflow_evidence),

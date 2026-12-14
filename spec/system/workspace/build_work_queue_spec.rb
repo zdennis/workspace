@@ -36,7 +36,7 @@ RSpec.describe "Workspace.build_cli work queue wiring" do
         look: look,
         catalog: an_instance_of(Workspace::ProjectCatalog), lock_namespace: an_instance_of(Workspace::LockNamespace),
         workflow_catalog: an_instance_of(Workspace::WorkflowCatalog), agent_running: an_instance_of(Method),
-        here: instance_of(Proc), branch_of: an_instance_of(Method)
+        here: instance_of(Proc), branch_of: an_instance_of(Method), merged_check: merged_check
       ).and_return(instance_double(Workspace::WorkQueueProjectAdvance, call: []))
 
       cli = Workspace.build_cli(output: out, error_output: StringIO.new, input: StringIO.new, env: {"HOME" => home}, exit_handler: FakeExitHandler)
