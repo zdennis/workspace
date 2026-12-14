@@ -101,11 +101,25 @@ module Workspace
       text.split("\n").map(&:rstrip).reject(&:empty?).join("\n")
     end
 
-    # What a terminal would show of lines a program redrew with carriage returns. `split` drops the empty pieces at a
-    # line's end, so a CRLF line keeps its text.
+    # What a terminal would show of lines a program redrew with carriage returns: the last piece, then what it was too
+    # short to cover of the pieces before it, so a failure printed ahead of a short redraw still counts. (An erase code
+    # is not followed: the text it would clear stays, which can only tell two logs apart.) `split` drops the empty pieces
+    # at a line's end, so a CRLF line keeps its text.
     def last_drawn(text)
       return text unless text.include?("\r")
-      text.split("\n").map { |line| line.split("\r").last }.join("\n")
+      text.split("\n").map { |line| line.include?("\r") ? overdrawn(line.split("\r")) : line }.join("\n")
+    end
+
+    # Goes from the last piece back, so each piece is read once however many there are.
+    def overdrawn(pieces)
+      shown = +""
+      width = 0
+      pieces.reverse_each do |piece|
+        next if piece.length <= width
+        shown << piece[width..]
+        width = piece.length
+      end
+      shown
     end
 
     def utf8(value)

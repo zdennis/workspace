@@ -97,7 +97,9 @@ RSpec.describe Workspace::WorkflowFailureSignature do
       "a field after a time in a comma list" => ["10:11:12,404,/a", "10:11:12,500,/a"],
       "a field before a duration in a comma list" => ["foo,2,120ms", "foo,3,120ms"],
       "long numbers" => ["expected 12345678", "expected 12345679"],
-      "CRLF logs' text" => ["one failure\r\n", "other failure\r\n"]
+      "CRLF logs' text" => ["one failure\r\n", "other failure\r\n"],
+      "a failure that a shorter redraw covers only in part" => ["FAIL test_login\r1 of 1\n", "FAIL test_signup\r1 of 1\n"],
+      "a failure in a log with only carriage returns" => ["FAIL test_login\rexit 1\r", "FAIL test_signup\rexit 1\r"]
     }.each do |name, (one, other)|
       it "keeps #{name}" do
         expect(digest(one)).not_to eq(digest(other))
