@@ -8287,4 +8287,88 @@ steps:
       end
     end
   end
+
+  describe "recording the caller of a command" do
+    let(:shown_status) { instance_double(Workspace::WorkflowStatus) }
+    let(:out) { StringIO.new }
+    let(:caller_identity) { FixedCaller.agent(kind: "claude", pane: "%9", session: "s-1") }
+    let(:command) do
+      Workspace::Commands::Workflow.new(lint: nil, catalog: nil, engine: engine, status: shown_status, store: store, panes: panes, files: nil, run_files: nil,
+        process_tree: nil, lock_holder: nil, caller_identity: caller_identity, output: out)
+    end
+    let(:via) { {"kind" => "claude", "pane" => "%9", "session" => "s-1"} }
+
+    before do
+      allow(shown_status).to receive(:run) do
+        run = stored_run(store, "wr_1")
+        {"runs" => [{"id" => "wr_1", "workflow" => "flow", "workspace" => run["workspace"], "state" => run["state"],
+                     "current" => {"step" => run["current"], "attempt" => 1, "state" => "running", "flags" => [], "reason" => nil}}]}
+      end
+      allow(panes).to receive(:locate) { |_workspace, pane| pane }
+    end
+
+    def recorded(type)
+      history_lines.select { |line| line["type"] == type }.map { |line| line.slice("actor", "via") }
+    end
+
+    def gate_waiting
+      start
+      artifact("plan.md")
+      engine.turn_ended("wr_1", actor: "agent", pane: "%5")
+    end
+
+    it "records an agent caller of a start, with its via" do
+      command.run(definition: three_steps, workspace: "app.worktree-x", worktree: worktree, inputs: {"task" => "X-1"}, pane: "%5")
+
+      expect(recorded("run_started")).to eq([{"actor" => "agent", "via" => via}])
+    end
+
+    it "records an agent caller of a pause, an unpause and a cancel" do
+      start
+      command.pause(run: "wr_1")
+      command.unpause(run: "wr_1")
+      command.cancel(run: "wr_1")
+
+      expect(recorded("run_paused") + recorded("run_unpaused") + recorded("run_cancelled")).to all(eq("actor" => "agent", "via" => via))
+      expect(recorded("run_cancelled").size).to eq(1)
+    end
+
+    it "records an agent caller of an approve" do
+      gate_waiting
+      command.approve(run: "wr_1")
+
+      expect(recorded("gate_approved")).to eq([{"actor" => "agent", "via" => via}])
+    end
+
+    it "records an agent caller of a reject that sends the run back to an earlier step" do
+      gate_waiting
+      command.reject(run: "wr_1", note: "Again.", to: "plan")
+
+      expect(recorded("gate_rejected")).to eq([{"actor" => "agent", "via" => via}])
+    end
+
+    it "records an agent caller of a resume that is parked from the run's own pane" do
+      start
+      command.resume(run: "wr_1", from: "plan", caller_pane: "%5")
+
+      expect(stored_run(store, "wr_1")["parked"]).not_to be_nil
+      expect(history_lines.last).to include("actor" => "agent", "via" => via)
+    end
+
+    it "records an agent caller of a resume that acts" do
+      start
+      command.resume(run: "wr_1", from: "plan")
+
+      expect(recorded("run_resumed")).to eq([{"actor" => "agent", "via" => via}])
+    end
+
+    it "records a person, with a null via, for a person caller" do
+      person = Workspace::Commands::Workflow.new(lint: nil, catalog: nil, engine: engine, status: shown_status, store: store, panes: panes, files: nil, run_files: nil,
+        process_tree: nil, lock_holder: nil, caller_identity: FixedCaller.person, output: out)
+      start
+      person.cancel(run: "wr_1")
+
+      expect(history_lines.find { |line| line["type"] == "run_cancelled" }).to include("actor" => "person", "via" => nil)
+    end
+  end
 end
