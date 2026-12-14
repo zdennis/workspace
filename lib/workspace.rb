@@ -348,6 +348,7 @@ require_relative "workspace/workflow_panes"
 require_relative "workspace/workflow_gate_note"
 require_relative "workspace/workflow_inputs"
 require_relative "workspace/workflow_transitions"
+require_relative "workspace/workflow_turn_stuck"
 require_relative "workspace/workflow_review_revision"
 require_relative "workspace/workflow_run_change"
 require_relative "workspace/workflow_reported_status"
@@ -387,6 +388,7 @@ require_relative "workspace/workflow_run_health"
 require_relative "workspace/workflow_sweep_rows"
 require_relative "workspace/workflow_sweep_actions"
 require_relative "workspace/workflow_review_sweep"
+require_relative "workspace/workflow_stuck_sweep"
 require_relative "workspace/workflow_sweep"
 require_relative "workspace/workflow_recover"
 require_relative "workspace/sweep_schedule"
@@ -1237,7 +1239,7 @@ module Workspace
     workflow_review_sweep = WorkflowReviewSweep.new(engine: workflow_engine, panes: workflow_panes, interrupter: workflow_interrupter,
       orphans: workflow_review_orphans, holder_alive: round_holder.method(:alive?))
     workflow_sweep = WorkflowSweep.new(store: workflow_store, engine: workflow_engine, panes: workflow_panes,
-      interrupter: workflow_interrupter, reviews: workflow_review_sweep, default_stall: sweep_default_stall,
+      interrupter: workflow_interrupter, reviews: workflow_review_sweep, stuck: WorkflowStuckSweep.new(engine: workflow_engine), default_stall: sweep_default_stall,
       turn_failed_after: -> { workflow_config.turn_failed_after }, infra_retry_max: -> { workflow_config.infra_retry_max },
       permission_wait_limit: -> { workflow_config.permission_wait_limit }, recovery_entry: workflow_recovery_entry, downtime: workflow_downtime, live_usage: workflow_live_usage,
       log_path: config.sweep_log_path, last_path: config.workflow_sweep_last_path, alerts: workflow_alerts,

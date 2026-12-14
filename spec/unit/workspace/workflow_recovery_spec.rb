@@ -848,6 +848,82 @@ RSpec.describe Workspace::WorkflowRecovery do
     end
   end
 
+  describe "#note_hung_pane and #clear_hung_pane" do
+    let(:mark) { "2026-11-10T11:30:00.000Z" }
+
+    def note(attempt: 1, since: mark, unstuck_at: nil)
+      recovery.note_hung_pane("wr_1", actor: "sweep", step: "build", attempt: attempt, pane: "%3", since: since, last_event_at: "2026-11-10T11:00:00.000Z", unstuck_at: unstuck_at)
+    end
+
+    def clear(unstuck_at, attempt: 1)
+      recovery.clear_hung_pane("wr_1", actor: "sweep", step: "build", attempt: attempt, pane: "%3", unstuck_at: unstuck_at)
+    end
+
+    def hung = store.runs["wr_1"]["hung_panes"]
+
+    it "records the hang and the attempt's stall once, opening no span that stops the step's clocks" do
+      stored
+
+      expect([note, note(since: "2026-11-10T11:45:00.000Z")]).to eq(%i[recorded repeat])
+
+      expect(hung).to eq("%3" => {"since" => mark, "last_event_at" => "2026-11-10T11:00:00.000Z", "step" => "build", "attempt" => 1})
+      expect(event_types).to eq([["step_stalled", {"step" => "build", "attempt" => 1, "cause" => "turn_stuck", "pane" => "%3", "since" => mark, "last_event_at" => "2026-11-10T11:00:00.000Z"}]])
+      expect(Workspace::WorkflowTransitions.stall_spans(store.runs["wr_1"], "build")).to eq([])
+    end
+
+    it "does not wait for a busy run, and leaves a run that moved on alone" do
+      stored
+      expect(note(attempt: 2)).to eq(:moved_on)
+      busy << "wr_1"
+      expect(note).to eq(:busy)
+      expect(hung).to be_nil
+    end
+
+    it "records nothing once the step no longer waits on the pane" do
+      stored(run_hash(extra: {"paused" => {"since" => mark}}))
+      expect(note).to eq(:moved_on)
+      stored(run_hash(extra: {"parked" => {"pane" => "%9"}}))
+      expect(note).to eq(:moved_on)
+
+      expect(event_types).to be_empty
+      expect(hung).to be_nil
+    end
+
+    it "removes the record only for proof later than it, and writes one step_recovered with the stall's mark" do
+      stored
+      note
+
+      expect([clear(nil), clear(mark), clear("2026-11-10T11:50:00.000Z"), clear("2026-11-10T11:50:00.000Z")]).to eq(%i[repeat repeat recorded repeat])
+
+      expect(store.runs["wr_1"]).not_to have_key("hung_panes")
+      expect(store.runs["wr_1"]["sweep"]["recovered"].keys).to eq(["turn_stuck"])
+      expect(event_types.last).to eq(["step_recovered", {"step" => "build", "attempt" => 1, "action" => "unstuck", "cause" => "turn_stuck", "pane" => "%3", "since" => mark}])
+      expect(event_types.size).to eq(2)
+    end
+
+    it "writes step_recovered for an attempt with no stall of its own, marking nothing" do
+      stored(run_hash(extra: {"hung_panes" => {"%3" => {"since" => mark}, "%9" => {"since" => mark}}}))
+
+      expect(clear("2026-11-10T11:50:00.000Z")).to eq(:recorded)
+
+      expect(hung.keys).to eq(["%9"])
+      expect(event_types.map(&:first)).to eq(["step_recovered"])
+      expect(store.runs["wr_1"]).not_to have_key("sweep")
+    end
+
+    it "opens the recovered stall again for a second hang, so that hang and its end are each written" do
+      stored
+      note
+      clear("2026-11-10T11:50:00.000Z")
+
+      expect(note(since: "2026-11-10T11:58:00.000Z", unstuck_at: "2026-11-10T11:50:00.000Z")).to eq(:recorded)
+      expect(store.runs["wr_1"]["sweep"]).to include("stalled" => include("turn_stuck"), "recovered" => {})
+      expect(clear("2026-11-10T11:59:00.000Z")).to eq(:recorded)
+
+      expect(event_types.map(&:first)).to eq(%w[step_stalled step_recovered step_stalled step_recovered])
+    end
+  end
+
   describe "#tick on a step's undelivered line" do
     let(:dispatch) { RecordingDispatch.new(appends: true) }
 
@@ -908,6 +984,36 @@ RSpec.describe Workspace::WorkflowRecovery do
 
       expect(with_panes(pane("idle", 10, "turn_stuck" => false)).tick("wr_1", actor: "daemon")).to be_a(Workspace::WorkflowRun)
       expect(dispatch.calls.size).to eq(1)
+    end
+
+    it "spends no retry on a pane whose recorded hang a restarted daemon can't speak for, and goes on once it has proof" do
+      stored(undelivered.merge("hung_panes" => {"%3" => {"since" => "2026-11-10T11:30:00.000Z", "step" => "build", "attempt" => 1}}))
+
+      expect(with_panes(pane("idle", 10, "turn_stuck" => false, "unstuck_at" => nil)).tick("wr_1", actor: "daemon")).to be_nil
+      expect(with_panes(pane("idle", 10, "unstuck_at" => "2026-11-10T11:29:59.000Z")).tick("wr_1", actor: "daemon")).to be_nil
+      expect(dispatch.calls).to be_empty
+      expect(store.runs["wr_1"]["steps"]["build"]["attempts"].first).not_to have_key("redelivered")
+
+      expect(with_panes(pane("idle", 10, "unstuck_at" => "2026-11-10T11:59:00.000Z")).tick("wr_1", actor: "daemon")).to be_a(Workspace::WorkflowRun)
+      expect(dispatch.calls.size).to eq(1)
+    end
+
+    it "reads the pane the refused line names, not the run's, for the hang and the settled row" do
+      hash = undelivered.merge("hung_panes" => {"%4" => {"since" => "2026-11-10T11:30:00.000Z"}})
+      hash["reason"]["details"]["pane"] = "%4"
+      stored(hash)
+      settled = {"kind" => "claude", "state" => "idle", "idle_seconds" => 10}
+      rows = {"%3" => {"kind" => "claude", "state" => "working", "idle_seconds" => 0}, "%4" => settled}
+
+      expect(with_panes(RecordingWorkflowPanes.new(rows: rows)).tick("wr_1", actor: "daemon")).to be_nil
+      rows["%4"] = settled.merge("unstuck_at" => "2026-11-10T11:59:00.000Z")
+      expect(with_panes(RecordingWorkflowPanes.new(rows: rows)).tick("wr_1", actor: "daemon")).to be_a(Workspace::WorkflowRun)
+    end
+
+    it "is not held back by a hang recorded in another pane" do
+      stored(undelivered.merge("hung_panes" => {"%9" => {"since" => "2026-11-10T11:30:00.000Z"}}))
+
+      expect(with_panes(pane("idle", 10)).tick("wr_1", actor: "daemon")).to be_a(Workspace::WorkflowRun)
     end
 
     it "types nothing before the retry is due or with no reader of the pane" do

@@ -59,6 +59,13 @@ module Workspace
   #   (`step_timed_out`). Before either, a `turn_failed` row and no event. A recovery entry counts only when its
   #   `session_id` is the pane's, a give-up only when its `gave_up_at` is no earlier than the failure, and the
   #   age is from the row's `turn_failed_since` (else the entry's `failed_at`)
+  # - the agent's turn is hung ({WorkflowTurnStuck}: the daemon marks the pane `turn_stuck`, or the run recorded a hang
+  #   there that nothing has proven over, as after a daemon restart): records it on the run by pane, with cause
+  #   `turn_stuck` once for each attempt while the daemon marks it, and presses nothing for it. The step is not decided,
+  #   even when the row reads `done` or `idle` (a hung `/clear` follows a turn's end). Its limits still apply: a
+  #   `working` row past one is pressed as below; any other row past its `timeout` with `on_timeout: fail` is failed with
+  #   no press, and else the row only says the pane is hung. A record the daemon has proof against is removed before any
+  #   of this (`step_recovered` action `unstuck`)
   # - the agent's turn is over (the daemon says so, read again just before the
   #   change, and idle for a few seconds) and the pane has been idle for the
   #   definition's `stall`, or the step is past its `timeout` and has
@@ -110,6 +117,11 @@ module Workspace
   # `redeliver` times at most, the definition's key). A retried attempt does not count against `max_attempts`. When the retries run out the
   # run stays as it was, waiting for a person, and the sweep records `redelivery_exhausted` once.
   #
+  # A step that waits on a pane in any other way (a line that was not typed, whatever its error and wherever its retry
+  # stands, or a parked resume: {WorkflowTurnStuck.waiting_pane}) is looked at for a hang first: while the pane is hung
+  # the hang is recorded as for a running step, nothing is typed and no retry is used up. A pane whose row can't be
+  # read goes on as above, so a stopped daemon is still started and a gone pane still noted.
+  #
   # For a run whose failed step waits out an `on_fail` `backoff` ({WorkflowEngine.backoff}): before the time, nothing
   # (reason `backoff`, no stall is recorded); after it, the retry starts as a tick or a resume would start it
   # (outcome `retried`).
@@ -136,6 +148,7 @@ module Workspace
     # @param panes [Workspace::WorkflowPanes] says whether a run's pane and daemon are there and what the pane shows
     # @param interrupter [#call] presses keys in a pane (`workspace`, `pane`, `keys`); raises {Workspace::Error} when it can't
     # @param reviews [Workspace::WorkflowReviewSweep] the rows of a run being reviewed and of left-over review windows
+    # @param stuck [Workspace::WorkflowStuckSweep, nil] the rows of a step whose pane has a hung turn (nil: hangs are not looked at)
     # @param default_stall [#call] returns the idle seconds that decide a step whose definition sets no `stall:`, or nil
     #   for none; called once for each pass
     # @param turn_failed_after [#call] returns the seconds a failed turn may sit before its step counts as stalled, or
@@ -161,7 +174,7 @@ module Workspace
     #   first full pass (no run, workspace or `budget_only`) that finds no `inbox_backfill_at` in `sweep-last.json` (nil: none)
     # @param error_output [IO] where a failed inbox backfill is reported
     # @param clock [#call] returns the current Time
-    def initialize(store:, engine:, panes:, interrupter:, reviews:, default_stall: -> {}, turn_failed_after: -> {},
+    def initialize(store:, engine:, panes:, interrupter:, reviews:, stuck: nil, default_stall: -> {}, turn_failed_after: -> {},
       recovery_entry: ->(*) {}, clock: -> { Time.now }, downtime: nil, live_usage: nil, infra_retry_max: -> { 0 },
       permission_wait_limit: -> {}, run_inbox: nil, error_output: $stderr, log_path: nil, last_path: nil, alerts: nil, log_limit: 1024 * 1024, log_keep: 256 * 1024)
       @run_inbox = run_inbox
@@ -180,6 +193,7 @@ module Workspace
       @panes = panes
       @interrupter = interrupter
       @reviews = reviews
+      @stuck = stuck
       @default_stall = default_stall
       @turn_failed_after = turn_failed_after
       @recovery_entry = recovery_entry
@@ -453,12 +467,14 @@ module Workspace
       if running
         fresh = close_stalls(run, pass, seen)
         # The run read again after a close: a step that moved on in between is the next pass's to look at.
-        return WorkflowSweepRows.row(fresh, "nothing", reason: "moved_on", message: "the run moved on while it was being looked at; nothing more was changed") unless same_attempt?(run, fresh)
+        return moved_on_row(fresh) unless same_attempt?(run, fresh)
         run = fresh
-        state = run.steps.fetch(run.current)
       end
+      run, hung = look_for_hang(run, pass, seen)
+      return hung if hung
+      state = run.steps.fetch(run.current)
       redelivery = WorkflowEngine.redelivery(run.to_h, @clock.call)
-      return sweep_undelivered(run, redelivery, pass) if redelivery
+      return sweep_undelivered(run, redelivery, pass, seen) if redelivery
       return respawn(run, pass) if daemon_needed && daemon_down?(run.workspace, pass)
       return WorkflowSweepRows.row(run, "nothing", reason: "parked", message: "a resume is parked; it is carried out when the pane's turn ends") if run.parked
       return WorkflowSweepRows.row(run, "nothing", reason: "checking", message: "the step's check is running") if state.state == "checking"
@@ -469,6 +485,34 @@ module Workspace
       sweep_running(run, state, pass, seen)
     rescue Workspace::Error, KeyError, TypeError, SystemCallError => e
       failed_row(run, e)
+    end
+
+    def moved_on_row(run)
+      WorkflowSweepRows.row(run, "nothing", reason: "moved_on", message: "the run moved on while it was being looked at; nothing more was changed")
+    end
+
+    # Looks at the pane the step waits on for a hung turn, before anything is typed or decided. A hang that is over is
+    # taken off the run, which is then read again. For a step that waits on its agent's turn (`running`, not held and
+    # not parked) a hang that stands is left to {#sweep_running}, whose earlier rows (a gone agent, a dialog, a failed
+    # turn) come first; for any other step its row ends the look. Nothing is looked at while the daemon is down, its
+    # pane row can't be read, or the pane of a line to be typed again is gone: the rows for those come next. A pane that
+    # waits on a person gets no hang row either, since Escape there would answer the question; nothing is typed into it.
+    # @return [Array(WorkflowRun, Hash)] the run to go on with, and the row that ends the look or nil
+    def look_for_hang(run, pass, seen)
+      pane = @stuck && WorkflowTurnStuck.waiting_pane(run)
+      return [run, nil] if pane.nil? || daemon_down?(run.workspace, pass)
+      turn = run.step(run.current).state == "running" && run.reason_for(run.current).nil? && run.parked.nil?
+      return [run, nil] if turn && WorkflowTurnStuck.record(run, pane).nil?
+      return [run, nil] if !turn && WorkflowEngine.redelivery(run.to_h, @clock.call) && !@panes.alive?(run.id, **step_kw(run))
+      shown = turn ? shown_row(run, seen) : (seen[:waiting] = @panes.pane_row(run.workspace, pane))
+      return [run, nil] unless shown
+      if @stuck.state(run, shown) == :cleared
+        return [run, nil] if pass[:dry_run]
+        @stuck.clear(run, shown)
+        fresh = reread(run)
+        return [fresh, (moved_on_row(fresh) unless same_attempt?(run, fresh))]
+      end
+      [run, (@stuck.row(run, shown, pass) if @stuck.hung?(run, shown) && !turn && shown["state"] != "waiting")]
     end
 
     # The row of a run whose look raised.
@@ -548,8 +592,9 @@ module Workspace
         message: "the retry of step #{run.backoff_for(run.current)&.dig("to")} is held: its pane is no longer the run's. Resume the run with --pane for another agent pane, or cancel it")
     end
 
-    # The step waits on a line that was not delivered, and {WorkflowEngine.redelivery} says where a retry stands.
-    def sweep_undelivered(run, info, pass)
+    # The step waits on a line that was not delivered, and {WorkflowEngine.redelivery} says where a retry stands. The pane
+    # row is the one {#look_for_hang} read, so a line is only typed on a reading that was found not hung.
+    def sweep_undelivered(run, info, pass, seen)
       pane = own_pane(run)
       what = "step #{run.current}'s line was not delivered to #{pane_text(run, pane)} (#{info[:code]})"
       case info[:state]
@@ -562,7 +607,7 @@ module Workspace
         return note(run, pass, "pane_gone", "#{pane_text(run, pane)} is gone, so #{what} cannot be retried. The run keeps its checkout until it is resumed (`workspace workflow resume #{run.id}`) or cancelled.", {"pane" => pane})
       end
       return respawn(run, pass) if daemon_down?(run.workspace, pass)
-      shown = pane && @panes.pane_row(run.workspace, pane)
+      shown = seen.fetch(:waiting) { pane && @panes.pane_row(run.workspace, pane) }
       return WorkflowSweepRows.row(run, "nothing", reason: "unknown", cause: "undelivered", message: "#{what}; the agent daemon did not say what pane #{pane} shows") unless shown
       unless WorkflowPanes.settled?(shown, @clock.call)
         return WorkflowSweepRows.row(run, "nothing", reason: "pane_busy", cause: "undelivered", message: "#{what}; pane #{pane} is not idle, so nothing is typed. The next pass looks again")
@@ -621,6 +666,8 @@ module Workspace
       end
       return turn_failed(run, attempt, pass, pane, shown, elapsed, timeout, timed_out && on_timeout == "fail") if shown["turn_failed"]
 
+      hung = @stuck.row(run, shown, pass) if @stuck&.hung?(run, shown)
+      return hung if hung && %w[moved_on busy].include?(hung["reason"])
       defined_stall = WorkflowDefinition.stall(run.definition)
       stall = defined_stall || pass[:default_stall]
       idle_for = shown["idle_seconds"].to_i
@@ -630,7 +677,8 @@ module Workspace
       budget = WorkflowBudget.reading(run)
       live = (budget && budget["action"] == "interrupt") ? @live_usage&.reading(run, now: @clock.call) : nil
       budget_due = live.is_a?(Integer) && budget["used"] + live >= budget["allowance"]
-      if WorkflowPanes.turn_over?(shown, @clock.call) && elapsed >= WorkflowSweepRows::IDLE_GRACE && idle_for >= WorkflowSweepRows::IDLE_FLOOR
+      # A hung turn's row may read `done` or `idle`: it is never taken for a turn that is over.
+      if hung.nil? && WorkflowPanes.turn_over?(shown, @clock.call) && elapsed >= WorkflowSweepRows::IDLE_GRACE && idle_for >= WorkflowSweepRows::IDLE_FLOOR
         marks = WorkflowEngine.sweep_marks(run.to_h)
         cause = if WorkflowTransitions::INTERRUPT_MARK_KEYS.each_value.any? { |key| marks.dig(key, "state") == "sent" } then "interrupted"
         elsif (stall && idle_for >= stall) || (timed_out && on_timeout != "warn") || run_spent || budget_due then "idle_turn_over"
@@ -638,9 +686,13 @@ module Workspace
         return WorkflowSweepRows.row(run, "nothing", reason: "idle", message: idle_message(defined_stall, pass[:default_stall])) unless cause
         return evaluate(run, attempt, pass, pane, shown, cause, idle_for, (timed_out && on_timeout == "fail") ? {"elapsed" => elapsed, "timeout" => timeout} : nil)
       end
-      return WorkflowSweepRows.row(run, "nothing", reason: "healthy", message: nil) unless timed_out || run_due || budget_due
+      return hung || WorkflowSweepRows.row(run, "nothing", reason: "healthy", message: nil) unless timed_out || run_due || budget_due
       if timed_out && on_timeout == "warn" && !run_due && !budget_due
-        return WorkflowSweepRows.row(run, "nothing", reason: "timed_out", message: "step #{run.current} is past its #{timeout} second timeout (on_timeout: warn)")
+        return hung || WorkflowSweepRows.row(run, "nothing", reason: "timed_out", message: "step #{run.current} is past its #{timeout} second timeout (on_timeout: warn)")
+      end
+      # Only a working agent is pressed, so a hung one that reads otherwise can only be failed.
+      if hung && shown["state"] != "working"
+        return (timed_out && on_timeout == "fail") ? time_out(run, attempt, pass, elapsed, timeout, "the agent's turn looks hung") : hung
       end
       # A step timeout with an action of its own presses first, then the run's timeout, then the budget: one press serves all.
       unless timed_out && on_timeout != "warn"
@@ -675,11 +727,12 @@ module Workspace
       reread(run)
     end
 
-    # Whether +fresh+ is still on the step and attempt +run+ was read on, and that step still reads running.
+    # Whether +fresh+ is still on the step and attempt +run+ was read on, and that step still reads as it did.
     def same_attempt?(run, fresh)
       return false if WorkflowRunStore::TERMINAL_STATES.include?(fresh.state) || fresh.current != run.current
       step = fresh.step(fresh.current)
-      step&.state == "running" && step.last_attempt&.n == run.step(run.current).last_attempt&.n
+      before = run.step(run.current)
+      !step.nil? && step.state == before.state && step.last_attempt&.n == before.last_attempt&.n
     end
 
     # The step's pane row, asked of the daemon at most once in a run's pass.

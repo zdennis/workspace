@@ -180,6 +180,13 @@ RSpec.describe Workspace::WorkflowRun do
       expect(described_class.from_h({"reboot_recoveries" => 2}).reboot_recoveries).to eq(2)
     end
 
+    it "reads the hung panes as stored, nil for a run that recorded none" do
+      hung = {"%5" => {"since" => "2026-12-04T12:30:00.000Z", "last_event_at" => nil, "step" => "build", "attempt" => 1}}
+
+      expect(described_class.from_h({"hung_panes" => hung}).hung_panes).to eq(hung)
+      expect(described_class.from_h({"id" => "wr_1"}).hung_panes).to be_nil
+    end
+
     it "reads nil for every key of an empty run" do
       given = described_class.from_h({})
 

@@ -219,6 +219,16 @@ RSpec.describe Workspace do
       expect(given[:turn_stuck_after].call).to eq(2700)
     end
 
+    it "gives the workflow sweep the rows of a hung turn" do
+      given = nil
+      allow(Workspace::WorkflowSweep).to receive(:new) do |**options|
+        given = options
+        instance_double(Workspace::WorkflowSweep)
+      end
+      cli
+      expect(given[:stuck]).to be_a(Workspace::WorkflowStuckSweep)
+    end
+
     describe "the agent daemon's scan slots" do
       let(:slot_dir) { File.join(config.state_dir, "scan-slots") }
       let(:ws) { "slotws" }

@@ -5,6 +5,9 @@ module Workspace
   # A step failed or a review round stopped at a dialog nobody answered (cause `permission_wait`) gives `focus` on the
   # dialog's pane, `workflow resume` and `workflow cancel`.
   #
+  # A step whose pane has a hung turn (cause `turn_stuck`) gives the same three, for the pane the step waits on, also on a
+  # later pass: `focus` is first because `resume` can't help while the hung agent holds the pane.
+  #
   # Rows that clear themselves, `refused` (the caller is the run's own pane), `failed` and closed orphan review
   # windows give none. `launch` needs a workspace name, so a row without one gets none; a row without a run id,
   # or whose run or pane cannot be read, gets none of the actions that name the run or its pane.
@@ -46,6 +49,7 @@ module Workspace
       id = row["run_id"]
       return [] unless id
       return scheduled_actions(id, row["cause"], row["step"]) if row["outcome"] == "recorded" && row["action"] == "infra_retry_scheduled"
+      return stuck_actions(row, id) if row["cause"] == WorkflowTurnStuck::CAUSE && (row["outcome"] == "recorded" || row["reason"] == "already_recorded")
       return recorded_actions(id, why, row["step"]) if row["outcome"] == "recorded"
       return dialog_actions(row, id) if row["cause"] == "permission_wait" && %w[timed_out stopped].include?(row["outcome"])
       return [] unless row["outcome"] == "nothing"
@@ -76,9 +80,15 @@ module Workspace
     # A step failed, or a review round stopped, at a dialog nobody answered (cause `permission_wait`): the dialog is
     # still up, so first focus its pane to deny or close it (or stop the agent), then resume or cancel the run. A
     # pane that can't be read gives no focus.
-    def dialog_actions(row, id)
+    def dialog_actions(row, id) = pane_actions(row, id, lookup { dialog_pane(id, row["step"]) })
+
+    # A hung turn in the pane the step waits on: focus it to press Escape or stop its agent, then resume or cancel.
+    def stuck_actions(row, id)
+      pane_actions(row, id, lookup { WorkflowTurnStuck.waiting_pane(WorkflowTransitions.at_step(@store.run(id).to_h, row["step"])) })
+    end
+
+    def pane_actions(row, id, pane)
       why = row["cause"]
-      pane = lookup { dialog_pane(id, row["step"]) }
       focus = (row["workspace"] && pane) ? [NextAction.build("focus", row["workspace"], "--pane", pane, why: why)] : []
       focus + [NextAction.build("workflow resume", id, why: why), NextAction.build("workflow cancel", id, why: why)]
     end

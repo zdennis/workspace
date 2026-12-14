@@ -105,6 +105,8 @@ New per-file detail goes there, never here.
 - `lib/workspace/workflow_run_health.rb` — What `doctor` reports about runs and run locks, read only.
 - `lib/workspace/workflow_sweep.rb` — `workflow sweep`: one pass over going runs to recover stalled or timed-out steps.
 - `lib/workspace/workflow_review_sweep.rb` — The sweep's rows for a reviewing step and left-over review windows.
+- `lib/workspace/workflow_stuck_sweep.rb` — The sweep's rows for a step whose pane has a hung agent turn.
+- `lib/workspace/workflow_turn_stuck.rb` — Which pane a step waits on, and whether its recorded hang stands, from the run and a pane row.
 - `lib/workspace/workflow_sweep_rows.rb` — Helpers the two sweep classes share for building rows.
 - `lib/workspace/workflow_sweep_actions.rb` — Turns a sweep's rows into the `next_actions` of `workflow sweep --json`.
 - `lib/workspace/workflow_recover.rb` — `workflow recover`: after a reboot, restores workspaces whose going runs no person holds, restarts mid-turn steps (limited per run) and wakes runs between turns.

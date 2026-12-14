@@ -1,0 +1,789 @@
+require "spec_helper"
+require "tmpdir"
+require "fileutils"
+require "json"
+
+# The sweep over a run whose pane's agent turn is hung: a real engine over a tmpdir store, fake panes and a fake clock
+# (the setup of the failed-turn spec), so nothing spawns. A "new daemon" is a row with no mark and no `unstuck_at`.
+RSpec.describe Workspace::WorkflowSweep, "a hung turn" do
+  around do |example|
+    Dir.mktmpdir("wf-sweep-stuck") do |dir|
+      @dir = File.realpath(dir)
+      example.run
+    end
+  end
+
+  after { EventKeysCheck.verify!(runs_dir, archive_dir) }
+
+  let(:worktree) { File.join(@dir, "app") }
+  let(:runs_dir) { File.join(@dir, "state", ".workflows", "runs") }
+  let(:archive_dir) { File.join(@dir, "state", ".workflows", "archive") }
+  let(:lock_dir) { File.join(@dir, "state", "locks", "ns") }
+  let(:now) { [Time.utc(2026, 12, 4, 12, 0, 0)] }
+  let(:store) { Workspace::WorkflowRunStore.new(dir: runs_dir, archive_dir: archive_dir, clock: -> { now.first }, id_generator: -> { "wr_1" }) }
+  let(:lock_namespace) { instance_double(Workspace::LockNamespace) }
+  let(:resources) { Workspace::RunResources.new(lock_namespace: lock_namespace, lock_holder: RunFileLiveness.new(runs_dir), wall_clock: -> { now.first.to_i }) }
+  let(:panes) { FakeWorkflowPanes.new }
+  let(:git) { FakeGit.new(worktree_branch: "feature/x") }
+  let(:notes) { instance_double(Workspace::Commands::Notes, info: {"dir" => File.join(@dir, "notes")}) }
+  let(:alerted) { [] }
+  let(:alerts) do
+    Workspace::WorkflowAlerts.new(alert_config: instance_double(Workspace::AlertConfig, for_workspace: {notify: "notify-me", workflow: %w[stalled]}),
+      spawner: ->(_argv, env, _log) { alerted << env["WORKSPACE_ALERT_CAUSE"] }, clock: -> { now.first })
+  end
+  let(:engine) do
+    Workspace.build_workflow_engine(store: store, resources: resources, composer: FakeStepComposer.new, panes: panes,
+      checker: ->(**) { {exit_code: 0, timed_out: false} },
+      commands_config: instance_double(Workspace::CommandsConfig, for_project: {test: "true", lint: nil}),
+      lineage: instance_double(Workspace::WorkspaceLineage, resolve: Workspace::WorkspaceLineage::Lineage.new(name: "app")), git: git,
+      guard: instance_double(Workspace::WorkflowGuard, base: {"base_sha" => "0" * 40, "base_guard" => {}}, head: "1" * 40),
+      excludes: Workspace::GitExclude.new(git: git), gate_note: Workspace::WorkflowGateNote.new(notes: notes), alerts: alerts, clock: -> { now.first })
+  end
+  let(:pressed) { [] }
+  let(:live) { double("live usage", prune: nil, reading: 0) }
+  let(:sweep) do
+    interrupter = ->(*args) { pressed << args }
+    reviews = Workspace::WorkflowReviewSweep.new(engine: engine, panes: panes, interrupter: interrupter, clock: -> { now.first })
+    described_class.new(store: store, engine: engine, panes: panes, interrupter: interrupter, reviews: reviews,
+      stuck: Workspace::WorkflowStuckSweep.new(engine: engine), default_stall: -> { 600 }, live_usage: live, clock: -> { now.first })
+  end
+
+  before do
+    FileUtils.mkdir_p(worktree)
+    allow(lock_namespace).to receive(:resolve).and_return(key: "ns", display: "app", dir: lock_dir)
+  end
+
+  def flow(timeout: nil, on_timeout: "warn", redeliver: 3, top: nil, gate: false)
+    Workspace::WorkflowDefinition.parse(<<~YAML, id: "flow", source: "global", path: "/defs/flow.yml")
+      redeliver: #{redeliver}
+      #{top}
+      steps:
+        build:
+          prompt: Build it.
+          context: continue
+          #{"timeout: #{timeout}" if timeout}
+          on_timeout: #{on_timeout}
+          #{"gate: approve" if gate}
+        verify:
+          prompt: Verify it.
+          context: continue
+          timeout: 1h
+          on_timeout: fail
+          on_fail: {goto: build, max: 1, context: continue}
+    YAML
+  end
+
+  let(:busy) { {ok: false, code: "pane_busy", reason: "turn_stuck", message: "pane %5's agent looks hung"} }
+
+  def begin_run(definition = flow)
+    engine.start(actor: "person", definition: definition, workspace: "app.worktree-x", worktree: worktree, inputs: {}, pane: "%5")
+  end
+
+  # A run whose first line was refused, with +code+ as the stored error.
+  def begin_undelivered(code = "pane_busy", **options)
+    panes.kick_result = busy.merge(code: code)
+    begin_run(flow(**options))
+    expect(run["reason"]["details"]).to include("kind" => "dispatch", "error" => code)
+  end
+
+  def advance(seconds) = now[0] += seconds
+
+  def at(time = now.first) = time.utc.iso8601(3)
+
+  def row(state, pane: "%5", idle: 0, **rest)
+    panes.rows[pane] = {"pane_id" => pane, "kind" => "claude", "state" => state, "idle_seconds" => idle, "state_since" => at(now.first - 600),
+                        "last_event_at" => nil, "turn_failed" => false, "turn_stuck" => false, "turn_stuck_since" => nil, "unstuck_at" => nil}.merge(rest)
+  end
+
+  # The daemon marks the pane now.
+  def hung(state = "working", pane: "%5", **rest)
+    row(state, :pane => pane, "turn_stuck" => true, "turn_stuck_since" => at, "last_event_at" => at(now.first - 1800), "unstuck_at" => at(now.first - 1800), **rest)
+  end
+
+  # The same screen as a daemon that was just replaced reads it: it has no proof of anything.
+  def new_daemon(state = "working", idle: 0) = row(state, idle: idle)
+
+  # A hook event +ago+ seconds ago: the daemon's proof that the turn is not hung.
+  def moved(state = "working", idle: 0, ago: 0) = row(state, :idle => idle, "unstuck_at" => at(now.first - ago), "last_event_at" => at(now.first - ago))
+
+  def run = stored_run(store, "wr_1")
+
+  def events = File.readlines(store.events_path("wr_1")).map { |line| JSON.parse(line) }
+
+  def stalls = events.select { |each| each["type"] == "step_stalled" && each["cause"] == "turn_stuck" }
+
+  def recoveries = events.select { |each| each["type"] == "step_recovered" && each["cause"] == "turn_stuck" }
+
+  def attempts(step = "build") = run["steps"][step]["attempts"]
+
+  def swept(**options)
+    rows = sweep.call(**options)
+    expect(rows.size).to eq(1)
+    rows.first
+  end
+
+  def tick = engine.tick("wr_1", actor: "daemon")
+
+  # A hang recorded on the run, then the daemon replaced.
+  def record_then_replace(state = "working", idle: 0)
+    hung
+    expect(swept).to include("outcome" => "recorded", "cause" => "turn_stuck")
+    advance(60)
+    new_daemon(state, idle: idle)
+  end
+
+  describe "a running step" do
+    it "is recorded on the run by pane and alerted once, over many sweeps, with nothing pressed or typed" do
+      begin_run
+      advance(2000)
+      hung
+      since = at
+
+      first = swept
+      later = Array.new(3) {
+        advance(300)
+        swept
+      }
+
+      expect(first).to include("outcome" => "recorded", "cause" => "turn_stuck", "action" => "record", "step" => "build", "attempt" => 1)
+      expect(first["message"]).to include("pane %5 looks hung since #{since}", "Nothing was pressed", "press Escape in pane %5 or stop its agent", "workspace workflow resume wr_1")
+      expect(later).to all(include("outcome" => "nothing", "reason" => "already_recorded", "cause" => "turn_stuck"))
+      expect(run["hung_panes"]).to eq("%5" => {"since" => since, "last_event_at" => at(Time.iso8601(since) - 1800), "step" => "build", "attempt" => 1})
+      expect(stalls).to contain_exactly(include("step" => "build", "attempt" => 1, "pane" => "%5", "since" => since, "last_event_at" => at(Time.iso8601(since) - 1800)))
+      expect(alerted).to eq(["turn_stuck"])
+      expect(attempts.first).not_to have_key("stalls")
+      expect(pressed).to be_empty
+      expect(panes.kicks.size).to eq(1)
+    end
+
+    it "writes nothing on a dry run, neither a record nor the end of one" do
+      begin_run
+      hung
+      before = run
+
+      expect(swept(dry_run: true)).to include("outcome" => "dry_run", "cause" => "turn_stuck", "action" => "record")
+      expect(run).to eq(before)
+
+      swept
+      advance(60)
+      moved
+      before = run
+      expect(swept(dry_run: true)).to include("reason" => "healthy")
+      expect(run).to eq(before)
+      expect(recoveries).to be_empty
+    end
+
+    %w[working done idle].each do |state|
+      it "leaves the hang standing over many sweeps when a new daemon reads the pane #{state}" do
+        begin_run
+        record_then_replace(state, idle: 700)
+
+        rows = Array.new(4) {
+          advance(300)
+          swept
+        }
+
+        expect(rows).to all(include("outcome" => "nothing", "reason" => "already_recorded", "cause" => "turn_stuck"))
+        expect(rows.last["message"]).to include("was recorded as hung at", "nothing since shows its turn moving")
+        expect(run["hung_panes"]).to have_key("%5")
+        expect(recoveries).to be_empty
+        expect(stalls.size).to eq(1)
+        expect(run["steps"]["build"]["state"]).to eq("running")
+      end
+    end
+
+    it "clears the record with one step_recovered once the daemon has later proof, and reads the step as before" do
+      begin_run
+      hung
+      since = at
+      swept
+      advance(60)
+      moved
+
+      expect(swept).to include("outcome" => "nothing", "reason" => "healthy")
+      advance(300)
+      swept
+
+      expect(run).not_to have_key("hung_panes")
+      expect(recoveries).to contain_exactly(include("action" => "unstuck", "pane" => "%5", "since" => since, "step" => "build", "attempt" => 1))
+      expect(run["sweep"]["recovered"]).to have_key("turn_stuck")
+    end
+
+    it "decides the step as before once the hang is cleared and the turn is over" do
+      begin_run
+      record_then_replace
+      moved("idle", idle: 700, ago: 10)
+
+      expect(swept).to include("outcome" => "evaluated", "cause" => "idle_turn_over")
+      expect(recoveries.size).to eq(1)
+      expect(run["current"]).to eq("verify")
+    end
+
+    it "clears on the next sweep when an event landed after the row was read and before the record was written" do
+      begin_run
+      hung
+      marked_at = now.first
+      event_at = marked_at + 1
+      panes.on_row = -> { now[0] = marked_at + 2 }
+
+      expect(swept).to include("outcome" => "recorded")
+      panes.on_row = nil
+      row("working", "unstuck_at" => at(event_at), "last_event_at" => at(event_at))
+      expect(swept).to include("reason" => "healthy")
+
+      expect(run).not_to have_key("hung_panes")
+      expect(recoveries.size).to eq(1)
+    end
+
+    [5, 10].each do |idle|
+      it "records and alerts a marked done row with #{idle} idle seconds, and does not decide the step, also after an interrupt was sent" do
+        begin_run
+        advance(2000)
+        hung("done", "idle_seconds" => idle)
+
+        expect(swept).to include("outcome" => "recorded", "cause" => "turn_stuck")
+        edit_run(store, "wr_1") { |stored| stored["sweep"]["interrupt"] = {"state" => "sent", "at" => at} }
+        expect(swept).to include("reason" => "already_recorded", "cause" => "turn_stuck")
+
+        expect(alerted).to eq(["turn_stuck"])
+        expect(attempts.first).not_to have_key("ended_at")
+        expect(run["steps"]["build"]["state"]).to eq("running")
+      end
+    end
+
+    it "does not decide a marked done row past the stall either" do
+      begin_run
+      advance(2000)
+      hung("done", "idle_seconds" => 5000)
+
+      2.times { swept }
+
+      expect(run["current"]).to eq("build")
+      expect(attempts.first).not_to have_key("ended_at")
+    end
+
+    it "leaves agent_gone as the cause once a person killed the agent" do
+      begin_run
+      hung
+      swept
+      advance(60)
+      row("idle", "kind" => "shell", "idle_seconds" => 60, "unstuck_at" => at)
+
+      expect(swept).to include("outcome" => "recorded", "cause" => "agent_gone")
+      expect(run).not_to have_key("hung_panes")
+      expect(recoveries.size).to eq(1)
+      expect(Workspace::WorkflowTransitions.open_stalls(run)).to eq(["agent_gone"])
+    end
+
+    it "records a second hang in the attempt again, with no second alert, and it survives a new daemon" do
+      begin_run
+      hung
+      swept
+      advance(60)
+      moved
+      swept
+      advance(1900)
+      hung
+      second = at
+
+      expect(swept).to include("outcome" => "recorded", "cause" => "turn_stuck")
+      advance(60)
+      new_daemon
+      2.times { expect(swept).to include("reason" => "already_recorded", "cause" => "turn_stuck") }
+
+      expect(run["hung_panes"]["%5"]).to include("since" => second)
+      expect(run["sweep"]["recovered"]).not_to have_key("turn_stuck")
+      expect(stalls.map { |each| each["since"] }).to eq([at(Time.utc(2026, 12, 4, 12, 0, 0)), second])
+      expect(alerted).to eq(["turn_stuck"])
+
+      moved
+      swept
+      expect(recoveries.size).to eq(2)
+    end
+
+    it "ends the first hang and records the next when both fell between two sweeps" do
+      begin_run
+      hung
+      first = at
+      swept
+      advance(4000)
+      hung
+
+      expect(swept).to include("outcome" => "recorded")
+
+      expect(run["hung_panes"]["%5"]).to include("since" => at)
+      expect(recoveries).to contain_exactly(include("action" => "unstuck", "since" => first))
+      expect(stalls.size).to eq(2)
+    end
+
+    it "records nothing when the pane waits on a person or its row can't be read" do
+      begin_run
+      hung("waiting")
+      expect(swept).to include("reason" => "prompt")
+      panes.rows.clear
+      expect(swept).to include("reason" => "unknown")
+
+      expect(run).not_to have_key("hung_panes")
+    end
+  end
+
+  describe "the limits of a hung running step" do
+    it "fails a marked working row past its timeout after one press, as any working step" do
+      begin_run(flow(timeout: "1h", on_timeout: "fail"))
+      advance(3700)
+      hung
+
+      expect(swept).to include("outcome" => "timed_out", "cause" => "timed_out")
+
+      expect(pressed.size).to eq(1)
+      expect(attempts.first).to include("outcome" => "failed", "code" => "step_timed_out")
+      expect(stalls.size).to eq(1)
+    end
+
+    it "fails a marked done row past its timeout with no press" do
+      begin_run(flow(timeout: "1h", on_timeout: "fail"))
+      advance(3700)
+      hung("done", "idle_seconds" => 7)
+
+      expect(swept).to include("outcome" => "timed_out", "cause" => "timed_out")
+
+      expect(pressed).to be_empty
+      expect(attempts.first).to include("outcome" => "failed", "code" => "step_timed_out")
+      expect(run["hung_panes"]).to have_key("%5")
+    end
+
+    it "fails a standing done row past its timeout with no press" do
+      begin_run(flow(timeout: "1h", on_timeout: "fail"))
+      record_then_replace("done", idle: 700)
+      advance(3700)
+
+      expect(swept).to include("outcome" => "timed_out")
+      expect(pressed).to be_empty
+    end
+
+    {"on_timeout: interrupt" => [{timeout: "1h", on_timeout: "interrupt"}, "timed_out"],
+     "the run deadline" => [{top: "timeout: 1h\ntimeout_action: interrupt"}, "run_timed_out"],
+     "the budget" => [{top: "budget: {tokens: 1000, action: interrupt}"}, "budget_spent"]}.each do |name, (options, cause)|
+      it "presses a marked working row once for #{name}, as today" do
+        begin_run(flow(**options))
+        advance(3700)
+        allow(live).to receive(:reading).and_return(2000)
+        hung
+
+        expect(swept).to include("outcome" => "interrupted", "cause" => cause)
+        expect(pressed.size).to eq(1)
+      end
+
+      it "says a marked done row is hung, and presses nothing, for #{name}" do
+        begin_run(flow(**options))
+        advance(3700)
+        allow(live).to receive(:reading).and_return(2000)
+        hung("done", "idle_seconds" => 7)
+
+        expect(swept).to include("outcome" => "recorded", "cause" => "turn_stuck")
+        expect(swept).to include("reason" => "already_recorded", "cause" => "turn_stuck")
+        expect(pressed).to be_empty
+      end
+    end
+
+    it "says the row is hung past a timeout that only warns" do
+      begin_run(flow(timeout: "1h", on_timeout: "warn"))
+      advance(3700)
+      hung
+
+      expect(swept).to include("outcome" => "recorded", "cause" => "turn_stuck")
+      expect(pressed).to be_empty
+    end
+  end
+
+  describe "a step whose line was not typed" do
+    %w[working done idle].each do |state|
+      it "leaves the hang standing over many sweeps and ticks when a new daemon reads the pane #{state}" do
+        begin_undelivered
+        record_then_replace(state, idle: 700)
+
+        4.times do
+          advance(1000)
+          expect(swept).to include("outcome" => "nothing", "reason" => "already_recorded", "cause" => "turn_stuck")
+          tick
+        end
+
+        expect(run["hung_panes"]).to have_key("%5")
+        expect(recoveries).to be_empty
+        expect(attempts.size).to eq(1)
+        expect(panes.kicks.size).to eq(1)
+      end
+    end
+
+    {"waiting" => 0, "due" => 61}.each do |standing, seconds|
+      it "records and alerts a hung /clear (clear_not_confirmed) whose retry is #{standing}, typing nothing" do
+        begin_undelivered("clear_not_confirmed")
+        advance(seconds)
+        hung
+        expect(Workspace::WorkflowEngine.redelivery(run, now.first)).to include(state: standing.to_sym)
+
+        expect(swept).to include("outcome" => "recorded", "cause" => "turn_stuck", "attempt" => 1)
+        tick
+
+        expect(run["hung_panes"]["%5"]).to include("step" => "build", "attempt" => 1)
+        expect(alerted).to eq(["turn_stuck"])
+        expect(panes.kicks.size).to eq(1)
+      end
+    end
+
+    it "records and alerts a hung /clear (clear_not_confirmed) whose retries are exhausted" do
+      begin_undelivered("clear_not_confirmed", redeliver: 1)
+      advance(61)
+      row("idle", idle: 60)
+      expect(swept).to include("reason" => "not_delivered", "action" => "redeliver")
+      hung
+      expect(Workspace::WorkflowEngine.redelivery(run, now.first)).to include(state: :exhausted)
+
+      expect(swept).to include("outcome" => "recorded", "cause" => "turn_stuck", "attempt" => 2)
+      expect(alerted).to include("turn_stuck")
+      expect(panes.kicks.size).to eq(2)
+    end
+
+    {"an error never retried (not_delivered)" => ["not_delivered", {}], "redeliver: 0" => ["pane_busy", {redeliver: 0}]}.each do |name, (code, options)|
+      it "records and alerts a step with #{name}" do
+        begin_undelivered(code, **options)
+        hung
+        expect(Workspace::WorkflowEngine.redelivery(run, now.first)).to be_nil
+
+        expect(swept).to include("outcome" => "recorded", "cause" => "turn_stuck")
+        expect(swept["message"]).to include("nothing is typed for step build", "uses up an attempt")
+        expect(alerted.count("turn_stuck")).to eq(1)
+      end
+    end
+
+    it "types nothing into a marked pane whose row reads settled" do
+      begin_undelivered
+      advance(61)
+      hung("done", "idle_seconds" => 60)
+
+      swept
+      tick
+
+      expect(panes.kicks.size).to eq(1)
+      expect(pressed).to be_empty
+    end
+
+    it "records no hang while the pane waits on a person, whose answer Escape would give, and types nothing" do
+      begin_undelivered
+      advance(61)
+      hung("waiting")
+
+      expect(swept).to include("outcome" => "nothing", "reason" => "pane_busy")
+
+      expect(run).not_to have_key("hung_panes")
+      expect(panes.kicks.size).to eq(1)
+    end
+
+    it "types the line again in the pass that finds the hang cleared" do
+      begin_undelivered
+      record_then_replace
+      moved("idle", idle: 30, ago: 5)
+      panes.kick_result = {ok: true}
+
+      expect(swept).to include("outcome" => "redelivered", "cause" => "undelivered")
+
+      expect(recoveries.size).to eq(1)
+      expect(run).not_to have_key("hung_panes")
+      expect(panes.kicks.size).to eq(2)
+    end
+
+    it "still starts a stopped daemon's pass over, and notes a gone pane, with a hang on the record" do
+      begin_undelivered
+      record_then_replace
+      panes.daemon = false
+      expect(swept).to include("outcome" => "respawned", "cause" => "daemon_down")
+      panes.stale << "wr_1"
+      expect(swept).to include("outcome" => "recorded", "cause" => "pane_gone")
+      expect(panes.kicks.size).to eq(1)
+    end
+  end
+
+  describe "a run that changes between the read of the pane and the change" do
+    # Runs the block once, as the pane is read.
+    def while_read(&block)
+      panes.on_row = -> {
+        panes.on_row = nil
+        block.call
+      }
+    end
+
+    def expect_nothing_recorded
+      expect(run).not_to have_key("hung_panes")
+      expect(stalls).to be_empty
+      expect(alerted).to be_empty
+    end
+
+    it "records and alerts nothing for a turn that ended at a gate" do
+      begin_run(flow(gate: true))
+      hung
+      while_read { engine.turn_ended("wr_1", actor: "agent", pane: "%5") }
+
+      expect(swept).to include("outcome" => "nothing", "reason" => "moved_on")
+
+      expect(run["steps"]["build"]["gate"]).to include("state" => "waiting")
+      expect_nothing_recorded
+    end
+
+    it "records and alerts nothing for a run a person paused, and does not fail its step past the timeout" do
+      begin_run(flow(timeout: "1h", on_timeout: "fail"))
+      advance(3700)
+      hung("done", "idle_seconds" => 7)
+      while_read { engine.pause("wr_1", actor: "person") }
+
+      expect(swept).to include("outcome" => "nothing", "reason" => "moved_on")
+
+      expect(attempts.first).not_to have_key("ended_at")
+      expect_nothing_recorded
+    end
+
+    it "ends the look at a busy run, leaving a due timeout to the next pass" do
+      begin_run(flow(timeout: "1h", on_timeout: "fail"))
+      advance(3700)
+      hung("done", "idle_seconds" => 7)
+      allow(engine).to receive(:note_hung_pane).and_return(:busy)
+
+      expect(swept).to include("outcome" => "nothing", "reason" => "busy", "cause" => "turn_stuck")
+
+      expect(attempts.first).not_to have_key("ended_at")
+    end
+
+    it "stops at a moved_on row when the undelivered step was resumed as its hang cleared, typing nothing more" do
+      begin_undelivered
+      record_then_replace
+      moved("idle", idle: 30, ago: 5)
+      while_read { engine.resume("wr_1", actor: "person") }
+
+      expect(swept).to include("outcome" => "nothing", "reason" => "moved_on")
+
+      expect(attempts.size).to eq(2)
+      expect(panes.kicks.size).to eq(2)
+    end
+
+    it "stops at a moved_on row when the same attempt reads another state after its hang cleared" do
+      begin_run
+      record_then_replace
+      moved
+      while_read { edit_run(store, "wr_1") { |stored| stored["steps"]["build"]["state"] = "checking" } }
+
+      expect(swept).to include("outcome" => "nothing", "reason" => "moved_on")
+      expect(recoveries.size).to eq(1)
+    end
+  end
+
+  describe "a resume parked on another pane than the step's own" do
+    before do
+      begin_run
+      panes.rows.clear
+    end
+
+    def park = engine.park("wr_1", actor: "person", from: "verify", pane: "%9")
+
+    def marks = run["sweep"]
+
+    it "recovers the stall when the parked pane's hang ends, and writes a second hang there with no second alert" do
+      park
+      hung(pane: "%9")
+      expect(swept).to include("outcome" => "recorded")
+      advance(60)
+      row("working", :pane => "%9", "unstuck_at" => at)
+      swept
+      expect(marks["recovered"]).to have_key("turn_stuck")
+      expect(recoveries).to contain_exactly(include("pane" => "%9"))
+
+      advance(1900)
+      hung(pane: "%9")
+      expect(swept).to include("outcome" => "recorded")
+      expect(swept).to include("reason" => "already_recorded")
+
+      expect(stalls.map { |each| each["pane"] }).to eq(%w[%9 %9])
+      expect(alerted).to eq(["turn_stuck"])
+    end
+
+    it "writes and alerts a hang in the parked pane after one in the step's own, in the same attempt" do
+      hung
+      swept
+      park
+      advance(60)
+      hung(pane: "%9")
+
+      expect(swept).to include("outcome" => "recorded", "attempt" => 1)
+      expect(swept).to include("reason" => "already_recorded")
+
+      expect(run["hung_panes"].keys).to eq(%w[%5 %9])
+      expect(stalls.map { |each| each.values_at("pane", "attempt") }).to eq([["%5", 1], ["%9", 1]])
+      expect(alerted).to eq(%w[turn_stuck turn_stuck])
+
+      advance(60)
+      row("working", :pane => "%9", "unstuck_at" => at)
+      swept
+      expect(run["hung_panes"].keys).to eq(["%5"])
+      expect(marks["recovered"]).not_to have_key("turn_stuck")
+      expect(alerted.size).to eq(2)
+    end
+  end
+
+  it "records a hang in the pane a parked resume waits on" do
+    begin_run
+    engine.park("wr_1", actor: "person", from: "verify")
+    hung
+
+    expect(swept).to include("outcome" => "recorded", "cause" => "turn_stuck")
+    expect(run["hung_panes"]).to have_key("%5")
+  end
+
+  # Each starts another attempt in the pane that is still hung, whose line is refused.
+  describe "another attempt in a pane whose hang stands after the daemon was replaced" do
+    def expect_hang_to_stand(step, attempt)
+      expect(run["reason"]["details"]).to include("error" => "pane_busy", "step" => step)
+      expect(run["steps"][step]["attempts"].last["n"]).to eq(attempt)
+      typed = panes.kicks.size
+      3.times do
+        advance(1000)
+        expect(swept).to include("outcome" => "nothing", "reason" => "already_recorded", "cause" => "turn_stuck", "step" => step)
+        tick
+      end
+      expect(panes.kicks.size).to eq(typed)
+      expect(run["hung_panes"]).to have_key("%5")
+      expect(stalls.size).to eq(1)
+      expect(recoveries).to be_empty
+      expect(alerted.count("turn_stuck")).to eq(1)
+    end
+
+    def expect_typed_again_once_moved(step, attempt)
+      moved("idle", idle: 30, ago: 5)
+      panes.kick_result = {ok: true}
+
+      expect(swept).to include("outcome" => "redelivered", "step" => step)
+
+      expect(run).not_to have_key("hung_panes")
+      expect(recoveries).to contain_exactly(include("action" => "unstuck", "pane" => "%5", "step" => step, "attempt" => attempt))
+      expect(run["steps"][step]["state"]).to eq("running")
+    end
+
+    it "keeps the hang after a plain resume of the undelivered step" do
+      begin_undelivered
+      record_then_replace
+
+      engine.resume("wr_1", actor: "person")
+
+      expect_hang_to_stand("build", 2)
+      expect_typed_again_once_moved("build", 2)
+    end
+
+    it "keeps the hang after a resume --from another step in the same pane" do
+      begin_undelivered
+      record_then_replace
+
+      engine.resume("wr_1", actor: "person", from: "verify")
+
+      expect_hang_to_stand("verify", 1)
+      expect_typed_again_once_moved("verify", 1)
+    end
+
+    it "keeps the hang after a step timeout whose on_fail starts a new attempt" do
+      begin_run
+      engine.turn_ended("wr_1", actor: "agent", pane: "%5")
+      expect(run["current"]).to eq("verify")
+      record_then_replace("done", idle: 700)
+      advance(3700)
+      panes.kick_result = busy
+
+      expect(swept).to include("outcome" => "timed_out")
+
+      expect_hang_to_stand("build", 2)
+      expect_typed_again_once_moved("build", 2)
+    end
+
+    it "stalls and alerts the new attempt once more while the daemon marks the pane, keeping the record's since" do
+      begin_undelivered
+      hung
+      since = at
+      swept
+      advance(60)
+      engine.resume("wr_1", actor: "person")
+
+      expect(swept).to include("outcome" => "recorded", "cause" => "turn_stuck", "attempt" => 2)
+      expect(swept).to include("reason" => "already_recorded")
+
+      expect(run["hung_panes"]["%5"]).to include("since" => since, "attempt" => 1)
+      expect(stalls.map { |each| each["attempt"] }).to eq([1, 2])
+      expect(alerted.count("turn_stuck")).to eq(2)
+    end
+  end
+
+  describe "a fan_out group" do
+    def group(mode)
+      Workspace::WorkflowDefinition.parse(<<~YAML, id: "flow", source: "global", path: "/defs/flow.yml")
+        steps:
+          checks:
+            checkout: shared
+            execution_mode: #{mode}
+            fan_out:
+              lint:
+                prompt: Do lint.
+                produces: [lint.md]
+              test:
+                prompt: Do test.
+                produces: [test.md]
+      YAML
+    end
+
+    it "keeps a record for each of two siblings hung in two panes, and clears each on its own" do
+      begin_run(group("process_separation"))
+      lint, test = %w[lint test].map { |id| run["steps"][id]["pane"] }
+      expect(lint).not_to eq(test)
+      hung(pane: lint)
+      hung(pane: test)
+
+      rows = sweep.call
+
+      expect(rows.map { |each| [each["step"], each["outcome"], each["cause"]] }).to contain_exactly(%w[lint recorded turn_stuck], %w[test recorded turn_stuck])
+      expect(run["hung_panes"].transform_values { |each| each["step"] }).to eq(lint => "lint", test => "test")
+
+      advance(60)
+      row("working", :pane => lint, "unstuck_at" => at)
+      sweep.call
+
+      expect(run["hung_panes"].keys).to eq([test])
+      expect(recoveries).to contain_exactly(include("step" => "lint", "pane" => lint))
+      expect(run["steps"]["test"]["sweep"]["recovered"]).not_to have_key("turn_stuck")
+    end
+
+    it "writes a second hang for a sibling that shares the pane when the other's is on the record already" do
+      begin_run(group("subagents"))
+      hung
+      sweep.call
+      advance(4000)
+      hung
+      shown = panes.rows["%5"]
+      engine.note_hung_pane("wr_1", actor: "sweep", step: "lint", attempt: 1, pane: "%5", since: shown["turn_stuck_since"], unstuck_at: shown["unstuck_at"])
+
+      rows = sweep.call
+
+      expect(rows.map { |each| each.values_at("step", "outcome", "reason") }).to contain_exactly(["lint", "nothing", "already_recorded"], ["test", "recorded", nil])
+      expect(stalls.map { |each| each["step"] }).to contain_exactly("lint", "test", "lint", "test")
+      expect(recoveries.size).to eq(1)
+    end
+
+    it "keeps one record for siblings that share the run's pane, and ends it for both with one step_recovered" do
+      begin_run(group("subagents"))
+      hung
+      2.times { sweep.call }
+      expect(run["hung_panes"].keys).to eq(["%5"])
+      expect(stalls.map { |each| each["step"] }).to contain_exactly("lint", "test")
+
+      advance(60)
+      moved
+      sweep.call
+
+      expect(run).not_to have_key("hung_panes")
+      expect(recoveries.size).to eq(1)
+      expect(%w[lint test].map { |id| run["steps"][id]["sweep"]["recovered"].keys }).to all(eq(["turn_stuck"]))
+    end
+  end
+end

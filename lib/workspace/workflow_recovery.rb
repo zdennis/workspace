@@ -3,7 +3,7 @@ require "time"
 module Workspace
   # What wakes or puts right a run nothing else will move: the periodic {#tick} (a backoff that is over, a lock
   # wait, a background hold that ran out, a check that never reported back) and the sweep's acts on a step it found
-  # stalled ({#note_stall}, {#note_recovery}, {#recover}, {#time_out}, {#redeliver}, {#retry_backoff},
+  # stalled ({#note_stall}, {#note_recovery}, {#note_hung_pane}, {#clear_hung_pane}, {#recover}, {#time_out}, {#redeliver}, {#retry_backoff},
   # {#claim_interrupt}, {#interrupt_sent}). Each change is made under the run's lock for the step and attempt the
   # sweep saw, and each cause is recorded once per attempt in the run's `sweep` marks. What follows goes through
   # {WorkflowDispatch}, {WorkflowProgress} and {WorkflowEvaluation}.
@@ -312,6 +312,59 @@ module Workspace
       sweep_change(run_id, actor: actor, cause: cause, step: step, attempt: attempt, running: false, blocking: true) do |stored|
         next :repeat unless WorkflowTransitions.sweep_marks(stored).dig("stalled", cause)
         mark_recovery(stored, cause, action) ? :recorded : :repeat
+      end
+    end
+
+    # Records that the agent turn in +pane+ is hung, on the run's `hung_panes` ({WorkflowTurnStuck}), which outlives the
+    # attempt, and marks the stall `turn_stuck` on the attempt, which writes `step_stalled` (`pane`, `since`,
+    # `last_event_at`) and lets the alert go out. A hang already recorded keeps its record and `since`; one that ended
+    # before +unstuck_at+ is ended first (`step_recovered` action `unstuck`) and a new one recorded. Each hang writes one
+    # `step_stalled` for the attempt, a second one in the same pane or one in another pane too. Does nothing when the
+    # step no longer waits on +pane+ (its turn ended at a gate, or a person paused the run, since the sweep read it), and
+    # does not wait for another process that is changing the run.
+    #
+    # @param run_id [String]
+    # @param step [String] the step that waits on the pane
+    # @param attempt [Integer, nil] that step's last attempt the sweep saw
+    # @param pane [String]
+    # @param since [String, nil] when the daemon marked the turn (the row's `turn_stuck_since`)
+    # @param last_event_at [String, nil] the row's last hook event
+    # @param unstuck_at [String, nil] the row's last proof that the turn was not hung
+    # @param actor [String] who makes the change, one of {WorkflowRunChange::ACTORS}
+    # @return [Symbol] :recorded (`step_stalled` was written), :repeat (the hang and this attempt's stall for it were
+    #   there already), :moved_on or :busy
+    def note_hung_pane(run_id, actor:, step:, attempt:, pane:, since:, last_event_at: nil, unstuck_at: nil)
+      cause = WorkflowTurnStuck::CAUSE
+      sweep_change(run_id, actor: actor, cause: cause, step: step, attempt: attempt, running: false) do |stored|
+        next :moved_on unless WorkflowTurnStuck.waiting_pane(stored) == pane
+        found = WorkflowTurnStuck.record(stored, pane)
+        found = nil if found && WorkflowTurnStuck.ended?(found, unstuck_at) && end_hang(stored, pane, found)
+        next :repeat if found && WorkflowTurnStuck.stall_open?(sweep_marks_for(stored), pane)
+        found ||= {"since" => since || @clock.call.utc.iso8601(3), "last_event_at" => last_event_at, "step" => step, "attempt" => attempt}
+        stored["hung_panes"] = {} unless stored["hung_panes"].is_a?(Hash)
+        stored["hung_panes"][pane] = found
+        stall_in_pane(stored, pane, found)
+        :recorded
+      end
+    end
+
+    # Removes the record of a hang in +pane+ that +unstuck_at+ proves over, with one `step_recovered` (action `unstuck`)
+    # whether or not the current attempt has a stall for it. The record is read again under the run's lock, which is
+    # waited for, so a newer hang recorded meanwhile stays.
+    #
+    # @param run_id [String]
+    # @param step [String]
+    # @param attempt [Integer, nil]
+    # @param pane [String]
+    # @param unstuck_at [String, nil] the row's last proof that the turn was not hung
+    # @param actor [String] who makes the change, one of {WorkflowRunChange::ACTORS}
+    # @return [Symbol] :recorded, :repeat (no record, or one newer than +unstuck_at+) or :moved_on
+    def clear_hung_pane(run_id, actor:, step:, attempt:, pane:, unstuck_at:)
+      sweep_change(run_id, actor: actor, cause: WorkflowTurnStuck::CAUSE, step: step, attempt: attempt, running: false, blocking: true) do |stored|
+        found = WorkflowTurnStuck.record(stored, pane)
+        next :repeat unless found && WorkflowTurnStuck.ended?(found, unstuck_at)
+        end_hang(stored, pane, found)
+        :recorded
       end
     end
 
@@ -722,14 +775,16 @@ module Workspace
     # Before the lock: the step and failed attempt whose undelivered line may be typed again now, because its retry is
     # due ({WorkflowTransitions.redelivery}) and its pane is settled ({WorkflowPanes.settled?}, the sweep's own test).
     # Nil otherwise, or when the daemon does not answer: the sweep then handles a gone pane or a stopped daemon. Nil too
-    # while the pane's turn is marked as hung (`turn_stuck`), so a pane that can't take the line uses up no retry.
+    # while the pane's turn is hung, by the daemon's mark or by the run's own record of one that nothing has proven over
+    # ({WorkflowTurnStuck}), so a pane that can't take the line uses up no retry.
     def undelivered_ready(run_id)
       return nil unless @panes
       run = @store.run(run_id)
       return nil unless WorkflowTransitions.redelivery(run.to_h, @clock.call)&.fetch(:state) == :due
-      pane = WorkflowRun.step_scoped?(run.to_h, run.current) ? run.pane_for(run.current) : run.pane
+      pane = WorkflowTurnStuck.waiting_pane(run)
       row = pane && @panes.pane_row(run.workspace, pane)
-      return nil if row.nil? || row["turn_stuck"] || !WorkflowPanes.settled?(row, @clock.call)
+      return nil if row.nil? || WorkflowTurnStuck.hung?(WorkflowTurnStuck.record(run, pane), row)
+      return nil unless WorkflowPanes.settled?(row, @clock.call)
       [run.current, run.step(run.current).last_attempt&.n]
     rescue Workspace::Error, SystemCallError
       nil
@@ -1004,6 +1059,33 @@ module Workspace
       return false if recovered.key?(cause)
       recovered[cause] = now_iso
       @change.event(run, "step_recovered", sweep_event(run, "action" => action, "cause" => cause))
+      true
+    end
+
+    # Opens the attempt's `turn_stuck` stall for +pane+ and writes its `step_stalled`. The cause's own marks are taken off
+    # first: unlike every other cause, a hung turn is written once for each hang, not once for each attempt.
+    def stall_in_pane(run, pane, found)
+      cause = WorkflowTurnStuck::CAUSE
+      marks = sweep_marks_for(run)
+      (marks["stuck_panes"] ||= {})[pane] = {"stalled" => now_iso}
+      %w[stalled recovered].each { |key| marks[key]&.delete(cause) }
+      mark_stall(run, cause, {"pane" => pane}.merge(found.slice("since", "last_event_at")))
+    end
+
+    # Takes the hang in +pane+ off the run and writes its one `step_recovered`. Every step under way whose attempt has an
+    # open stall for that pane (the siblings of a `subagents` group share the run's) has it recovered, and the cause's
+    # `recovered` mark once no other pane of the attempt is still stalled.
+    def end_hang(run, pane, found)
+      cause = WorkflowTurnStuck::CAUSE
+      run["hung_panes"].delete(pane)
+      run.delete("hung_panes") if run["hung_panes"].empty?
+      WorkflowTransitions.step_views(run).each do |view|
+        marks = WorkflowTransitions.sweep_marks(view)
+        next unless WorkflowTurnStuck.stall_open?(marks, pane)
+        marks["stuck_panes"][pane]["recovered"] = now_iso
+        (marks["recovered"] ||= {})[cause] = now_iso if marks["stuck_panes"].keys.none? { |each| WorkflowTurnStuck.stall_open?(marks, each) }
+      end
+      @change.event(run, "step_recovered", sweep_event(run, "action" => "unstuck", "cause" => cause, "pane" => pane, "since" => found["since"]))
       true
     end
 

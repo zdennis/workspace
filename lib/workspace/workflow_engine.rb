@@ -237,6 +237,20 @@ module Workspace
     # @return [Symbol] :recorded, :repeat, :moved_on
     def note_recovery(run_id, actor:, step:, attempt:, cause:, action:) = @recovery.note_recovery(run_id, actor: actor, step: step, attempt: attempt, cause: cause, action: action)
 
+    # Records a hung agent turn on the run, by pane, with the attempt's `turn_stuck` stall. See {WorkflowRecovery#note_hung_pane}.
+    # @param actor [String] who makes the change, one of {WorkflowRunChange::ACTORS}
+    # @return [Symbol] :recorded, :repeat, :moved_on or :busy
+    def note_hung_pane(run_id, actor:, step:, attempt:, pane:, since:, last_event_at: nil, unstuck_at: nil)
+      @recovery.note_hung_pane(run_id, actor: actor, step: step, attempt: attempt, pane: pane, since: since, last_event_at: last_event_at, unstuck_at: unstuck_at)
+    end
+
+    # Removes a hang the daemon has proof is over. See {WorkflowRecovery#clear_hung_pane}.
+    # @param actor [String] who makes the change, one of {WorkflowRunChange::ACTORS}
+    # @return [Symbol] :recorded, :repeat or :moved_on
+    def clear_hung_pane(run_id, actor:, step:, attempt:, pane:, unstuck_at:)
+      @recovery.clear_hung_pane(run_id, actor: actor, step: step, attempt: attempt, pane: pane, unstuck_at: unstuck_at)
+    end
+
     # Decides a step whose agent ended its turn unseen. See {WorkflowRecovery#recover}.
     # @param actor [String] who makes the change, one of {WorkflowRunChange::ACTORS}
     # @return [Symbol] :evaluated, :timed_out, :moved_on or :busy

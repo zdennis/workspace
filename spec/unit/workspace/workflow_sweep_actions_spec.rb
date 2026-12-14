@@ -76,6 +76,36 @@ RSpec.describe Workspace::WorkflowSweepActions do
     ])
   end
 
+  describe "a step whose pane has a hung turn" do
+    let(:three) do
+      [{"action" => "focus", "args" => ["api.worktree-x", "--pane", "%5"], "needs" => [], "why" => "turn_stuck"},
+        {"action" => "workflow resume", "args" => ["wr_1"], "needs" => [], "why" => "turn_stuck"},
+        {"action" => "workflow cancel", "args" => ["wr_1"], "needs" => [], "why" => "turn_stuck"}]
+    end
+    let(:running) { {"id" => "wr_1", "workspace" => "api.worktree-x", "state" => "running", "current" => "plan", "pane" => "%5", "steps" => {"plan" => {"state" => "running"}}} }
+
+    it "focuses the pane first, then resumes or cancels, when it is recorded and on a later pass" do
+      allow(store).to receive(:run).and_return(Workspace::WorkflowRun.from_h(running))
+
+      expect(call([row(nil, "outcome" => "recorded", "cause" => "turn_stuck", "action" => "record")])).to eq(three)
+      expect(call([row("already_recorded", "cause" => "turn_stuck")])).to eq(three)
+    end
+
+    it "focuses the pane an undelivered line could not be typed into" do
+      undelivered = running.merge("state" => "waiting", "pane" => "%7", "steps" => {"plan" => {"state" => "waiting"}},
+        "reason" => {"code" => "waiting_you", "details" => {"kind" => "dispatch", "error" => "clear_not_confirmed", "pane" => "%5"}})
+      allow(store).to receive(:run).and_return(Workspace::WorkflowRun.from_h(undelivered))
+
+      expect(call([row(nil, "outcome" => "recorded", "cause" => "turn_stuck")])).to eq(three)
+    end
+
+    it "gives no focus for a run that can't be read" do
+      allow(store).to receive(:run).and_raise(Workspace::Error.new("gone", code: "unknown_run"))
+
+      expect(call([row(nil, "outcome" => "recorded", "cause" => "turn_stuck")]).map { |each| each["action"] }).to eq(["workflow resume", "workflow cancel"])
+    end
+  end
+
   describe "a recorded stall with an automatic restart" do
     it "gives a scheduled restart a wait, not a resume or cancel" do
       result = call([row(nil, "outcome" => "recorded", "cause" => "pane_gone", "action" => "infra_retry_scheduled")])
