@@ -68,7 +68,7 @@ Text output has one line for each: `Deleted branch NAME`, `Kept branch NAME (it 
 
 ### Work queue items
 
-An item in the workspace's [work queue](README.work-queue.md), or one in a project's queue that `--target` pins to the workspace, can never start once the workspace is gone. So `kill` refuses while there are any, names each one, and removes nothing. `--force` ends them instead, and they stay in the queue's history. `--force` also skips the unsaved-work check; to keep that check, take the items out first with the commands the refusal prints.
+An item in the workspace's [work queue](README.work-queue.md), or one in a project's queue that `--target` pins to the workspace, can never start once the workspace is gone. So `kill` refuses while there are any, names each one, and removes nothing. `--force` ends them instead, and they stay in the queue's history. `work-queue history list --name WS` answers `unknown_workspace` once the workspace is gone, so the CLI cannot list its own history; it is the file `work-queue-history.jsonl` in the workspace's state directory (`$XDG_STATE_HOME/workspace/WS/`, by default `~/.local/state/workspace/WS/`). A project's queue still shows its items, ended ones included, with `work-queue history list --project NAME`. `--force` also skips the unsaved-work check; to keep that check, take the items out first with the commands the refusal prints.
 
 | Item | Without `--force` | Once the worktree is removed |
 |------|-------------------|------------------------------|

@@ -52,7 +52,7 @@ A verb takes only the flags its own usage line and the table name; a flag it doe
 | `--base REF` | `add --worktree`: the branch, tag or commit a new branch starts from (default: origin's default branch) |
 | `--dedupe-key KEY` | `add`: adding the same key again changes nothing and says `unchanged` |
 | `--ref REF` | `add workflow`: the ticket, pull request or branch to start from |
-| `--prompt TEXT` | `add workflow`: the task text. `edit`: the new task text |
+| `--prompt TEXT` | `add workflow`: the task text. `edit`: the new task text, which must not be blank |
 | `--input K=V` | `add` and `edit`: a workflow input (repeatable) |
 | `--needs SPEC` | `add workflow` and `add go`: SPEC is `ID`, `ID:completed` or `ID:merged`; start the item only after that queued or finished item has succeeded (`completed`, the default) or its commit is also on the default branch (`merged`); repeatable; not with `--from` or `--from-run`, whose list gives each task's needs |
 | `--text` | `add go`: ARG is free text, not a ticket, pull request or branch |
@@ -207,6 +207,8 @@ An open `workspace ask` neither holds the item nor hides a stop. Some holds wait
 Items of a workspace that is gone can never start. So [`kill`](README.kill.md#work-queue-items) refuses with `queued_work` while the workspace's queue holds items that would be stranded, or a project's queue holds one pinned to the workspace with `--target`. `kill --force` ends them: queued items are `cancelled` with reason `workspace_gone`, and one whose run is going in another workspace is `skipped` with the same reason, its run left going. An item another process is starting right now refuses with `item_starting`, also with `--force`. The whole table is on [`kill`](README.kill.md#work-queue-items)'s page. [`finish`](README.finish.md#work-queue-items) refuses the same way, before it opens a pull request, and `finish --force` ends the items too. [`projects kill`](README.projects.md#kill) removes nothing while any worktree of the project has such items; its `--force` ends them without discarding unsaved work, and an item being started is never overridden. An item of a project's queue that needs one ended this way is then `need_failed`.
 
 [`prune`](README.prune.md#work-queue-items) skips a workspace that has such items and removes the others, and `prune --force` ends them. It ends no workflow run, so an item whose run is going in the workspace itself stands in the way too, and with `--force` it is `skipped` and the run is named, not ended. An item whose run has ended is recorded as it ended.
+
+Ended items stay in the queue's history, but `work-queue history list --name WS` answers `unknown_workspace` once the workspace is gone, so the CLI cannot list its own history; it is the file `work-queue-history.jsonl` in the workspace's state directory (`$XDG_STATE_HOME/workspace/WS/`, by default `~/.local/state/workspace/WS/`). A project's queue still shows its items, ended ones included, with `work-queue history list --project NAME`.
 
 A workspace that was deleted by hand leaves its queue as it was. Close it with [`workspace cleanup --leftovers`](README.cleanup.md#leftovers-of-gone-workspaces), which does not look at project queues. Each item goes to the history as `cancelled` with reason `workspace_gone`, whatever its state was. If the queue was paused, the pause is lifted too. A workspace whose item another process is starting is skipped.
 
