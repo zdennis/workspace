@@ -133,10 +133,11 @@ module Workspace
     # @param run_id [String] a run, going or finished
     # @param checkout [String] the directory the tasks' workflows are looked up from; never the run's own
     # @return [Array(WorkQueueTaskList, Array<Hash{String=>Object}>)] the list and its warnings, each with `code`,
-    #   `run_id`, `step` and `message`: `run_not_completed` (and `state`) when later steps have not all finished,
-    #   `failed_step_passed_over` (and `failed_steps`) and `gate_passed_over` (and `gated_steps`) when the run went on
-    #   past a step that failed or whose gate nobody approved, `copy_not_compared` (and `reviews`) when the list may have
-    #   been edited between reviews and its file is gone
+    #   `run_id`, `step` and `message`: `run_not_completed` (and `state`, and `turned_down_by` when a later step did)
+    #   when later steps have not all finished, `failed_step_passed_over` (and `failed_steps`), `gate_passed_over` (and
+    #   `gated_steps`) and `unanswered_step_passed_over` (and `unanswered_steps`) when the run went on past a step that
+    #   failed, whose gate nobody approved or that gave no final answer, `copy_not_compared` (and `reviews`)
+    #   when the list may have been edited between reviews and its file is gone
     # @raise [Workspace::Error] code `unknown_run`, `invalid_task_list`, or `task_list_unavailable` with `details` of
     #   `run_id`, `reason`, `step` (or `steps`), `copy` when there is a good copy a person can read and queue with
     #   `--from`, and `file` for `checkout_differs`

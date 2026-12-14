@@ -242,6 +242,7 @@ Any other key is refused, and so are a file over 1 MiB and text that is not UTF-
 | ended any other way (`failed`, `cancelled`, `skipped`, `interrupted` or `launch_failed`) | not queued (`not_queued`), with the command that queues it again: the same `add` with `--retry-failed` |
 
 - The queue knows a task by the ids of the list and the task, not by its text. To run a task whose text you changed after it was queued or succeeded, give it a new id.
+- Tasks already queued are not moved, even when you changed their `needs` or gave them a new task to need. A new task goes before the queued tasks that need it, which can put it before one it needs itself. Check the order with `work-queue list` and fix it with `work-queue move`.
 - A task taken out with `work-queue rm` before it ever ended, or whose history is gone (`history clear`, or the 365-day limit), is new to the queue, so the next `add` queues it again.
 - Each queue has its own history. The same list added to another workspace's queue, or to the project's, is queued there too.
 - The `work-queue add` that `history show --json` offers queues the text as a plain item, outside its list. Use `--retry-failed` to run a task again as part of the list.
