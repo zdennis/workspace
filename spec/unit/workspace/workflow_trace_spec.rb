@@ -518,6 +518,12 @@ RSpec.describe Workspace::WorkflowTrace do
       expect(described_class.table_rows(doc).first[described_class::TABLE_HEADER.index("VIA")]).to eq("claude:%12")
     end
 
+    it "shows only the kind when the agent's pane is unknown" do
+      events = [{"n" => 1, "ts" => "2026-10-01T10:00:00Z", "type" => "run_resumed", "actor" => "agent", "via" => {"kind" => "claude", "pane" => nil, "session" => nil}}]
+      doc = described_class.new.read(run, events, now: now)
+      expect(described_class.row_text(doc[:transitions].first)).to match(/via=claude(\s|$)/)
+    end
+
     it "prints nothing extra for a null or absent via" do
       events = [{"n" => 1, "ts" => "2026-10-01T10:00:00Z", "type" => "run_resumed", "actor" => "person", "via" => nil},
         {"n" => 2, "ts" => "2026-10-01T10:01:00Z", "type" => "run_paused"}]
