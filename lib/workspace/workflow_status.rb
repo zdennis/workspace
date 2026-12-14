@@ -148,6 +148,12 @@ module Workspace
         WorkspaceName.split(run.workspace)&.first == project.name
     end
 
+    # A question store with no questions, for a read made with `asks: false`.
+    NoAsks = Struct.new(:none) do
+      def list(**) = []
+    end
+    private_constant :NoAsks
+
     # @param id [String] a run id
     # @return [Hash] "runs", holding the one run as "id", "workflow", "title", "workspace",
     #   "project", "worktree", "state", "created_at", "started_at", "ended_at", "current" ("step",
@@ -155,8 +161,12 @@ module Workspace
     #   "expires_at") while a resume is parked), "steps" ("id", "title", "state", "attempts",
     #   "gate", "gate_file", "note_changed"), "base_sha", "pane", "task", "inputs", "loops", "artifacts_dir" and "events_path";
     #   and "warnings"
+    # @param asks [Boolean] false leaves the workspace's open questions unread, so the row is what it would be with none
+    #   (the queue's look); `details.held` then names a stored stop a shown reason covers, and `pane_unread` marks a pane that
+    #   should have been read and was not
     # @raise [Workspace::Error] code `unknown_run`
-    def run(id)
+    def run(id, asks: true)
+      return dup.tap { |copy| copy.ask_store_for = ->(_workspace) { NoAsks.new } }.run(id) unless asks
       warnings = []
       @stops = downtime_stops
       {"runs" => [present(@store.run(id), warnings)], "warnings" => warnings.uniq}
@@ -231,6 +241,10 @@ module Workspace
     def self.infra_reason_words(reason)
       INFRA_REASON_WORDS.fetch(reason.to_s) { TerminalText.escape(reason.to_s) }
     end
+
+    protected
+
+    attr_writer :ask_store_for
 
     private
 
@@ -353,6 +367,7 @@ module Workspace
       daemon_warning(run, working || (!finished && round_live?(run)), warnings) unless finished || !daemon
       # What the pane shows matters only while an agent should be working in it, or a parked resume waits on
       # it; a run parked before its first step has no binding for `alive?` to find.
+      read = (working && pane_alive?(run, scoped)) || (!finished && run.parked && !pane.nil?) || !review_pane.nil?
       shown = if (working && pane_alive?(run, scoped)) || (!finished && run.parked)
         pane_state(run.workspace, pane, warnings)
       elsif review_pane
@@ -362,7 +377,7 @@ module Workspace
       reason = with_gate_file(run, reason, warnings) if reason
       current = {"step" => run.current, "attempt" => state.last_attempt&.n, "state" => state.state,
                  "reason" => shown_reason(run, reason, review_pane || pane),
-                 "flags" => finished ? [] : flags(run, state, reason, shown)}.merge(parked_row(run, pane)).merge(proofs_row(state)).merge(status_report_row(state))
+                 "flags" => finished ? [] : flags(run, state, reason, shown)}.merge(parked_row(run, pane)).merge(proofs_row(state)).merge(status_report_row(state)).merge((read && shown.nil?) ? {"pane_unread" => true} : {})
         .merge(infra_retry_row(run, state, finished)).merge(finished ? {} : stuck_row(run, state, reason, shown, pane)).merge(finished ? {} : turn_failed_row(run, state, reason, shown, pane)).merge(finished ? {} : review_row(run, state)).merge(finished ? {} : refusal_row(run, state))
       {reason: reason, shown: shown, pane: pane, current: current, active: working && reason.nil?, state: state.state}
     end
@@ -702,10 +717,18 @@ module Workspace
       return review_prompt(run, review_pane, shown, warnings) if review_pane
       return stored unless working
       unless @panes.alive?(run.id)
-        return {"code" => "pane_gone", "since" => stored&.fetch("since", nil) || run.steps.fetch(run.current).last_attempt&.started_at,
-                "details" => {"step" => run.current, "pane" => pane, "workspace" => run.workspace}}
+        return with_held({"code" => "pane_gone", "since" => stored&.fetch("since", nil) || run.steps.fetch(run.current).last_attempt&.started_at,
+                          "details" => {"step" => run.current, "pane" => pane, "workspace" => run.workspace}}, hide_while_working(stored, shown))
       end
-      waiting_on_person(run, pane, shown, warnings) || lost_delivery(run, pane, shown) || hide_while_working(stored, shown)
+      shows = waiting_on_person(run, pane, shown, warnings) || lost_delivery(run, pane, shown)
+      return hide_while_working(stored, shown) unless shows
+      with_held(shows, hide_while_working(stored, shown))
+    end
+
+    # A shown reason over a stored stop keeps the stop as `details.held`, as a paused run does.
+    def with_held(shows, held)
+      return shows if held.nil? || (held["code"] == "waiting_you" && shows["code"] == "waiting_you")
+      shows.merge("details" => (shows["details"] || {}).merge("held" => held))
     end
 
     # A pause comes before every other reason, a gate's `waiting_you` too; what it holds back shows as `details.held`.

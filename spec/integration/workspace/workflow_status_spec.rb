@@ -2056,6 +2056,237 @@ RSpec.describe Workspace::WorkflowStatus do
     end
   end
 
+  describe "a read with the open questions left out" do
+    let(:ask) { {"id" => "a1b2c3", "question" => "Which?", "asked_at" => "2026-10-04T11:00:00Z", "status" => "open", "pane" => "%5"} }
+    let(:stored) { {"code" => "review_rounds_spent", "since" => "2026-10-04T12:00:00Z"} }
+
+    it "reads a stopped step as it would read with no question at all, and the default and the next read show the question" do
+      create(reason: stored)
+      asks << ask
+
+      expect(status.run("wr_1", asks: false)["runs"].first["current"]["reason"]).to include("code" => "review_rounds_spent")
+      expect(current["reason"]["details"]).to include("kind" => "ask", "held" => stored)
+      expect(status.run("wr_1", asks: false)["runs"].first["current"]["reason"]["code"]).to eq("review_rounds_spent")
+      expect(current["reason"]["code"]).to eq("waiting_you")
+    end
+
+    it "keeps the stored stop as details.held under a question, a prompt and a gone pane" do
+      create(reason: stored)
+      asks << ask
+      expect(current["reason"]["details"]["held"]).to eq(stored)
+
+      asks.clear
+      snapshot["panes"].first["state"] = "waiting"
+      expect(current["reason"]["details"]["held"]).to eq(stored)
+
+      snapshot["panes"].first["state"] = "working"
+    end
+
+    it "keeps the stored stop under a gone pane, and marks no pane_unread for it" do
+      create(reason: stored, bound: false)
+
+      expect(current["reason"]).to include("code" => "pane_gone")
+      expect(current["reason"]["details"]["held"]).to eq(stored)
+      expect(current).not_to have_key("pane_unread")
+    end
+
+    it "has no held key when there is no stored reason or the stop is hidden" do
+      create
+      asks << ask
+      expect(current["reason"]["details"]).not_to have_key("held")
+
+      edit_run(store, "wr_1") { |run| run["reason"] = {"code" => "turn_ended_background", "since" => "2026-10-04T12:00:00Z"} }
+      expect(current["reason"]["details"]).not_to have_key("held")
+    end
+
+    it "marks pane_unread when the daemon does not answer or does not list the pane, and not when the pane was read" do
+      create
+      expect(current).not_to have_key("pane_unread")
+
+      snapshot["panes"] = []
+      expect(current["pane_unread"]).to eq(true)
+
+      allow(snapshot_client).to receive(:fetch).and_raise(Workspace::Error.new("down"))
+      expect(current["pane_unread"]).to eq(true)
+    end
+
+    describe "the row with asks: false, against the row with no question at all" do
+      def unasked(id = "wr_1")
+        asks.clear
+        status.run(id)["runs"].first
+      end
+
+      def blind(id = "wr_1")
+        asks << ask
+        status.run(id, asks: false)["runs"].first
+      end
+
+      def idle_pane = snapshot["panes"].first["state"] = "idle"
+
+      def mark(stalled)
+        edit_run(store, "wr_1") { |run| run["sweep"] = {"step" => "plan", "attempt" => 2, "stalled" => stalled, "recovered" => {}} }
+      end
+
+      def scenario(name)
+        case name
+        when "an open agent_gone stall"
+          create
+          idle_pane
+          mark("agent_gone" => "2026-10-04T12:41:00Z")
+        when "an open turn_failed stall"
+          create
+          snapshot["panes"].first.merge!("state" => "idle", "turn_failed" => true, "turn_failed_since" => "2026-10-04T12:41:00Z", "session_id" => "s1")
+          mark("turn_failed" => "2026-10-04T12:41:00Z")
+        when "an idle turn"
+          create
+          snapshot["panes"].first.merge!("state" => "idle", "main_turn_over_since" => "2026-10-04T12:45:00Z")
+        when "a lost delivery"
+          create
+          edit_run(store, "wr_1") { |run| run["steps"]["plan"]["attempts"].last["delivery"] = "delivering" }
+          idle_pane
+          now[0] = Time.utc(2026, 10, 4, 12, 40, 1) + Workspace::WorkflowEngine::DELIVERY_WINDOW
+        when "waiting_agent_input"
+          create(state: "waiting", reason: {"code" => "waiting_agent_input", "since" => "2026-10-04T12:50:00Z", "details" => {"step" => "plan"}})
+          idle_pane
+        when "an incomplete turn inside the grace period"
+          create(state: "waiting", reason: {"code" => "turn_ended_incomplete", "since" => "2026-10-04T12:59:55Z", "details" => {"step" => "plan"}})
+          idle_pane
+        when "an incomplete turn past the grace period"
+          create(state: "waiting", reason: {"code" => "turn_ended_incomplete", "since" => "2026-10-04T12:50:00Z", "details" => {"step" => "plan"}})
+          idle_pane
+        when "a background hold"
+          create(state: "waiting", reason: {"code" => "turn_ended_background", "since" => "2026-10-04T12:50:00Z", "details" => {}})
+          idle_pane
+        when "a step that is working"
+          create
+        end
+      end
+
+      ["an open agent_gone stall",
+        "an open turn_failed stall",
+        "an idle turn",
+        "a lost delivery",
+        "waiting_agent_input",
+        "an incomplete turn inside the grace period",
+        "an incomplete turn past the grace period",
+        "a background hold",
+        "a step that is working"].each do |name|
+        it "gives the same current for #{name}" do
+          scenario(name)
+
+          expect(blind["current"]).to eq(unasked["current"])
+        end
+      end
+
+      it "still shows a prompt in the pane" do
+        create
+        snapshot["panes"].first.merge!("state" => "waiting", "waiting_since" => "2026-10-04T12:50:00Z", "waiting_message" => "ok?")
+
+        expect(blind["current"]["reason"]["details"]).to include("kind" => "prompt")
+      end
+
+      it "actually differs when the question is read, so the examples above can fail" do
+        create(state: "waiting", reason: {"code" => "turn_ended_incomplete", "since" => "2026-10-04T12:50:00Z", "details" => {"step" => "plan"}})
+        idle_pane
+        asks << ask
+
+        expect(status.run("wr_1")["runs"].first["current"]["reason"]["code"]).to eq("waiting_you")
+        expect(blind["current"]["reason"]["code"]).to eq("turn_ended_incomplete")
+      end
+    end
+
+    describe "a fan_out sibling" do
+      def siblings
+        run = store.create({
+          "workflow" => "ci", "title" => "CI", "workspace" => "app", "project" => "app", "worktree" => "/src/app", "task" => "t1",
+          "inputs" => {}, "state" => "running", "created_at" => "2026-10-04T12:00:00Z", "started_at" => "2026-10-04T12:00:00Z", "ended_at" => nil,
+          "current" => "lint", "pane" => "%5", "loops" => {}, "artifacts_dir" => "/src/app/.workflow/wr",
+          "definition" => {"steps" => [{"id" => "lint", "title" => "Lint", "group" => "checks", "execution_mode" => "subagents"},
+            {"id" => "spec", "title" => "Spec", "group" => "checks", "execution_mode" => "subagents"}], "groups" => {"checks" => {"steps" => %w[lint spec]}}},
+          "steps" => {"lint" => {"state" => "running", "attempts" => [{"n" => 1, "started_at" => "2026-10-04T12:30:00Z"}]},
+                      "spec" => {"state" => "running", "attempts" => [{"n" => 1, "started_at" => "2026-10-04T12:30:00Z"}]}}
+        })
+        panes.bind_group(workspace: "app", pane: "%5", run_id: run["id"], group: "checks")
+        edit_run(store, "wr_1") { |each| each["steps"]["spec"]["reason"] = stored }
+      end
+
+      def spec_entry(**opts) = status.run("wr_1", **opts)["runs"].first["steps"].find { |each| each["id"] == "spec" }
+
+      it "reads a stored stop with no question, shows the question by default, and keeps the stop as held" do
+        siblings
+        asks << ask
+
+        expect(spec_entry(asks: false)["reason"]).to include("code" => "review_rounds_spent")
+        expect(spec_entry["reason"]).to include("code" => "waiting_you")
+        expect(spec_entry["reason"]["details"]["held"]).to eq(stored)
+      end
+
+      it "reads a sibling's recorded stall as it would with no question" do
+        siblings
+        edit_run(store, "wr_1") do |run|
+          run["steps"]["spec"].delete("reason")
+          run["sweep"] = {"step" => "spec", "attempt" => 1, "stalled" => {"agent_gone" => "2026-10-04T12:41:00Z"}, "recovered" => {}}
+        end
+        snapshot["panes"].first["state"] = "idle"
+        asks.clear
+        expected = spec_entry
+        asks << ask
+
+        expect(expected).to include("reason" => nil)
+        expect(spec_entry(asks: false)).to eq(expected)
+        expect(spec_entry["reason"]).to include("code" => "waiting_you")
+      end
+
+      it "marks pane_unread on a sibling's entry when its pane is not listed, and on none when it is" do
+        siblings
+        expect(spec_entry).not_to have_key("pane_unread")
+
+        snapshot["panes"] = []
+        allow(snapshot_client).to receive(:fetch).with("app", timeout: 1.0) { snapshot }
+        expect(spec_entry["pane_unread"]).to eq(true)
+      end
+    end
+
+    it "marks no pane_unread for a run parked before its first step, which has no pane to read, and marks a recorded pane that gave no row" do
+      create(state: "waiting", step_state: "waiting", pane: nil, bound: false, reason: stored,
+        parked: {"pane" => nil, "from" => "plan", "requested_at" => "2026-10-04T12:30:00Z", "expires_at" => "2026-10-04T13:30:00Z"})
+      expect(current).not_to have_key("pane_unread")
+
+      edit_run(store, "wr_1") { |run| run["parked"]["pane"] = "%9" }
+      expect(current["pane_unread"]).to eq(true)
+    end
+
+    it "does not repeat a stored waiting_you as details.held under the same stop shown" do
+      create(reason: {"code" => "waiting_you", "since" => "2026-10-04T12:00:00Z", "details" => {"kind" => "gate", "step" => "plan"}})
+      asks << ask
+
+      expect(current["reason"]["details"]).not_to have_key("held")
+    end
+
+    it "keeps one read's asks: false for that read when another thread reads with asks meanwhile" do
+      create
+      asks << ask
+      meanwhile = nil
+      allow(snapshot_client).to receive(:fetch).with("app", timeout: 1.0) do
+        unless meanwhile
+          meanwhile = :started
+          meanwhile = Thread.new { status.run("wr_1")["runs"].first["current"]["reason"] }.value
+        end
+        snapshot
+      end
+
+      own = status.run("wr_1", asks: false)["runs"].first["current"]["reason"]
+
+      expect(meanwhile).to include("code" => "waiting_you")
+      expect(own).to be_nil
+    end
+
+    it "marks no pane_unread for a step at rest" do
+      create(step_state: "passed")
+      expect(current).not_to have_key("pane_unread")
+    end
+  end
+
   describe "a paused run" do
     let(:paused) { {"since" => "2026-10-04T12:55:00Z", "by" => "zach", "text" => "lunch"} }
     let(:unpause) { action("workflow unpause", "wr_1") }
