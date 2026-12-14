@@ -1990,7 +1990,7 @@ module Workspace
           ["--each-line-matches REGEX", "With --covered: an ID counts as covered only on a line that names it and matches REGEX (1 second limit per line)"],
           ["--allow-missing", "Pass when the --defined file does not exist"],
           ["--name WORKSPACE", "With --plan-details: the workspace whose plan to read (default: the current one; not_in_workspace outside any)"],
-          ["--json", "Print {schema_version, ok, prefixes, defined, covered, missing, reason, defined_path, covered_path}; reason is null on a pass (defined_absent when --allow-missing passed an absent file), else uncovered, no_plan, unreadable, defined_absent, covered_absent or regex_timeout"]],
+          ["--json", "Print {schema_version, ok, prefixes, defined, covered, missing, reason, undecided, defined_path, covered_path}; reason is null on a pass (defined_absent when --allow-missing passed an absent file), else uncovered, no_plan, unreadable, defined_absent, covered_absent or regex_timeout"]],
         examples: [
           ["workspace step check-ids --prefix R --defined requirements.md --plan-details --allow-missing", "the plan check: every R of requirements.md is in a task's details"],
           ["workspace step check-ids --prefix AC --defined spec.md --covered report.md --each-line-matches PASS", "every AC-n has a PASS line in the report"],
@@ -2203,7 +2203,7 @@ module Workspace
           ["workspace work-queue add workflow rpiv --prompt \"Add SSO login\"", "queue an rpiv run for that task"],
           ["workspace work-queue add workflow pr-feedback --ref 123", "queue a workflow for pull request 123"],
           ["workspace work-queue add go PROJ-42 --top", "queue `go` for a ticket and run it before the others"],
-          ["workspace work-queue add go --text \"Fix the flaky login spec\" --on-fail continue", "queue free text; a failure does not pause the queue"],
+          ["workspace work-queue add go --text \"Fix the flaky login spec\" --on-fail continue", "queue free text; go on past a failed run that left the checkout untouched"],
           ["workspace work-queue add go PROJ-43 --dedupe-key PROJ-43 --json", "for a script: adding it twice answers `unchanged`"],
           ["workspace work-queue add workflow rpiv --project api --target api.wt", "queue a run on the project queue, pinned to one member"]
         ]
@@ -2357,7 +2357,7 @@ module Workspace
           "on first with `workspace work-queue enable`; an off queue starts nothing. The agent daemon runs this same pass",
           "for an enabled queue; run it by hand when the daemon is down (`work-queue status` says). Each thing the pass did",
           "is printed as a sentence; the exit code is 1 when the pass hit a failure (a start that failed, a lost claim, an",
-          "interrupted, failed or cancelled run), 3 when only some rows did, and 0 when an item is just held at a gate.",
+          "interrupted, failed or cancelled run), 3 when only some rows did, and 0 when an item is just held.",
           "With --project the pass runs the project's own queue instead of a member's: a claimed item starts in the first",
           "member workspace that can take it — no going run, no lock its workflow needs, a daemon that answers."
         ],

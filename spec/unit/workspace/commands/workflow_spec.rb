@@ -238,11 +238,14 @@ RSpec.describe Workspace::Commands::Workflow do
       expect(check_err.string).to start_with("check-ids: not in")
     end
 
-    it "exits 126 when a file could not be read, with the same text and json fields" do
+    it "exits 126 when a file could not be read, and marks the document undecided" do
       checker = double("check ids", call: result(passed: false, reason: "defined_absent", undecided: true, message: "check-ids: x can't be read (Errno::EACCES)"))
 
       expect(wired(checker).step_check_ids(**keywords)).to eq(exit_code: 126)
+      output.truncate(0)
+      output.rewind
       expect(wired(checker).step_check_ids(**keywords, json: true)).to eq(exit_code: 126)
+      expect(JSON.parse(output.string)).to include("reason" => "defined_absent", "undecided" => true)
     end
 
     it "prints one document with --json, on stdout whatever the verdict" do
@@ -251,7 +254,7 @@ RSpec.describe Workspace::Commands::Workflow do
       expect(wired(checker).step_check_ids(**keywords, json: true)).to eq(exit_code: 1)
 
       expect(JSON.parse(output.string)).to eq("schema_version" => 1, "ok" => false, "prefixes" => ["R"], "defined" => ["R1"], "covered" => ["R1"], "missing" => ["R2"],
-        "reason" => "uncovered", "defined_path" => "/art/req.md", "covered_path" => "/art/plan.md")
+        "reason" => "uncovered", "undecided" => false, "defined_path" => "/art/req.md", "covered_path" => "/art/plan.md")
       expect(check_err.string).to eq("")
     end
 

@@ -1215,7 +1215,7 @@ module Workspace
         result = @check_ids.call(prefixes: prefixes, defined: defined, covered: covered, plan_details_for: plan_details_for, line_regex: line_regex, allow_missing: allow_missing, base_dir: base_dir)
         if json
           document("ok" => result.passed, "prefixes" => prefixes, "defined" => result.defined, "covered" => result.covered, "missing" => result.missing,
-            "reason" => result.reason, "defined_path" => result.defined_path, "covered_path" => result.covered_path)
+            "reason" => result.reason, "undecided" => result.undecided == true, "defined_path" => result.defined_path, "covered_path" => result.covered_path)
         else
           (result.passed ? @output : @error_output).puts TerminalText.escape(result.message)
         end

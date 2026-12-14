@@ -38,7 +38,7 @@ module Workspace
       # The kinds `add` takes.
       KINDS = %w[workflow go].freeze
 
-      # The advance outcomes that mean something went wrong (a held item at a gate is not one).
+      # The advance outcomes that mean something went wrong (a held item is not one).
       FAILURE_OUTCOMES = %w[launch_failed claim_lost interrupted failed cancelled].freeze
 
       # The failure outcomes that are a failure only when the queue paused for them.

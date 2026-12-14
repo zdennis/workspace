@@ -98,7 +98,7 @@ When an item fails or is cancelled, the queue pauses with that reason, unless th
 
 #### `--on-fail continue`
 
-A run that has run out of attempts on a verdict (a check that ran and failed, an unmet `require:` proof, or a failure the agent reported) waits for a person, and under `stop` the item is held and the queue pauses. Under `continue` the pass ends the run as `failed` and goes on, but only when the checkout is as the item found it: the branch the item started on is checked out, HEAD is the commit the run began at, no merge, rebase or similar is unfinished, and nothing is changed or untracked. Then the item finishes `failed` (its `error` names the step and cause), the queue does not pause, and the next pass starts the next item. Items share one branch, so the next one would otherwise run on top of what the failed one left.
+A run that has run out of attempts on a verdict (a check that ran and failed, an unmet `require:` proof, or a failure the agent reported) waits for a person, and under `stop` the item is held and the queue pauses. Under `continue` the pass ends the run as `failed` and goes on, but only when the checkout is as the item found it: the branch the item started on is checked out, HEAD is the commit the run began at, no merge, rebase or similar is unfinished, and nothing is changed or untracked. Then the item finishes `failed` (its `error` names the step and cause), the queue does not pause, and the same pass starts the next item. Items share one branch, so the next one would otherwise run on top of what the failed one left.
 
 An ended run can't be resumed. Read it with `workflow status RUN`, `workflow attempts RUN` and `workflow trace RUN`.
 
