@@ -336,7 +336,8 @@ module Workspace
       end
 
       # Puts a `starting` worktree item back to `queued` in its place, so its start can be tried again. The claim
-      # fields and `started_at` go, the `checkout` stays, and `interrupted_starts` counts the unfinished start.
+      # fields and `started_at` go, the `checkout` stays, and `interrupted_starts` counts the unfinished start. Its needs
+      # were met when it was claimed, so they get `met_at`: a history cleared since can't hold it back.
       #
       # @param id [String] the item's exact id
       # @return [Hash, nil] the item, or nil when it is gone, not `starting`, has no `worktree`, or the
@@ -347,6 +348,7 @@ module Workspace
         interrupted = item.fetch("interrupted_starts", 0) + 1
         return nil if interrupted >= MAX_STARTS
         CLAIM_KEYS.each { |key| item.delete(key) }
+        meet(item["needs"] || [])
         item.merge!("state" => "queued", "started_at" => nil, "interrupted_starts" => interrupted)
       end
 

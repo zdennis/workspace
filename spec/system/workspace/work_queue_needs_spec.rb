@@ -202,11 +202,13 @@ RSpec.describe "a work queue whose items need others" do
       let(:kind) { kind }
 
       it "leaves an item queued as need_failed and runs the next when its need failed with the checkout untouched" do
-        before = fingerprint
+        # The run keeps its own files in `.workflow`, which git ignores; nothing else may change.
+        skip = %w[.worktrees .workflow]
+        before = fingerprint(skip: skip)
 
         expect(expect_failed_need_passed_over).to eq(repo)
 
-        expect(fingerprint.except(:files)).to eq(before.except(:files))
+        expect(fingerprint(skip: skip)).to eq(before)
       end
 
       it "runs items without needs in the queue's order" do

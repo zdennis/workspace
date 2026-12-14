@@ -1035,16 +1035,28 @@ RSpec.describe Workspace::WorkQueueStore do
       expect(reads).to eq([{prune: false}])
     end
 
-    it "keeps needs through claim, requeue and into the history" do
+    it "keeps needs through claim, requeue, which stamps them as met, and into the history" do
       needs = [{"item" => "feed0001", "until" => "completed"}]
       add
       _, item = add(needs: [need("feed")], worktree: true)
       store.transaction { |q| q.claim_next(claimed_by: {"pid" => 1}, where: ->(i) { i["id"] == item["id"] }) }
       expect(store.find(item["id"])).to include("state" => "starting", "needs" => needs)
       store.transaction { |q| q.requeue(item["id"]) }
+      needs = [needs.first.merge("met_at" => "2026-11-20T12:00:00.000Z")]
       expect(store.find(item["id"])).to include("state" => "queued", "needs" => needs)
       store.transaction { |q| q.finish(item["id"], outcome: "cancelled") }
       expect(history.entries.last["needs"]).to eq(needs)
+    end
+
+    it "keeps an item ready when its start is interrupted after the history that met its need was cleared" do
+      add
+      _, item = add(needs: [need("feed")], worktree: true)
+      store.transaction { |q| q.finish("feed0001", outcome: "succeeded") }
+      store.transaction { |q| q.claim_next(claimed_by: {"pid" => 1}) }
+      history.clear(all: true)
+      store.transaction { |q| q.requeue(item["id"]) }
+      items = store.snapshot["items"]
+      expect(Workspace::WorkQueueNeeds.new(items: items, finished: -> { history.entries }).verdict(items.first)).to be_ready
     end
 
     describe "Transaction#finished" do

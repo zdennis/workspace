@@ -64,8 +64,8 @@ module Workspace
 
     # Whether a queue's snapshot calls for a timed pass: the queue is on and not paused, and a queued item has a need
     # without `met_at`. A merged need is met by a commit reaching the default branch, which changes no queue file, so
-    # the desks look again on a timer. A `completed` need never gets `met_at`, so it counts for as long as its item is
-    # queued. Reads the Hashes only: no history and no git.
+    # the desks look again on a timer. A `completed` need gets `met_at` only when its claimed item is put back, so it
+    # counts for as long as its item is queued. Reads the Hashes only: no history and no git.
     #
     # @param snapshot [Hash] a {WorkQueueStore#snapshot}
     # @return [Boolean]
