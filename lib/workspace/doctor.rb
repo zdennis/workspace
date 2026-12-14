@@ -86,7 +86,7 @@ module Workspace
     # @param output [IO] output stream for results
     # @param env [Hash] the environment; a non-empty NO_COLOR turns color off
     def initialize(config:, state:, hook_installer:, project_detector:, which: nil, command_probe: CommandProbe.new, app_probe: AppProbe.new, git: nil,
-      pipeline_config: nil, permission_policy_config: nil, hooks_config: nil, launch_mode: nil, project_settings: nil, plan: nil, snapshot_client: nil, project_catalog: nil, agent_commands: nil, project_config: nil, main_agent: nil, file_backup: nil, writer: nil, event_log: nil, skills: nil, library: nil, template_validator: nil, template_status: nil, template_apply: nil, run_health: nil, review_orphans: nil, tmux: nil, daemon_stopper: nil, process_tree: nil, sweep_schedule: nil, alert_config: nil, default_needs: nil, sweep_last_path: nil, sweep_log_path: nil, clock: -> { Time.now }, working_dir: Dir.pwd, output: $stdout, env: ENV)
+      pipeline_config: nil, permission_policy_config: nil, hooks_config: nil, launch_mode: nil, project_settings: nil, plan: nil, snapshot_client: nil, project_catalog: nil, agent_commands: nil, project_config: nil, main_agent: nil, file_backup: nil, writer: nil, event_log: nil, skills: nil, library: nil, template_validator: nil, template_status: nil, template_apply: nil, run_health: nil, review_orphans: nil, tmux: nil, daemon_stopper: nil, process_tree: nil, sweep_schedule: nil, alert_config: nil, default_needs: nil, gone_workspaces: nil, sweep_last_path: nil, sweep_log_path: nil, clock: -> { Time.now }, working_dir: Dir.pwd, output: $stdout, env: ENV)
       @launch_mode = launch_mode || LaunchMode.new(project_settings: ProjectSettings.new(config: config), which: which)
       @config = config
       @state = state
@@ -120,6 +120,7 @@ module Workspace
       @sweep_schedule = sweep_schedule
       @alert_config = alert_config
       @default_needs = default_needs
+      @gone_workspaces = gone_workspaces
       @sweep_last_path = sweep_last_path
       @sweep_log_path = sweep_log_path
       @clock = clock
@@ -189,6 +190,7 @@ module Workspace
       check_workflow_sweep
       check_workflow_alerts
       check_workflow_needs
+      check_leftovers
       check_orphan_daemons(orphans, fixed: fix)
       # A failed --fix is a `fix` row, so `doctor --fix` still exits non-zero
       # when there was nothing it could actually do.
@@ -675,6 +677,27 @@ module Workspace
     rescue Workspace::ConfigParseError => e
       add_row("workflow-alerts", "warn", "workflow alerts: could not read the config: #{TerminalText.escape(e.message)}",
         fix: "correct the file named above, then run 'workspace doctor' again")
+    end
+
+    # Warns when workspaces that are gone still have open questions, inbox items or queue items, and says which
+    # command lists them. Reads only. A workspace the judge could not decide on is counted, never closed. A read
+    # that fails is one warning, never a failure.
+    def check_leftovers
+      return unless @gone_workspaces
+      verdicts = @gone_workspaces.call
+      gone = verdicts.select { |v| v.status == "gone" }
+      unjudged = verdicts.count { |v| v.status == "unjudged" }
+      skipped = (unjudged > 0) ? "#{unjudged} could not be judged" : nil
+      if gone.empty?
+        return add_row("leftovers", "ok", ["leftovers: no gone workspace has open records", skipped].compact.join("; "))
+      end
+      records = gone.sum { |v| v.inbox + v.asks + v.queue }
+      message = "leftovers: #{gone.size} gone #{(gone.size == 1) ? "workspace" : "workspaces"} still #{(gone.size == 1) ? "has" : "have"} #{records} open #{(records == 1) ? "record" : "records"}"
+      command = "workspace cleanup --leftovers --dry-run"
+      add_row("leftovers", "warn", [message, skipped].compact.join("; "), fix: command, fix_command: command)
+    rescue Workspace::Error, SystemCallError => e
+      add_row("leftovers", "warn", "leftovers: could not check for them: #{TerminalText.escape(e.message.lines.first.to_s.strip)}",
+        fix: "correct what the message names, then run 'workspace doctor' again")
     end
 
     # Warns when the default workflow's `needs:` are not met in the checkout doctor runs in. Adds no row when no
