@@ -268,8 +268,9 @@ module LearningExample
       counts = verdicts.group_by(&:reviewer).transform_values { |own| count(own) }
       return [] if counts.none? { |_, count| count["rejections"].positive? }
       quiet = counts.select { |_, count| count["rejections"].zero? && count["verdicts"] >= MIN_VERDICTS }
-      quiet.map do |reviewer, count|
+      quiet.filter_map do |reviewer, count|
         run_ids = verdicts.select { |each| each.reviewer == reviewer }.map(&:run_id).uniq
+        next if run_ids.size < LearningExample::MIN_RUNS
         {
           "rule" => "quiet_reviewer", "kind" => "reviewer",
           "title" => "Drop or re-prompt reviewer #{LearningExample.shown(reviewer)} of #{panel.kind} #{LearningExample.shown(panel.id)}",
@@ -443,7 +444,7 @@ module LearningExample
       checked = attempts.select { |attempt| attempt.check_span && subject(attempt).all?(String) }
       checked.select { |attempt| attempt.check_span.seconds >= MIN_SECONDS }.filter_map do |later|
         earlier = checked.select do |each|
-          subject(each) == subject(later) && each.row["check"]["exit_code"] == 0 && !each.equal?(later) && each.check_span.to <= later.check_span.from
+          subject(each) == subject(later) && each.row["check"]["exit_code"] == 0 && each.check_span.to <= later.check_span.from
         end
         Pair.new(earlier.max_by { |each| each.check_span.to }, later) unless earlier.empty?
       end
@@ -529,7 +530,7 @@ module LearningExample
     end
   end
 
-  # A step that a stored reason held up for long. An agent's wait for its own sub-agents is work, not a wait, so
+  # A step that a stored reason held up for long, all its waits added up. An agent's wait for its own sub-agents is work, not a wait, so
   # `turn_ended_background` is left out. A `turn_ended_incomplete` wait is listed, though it can cover the same thing: a
   # turn that ended while a sub-agent ran that the agent had not listed is stored with that code.
   class LongWait

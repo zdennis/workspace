@@ -187,6 +187,21 @@ RSpec.describe LearningExample do
       expect(document["candidates"]).to eq([])
     end
 
+    it "leaves out 20 verdicts that are all in one run, and lists them with a second run" do
+      engine_run = lambda do |id, count|
+        rounds = (1..count).map do |n|
+          rows = {"strict" => (n == 1) ? "comment" : "approve", "calm" => "approve"}.map { |name, word| {"reviewer" => name, "verdict" => word, "counted" => true} }
+          {"round" => n, "pane" => "%1", "usage" => usage(200), "reviews" => rows}
+        end
+        put(id, steps: {"work" => [attempt(usage: usage(5_000), reviews: rounds.last["reviews"], rounds: rounds)]})
+      end
+      engine_run.call("run-1", 20)
+      expect(document["candidates"]).to eq([])
+
+      engine_run.call("run-2", 1)
+      expect(document["candidates"].first["seen"]).to include("reviewer" => "calm", "verdicts" => 21)
+    end
+
     it "leaves out a reviewer when no other one of its group rejected" do
       1.upto(20) { |n| panel_run("run-#{n}", {"strict" => "approve", "calm" => "approve"}) }
       expect(document["candidates"]).to eq([])
