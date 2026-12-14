@@ -1074,6 +1074,21 @@ RSpec.describe Workspace::Commands::WorkQueue do
       expect(output.string).to include("already has these values")
     end
 
+    it "warns that a new prompt is not the task of an item with a task input" do
+      id = store.add(kind: "workflow", spec: {"workflow" => "rpiv", "inputs" => {"task" => "Old"}}, on_fail: "stop")[1]["id"]
+      row = command.edit(id: id, prompt: "New text").first
+      expect(row).to include("outcome" => "edited", "warnings" => [hash_including("code" => "task_input_kept", "id" => id)])
+      expect(output.string).not_to include("runs with its new values")
+      expect(error_output.string).to include("Warning: #{id} has a `task` input").and include("`workspace work-queue edit #{id} --input task=TEXT --name api-w`")
+    end
+
+    it "does not warn when the same edit sets the task input, or gives no prompt" do
+      id = store.add(kind: "workflow", spec: {"workflow" => "rpiv", "inputs" => {"task" => "Old"}}, on_fail: "stop")[1]["id"]
+      expect(command.edit(id: id, prompt: "New", inputs: {"task" => "New"}).first).not_to have_key("warnings")
+      expect(command.edit(id: id, on_fail: "continue").first).not_to have_key("warnings")
+      expect(error_output.string).to eq("")
+    end
+
     it "edits an item of a project's own queue" do
       project_stores["api"].add(kind: "workflow", spec: {"workflow" => "rpiv"}, target: "any")
       id = project_stores["api"].snapshot["items"].first["id"]

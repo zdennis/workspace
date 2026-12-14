@@ -262,16 +262,19 @@ module Workspace
       # @param inputs [Hash{String=>String}] inputs to set; the others stay
       # @param on_fail [String, nil] `stop` or `continue`
       # @param if_revision [Integer, nil] refuse unless the queue is at this revision
-      # @return [Array<Hash>] one row: `edited` or `unchanged`
+      # @return [Array<Hash>] one row: `edited` or `unchanged`; with a `task_input_kept` warning when a new prompt leaves
+      #   an older `task` input, which the run takes as its task instead
       # @raise [Workspace::Error] `stale_revision`, `item_starting`, `item_active`, `item_not_editable`,
       #   `unknown_queue_item` or `ambiguous_queue_item`
       # @raise [Workspace::UsageError] when the new text of a `go` item is one word
       def edit(id:, name: nil, project: nil, prompt: nil, inputs: {}, on_fail: nil, if_revision: nil)
-        owner, label, store, = queue_of(name, project, "edit")
+        owner, label, store, _, flags = queue_of(name, project, "edit")
         outcome, item = store.edit(id, prompt: prompt, inputs: inputs, on_fail: on_fail, if_revision: if_revision)
         place = store.snapshot["items"].index { |i| i["id"] == item["id"] }&.+(1)
-        @output.puts((outcome == :edited) ? "Edited #{item["id"]} in #{label}; it runs with its new values." : "Item #{item["id"]} already has these values.")
-        [row(outcome.to_s, item, place).merge(owner.slice("project"))]
+        warnings = (outcome == :edited && prompt && !inputs.key?("task")) ? task_input_warnings(item, flags) : []
+        edited = "Edited #{item["id"]} in #{label}#{"; it runs with its new values" if warnings.empty?}."
+        @output.puts((outcome == :edited) ? edited : "Item #{item["id"]} already has these values.")
+        [with_warnings(row(outcome.to_s, item, place).merge(owner.slice("project")), warnings)]
       end
 
       # Puts a queued item on hold: a pass passes it over, and it keeps its place.
@@ -1172,6 +1175,15 @@ module Workspace
       # The row with its stored needs, when the item has any.
       def with_needs(row, item)
         item["needs"] ? row.merge("needs" => item["needs"]) : row
+      end
+
+      # One `task_input_kept` warning, also printed, for an item given a new prompt while it has a `task` input.
+      def task_input_warnings(item, flags)
+        return [] unless item.dig("spec", "inputs")&.key?("task")
+        message = "#{item["id"]} has a `task` input, which its run takes as the task instead of the new prompt. " \
+          "Change it with `workspace work-queue edit #{item["id"]} --input task=TEXT #{flags.join(" ")}`."
+        @error_output.puts "Warning: #{message}"
+        [{"code" => "task_input_kept", "id" => item["id"], "message" => message}]
       end
 
       # The row with these warnings before its own.
