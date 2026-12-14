@@ -595,6 +595,13 @@ RSpec.describe Workspace::WorkflowTransitions do
       expect(described_class.redelivery(run, now + 15)).to include(state: :due)
     end
 
+    it "says when the retry is due, waiting or overdue, and gives no time once the retries are spent" do
+      expect(described_class.redelivery(run, now)).to include(state: :waiting, due: "2026-10-04T12:00:15Z")
+      expect(described_class.redelivery(run, now + 900)).to include(state: :due, due: "2026-10-04T12:00:15Z")
+      run["steps"]["a"]["attempts"].last["redelivery"] = 2
+      expect(described_class.redelivery(run, now)).to eq(state: :exhausted, retries: 2, limit: 2, wait: 0, code: "pane_busy")
+    end
+
     it "keeps the longer backoffs for a busy pane's later retries" do
       run["steps"]["a"]["attempts"].last["redelivery"] = 1
       expect(described_class.redelivery(run, now)).to include(state: :waiting, wait: 300, retries: 1)

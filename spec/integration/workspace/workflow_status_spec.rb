@@ -2090,6 +2090,26 @@ RSpec.describe Workspace::WorkflowStatus do
       expect(current).not_to have_key("pane_unread")
     end
 
+    it "builds every kind PANE_KINDS lists from what it reads, and no kind it does not list" do
+      create
+      kinds = []
+      asks << ask
+      kinds << current["reason"]["details"]["kind"]
+      snapshot["panes"].first["state"] = "waiting"
+      kinds << current["reason"]["details"]["kind"]
+      snapshot["panes"].first["waiting_reason"] = "waiting_permission"
+      kinds << current["reason"]["details"]["kind"]
+      asks.clear
+      snapshot["panes"].first["state"] = "idle"
+      edit_run(store, "wr_1") { |run| run["steps"]["plan"]["attempts"].last["delivery"] = "delivering" }
+      kinds << current["reason"]["details"]["kind"]
+
+      expect(kinds).to match_array(described_class::PANE_KINDS)
+
+      stub_const("#{described_class}::PANE_KINDS", described_class::PANE_KINDS - %w[delivery])
+      expect { current }.to raise_error(ArgumentError, "delivery is not in PANE_KINDS")
+    end
+
     it "has no held key when there is no stored reason or the stop is hidden" do
       create
       asks << ask
@@ -2247,6 +2267,42 @@ RSpec.describe Workspace::WorkflowStatus do
       end
     end
 
+    describe "fan_out siblings in panes of their own" do
+      before do
+        store.create({
+          "workflow" => "ci", "title" => "CI", "workspace" => "app", "project" => "app", "worktree" => "/src/app", "task" => "t1",
+          "inputs" => {}, "state" => "running", "created_at" => "2026-10-04T12:00:00Z", "started_at" => "2026-10-04T12:00:00Z", "ended_at" => nil,
+          "current" => "lint", "pane" => "%5", "loops" => {}, "artifacts_dir" => "/src/app/.workflow/wr",
+          "definition" => {"steps" => [{"id" => "lint", "title" => "Lint", "group" => "checks"}, {"id" => "spec", "title" => "Spec", "group" => "checks"}]},
+          "steps" => {"lint" => {"state" => "running", "pane" => "%5", "attempts" => [{"n" => 1, "started_at" => "2026-10-04T12:30:00Z"}]},
+                      "spec" => {"state" => "running", "pane" => "%6", "attempts" => [{"n" => 1, "started_at" => "2026-10-04T12:30:00Z"}]}}
+        })
+        panes.bind(workspace: "app", pane: "%5", run_id: "wr_1", step: "lint")
+        panes.bind(workspace: "app", pane: "%6", run_id: "wr_1", step: "spec")
+        snapshot["panes"] << {"pane_id" => "%6", "kind" => "claude", "state" => "working"}
+      end
+
+      def codes
+        steps = status.run("wr_1", asks: false)["runs"].first["steps"]
+        steps.to_h { |each| [each["id"], each.dig("reason", "code")] }
+      end
+
+      it "reads each sibling's own pane as gone, not the pane of the one bound first" do
+        panes.stale << "%6"
+        expect(codes).to eq("lint" => nil, "spec" => "pane_gone")
+
+        panes.stale.replace(["%5"])
+        expect(codes).to eq("lint" => "pane_gone", "spec" => nil)
+      end
+
+      it "marks pane_unread on a working sibling with no pane bound for it" do
+        panes.unbind("wr_1", step: "spec")
+        steps = status.run("wr_1", asks: false)["runs"].first["steps"]
+
+        expect(steps.map { |each| each["pane_unread"] }).to eq([nil, true])
+      end
+    end
+
     it "marks no pane_unread for a run parked before its first step, which has no pane to read, and marks a recorded pane that gave no row" do
       create(state: "waiting", step_state: "waiting", pane: nil, bound: false, reason: stored,
         parked: {"pane" => nil, "from" => "plan", "requested_at" => "2026-10-04T12:30:00Z", "expires_at" => "2026-10-04T13:30:00Z"})
@@ -2257,10 +2313,22 @@ RSpec.describe Workspace::WorkflowStatus do
     end
 
     it "does not repeat a stored waiting_you as details.held under the same stop shown" do
-      create(reason: {"code" => "waiting_you", "since" => "2026-10-04T12:00:00Z", "details" => {"kind" => "gate", "step" => "plan"}})
-      asks << ask
+      create(reason: {"code" => "waiting_you", "since" => "2026-10-04T12:00:00Z", "details" => {"kind" => "delivery", "step" => "plan"}})
+      edit_run(store, "wr_1") { |run| run["steps"]["plan"]["attempts"].last["delivery"] = "delivering" }
+      snapshot["panes"].first["state"] = "idle"
 
+      expect(current["reason"]["details"]).to include("kind" => "delivery", "attempt" => 2)
       expect(current["reason"]["details"]).not_to have_key("held")
+    end
+
+    %w[dispatch review delivery gate].each do |kind|
+      it "keeps a stored waiting_you of kind #{kind} as details.held under a prompt, which is another stop" do
+        other = {"code" => "waiting_you", "since" => "2026-10-04T12:00:00Z", "details" => {"kind" => kind, "step" => "plan"}}
+        create(reason: other)
+        snapshot["panes"].first.merge!("state" => "waiting", "waiting_since" => "2026-10-04T12:50:00Z", "waiting_message" => "ok?")
+
+        expect(current["reason"]["details"]).to include("kind" => "prompt", "held" => other)
+      end
     end
 
     it "keeps one read's asks: false for that read when another thread reads with asks meanwhile" do

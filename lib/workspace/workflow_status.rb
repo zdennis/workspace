@@ -80,6 +80,10 @@ module Workspace
     # Seconds a fresh turn_ended_incomplete stays hidden: a task that settled just before Stop restarts the turn on its own.
     INCOMPLETE_GRACE = 10
 
+    # Every kind of `waiting_you` read from outside the run file when status is read (the pane's dialog, a lost line, an
+    # open question) and not stored on the run. {#live_wait} builds each of them and takes no kind missing here.
+    PANE_KINDS = %w[prompt permission delivery ask].freeze
+
     # @param store [Workspace::WorkflowRunStore]
     # @param panes [Workspace::WorkflowPanes] says whether a run's pane is still there
     # @param snapshot_client [Workspace::AgentSnapshotClient] reads each pane's state from the daemon
@@ -375,6 +379,8 @@ module Workspace
       end
       reason = finished ? nil : reason_for(run, working, pane, shown, warnings, review_pane: review_pane)
       reason = with_gate_file(run, reason, warnings) if reason
+      # A sibling at work with no pane bound for it: no pane says how it does.
+      read ||= working && reason.nil? && !pane_alive?(run, scoped)
       current = {"step" => run.current, "attempt" => state.last_attempt&.n, "state" => state.state,
                  "reason" => shown_reason(run, reason, review_pane || pane),
                  "flags" => finished ? [] : flags(run, state, reason, shown)}.merge(parked_row(run, pane)).merge(proofs_row(state)).merge(status_report_row(state)).merge((read && shown.nil?) ? {"pane_unread" => true} : {})
@@ -390,6 +396,12 @@ module Workspace
 
     def pane_alive?(run, scoped)
       (scoped && !WorkflowRun.pane_free?(run.to_h, run.current)) ? @panes.alive?(run.id, step: run.current) : @panes.alive?(run.id)
+    end
+
+    # Whether the pane of a working step is gone: a sibling's own when one is bound for it, else the run's.
+    def author_pane_gone?(run)
+      scoped = WorkflowRun.step_scoped?(run.to_h, run.current)
+      (scoped && bound_pane(run, scoped)) ? !pane_alive?(run, scoped) : !@panes.alive?(run.id)
     end
 
     # The live reading of each fan_out sibling that is under way (not `pending`, and not `passed` unless it waits at a gate or holds a reason), by step id: the same
@@ -716,7 +728,7 @@ module Workspace
       # A live round has no stored reason (`round_live?`), so there is nothing to fall back to when the pane shows nothing.
       return review_prompt(run, review_pane, shown, warnings) if review_pane
       return stored unless working
-      unless @panes.alive?(run.id)
+      if author_pane_gone?(run)
         return with_held({"code" => "pane_gone", "since" => stored&.fetch("since", nil) || run.steps.fetch(run.current).last_attempt&.started_at,
                           "details" => {"step" => run.current, "pane" => pane, "workspace" => run.workspace}}, hide_while_working(stored, shown))
       end
@@ -725,10 +737,15 @@ module Workspace
       with_held(shows, hide_while_working(stored, shown))
     end
 
-    # A shown reason over a stored stop keeps the stop as `details.held`, as a paused run does.
+    # A shown reason over a stored stop keeps the stop as `details.held`, as a paused run does; a stored `waiting_you`
+    # is left out only when the one shown is the same stop, of the same kind.
     def with_held(shows, held)
-      return shows if held.nil? || (held["code"] == "waiting_you" && shows["code"] == "waiting_you")
+      return shows if held.nil? || same_wait?(shows, held)
       shows.merge("details" => (shows["details"] || {}).merge("held" => held))
+    end
+
+    def same_wait?(shows, held)
+      [shows, held].all? { |each| each["code"] == "waiting_you" } && shows.dig("details", "kind") == held.dig("details", "kind")
     end
 
     # A pause comes before every other reason, a gate's `waiting_you` too; what it holds back shows as `details.held`.
@@ -789,8 +806,13 @@ module Workspace
     def lost_delivery(run, pane, shown)
       attempt = run.steps.fetch(run.current).last_attempt&.to_h
       return nil unless WorkflowEngine.delivery(attempt, @clock.call) == :unknown && WorkflowPanes.turn_over?(shown, @clock.call)
-      {"code" => "waiting_you", "since" => attempt["started_at"],
-       "details" => {"kind" => "delivery", "step" => run.current, "attempt" => attempt["n"], "pane" => pane, "workspace" => run.workspace}}
+      live_wait("delivery", attempt["started_at"], "step" => run.current, "attempt" => attempt["n"], "pane" => pane, "workspace" => run.workspace)
+    end
+
+    # The one builder of a `waiting_you` that is not stored: its kind must be one of {PANE_KINDS}, which readers go by.
+    def live_wait(kind, since, details)
+      raise ArgumentError, "#{kind} is not in PANE_KINDS" unless PANE_KINDS.include?(kind)
+      {"code" => "waiting_you", "since" => since, "details" => {"kind" => kind}.merge(details)}
     end
 
     # What a live round's review pane shows: a permission prompt, or an open question asked from that pane, holds the
@@ -803,24 +825,21 @@ module Workspace
     def waiting_on_person(run, pane, shown, warnings)
       if shown && shown["state"] == "waiting"
         return permission_wait(run, pane, shown) if shown["waiting_reason"] == "waiting_permission"
-        return {"code" => "waiting_you", "since" => shown["waiting_since"],
-                "details" => {"kind" => "prompt", "step" => run.current, "pane" => pane, "message" => shown["waiting_message"]}}
+        return live_wait("prompt", shown["waiting_since"], "step" => run.current, "pane" => pane, "message" => shown["waiting_message"])
       end
       # Only a question asked from the run's pane: another pane's question does not hold this run.
       ask = open_asks(run.workspace, warnings).find { |each| each["pane"] == pane }
       return nil unless ask
-      {"code" => "waiting_you", "since" => ask["asked_at"],
-       "details" => {"kind" => "ask", "step" => run.current, "ask" => ask["id"], "question" => ask["question"]}}
+      live_wait("ask", ask["asked_at"], "step" => run.current, "ask" => ask["id"], "question" => ask["question"])
     end
 
     # A wait a permission request opened: `kind` `permission`, with the tool and a one-line summary of the oldest such
     # wait (the pane row's own `waiting_tool` and `waiting_input` when its `waits` do not name it).
     def permission_wait(run, pane, shown)
       wait = Array(shown["waits"]).select { |each| each["permission"] }.min_by { |each| each["since"].to_s }
-      {"code" => "waiting_you", "since" => shown["waiting_since"],
-       "details" => {"kind" => "permission", "reason" => "waiting_permission", "step" => run.current, "pane" => pane,
-                     "message" => shown["waiting_message"], "tool" => wait ? wait["tool"] : shown["waiting_tool"],
-                     "summary" => wait ? wait["input"] : shown["waiting_input"]}}
+      live_wait("permission", shown["waiting_since"], "reason" => "waiting_permission", "step" => run.current, "pane" => pane,
+        "message" => shown["waiting_message"], "tool" => wait ? wait["tool"] : shown["waiting_tool"],
+        "summary" => wait ? wait["input"] : shown["waiting_input"])
     end
 
     def pane_state(workspace, pane, warnings)

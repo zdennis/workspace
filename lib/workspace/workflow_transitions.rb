@@ -852,7 +852,8 @@ module Workspace
     # @param run [Hash{String=>Object}] a stored run
     # @param now [Time]
     # @return [Hash, nil] nil when no retry applies; else :state (`:due`, `:waiting` for the backoff, `:exhausted`),
-    #   :retries (done), :limit, :wait (seconds left), :code
+    #   :retries (done), :limit, :wait (seconds left), :code, and, unless exhausted, :due (ISO time: the attempt's end
+    #   plus its backoff)
     def self.redelivery(run, now)
       limit = WorkflowDefinition.redeliver(run["definition"])
       # A fan_out sibling waits on its own while the others keep the run `running`: its own step's state says so below.
@@ -869,7 +870,9 @@ module Workspace
       retries = last["redelivery"].is_a?(Integer) ? last["redelivery"] : 0
       info = {retries: retries, limit: limit, code: details["error"]}
       return info.merge(state: :exhausted, wait: 0) if retries >= limit
-      wait = Time.iso8601(last["ended_at"].to_s) + redeliver_backoff(retries, details["error"]) - now
+      due = Time.iso8601(last["ended_at"].to_s) + redeliver_backoff(retries, details["error"])
+      wait = due - now
+      info[:due] = due.utc.iso8601
       (wait > 0) ? info.merge(state: :waiting, wait: wait.ceil) : info.merge(state: :due, wait: 0)
     rescue ArgumentError, TypeError, NoMethodError
       nil
