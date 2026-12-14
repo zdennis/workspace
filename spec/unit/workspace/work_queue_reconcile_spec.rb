@@ -54,6 +54,22 @@ RSpec.describe Workspace::WorkQueueReconcile do
     end
   end
 
+  describe "#taken_row" do
+    let(:lock_holder) { double("lock_holder") }
+
+    def taken(**item)
+      row = reconcile.taken_row({"id" => "aaaa1111", "kind" => "workflow", "reason" => nil}.merge(item.transform_keys(&:to_s)), "api-w")
+      [*row.values_at("outcome", "reason", "run_id"), row["next_actions"].map { |action| [action["action"], *action["args"]] }]
+    end
+
+    it "says how the item another pass took stands, without reading its run" do
+      expect(taken(state: "starting")).to eq(["unchanged", "starting", nil, [["work-queue status", "--name", "api-w"]]])
+      expect(taken(state: "active", result: {"run_id" => "r1"})).to eq(["active", nil, "r1", [["workflow status", "r1"]]])
+      expect(taken(state: "held", reason: "gate", result: {"run_id" => "r1"})).to eq(["held", "gate", "r1", [["workflow approve", "r1"]]])
+      expect(taken(state: "active")).to eq(["active", nil, nil, []])
+    end
+  end
+
   describe "#own_start_time" do
     let(:lock_holder) { double("lock_holder", start_time: "Fri Dec 11 09:00:00 2026") }
 

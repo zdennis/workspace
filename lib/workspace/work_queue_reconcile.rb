@@ -105,6 +105,18 @@ module Workspace
       active_row(item, id)
     end
 
+    # The row for an item another pass made current while this one had the queue's lock free. It changes nothing: the
+    # next pass reconciles the item.
+    #
+    # @param item [Hash] the current item
+    # @param name [String] the queue's name, for the row's next actions
+    # @return [Hash]
+    def taken_row(item, name)
+      return starting_row(item, name) if item["state"] == "starting"
+      run_id = item.dig("result", "run_id")
+      row(item["state"], item, reason: item["reason"], run_id: run_id, next_actions: run_id ? [WorkQueueItem.run_action(item)] : [])
+    end
+
     # Finds the run a claimed start made, by the `(claim TOKEN)` mark in the run's note.
     #
     # @param item [Hash] the claimed item
