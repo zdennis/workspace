@@ -2197,8 +2197,8 @@ module Workspace
     WORK_QUEUE = {
       "add" => {
         usage: [
-          "work-queue add workflow ID [--ref REF] [--prompt TEXT] [--input K=V]... [OPTIONS]",
-          "work-queue add go ARG [--text] [--workflow ID] [--input K=V]... [OPTIONS]",
+          "work-queue add workflow ID [--ref REF] [--prompt TEXT] [--input K=V]... [--needs ID[:completed|:merged]]... [OPTIONS]",
+          "work-queue add go ARG [--text] [--workflow ID] [--input K=V]... [--needs ID[:completed|:merged]]... [OPTIONS]",
           "work-queue add (--from PATH | --from-run RUN) [--retry-failed] [--dry-run] [--headless] [--on-fail MODE] [--worktree [--base REF]] [--name WORKSPACE | --project [NAME] [--target WS]] [--json]"
         ],
         summary: "Add an item, or the tasks of a task list, to a workspace's or project's queue",
@@ -2215,14 +2215,18 @@ module Workspace
           "own (a --ref or go ARG that names a ticket, pull request or branch keeps that one's branch). A new branch starts",
           "from origin's default branch as it is then, or from --base. The worktree stays when the item ends, until",
           "`workspace finish`, `prune` or `kill` removes it.",
-          "With --from or --from-run it queues the tasks of a task list (a JSON file), each after the tasks it needs.",
+          "With --from or --from-run it queues the tasks of a task list (a JSON file). Each waits for the tasks it needs.",
           "The whole list is checked first: any problem queues nothing, prints every problem and exits 1, with",
           "--dry-run too. --from-run reads the `tasks.json` a step of the run wrote, also after its worktree is gone,",
           "and refuses one the run does not stand by. A task already queued or done is left alone, so the same add can",
           "be repeated; one that ended without succeeding is named, and queued again only with --retry-failed.",
           "--headless, --on-fail, --worktree, --base and --target apply to every task; the other item flags can't be used",
           "with a list.",
-          "The format and the refusals are under \"Task lists\" in docs/README.work-queue.md."
+          "--needs ID[:completed|:merged] holds the item back until the queued or finished item ID has succeeded",
+          "(`completed`, the default) or its commit is also on the default branch (`merged`). Give it more than once",
+          "for more needs. A need that has already failed or was removed is warned about at once; the item stays queued",
+          "and does not start. A task list gives each task's needs itself, so --needs can't be used with one.",
+          "See \"Items that need others\" and \"Task lists\" in docs/README.work-queue.md."
         ],
         options: [NAME_OPT,
           ["--project NAME", "The project's own queue (NAME, a member workspace or a path; bare: the project of the current workspace)"],
@@ -2239,6 +2243,7 @@ module Workspace
           ["--ref REF", "workflow: the ticket, pull request or branch to start from"],
           ["--prompt TEXT", "workflow: the task text"],
           ["--input K=V", "A workflow input (repeatable)"],
+          ["--needs SPEC", "SPEC is ID, ID:completed or ID:merged: start the item only after that queued or finished item has succeeded (completed, the default) or is also on the default branch (merged); repeatable; not with a task list"],
           ["--text", "go: ARG is free text, not a ticket, pull request or branch"],
           ["--workflow ID", "go: the workflow to run instead of the one config picks"],
           ["--from PATH", "Queue the tasks of this task list file, all or none"],
@@ -2300,14 +2305,35 @@ module Workspace
           ["workspace work-queue active --json", "one JSON document, for a script"]
         ]
       },
+      "graph" => {
+        usage: ["work-queue graph [--name WORKSPACE | --project [NAME]] [--json]"],
+        summary: "Draw the queue's items with what each needs",
+        about: [
+          "One line per item, the queued ones in queue order; an item another needs that has finished or is gone from the",
+          "queue comes first, once. Under an item, one line for each need. `✓` succeeded, `▶` running, `◆` waiting (a queued",
+          "item waiting for a need is `need_waiting`, or `need_failed` when the need ended without succeeding), `·` queued",
+          "and ready, `✗` ended without succeeding or removed. A need on `merged` says it must be on the default branch,",
+          "with the short commit while it is not there. Read only, and it does not look at git, so a merged need not",
+          "recorded as met reads as not there yet. --project draws the project's own queue.",
+          "--json gives `nodes` (id, title, state, mark) and `edges` (from, to, until, state, met, commit): `from` is the",
+          "item that waits. A history that can't be read makes the needs that depend on it `unknown`."
+        ],
+        options: [NAME_OPT, WQ_PROJECT_OPT, JSON_OPT],
+        examples: [
+          ["workspace work-queue graph", "the items of this workspace's queue and their needs"],
+          ["workspace work-queue graph --project", "the project's own queue"],
+          ["workspace work-queue graph --json", "one JSON document of nodes and edges"]
+        ]
+      },
       "rm" => {
-        usage: ["work-queue rm ITEM... [--name WORKSPACE] [--json]"],
+        usage: ["work-queue rm ITEM... [--name WORKSPACE | --project [NAME]] [--json]"],
         summary: "Remove queued items",
         about: [WQ_ID, "All or none: a name that matches no item, or two, removes nothing. The running item refuses with item_active; use `work-queue cancel`."],
-        options: [NAME_OPT, JSON_OPT],
+        options: [NAME_OPT, WQ_PROJECT_OPT_ACTION, JSON_OPT],
         examples: [
           ["workspace work-queue rm 3fa9", "drop one queued item"],
           ["workspace work-queue rm 3fa9 b71c", "drop two at once"],
+          ["workspace work-queue rm 3fa9 --project api", "drop one from the project's own queue"],
           ["workspace work-queue rm 3fa9 --json", "for a script: one result row per item removed"]
         ]
       },

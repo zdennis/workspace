@@ -202,6 +202,9 @@ require_relative "workspace/hang_guard_counter"
 require_relative "workspace/work_queue_history"
 require_relative "workspace/start_queue_adapter"
 require_relative "workspace/work_queue_item"
+require_relative "workspace/work_queue_needs"
+require_relative "workspace/work_queue_graph"
+require_relative "workspace/work_queue_merged_check"
 require_relative "workspace/work_queue_store"
 require_relative "workspace/work_queue_task_list"
 require_relative "workspace/work_queue_task_list_source"
@@ -211,6 +214,7 @@ require_relative "workspace/work_reader"
 require_relative "workspace/work_queue_limits"
 require_relative "workspace/work_queue_starters"
 require_relative "workspace/work_queue_worktree"
+require_relative "workspace/work_queue_rounds"
 require_relative "workspace/work_queue_advance"
 require_relative "workspace/work_queue_branch_check"
 require_relative "workspace/work_queue_project_advance"
@@ -1534,7 +1538,8 @@ module Workspace
           delivery: nil, checkout: nil, branch: nil)
       end
       WorkReader.new(status: status, goal_reader_for: goal_reader_for, queue_store_for: work_queue_store_for,
-        run_store: workflow_store, socket_block: TmuxSocketBlock.new(tmux: tmux), project_of: project_of, marks: marks)
+        run_store: workflow_store, socket_block: TmuxSocketBlock.new(tmux: tmux), project_of: project_of, marks: marks,
+        queue_history_for: work_queue_history_for)
     end
     # The branch is the active task's, as `goal show` reads it, else the checkout's.
     goal_watch_factory = lambda do |workspace:, monitor:|
@@ -1676,13 +1681,15 @@ module Workspace
     end
     work_queue_look = WorkQueueLook.new(run_store: workflow_store, status: workflow_status, needs_me: workflow_needs_me,
       engine: workflow_engine, branch_check: WorkQueueBranchCheck.new(git: git, guard: workflow_guard), daemon_running: config.method(:agent_running?), default_stall: sweep_default_stall, downtime: workflow_downtime)
+    work_queue_merged_check = WorkQueueMergedCheck.new(git: git)
     work_queue_advance = WorkQueueAdvance.new(store_factory: work_queue_store_for, run_store: workflow_store, starters: work_queue_starters.to_h,
-      worktrees: work_queue_worktree, lock_holder: lock_holder, status: workflow_status, look: work_queue_look, branch_of: git.method(:head_name))
+      worktrees: work_queue_worktree, lock_holder: lock_holder, status: workflow_status, look: work_queue_look, branch_of: git.method(:head_name),
+      merged_check: work_queue_merged_check)
     work_queue_project_advance = WorkQueueProjectAdvance.new(store_factory: project_work_queue_store_for, run_store: workflow_store,
       starters: work_queue_starters.to_h, worktrees: work_queue_worktree, lock_holder: lock_holder, status: workflow_status, look: work_queue_look, catalog: project_catalog,
       lock_namespace: lock_namespace, workflow_catalog: workflow_catalog, agent_running: config.method(:agent_running?),
       here: ->(member) { Commands::WorkflowStart::Here.new(workspace: member.workspace, path: member.path, caller_pane: nil) },
-      branch_of: git.method(:head_name))
+      branch_of: git.method(:head_name), merged_check: work_queue_merged_check)
     work_queue_command = Commands::WorkQueue.new(store_factory: work_queue_store_for, history_factory: work_queue_history_for, advance: work_queue_advance,
       project_advance: work_queue_project_advance, project_store_factory: project_work_queue_store_for,
       task_lists: WorkQueueTaskListSource.new(catalog: workflow_catalog, workflow_project: workflow_project, run_store: workflow_store, evidence: workflow_evidence),

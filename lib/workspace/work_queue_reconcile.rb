@@ -82,7 +82,7 @@ module Workspace
       id = run.id
       case run.state
       when "completed"
-        queue.finish(item["id"], outcome: "succeeded")
+        queue.finish(item["id"], outcome: "succeeded", commit: final_commit(run))
         return row("succeeded", item, run_id: id)
       when "failed", "cancelled"
         queue.finish(item["id"], outcome: run.state, reason: run.state, error: failure_text(run))
@@ -103,6 +103,18 @@ module Workspace
       return held_by(queue, item, id, decision, name) if decision.hold?
       queue.unhold(item["id"])
       active_row(item, id)
+    end
+
+    # The row for an item another pass made current while this one had the queue's lock free. It changes nothing: the
+    # next pass reconciles the item.
+    #
+    # @param item [Hash] the current item
+    # @param name [String] the queue's name, for the row's next actions
+    # @return [Hash]
+    def taken_row(item, name)
+      return starting_row(item, name) if item["state"] == "starting"
+      run_id = item.dig("result", "run_id")
+      row(item["state"], item, reason: item["reason"], run_id: run_id, next_actions: run_id ? [WorkQueueItem.run_action(item)] : [])
     end
 
     # Finds the run a claimed start made, by the `(claim TOKEN)` mark in the run's note.
@@ -152,6 +164,16 @@ module Workspace
       @run_store.run(id)
     rescue Workspace::Error => e
       raise unless e.code == "unknown_run"
+      nil
+    end
+
+    # The `head.after` of the run's attempt with the latest `ended_at`, across all steps. Nil when that attempt has none,
+    # or when any attempt's time can't be read: an earlier commit may be on main while later work is not.
+    def final_commit(run)
+      last = run.steps.values.flat_map(&:attempts).max_by { |attempt| Time.iso8601(attempt.ended_at.to_s) }
+      after = last&.head.is_a?(Hash) ? last.head["after"] : nil
+      after if after.is_a?(String) && after.match?(/\A\h{40,64}\z/)
+    rescue ArgumentError
       nil
     end
 

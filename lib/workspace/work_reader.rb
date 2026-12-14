@@ -11,7 +11,8 @@ module Workspace
     #
     # @!attribute items [Array<Hash>] the workspace's items as {WorkItems#items} gives them
     # @!attribute skipped [Array<String>] the sources that could not be read, among `runs`, `goal`, `queue`,
-    #   `tmux`, `project` and `marks` (the run marks); empty when all were read
+    #   `tmux`, `project`, `marks` (the run marks) and `queue_history` (read only for a queued item with needs; its items
+    #   are still listed, without a verdict on their needs); empty when all were read
     Result = Struct.new(:items, :skipped, keyword_init: true)
 
     # Gives {GoalReader} a workspace's panes from its agent daemon's socket, for a caller that is not the
@@ -39,13 +40,16 @@ module Workspace
     # @param goal_reader_for [#call] given the workspace, gives its {GoalReader} (`#read(runs:)`); the CLI builds
     #   it over a {DaemonMonitor}, the daemon over its own monitor
     # @param queue_store_for [#call] given the workspace, gives its {WorkQueueStore} (`#snapshot`)
+    # @param queue_history_for [#call, nil] given the workspace, gives its {WorkQueueHistory} (`#entries`); read only when a
+    #   queued item has needs. nil leaves such an item without a verdict
     # @param run_store [#going] {WorkflowRunStore}: the going runs, whose definitions give the run marks
     # @param socket_block [#for] {TmuxSocketBlock}
     # @param project_of [#call, nil] given the workspace, gives its project's name (or nil); nil names no project
     # @param items [#items] {WorkItems}
     # @param marks [Boolean] when false, no run marks (dots, loops) are built and the going runs are not read for
     #   them; the daemon's `work_changed` watch compares only state and reason code
-    def initialize(status:, goal_reader_for:, queue_store_for:, run_store:, socket_block:, project_of: nil, items: WorkItems.new, marks: true)
+    def initialize(status:, goal_reader_for:, queue_store_for:, run_store:, socket_block:, project_of: nil, items: WorkItems.new, marks: true, queue_history_for: nil)
+      @queue_history_for = queue_history_for
       @status = status
       @goal_reader_for = goal_reader_for
       @queue_store_for = queue_store_for
@@ -105,11 +109,23 @@ module Workspace
       queue = guarded("queue") { Array(@queue_store_for.call(workspace).snapshot["items"]) }
       tmux = guarded("tmux") { @socket_block.for(workspace) }
       project = guarded("project") { @project_of&.call(workspace) }
-      failed += [goal, queue, tmux, project].filter_map(&:failed)
+      history = needs_history(workspace, queue)
+      failed += [goal, queue, tmux, project, history].filter_map(&:failed)
       marks = marks(stored.value || [])
       built = @items.items(workspace: workspace, project: project.value, tmux: tmux.value || {}, runs: rows.value || [], goal: goal.value,
-        queue_items: queue.value || [], dots: marks[:dots], loops: marks[:loops], listed_runs: listed)
+        queue_items: queue.value || [], needs: needs_for(queue, history), dots: marks[:dots], loops: marks[:loops], listed_runs: listed)
       Result.new(items: built, skipped: failed)
+    end
+
+    # The history is read after the queue, so an item that finishes in between is in at least one of them.
+    def needs_history(workspace, queue)
+      return Read.new(nil, nil) unless @queue_history_for && Array(queue.value).any? { |item| item["state"] == "queued" && item["needs"].to_a.any? }
+      guarded("queue_history") { @queue_history_for.call(workspace).entries(prune: false) }
+    end
+
+    def needs_for(queue, history)
+      return nil if queue.failed || history.failed || history.value.nil?
+      WorkQueueNeeds.new(items: queue.value, finished: -> { history.value })
     end
 
     def marks(stored)

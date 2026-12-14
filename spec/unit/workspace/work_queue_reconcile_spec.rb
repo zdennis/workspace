@@ -54,6 +54,22 @@ RSpec.describe Workspace::WorkQueueReconcile do
     end
   end
 
+  describe "#taken_row" do
+    let(:lock_holder) { double("lock_holder") }
+
+    def taken(**item)
+      row = reconcile.taken_row({"id" => "aaaa1111", "kind" => "workflow", "reason" => nil}.merge(item.transform_keys(&:to_s)), "api-w")
+      [*row.values_at("outcome", "reason", "run_id"), row["next_actions"].map { |action| [action["action"], *action["args"]] }]
+    end
+
+    it "says how the item another pass took stands, without reading its run" do
+      expect(taken(state: "starting")).to eq(["unchanged", "starting", nil, [["work-queue status", "--name", "api-w"]]])
+      expect(taken(state: "active", result: {"run_id" => "r1"})).to eq(["active", nil, "r1", [["workflow status", "r1"]]])
+      expect(taken(state: "held", reason: "gate", result: {"run_id" => "r1"})).to eq(["held", "gate", "r1", [["workflow approve", "r1"]]])
+      expect(taken(state: "active")).to eq(["active", nil, nil, []])
+    end
+  end
+
   describe "#own_start_time" do
     let(:lock_holder) { double("lock_holder", start_time: "Fri Dec 11 09:00:00 2026") }
 
@@ -210,6 +226,48 @@ RSpec.describe Workspace::WorkQueueReconcile do
     def check(seen = nil) = store.transaction { |queue| reconcile.check_run(queue, queue.current, "api-w", seen: seen) }
 
     def argv(row) = row["next_actions"].map { |each| [each["action"], *each["args"]] }
+
+    describe "the final commit of a succeeded run" do
+      let(:sha1) { "a" * 40 }
+      let(:sha2) { "b" * 40 }
+
+      def attempt(n, ended, after) = {"n" => n, "started_at" => "2026-12-14T09:00:00Z", "ended_at" => ended, "head" => {"before" => "c" * 40, "after" => after}}
+
+      def finish_run(steps, state: "completed")
+        a_run(state: state, steps: steps)
+        check
+        history_entry
+      end
+
+      def history_entry = store.history.entries.last
+
+      it "is the head.after of the attempt that ended last, across steps" do
+        steps = {"s1" => {"state" => "passed", "attempts" => [attempt(1, "2026-12-14T10:00:00Z", sha2)]},
+                 "s2" => {"state" => "passed", "attempts" => [attempt(1, "2026-12-14T09:30:00Z", sha1)]}}
+        expect(finish_run(steps)["commit"]).to eq(sha2)
+      end
+
+      it "is left out when the last attempt has no head.after" do
+        steps = {"s1" => {"state" => "passed", "attempts" => [attempt(1, "2026-12-14T09:30:00Z", sha1)]},
+                 "s2" => {"state" => "passed", "attempts" => [attempt(1, "2026-12-14T10:00:00Z", nil)]}}
+        expect(finish_run(steps)).not_to have_key("commit")
+      end
+
+      it "is left out when an attempt's time can't be read" do
+        steps = {"s1" => {"state" => "passed", "attempts" => [attempt(1, "later", sha1), attempt(2, "2026-12-14T10:00:00Z", sha2)]}}
+        expect(finish_run(steps)).not_to have_key("commit")
+      end
+
+      it "is left out when an attempt has no end time" do
+        steps = {"s1" => {"state" => "passed", "attempts" => [attempt(1, nil, sha1), attempt(2, "2026-12-14T10:00:00Z", sha2)]}}
+        expect(finish_run(steps)).not_to have_key("commit")
+      end
+
+      it "is not recorded for a failed run" do
+        steps = {"s1" => {"state" => "failed", "attempts" => [attempt(1, "2026-12-14T10:00:00Z", sha1)]}}
+        expect(finish_run(steps, state: "failed")).not_to have_key("commit")
+      end
+    end
 
     it "holds a run whose own step waits at a gate with no look, an unknown one and one out of date, without pausing" do
       looks = {none: -> {}, unknown: -> { seen(:unknown) }, stale: -> { seen(:going).with(fingerprint: ["other"]) }}

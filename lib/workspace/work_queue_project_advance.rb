@@ -1,12 +1,14 @@
 require "json"
 require_relative "work_queue_reconcile"
 require_relative "work_queue_limits"
+require_relative "work_queue_rounds"
 
 module Workspace
   # One pass of a project's work queue: like {WorkQueueAdvance} over the project's own store
   # (`Config#project_work_queue_path`), but a claimed item starts in the first member of the
   # project that can take it — no going run, no conflicting `uses:` lock, a daemon that
-  # answers — instead of in one fixed workspace. A start is claimed under the store's lock, run
+  # answers — instead of in one fixed workspace. The item is the first one whose needs are met, chosen in the
+  # same {WorkQueueRounds}. A start is claimed under the store's lock, run
   # outside it, and recorded under it again, so two passes never start the same item. Rows carry
   # a `workspace` key naming where an item landed (nil on the rows that name no destination); an item
   # with `worktree` runs in the workspace its row's `checkout` names, started from that member.
@@ -29,9 +31,11 @@ module Workspace
     # @param branch_of [#call, nil] checkout path to the branch checked out there (`HEAD` when detached) or nil;
     #   read from the picked member's checkout just before a starter runs and recorded as the item's
     #   `start_branch`, except for an item with `worktree`. Nil records none.
+    # @param merged_check [WorkQueueMergedCheck, nil] finds the commits on the default branch for a need that asks for the
+    #   merge, asked in the project's path with the queue's lock free; with nil such a need is never met
     # @param clock [#now]
     def initialize(store_factory:, run_store:, starters:, worktrees:, lock_holder:, status:, look:, catalog:, lock_namespace:,
-      workflow_catalog:, agent_running:, here:, lock_names: nil, branch_of: nil, clock: Time)
+      workflow_catalog:, agent_running:, here:, lock_names: nil, branch_of: nil, merged_check: nil, clock: Time)
       @branch_of = branch_of
       @look = look
       @store_factory = store_factory
@@ -51,25 +55,34 @@ module Workspace
         # `work-queue skip` takes no project's queue; a cancelled run ends its item on the next pass.
         give_up: ->(item, _name) { NextAction.build("workflow cancel", item.dig("result", "run_id")) })
       @limits = WorkQueueLimits.new(run_store: run_store)
+      @rounds = WorkQueueRounds.new(check: merged_check)
       @clock = clock
     end
 
     # Runs one pass. The current item is reconciled whatever the toggle or pause; only a new start
     # is refused (`disabled`, `paused`, `empty`) or left queued when no member can take it
-    # (`no_destination`, the queue not paused — a member may qualify by the next pass).
+    # (`no_destination`, the queue not paused — a member may qualify by the next pass). An item whose needs are met
+    # but that has no free member ends the pass. When no item's needs are met, the first one that waits has the row
+    # `unchanged` with the reason `need_waiting` or `need_failed`, and the queue is not paused either. Only items
+    # that may start in one of +members+ are looked at.
     #
     # @param project [ProjectCatalog::Project] the project whose queue runs
     # @param members [Array<ProjectCatalog::Member>] where an item may start, in pick order
     # @return [Array<Hash>] rows of `"outcome"`, `"id"`, `"kind"`, `"workspace"`, `"reason"`,
-    #   `"run_id"` and `"next_actions"`, and `"checkout"` once the item has one of its own
+    #   `"run_id"` and `"next_actions"`, and `"checkout"` once the item has one of its own; the row of an item that
+    #   waits for its needs also has `"blocked_by"` and `"problem"` ({WorkQueueRounds::Round#waiting_fields})
     # @raise [Workspace::Error] when the queue or a run file can't be read
     def call(project:, members:)
       store = @store_factory.call(project.name)
       rows = []
       picked = nil
       seen = @look.call(store)
-      claimed = store.transaction do |queue|
-        @reconcile.reconcile(queue, project.name, rows, seen: seen)
+      claimed = @rounds.call(store, path: project.path) do |queue, round|
+        if round.first?
+          @reconcile.reconcile(queue, project.name, rows, seen: seen)
+        elsif queue.current
+          rows << @reconcile.taken_row(queue.current, project.name)
+        end
         next nil if queue.current
         @limits.settle(queue)
         refusal = refusal(queue, project)
@@ -77,22 +90,21 @@ module Workspace
           rows << refusal
           next nil
         end
-        candidate = queue.items.find { |item| item["state"] == "queued" && claimable?(item, members) }
-        if candidate
-          destination = destination_for(candidate, project, members, queue.items + rows + store.history.entries(prune: false))
-          if destination
-            item = queue.claim_next(claimed_by: {"pid" => Process.pid, "started" => @reconcile.own_start_time},
-              where: ->(each) { each["id"] == candidate["id"] })
-            picked = destination
-            item && JSON.parse(JSON.generate(item))
-          else
-            rows << row("unchanged", candidate, reason: "no_destination")
-            nil
-          end
-        else
-          rows << row("unchanged", queue.items.find { |each| each["state"] == "queued" }, reason: "no_destination")
-          nil
+        queued = queue.items.select { |item| item["state"] == "queued" }
+        candidates = queued.select { |item| claimable?(item, members) }
+        if candidates.empty?
+          rows << row("unchanged", queued.first, reason: "no_destination")
+          next nil
         end
+        pick = round.pick(queue, candidates)
+        rows << row("unchanged", pick.waiting).merge(round.waiting_fields(pick)) if pick.waiting
+        next nil unless pick.item
+        picked = destination_for(pick.item, project, members, queue)
+        unless picked
+          rows << row("unchanged", pick.item, reason: "no_destination")
+          next nil
+        end
+        claim(queue, pick.item)
       end
       rows << start(store, claimed, project, picked) if claimed
       rows.map { |each| (each["outcome"] == "held" && each["reason"] == "parked") ? @reconcile.parked_row(each) : each }
@@ -100,6 +112,12 @@ module Workspace
     end
 
     private
+
+    def claim(queue, item)
+      claimed = queue.claim_next(claimed_by: {"pid" => Process.pid, "started" => @reconcile.own_start_time},
+        where: ->(each) { each["id"] == item["id"] })
+      claimed && JSON.parse(JSON.generate(claimed))
+    end
 
     # The member workspace an item is pinned to, or nil for one that may run anywhere
     # (no target, blank, or "any" — an item of a project queue has no own workspace).
@@ -116,10 +134,10 @@ module Workspace
     # The first member in pick order that has no going run, no lock the item's workflow needs,
     # and a daemon that answers; a pinned item only ever sees its own member. One read of the
     # project's lock store serves every candidate of the pick.
-    def destination_for(item, project, members, known)
+    def destination_for(item, project, members, queue)
       pinned = pinned_target(item)
       candidates = pinned ? members.select { |member| member.workspace == pinned } : members
-      candidates -= item_worktree_members(known, members) unless pinned || item["worktree"]
+      candidates -= item_worktree_members(queue, members) unless pinned || item["worktree"]
       names = lock_names_for(item, project)
       locks = names.empty? ? {} : lock_store(project).status
       candidates.find { |member| qualifies?(member, item, project, names, locks) }
@@ -127,11 +145,8 @@ module Workspace
 
     # The members that are a worktree made for an item of this queue. An item that runs in place and is
     # not pinned to one by name stays out of them, off the commits their item left.
-    #
-    # +known+ is the queue's items, this pass's rows and the history's entries: an item this pass finished
-    # reaches the history only after the transaction, so only its row names its checkout until then.
-    def item_worktree_members(known, members)
-      names = known.filter_map { |each| each.dig("checkout", "workspace") }
+    def item_worktree_members(queue, members)
+      names = (queue.items + queue.finished).filter_map { |each| each.dig("checkout", "workspace") }
       members.select { |member| names.include?(member.workspace) }
     end
 

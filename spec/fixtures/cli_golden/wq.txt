@@ -13,13 +13,14 @@ invalid option: --bogus
 ### workspace wq
 --- exit 0
 --- stdout
-Usage: workspace work-queue add workflow ID [--ref REF] [--prompt TEXT] [--input K=V]... [OPTIONS]
-       workspace work-queue add go ARG [--text] [--workflow ID] [--input K=V]... [OPTIONS]
+Usage: workspace work-queue add workflow ID [--ref REF] [--prompt TEXT] [--input K=V]... [--needs ID[:completed|:merged]]... [OPTIONS]
+       workspace work-queue add go ARG [--text] [--workflow ID] [--input K=V]... [--needs ID[:completed|:merged]]... [OPTIONS]
        workspace work-queue add (--from PATH | --from-run RUN) [--retry-failed] [--dry-run] [--headless] [--on-fail MODE] [--worktree [--base REF]] [--name WORKSPACE | --project [NAME] [--target WS]] [--json]
        workspace work-queue list [--name WORKSPACE | --project [NAME]] [--watch [--interval SECONDS]] [--json]
        workspace work-queue show ITEM [--name WORKSPACE] [--json]
        workspace work-queue active [--name WORKSPACE] [--watch [--interval SECONDS]] [--json]
-       workspace work-queue rm ITEM... [--name WORKSPACE] [--json]
+       workspace work-queue graph [--name WORKSPACE | --project [NAME]] [--json]
+       workspace work-queue rm ITEM... [--name WORKSPACE | --project [NAME]] [--json]
        workspace work-queue move ITEM (--before ID | --after ID | --top | --bottom) [--if-revision N] [--name WORKSPACE] [--json]
        workspace work-queue cancel [ITEM] [--and-continue] [--name WORKSPACE] [--json]
        workspace work-queue enable [--max-runs N] [--max-tokens N] [--name WORKSPACE | --project [NAME]] [--json]
@@ -41,6 +42,7 @@ Subcommands:
   list           Show the queue as a table
   show           Show one queued item in full
   active         Show the item that is running and what it waits on
+  graph          Draw the queue's items with what each needs
   rm             Remove queued items
   move           Move a queued item
   cancel         Cancel the running item and pause the queue
@@ -56,7 +58,7 @@ Subcommands:
 Run `workspace work-queue VERB --help` for a verb's options.
 
         --name NAME                  Workspace whose queue to use (default: detected from the current directory)
-        --project [NAME]             list, status and history list: every workspace of a project (read only); add, advance, enable, disable and resume: the project's own queue
+        --project [NAME]             list, status and history list: every workspace of a project (read only); add, rm, advance, enable, disable and resume: the project's own queue
         --target WS                  add --project: the member workspace to run the item in, or any (the default)
         --top                        add: put the item first among the queued ones; move: move it there
         --bottom                     move: move the item to the end
@@ -72,6 +74,7 @@ Run `workspace work-queue VERB --help` for a verb's options.
         --ref REF                    add workflow: the ticket, pull request or branch to start from
         --prompt TEXT                add workflow: the task text
         --input K=V                  add: a workflow input (repeatable)
+        --needs SPEC                 add workflow and add go: SPEC is ID, ID:completed or ID:merged; start the item only after that queued or finished item has succeeded (completed, the default) or is also on the default branch (merged); repeatable
         --text                       add go: ARG is free text, not a ticket, pull request or branch
         --workflow ID                add go: the workflow to run instead of the one config picks
         --from PATH                  add: queue the tasks of this task list file, all or none
@@ -95,9 +98,9 @@ Examples:
   workspace work-queue list    # the queue of the workspace you are in
   workspace work-queue show 3fa9    # one item by the start of its id
   workspace work-queue active    # which item the queue is on, and what it waits for
+  workspace work-queue graph    # the items of this workspace's queue and their needs
   workspace work-queue rm 3fa9    # drop one queued item
   workspace work-queue move 3fa9 --top    # run this one next
   workspace work-queue cancel    # stop the running item and hold the queue
-  workspace work-queue enable    # turn the queue on; the agent daemon starts the first item
 --- stderr
 --- end

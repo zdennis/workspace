@@ -1,12 +1,14 @@
 require "json"
 require_relative "work_queue_reconcile"
 require_relative "work_queue_limits"
+require_relative "work_queue_rounds"
 
 module Workspace
   # One pass of a workspace's work queue: reads the current item's run and finishes or holds the item,
-  # then starts the next queued item when nothing blocks. A start is claimed under the store's lock,
-  # run outside it, and recorded under it again, so two passes never start the same item. The
-  # reconcile and claim-liveness halves are shared with {WorkQueueProjectAdvance}.
+  # then starts the first queued item whose needs are met when nothing blocks. A start is claimed under
+  # the store's lock, run outside it, and recorded under it again, so two passes never start the same item.
+  # The reconcile and claim-liveness halves are shared with {WorkQueueProjectAdvance}, and so are the
+  # {WorkQueueRounds} in which the item is chosen.
   class WorkQueueAdvance
     # @param store_factory [#call] workspace name to its {WorkQueueStore}
     # @param run_store [WorkflowRunStore]
@@ -18,8 +20,10 @@ module Workspace
     # @param branch_of [#call, nil] checkout path to the branch checked out there (`HEAD` when detached) or nil;
     #   read just before a starter runs and recorded as the item's `start_branch`, except for an item with `worktree`.
     #   Nil records none.
+    # @param merged_check [WorkQueueMergedCheck, nil] finds the commits on the default branch for a need that asks for the
+    #   merge, asked with the queue's lock free; with nil such a need is never met
     # @param clock [#now]
-    def initialize(store_factory:, run_store:, starters:, worktrees:, lock_holder:, status:, look:, branch_of: nil, clock: Time)
+    def initialize(store_factory:, run_store:, starters:, worktrees:, lock_holder:, status:, look:, branch_of: nil, merged_check: nil, clock: Time)
       @branch_of = branch_of
       @look = look
       @store_factory = store_factory
@@ -28,22 +32,30 @@ module Workspace
       @worktrees = worktrees
       @reconcile = WorkQueueReconcile.new(run_store: run_store, lock_holder: lock_holder, status: status, clock: clock)
       @limits = WorkQueueLimits.new(run_store: run_store)
+      @rounds = WorkQueueRounds.new(check: merged_check)
       @clock = clock
     end
 
     # Runs one pass. The current item is reconciled whatever the toggle or pause; only a new start is refused.
+    # When no queued item's needs are met, the queue is not paused and the first one that waits has the row
+    # `unchanged` with the reason `need_waiting` or `need_failed`.
     #
     # @param workspace [String] the queue's workspace
     # @param checkout [Workspace::Commands::WorkflowStart::Here] where its items start
     # @return [Array<Hash>] rows of `"outcome"`, `"id"`, `"kind"`, `"reason"`, `"run_id"` and `"next_actions"`,
-    #   and `"checkout"` once the item has one of its own
+    #   and `"checkout"` once the item has one of its own; the row of an item that waits for its needs also has
+    #   `"blocked_by"` and `"problem"` ({WorkQueueRounds::Round#waiting_fields})
     # @raise [Workspace::Error] when the queue or a run file can't be read
     def call(workspace:, checkout:)
       store = @store_factory.call(workspace)
       rows = []
       seen = @look.call(store)
-      claimed = store.transaction do |queue|
-        @reconcile.reconcile(queue, workspace, rows, seen: seen)
+      claimed = @rounds.call(store, path: checkout.path) do |queue, round|
+        if round.first?
+          @reconcile.reconcile(queue, workspace, rows, seen: seen)
+        elsif queue.current
+          rows << @reconcile.taken_row(queue.current, workspace)
+        end
         next nil if queue.current
         @limits.settle(queue)
         refusal = refusal(queue, workspace)
@@ -51,14 +63,21 @@ module Workspace
           rows << refusal
           next nil
         end
-        claimed = queue.claim_next(claimed_by: {"pid" => Process.pid, "started" => @reconcile.own_start_time})
-        claimed && JSON.parse(JSON.generate(claimed))
+        pick = round.pick(queue, queue.items.select { |item| item["state"] == "queued" })
+        rows << row("unchanged", pick.waiting).merge(round.waiting_fields(pick)) if pick.waiting
+        claim(queue, pick.item) if pick.item
       end
       rows << start(store, claimed, workspace, checkout) if claimed
       rows.map { |each| (each["outcome"] == "held" && each["reason"] == "parked") ? @reconcile.parked_row(each) : each }
     end
 
     private
+
+    def claim(queue, item)
+      claimed = queue.claim_next(claimed_by: {"pid" => Process.pid, "started" => @reconcile.own_start_time},
+        where: ->(each) { each["id"] == item["id"] })
+      claimed && JSON.parse(JSON.generate(claimed))
+    end
 
     def refusal(queue, workspace)
       flags = ["--name", workspace]

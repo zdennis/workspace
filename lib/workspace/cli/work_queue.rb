@@ -12,11 +12,12 @@ module Workspace
     class WorkQueue
       # The flags each verb takes, besides the positional words. `history` has its own table.
       SUBCOMMANDS = {
-        "add" => %i[name project target json top after_current before after headless on_fail worktree base dedupe_key ref prompt input text workflow from from_run retry_failed dry_run],
+        "add" => %i[name project target json top after_current before after headless on_fail worktree base dedupe_key ref prompt input needs text workflow from from_run retry_failed dry_run],
         "list" => %i[name project json watch interval],
         "show" => %i[name json],
         "active" => %i[name json watch interval],
-        "rm" => %i[name json],
+        "graph" => %i[name project json],
+        "rm" => %i[name project json],
         "move" => %i[name json before after top bottom if_revision],
         "cancel" => %i[name json and_continue],
         "enable" => %i[name project json max_runs max_tokens],
@@ -41,7 +42,8 @@ module Workspace
       # The flags `add` does not take with a task list, each with why.
       NOT_WITH_A_LIST = {
         **%i[top after_current before after].to_h { |key| [key, "each task of a list is placed after the ones it needs; use 'work-queue move' afterwards"] },
-        **%i[dedupe_key ref prompt input text workflow].to_h { |key| [key, "the list says what each task runs"] }
+        **%i[dedupe_key ref prompt input text workflow].to_h { |key| [key, "the list says what each task runs"] },
+        needs: "the list gives each task's needs"
       }.freeze
 
       # The advance outcomes that mean something went wrong (a held item is not one).
@@ -57,7 +59,7 @@ module Workspace
       DEFAULT_INTERVAL = 2.0
 
       # The key a read verb's payload goes under in its document.
-      PRIMARY_KEYS = {"list" => "queues", "status" => "queues", "show" => "item", "active" => "item",
+      PRIMARY_KEYS = {"graph" => "graph", "list" => "queues", "status" => "queues", "show" => "item", "active" => "item",
                       "history list" => "entries", "history show" => "entry"}.freeze
 
       # @param work_queue_command [Workspace::Commands::WorkQueue, nil] one method per verb; nil refuses `work-queue`
@@ -77,7 +79,7 @@ module Workspace
       def call(_verb, args, invocation)
         return if @common.verb_help_shown?(invocation, HelpPages::WORK_QUEUE, args)
 
-        options = {given: [], json: false, inputs: []}
+        options = {given: [], json: false, inputs: [], needs: []}
         parser = parser(options)
         parser.parse!(args)
         return invocation.output.puts(parser.help) if options[:help]
@@ -138,7 +140,7 @@ module Workspace
           opts.separator "Run `workspace work-queue VERB --help` for a verb's options."
           opts.separator ""
           opts.on("--name NAME", "Workspace whose queue to use (default: detected from the current directory)") { |v| take(options, :name, v) }
-          opts.on("--project [NAME]", "list, status and history list: every workspace of a project (read only); add, advance, enable, disable and resume: the project's own queue") { |v| take(options, :project, v || true) }
+          opts.on("--project [NAME]", "list, status and history list: every workspace of a project (read only); add, rm, advance, enable, disable and resume: the project's own queue") { |v| take(options, :project, v || true) }
           opts.on("--target WS", "add --project: the member workspace to run the item in, or any (the default)") { |v| take(options, :target, v) }
           opts.on("--top", "add: put the item first among the queued ones; move: move it there") { take(options, :top, true) }
           opts.on("--bottom", "move: move the item to the end") { take(options, :bottom, true) }
@@ -154,6 +156,7 @@ module Workspace
           opts.on("--ref REF", "add workflow: the ticket, pull request or branch to start from") { |v| take(options, :ref, v) }
           opts.on("--prompt TEXT", "add workflow: the task text") { |v| take(options, :prompt, v) }
           opts.on("--input K=V", "add: a workflow input (repeatable)") { |v| options[:inputs] << v && options[:given] << :input }
+          opts.on("--needs SPEC", "add workflow and add go: SPEC is ID, ID:completed or ID:merged; start the item only after that queued or finished item has succeeded (completed, the default) or is also on the default branch (merged); repeatable") { |v| options[:needs] << v && options[:given] << :needs }
           opts.on("--text", "add go: ARG is free text, not a ticket, pull request or branch") { take(options, :text, true) }
           opts.on("--workflow ID", "add go: the workflow to run instead of the one config picks") { |v| take(options, :workflow, v) }
           opts.on("--from PATH", "add: queue the tasks of this task list file, all or none") { |v| take(options, :from, v) }
@@ -198,13 +201,16 @@ module Workspace
           else
             read(invocation, label, json) { @command.active(name: name) }
           end
+        when "graph"
+          no_args(args, label)
+          read(invocation, label, json) { @command.graph(name: name, project: options[:project]) }
         when "status"
           no_args(args, label)
           read(invocation, label, json) { @command.status(name: name, project: options[:project]) }
         when "rm"
           raise UsageError, "work-queue rm needs at least one item ID. Run 'workspace work-queue rm --help'." if args.empty?
           ids = args.dup
-          action(invocation, label, options) { @command.rm(ids: ids, name: name) }
+          action(invocation, label, options) { @command.rm(ids: ids, name: name, project: options[:project]) }
         when "move" then move(args, options, invocation)
         when "cancel", "skip"
           raise UsageError, "Unexpected argument: #{args[1]}. Run 'workspace work-queue #{label} --help'." if args.size > 1
@@ -266,6 +272,7 @@ module Workspace
         end
         spec = spec.compact
         inputs = parse_inputs(options[:inputs])
+        needs = parse_needs(options[:needs])
         spec["inputs"] = inputs unless inputs.empty?
         check_on_fail(options)
         check_base(options)
@@ -278,7 +285,7 @@ module Workspace
         action(invocation, "add", options) do
           @command.add(kind: kind, spec: spec, name: options[:name], position: position, headless: options[:headless] || false,
             on_fail: options[:on_fail] || "stop", dedupe_key: options[:dedupe_key], project: options[:project], target: options[:target],
-            worktree: options[:worktree] || false, base: options[:base])
+            worktree: options[:worktree] || false, base: options[:base], needs: needs)
         end
       end
 
@@ -368,6 +375,19 @@ module Workspace
           key, value = pair.split("=", 2)
           raise UsageError, "--input needs KEY=VALUE, not '#{pair}'." if key.to_s.empty? || value.nil?
           inputs[key] = value
+        end
+      end
+
+      # `--needs ID[:completed|:merged]` as the Hashes {Commands::WorkQueue#add} takes.
+      def parse_needs(list)
+        list.map do |text|
+          id, level = text.split(":", 2)
+          level ||= WorkQueueNeeds::COMPLETED
+          raise UsageError, "--needs takes ID, ID:completed or ID:merged with an item id first, not #{text.inspect}." if id.to_s.strip.empty?
+          unless [WorkQueueNeeds::COMPLETED, WorkQueueNeeds::MERGED].include?(level)
+            raise UsageError, "--needs #{text.inspect}: after the colon give completed or merged, not #{level.inspect}."
+          end
+          {"item" => id, "until" => level}
         end
       end
 

@@ -360,6 +360,31 @@ RSpec.describe "a work queue filled from a task list" do
     end
   end
 
+  it "holds a task back as need_failed while the one it needs has failed, and starts it once --retry-failed has that one succeed" do
+    write_list(task("T1"), task("T2", needs: ["T1"]))
+    first, second = add("--on-fail", "continue")["results"].map { |row| row["id"] }
+    wq_json("enable")
+    wq_json("advance")
+    fail_check("wr_1")
+    blocked = ->(id, state) { [include("item" => id, "title" => "Title of T1", "until" => "completed", "state" => state)] }
+    rows = wq_json("advance")["results"]
+    expect(rows.map { |row| row.values_at("outcome", "id", "reason") }).to eq([["failed", first, "failed"], ["unchanged", second, "need_failed"]])
+    expect(rows.last["blocked_by"]).to match(blocked.call(first, "failed"))
+    expect(queue["items"]).to match([include("id" => second, "state" => "queued", "reason" => "need_failed", "blocked_by" => blocked.call(first, "failed"))])
+
+    retried = add("--retry-failed", "--on-fail", "continue")
+    expect(rows(retried, "outcome")).to eq([%w[T1 added], %w[T2 unchanged]])
+    again = retried.dig("results", 0, "id")
+    expect(again).not_to eq(first)
+    expect(queue["items"].find { |item| item["id"] == second }).to include("reason" => "need_waiting", "blocked_by" => blocked.call(again, "queued"))
+
+    expect(wq_json("advance")["results"].map { |row| row.values_at("outcome", "id", "run_id") }).to eq([["started", again, "wr_2"]])
+    expect(wq_json("advance")["results"].map { |row| row.values_at("outcome", "id") }).to eq([["active", again]])
+    expect(end_turn("wr_2")["state"]).to eq("completed")
+    expect(wq_json("advance")["results"].map { |row| row.values_at("outcome", "id", "run_id") }).to eq([["succeeded", again, "wr_2"], ["started", second, "wr_3"]])
+    expect(stored_run(store, "wr_3")["inputs"]).to include("task" => "Do T2")
+  end
+
   it "leaves a failed task still held in the queue unchanged, with --retry-failed too" do
     write_list(task("T1"))
     id = add.dig("results", 0, "id")

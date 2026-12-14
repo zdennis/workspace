@@ -52,8 +52,9 @@ module Workspace
     # @param loops [Hash{String=>Hash}] loop counts by run id, `loop_key` to count, as the `fail` edges of {WorkflowGraphStates.mark} give them
     # @param listed_runs [Array<String>] ids of runs of other workspaces that the same list shows, so that an item
     #   whose run is in a worktree of its own is not shown twice
+    # @param needs [WorkQueueNeeds, nil] judges the needs of queued items; nil says nothing about them
     # @return [Array<Hash>] the goal's item, the further runs' items, then the queue items
-    def items(workspace:, project:, tmux:, runs: [], goal: nil, queue_items: [], dots: {}, loops: {}, listed_runs: [])
+    def items(workspace:, project:, tmux:, runs: [], goal: nil, queue_items: [], dots: {}, loops: {}, listed_runs: [], needs: nil)
       needing = @needs_me.rows(runs).group_by { |row| row["run"] }
       ordered = runs.sort_by { |run| run["created_at"].to_s }.reverse
       lead = goal && ordered.shift
@@ -64,7 +65,7 @@ module Workspace
       queue_items.each do |item|
         run_id = item.dig("result", "run_id")
         next if %w[starting active].include?(item["state"]) && run_id && covered.include?(run_id)
-        found << queue_item(item, workspace, project, tmux)
+        found << queue_item(item, workspace, project, tmux, needs)
       end
       found
     end
@@ -132,20 +133,28 @@ module Workspace
         tmux.merge("pane" => nil), actions: WorkItems.actions([goal["action"]]))
     end
 
-    def queue_item(queue_item, workspace, project, tmux)
+    def queue_item(queue_item, workspace, project, tmux, needs)
       state = QUEUE_STATES.fetch(queue_item["state"].to_s, "queued")
       text = queue_item["reason"] || QUEUE_TEXTS.fetch(queue_item["state"].to_s, "The item is in the work queue.")
       run_id = queue_item.dig("result", "run_id")
+      verdict = needs.verdict(queue_item) if needs && queue_item["state"] == "queued" && queue_item["needs"].to_a.any?
+      waiting = verdict && !verdict.ready?
+      text = "The item #{verdict.blockers.map { |blocker| WorkQueueNeeds.text(blocker) }.join(", and it ")}." if waiting
       item("queue:#{workspace}:#{queue_item["id"]}", "queue", workspace, project, WorkQueueItem.summary(queue_item), state,
-        {"code" => queue_item["state"].to_s, "text" => text, "since" => queue_item["started_at"] || queue_item["added_at"], "source" => "queue"},
-        tmux.merge("pane" => nil), run: run_id ? {"id" => run_id, "workflow" => nil, "node" => nil, "attempt" => nil, "loops" => {}, "dots" => nil} : nil,
+        {"code" => waiting ? verdict.state : queue_item["state"].to_s, "text" => text, "since" => queue_item["started_at"] || queue_item["added_at"], "source" => "queue"},
+        tmux.merge("pane" => nil), blocked_by: waiting ? verdict.blockers.map { |blocker| queue_blocker(blocker) } : [], run: run_id ? {"id" => run_id, "workflow" => nil, "node" => nil, "attempt" => nil, "loops" => {}, "dots" => nil} : nil,
         actions: WorkItems.actions(WorkQueueItem.item_actions(queue_item, workspace)))
+    end
+
+    def queue_blocker(blocker)
+      entry = {"kind" => "queue_item", "id" => blocker["item"], "title" => blocker["title"]&.scrub, "until" => blocker["until"], "state" => blocker["state"]}
+      blocker["commit"] ? entry.merge("commit" => blocker["commit"]) : entry
     end
 
     def blocked_by(code, reason)
       return [] unless code == "waiting_lock"
       details = reason&.dig("details") || {}
-      [{"resource" => details["resource"], "holder" => details["holder"]}]
+      [{"kind" => "lock", "resource" => details["resource"], "holder" => details["holder"]}]
     end
 
     def item(id, kind, workspace, project, title, state, reason, tmux, run: nil, blocked_by: [], actions: [])

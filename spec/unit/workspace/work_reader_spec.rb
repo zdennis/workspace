@@ -113,6 +113,48 @@ RSpec.describe Workspace::WorkReader do
     expect(ids(reader.items("alpha"))).to include("queue:alpha:q1")
   end
 
+  describe "queued items with needs" do
+    let(:history) { instance_double(Workspace::WorkQueueHistory, entries: [{"id" => "aa11", "outcome" => "failed"}]) }
+    let(:with_history) do
+      described_class.new(status: status, goal_reader_for: ->(_) { goal_reader }, queue_store_for: ->(_) { queue_store },
+        run_store: run_store, socket_block: socket_block, project_of: project_of, queue_history_for: ->(_) { history })
+    end
+
+    before do
+      allow(goal_reader).to receive(:read).and_return(goal.merge("state" => "none"))
+      queue_items << {"id" => "bb22", "state" => "queued", "kind" => "go", "spec" => {"text" => "x"}, "needs" => [{"item" => "aa11", "until" => "completed"}]}
+    end
+
+    def follower(result)
+      result.items.find { |item| item["id"] == "queue:alpha:bb22" }
+    end
+
+    it "reads the history without pruning and judges the need" do
+      result = with_history.items("alpha")
+
+      expect(history).to have_received(:entries).with(prune: false)
+      expect(follower(result)["reason"]["code"]).to eq("need_failed")
+      expect(result.skipped).to eq([])
+    end
+
+    it "does not read the history when no queued item has needs" do
+      queue_items.first.delete("needs")
+
+      expect(follower(with_history.items("alpha"))["reason"]["code"]).to eq("queued")
+      expect(history).not_to have_received(:entries)
+    end
+
+    it "lists the items and names queue_history when the history can't be read" do
+      allow(history).to receive(:entries).and_raise(JSON::ParserError.new("bad"))
+
+      result = with_history.items("alpha")
+
+      expect(result.skipped).to eq(["queue_history"])
+      expect(follower(result)["reason"]["code"]).to eq("queued")
+      expect(follower(result)["blocked_by"]).to eq([])
+    end
+  end
+
   it "reads the going runs once for many workspaces and groups them by workspace" do
     run_rows.push(run_row("wr_1"), run_row("wr_2", workspace: "beta"))
     stored_runs.push(stored_run("wr_1"), stored_run("wr_2", workspace: "beta"))

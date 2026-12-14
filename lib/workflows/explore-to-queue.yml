@@ -75,7 +75,16 @@ steps:
            it is done. Don't send the agent to the report, the survey or another task.
          - End every `text` with this sentence: If this is already done or no longer needed, stop
            with a question that says so.
-         - `size` is S, M or L. `needs` names the tasks of this list that must run first.
+         - `size` is S, M or L.
+         - `needs` names the tasks of this list that this one can't do without. It starts only once
+           each of them has succeeded, and stays queued when one fails, so don't use `needs` for an
+           order you only prefer: tasks run in list order anyway.
+         - A need is a task's id, such as "T1", or {"task": "T1", "until": "merged"}, which also
+           waits until T1's last commit is on the default branch. Use `merged` for a task that has
+           `"worktree": true` and builds on T1: its branch starts from the default branch, so T1's
+           work has to be there. Tasks without a worktree share one checkout and don't need it.
+           A person does the merge, and a squash or rebase merge never counts. Say both in "What
+           approving means" when the list has such a need.
          - Pick the workflow from `workspace workflow list --name NAME --table`. Prefer one with no
            gate, such as `rpiv-auto-approve-v2`, since nobody is there to approve one. It must take
            a `task` input, which `text` fills. `workspace workflow show ID --name NAME` lists its other inputs:

@@ -725,6 +725,223 @@ RSpec.describe Workspace::WorkQueueProjectAdvance do
     end
   end
 
+  describe "picking by needs" do
+    let(:ids) { %w[aaaa1111 bbbb2222 cccc3333 dddd4444].each }
+    let(:commit) { "a" * 40 }
+    let(:checks) { [] }
+    let(:between) { [] }
+    let(:on_base) { [commit] }
+    let(:problem) { nil }
+    # Says what is on the default branch, after calling what +between+ holds.
+    let(:merged_check) do
+      lambda do |commits, path:, stamp:|
+        checks << {commits: commits, path: path, stamp: stamp}
+        between.each(&:call)
+        Workspace::WorkQueueMergedCheck::Result.new(commits & on_base, problem)
+      end
+    end
+    let(:advance) do
+      described_class.new(store_factory: ->(_name) { store }, run_store: run_store, starters: starters, worktrees: worktrees, lock_holder: lock_holder, status: status, look: look,
+        catalog: catalog, lock_namespace: lock_namespace, workflow_catalog: workflow_catalog, agent_running: agent_running,
+        here: ->(member) { Workspace::Commands::WorkflowStart::Here.new(workspace: member.workspace, path: member.path, caller_pane: nil) },
+        lock_names: lock_names, merged_check: merged_check, clock: clock)
+    end
+
+    def needing(id, level = "completed", **options)
+      add(needs: [{"item" => id, "until" => level}], **options)
+    end
+
+    def finished(outcome = "succeeded", **options)
+      id = add
+      store.transaction { |queue| queue.finish(id, outcome: outcome, **options) }
+      id
+    end
+
+    def end_run(state, **fields)
+      run_store.add({"id" => "run-1", "state" => state, "workspace" => "app"}.merge(fields))
+    end
+
+    def told(rows) = rows.map { |row| row.values_at("outcome", "id", "workspace", "reason") }
+
+    before { store.set_enabled(true) }
+
+    it "starts an item in the pass that finishes the one it needs, past no check" do
+      first = add
+      second = needing(first)
+      pass
+      end_run("completed")
+      expect(told(pass)).to eq([["succeeded", first, nil, nil], ["started", second, "app", nil]])
+      expect(checks).to be_empty
+    end
+
+    it "leaves an item whose need failed and starts the next, without a pause" do
+      first = add(on_fail: "continue")
+      second = needing(first)
+      third = add
+      pass
+      end_run("failed")
+      expect(told(pass)).to eq([["failed", first, nil, "failed"], ["started", third, "app", nil]])
+      expect(item(second)["state"]).to eq("queued")
+      expect(store.snapshot["paused"]).to be_nil
+    end
+
+    it "gives the need's reason, not no_destination, for the first item that waits, and writes nothing" do
+      failed = finished("failed")
+      second = needing(failed)
+      needing(second)
+      agent_up.clear
+      before = store.snapshot
+      expect(pass).to eq([{"outcome" => "unchanged", "id" => second, "kind" => "workflow", "workspace" => nil, "reason" => "need_failed", "run_id" => nil, "next_actions" => [],
+                           "blocked_by" => [{"item" => failed, "title" => "rpiv", "until" => "completed", "state" => "failed"}], "problem" => nil}])
+      expect(store.snapshot).to eq(before)
+      expect(started).to be_empty
+    end
+
+    it "starts a later item ahead of an earlier one that needs it" do
+      first = add
+      second = needing(first)
+      store.move(second, top: true)
+      expect(told(pass)).to eq([["started", first, "app", nil]])
+      expect(item(second)["state"]).to eq("queued")
+    end
+
+    it "ends the pass at a ready item with no free member, past one that waits and before a later one that has a member" do
+      needing(finished("failed"))
+      third = add(target: "app")
+      add(target: "app.wt")
+      agent_up.delete("app")
+      expect(told(pass)).to eq([["unchanged", third, nil, "no_destination"]])
+      expect(started).to be_empty
+    end
+
+    it "passes over an item pinned to a member that is gone and starts a later ready one" do
+      add(target: "gone")
+      second = add
+      expect(told(pass)).to eq([["started", second, "app", nil]])
+    end
+
+    it "looks for no commit of an item pinned to a member that is gone, and says no_destination when only such items are left" do
+      second = needing(finished(commit: commit), "merged", target: "gone")
+      expect(told(pass)).to eq([["unchanged", second, nil, "no_destination"]])
+      expect(checks).to be_empty
+    end
+
+    it "starts the follower of a merge this pass finished before a later ready item, checking the project's path with the lock free" do
+      first = add
+      second = needing(first, "merged")
+      third = add
+      pass
+      end_run("completed", "steps" => {"s1" => {"state" => "passed", "attempts" => [{"n" => 1, "ended_at" => now.iso8601, "head" => {"after" => commit}}]}})
+      free = nil
+      between << -> { File.open("#{store.path}.lock", File::RDWR | File::CREAT) { |file| free = file.flock(File::LOCK_EX | File::LOCK_NB) } }
+      expect(told(pass)).to eq([["succeeded", first, nil, nil], ["started", second, "app", nil]])
+      expect(checks).to eq([{commits: [commit], path: "/repo/app", stamp: "#{store.path}.fetched"}])
+      expect(free).to eq(0)
+      expect(item(second)["needs"].first["met_at"]).to eq("2026-11-20T12:00:00.000Z")
+      expect(item(third)["state"]).to eq("queued")
+    end
+
+    it "says no_destination once for an item the check made ready when no member is free" do
+      second = needing(finished(commit: commit), "merged")
+      agent_up.clear
+      expect(told(pass)).to eq([["unchanged", second, nil, "no_destination"]])
+      expect(item(second)["needs"].first).to include("met_at")
+    end
+
+    context "when the commit is not on the default branch" do
+      let(:on_base) { [] }
+      let(:problem) { "Could not fetch from origin: no network" }
+
+      it "starts a later ready item instead and leaves the need as it was" do
+        second = needing(finished(commit: commit), "merged")
+        third = add
+        rows = pass
+        expect(told(rows)).to eq([["started", third, "app", nil]])
+        expect(rows.first.keys).not_to include("blocked_by", "problem")
+        expect(item(second)["needs"].first.keys).not_to include("met_at")
+      end
+
+      it "says what it waits for and why the check could not look" do
+        first = finished(commit: commit)
+        second = needing(first, "merged")
+        expect(pass).to contain_exactly(include("outcome" => "unchanged", "id" => second, "workspace" => nil, "reason" => "need_waiting", "problem" => problem,
+          "blocked_by" => [{"item" => first, "title" => "rpiv", "until" => "merged", "state" => "not_merged", "commit" => commit}]))
+        expect(store.snapshot["paused"]).to be_nil
+      end
+    end
+
+    describe "a change between the rounds" do
+      let!(:second) { needing(finished(commit: commit), "merged") }
+      let!(:third) { add }
+
+      it "starts nothing when another pass is starting an item" do
+        between << -> { store.transaction { |queue| queue.claim_next(claimed_by: {"pid" => 1, "started" => "then"}) } }
+        rows = pass
+        expect(told(rows)).to eq([["unchanged", second, nil, "starting"]])
+        expect(actions(rows.first)).to eq([["work-queue status", "--project", "app"]])
+        expect(started).to be_empty
+      end
+
+      it "starts nothing when another pass has started an item, and reads no run of it" do
+        between << lambda do
+          store.transaction do |queue|
+            claim = queue.claim_next(claimed_by: {"pid" => 1, "started" => "then"})["claim"]
+            queue.record_run(second, claim: claim, run_id: "theirs")
+          end
+        end
+        expect(pass).to contain_exactly(include("outcome" => "active", "id" => second, "workspace" => nil, "run_id" => "theirs"))
+        expect(item(second)["state"]).to eq("active")
+        expect(started).to be_empty
+      end
+
+      it "starts nothing when the queue was turned off" do
+        between << -> { store.set_enabled(false) }
+        expect(told(pass)).to eq([["unchanged", nil, nil, "disabled"]])
+        expect(item(second)["needs"].first.keys).not_to include("met_at")
+      end
+
+      it "starts nothing when the queue was paused" do
+        between << -> { store.pause("failed_check") }
+        expect(told(pass)).to eq([["unchanged", nil, nil, "paused"]])
+      end
+
+      it "starts nothing when the queue reached its limit" do
+        between << -> { store.transaction { |queue| queue.set_limits(max_runs: 1, max_tokens: nil) && queue.count_run("theirs", started_at: nil) } }
+        expect(told(pass)).to eq([["unchanged", nil, nil, "queue_limit_reached"]])
+      end
+
+      it "starts in another member when a run began in the first" do
+        between << -> { run_store.add("id" => "mine", "state" => "running", "workspace" => "app") }
+        expect(told(pass)).to eq([["started", second, "app.wt", nil]])
+      end
+
+      it "starts the next ready item when the one it checked for was removed" do
+        between << -> { store.remove([second]) }
+        expect(told(pass)).to eq([["started", third, "app", nil]])
+      end
+    end
+
+    describe "reading the history" do
+      let(:reads) { [] }
+      let(:history) do
+        recorded = reads
+        Class.new(Workspace::WorkQueueHistory) do
+          define_method(:entries) do |**options|
+            recorded << options
+            super(**options)
+          end
+        end.new(path: File.join(dir, "history.jsonl"), clock: clock)
+      end
+
+      it "reads it once for both the needs and the checkouts items left" do
+        second = needing(finished)
+        reads.clear
+        expect(told(pass)).to eq([["started", second, "app", nil]])
+        expect(reads).to eq([{prune: false}])
+      end
+    end
+  end
+
   it "leaves the per-workspace pass's rows without a workspace key" do
     ws_store = Workspace::WorkQueueStore.new(path: File.join(dir, "ws-queue.json"), history: history, clock: clock, id_generator: -> { ids.next })
     ws_store.set_enabled(true)

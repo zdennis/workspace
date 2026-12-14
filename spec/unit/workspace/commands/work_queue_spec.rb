@@ -380,7 +380,7 @@ RSpec.describe Workspace::Commands::WorkQueue do
     def source_of(id, **extra) = {"type" => "file", "path" => "/repo/api-w/tasks.json", "list" => "export-csv", "task" => id}.merge(extra.transform_keys(&:to_s))
 
     def task(id, needs: [], **extra)
-      Workspace::WorkQueueTaskList::Task.new(id: id, needs: needs, spec: {"workflow" => "rpiv", "prompt" => "Do #{id}"},
+      Workspace::WorkQueueTaskList::Task.new(id: id, needs: needs, needs_until: needs.to_h { |need| [need, "completed"] }, spec: {"workflow" => "rpiv", "prompt" => "Do #{id}"},
         dedupe_key: "task-list:export-csv/#{id}", source: source_of(id, **extra), worktree: false)
     end
 
@@ -467,6 +467,17 @@ RSpec.describe Workspace::Commands::WorkQueue do
           T2 needs T1, which is not queued.
         To queue T1 again, run `workspace work-queue add --from /repo/api-w/tasks.json --retry-failed --name api-w --headless --on-fail continue`.
       TEXT
+    end
+
+    it "names no unmet need of a queued task that was stored without it" do
+      allow(task_lists).to receive(:from_file).and_return([list_of(task("T1"), task("T2")), []])
+      command.add_list(from: "tasks.json")
+      finish("aaaa1111", "failed")
+      allow(task_lists).to receive(:from_file).and_return([list, []])
+      clear_output
+
+      expect(command.add_list(from: "tasks.json").last).not_to have_key("needs_unmet")
+      expect(output.string).not_to include("T2 needs")
     end
 
     it "names no unmet need of a task that has started or ended" do
@@ -637,6 +648,157 @@ RSpec.describe Workspace::Commands::WorkQueue do
         expect(task_lists).not_to have_received(:from_file)
         expect(project_store.snapshot["items"]).to be_empty
       end
+    end
+  end
+
+  describe "#add with needs" do
+    def finish_item(id, outcome, **options)
+      store.transaction { |queue| queue.finish(id, outcome: outcome, **options) }
+    end
+
+    it "says what a queued need is, stores it and warns of nothing" do
+      first = queue_item
+      rows = command.add(kind: "workflow", spec: {}, needs: [{"item" => first[0, 4], "until" => "completed"}])
+
+      expect(rows.first).to include("outcome" => "added", "needs" => [{"item" => first, "until" => "completed"}])
+      expect(rows.first).not_to have_key("warnings")
+      expect(output.string).to include("Item bbbb2222 needs #{first} (rpiv) to succeed; it is queued.")
+      expect(error_output.string).to eq("")
+    end
+
+    it "says a need on a succeeded item is already met" do
+      first = queue_item
+      finish_item(first, "succeeded")
+      rows = command.add(kind: "workflow", spec: {}, needs: [{"item" => first, "until" => "completed"}])
+
+      expect(output.string).to include("Item bbbb2222 needs #{first}; that is already met.")
+      expect(rows.first).not_to have_key("warnings")
+    end
+
+    it "warns at once, in text and in the row, of a need on a finished item that failed" do
+      first = queue_item
+      finish_item(first, "failed")
+      rows = command.add(kind: "workflow", spec: {}, needs: [{"item" => first, "until" => "completed"}])
+
+      warning = rows.first["warnings"].first
+      expect(warning).to include("code" => "need_failed", "id" => "bbbb2222", "need" => first)
+      expect(warning["message"]).to include("ended as failed")
+      expect(error_output.string).to include("Warning: #{warning["message"]}")
+      expect(store.snapshot["items"].map { |item| item["id"] }).to eq(["bbbb2222"])
+    end
+
+    it "keeps the warning of a failed need beside the daemon's" do
+      first = queue_item
+      finish_item(first, "failed")
+      store.set_enabled(true)
+      failing = ->(name:) { raise Workspace::Error, "no tmux" }
+      cmd = described_class.new(store_factory: ->(name) { stores[name] }, history_factory: ->(name) { histories[name] },
+        advance: advance, decisions: decisions, run_store: run_store, checkout: checkout, go: go, status_scope: status_scope,
+        agent_ensurer: failing, agent_running: agent_running, clock: clock, working_dir: "/repo/api-w", output: output, error_output: error_output, input: input)
+      rows = cmd.add(kind: "workflow", spec: {}, needs: [{"item" => first, "until" => "completed"}])
+
+      expect(rows.first["warnings"].map { |w| w["code"] }).to eq(%w[need_failed daemon_not_started])
+    end
+
+    it "is added again with its needs when it ended before it ever started, and without them once it had started" do
+      first = queue_item
+      unstarted = queue_item(needs: [{"item" => first, "until" => "merged"}])
+      finish_item(unstarted, "cancelled", reason: "gone")
+
+      expect(command.history_show(id: unstarted)["next_actions"].first["args"]).to eq(["workflow", "rpiv", "--on-fail", "stop", "--needs", "#{first}:merged", "--name", "api-w"])
+
+      finish_item(first, "succeeded")
+      started = queue_item(needs: [{"item" => first, "until" => "completed"}])
+      store.transaction { |queue| queue.claim_next(claimed_by: {"pid" => 1, "started" => nil}) }
+      finish_item(started, "failed")
+
+      expect(command.history_show(id: started)["next_actions"].first["args"]).not_to include("--needs")
+    end
+
+    it "refuses an unknown need and queues nothing" do
+      expect { command.add(kind: "workflow", spec: {}, needs: [{"item" => "zzzz", "until" => "completed"}]) }
+        .to raise_error(Workspace::Error) { |e| expect(e.code).to eq("unknown_queue_item") }
+      expect(store.snapshot["items"]).to be_empty
+    end
+
+    it "puts the needs on a project queue's item, and warns of a failed one" do
+      first = project_stores["api"].add(kind: "workflow", spec: {})[1]["id"]
+      project_stores["api"].transaction { |queue| queue.finish(first, outcome: "failed") }
+      rows = command.add(kind: "workflow", spec: {}, project: "api", needs: [{"item" => first, "until" => "merged"}])
+
+      expect(rows.first["needs"]).to eq([{"item" => first, "until" => "merged"}])
+      expect(rows.first["warnings"].first).to include("code" => "need_failed", "need" => first)
+    end
+  end
+
+  describe "#rm of a needed item" do
+    it "warns, in the row and on the error stream, of a queued item that stays and needs a removed one, and still removes" do
+      first = queue_item
+      follower = queue_item(needs: [{"item" => first, "until" => "completed"}])
+      rows = command.rm(ids: [first])
+
+      expect(rows.map { |r| r["id"] }).to eq([first])
+      expect(rows.first["warnings"]).to match([include("code" => "needed_item_removed", "items" => [follower], "removed" => [first])])
+      expect(error_output.string).to include("Warning: #{follower} stays queued but needs #{first}")
+      expect(error_output.string).to include("`work-queue rm #{follower} --name api-w`")
+      expect(store.snapshot["items"].map { |item| item["id"] }).to eq([follower])
+    end
+
+    it "gives no warning when the need is removed together with its follower" do
+      first = queue_item
+      follower = queue_item(needs: [{"item" => first, "until" => "completed"}])
+      rows = command.rm(ids: [first, follower])
+
+      expect(rows.map { |r| r["warnings"] }).to all(be_nil)
+      expect(error_output.string).to eq("")
+    end
+
+    it "gives no warning for an item that merely waits for one that stays" do
+      first = queue_item
+      queue_item(needs: [{"item" => first, "until" => "completed"}])
+      other = queue_item
+
+      expect(command.rm(ids: [other]).first).not_to have_key("warnings")
+    end
+
+    it "follows a task's need to its list and task, so a retry that stays means no warning" do
+      source = {"type" => "file", "list" => "export", "task" => "T1"}
+      first = queue_item(source: source)
+      retry_task = queue_item(source: source)
+      follower = queue_item(needs: [{"item" => first, "until" => "completed", "list" => "export", "task" => "T1"}])
+
+      expect(command.rm(ids: [first]).first).not_to have_key("warnings")
+      rows = command.rm(ids: [retry_task])
+      expect(rows.first["warnings"].first).to include("code" => "needed_item_removed", "items" => [follower])
+    end
+  end
+
+  describe "#rm with a project" do
+    let(:project_store) { project_stores["api"] }
+
+    def project_item(**options)
+      project_store.add(kind: "workflow", spec: {"workflow" => "rpiv"}, **options)[1]["id"]
+    end
+
+    it "removes a waiting item whose need has failed from the project's own queue, and nothing from the workspace's" do
+      own = queue_item
+      first = project_item
+      project_store.transaction { |queue| queue.finish(first, outcome: "failed") }
+      follower = project_item(needs: [{"item" => first, "until" => "completed"}])
+
+      expect(command.rm(ids: [follower], project: "api")).to eq([{"outcome" => "removed", "id" => follower, "position" => nil, "kind" => "workflow", "project" => "api"}])
+      expect(output.string).to include("Removed #{follower} from project 'api'.")
+      expect(project_store.snapshot["items"]).to eq([])
+      expect(store.snapshot["items"].map { |item| item["id"] }).to eq([own])
+    end
+
+    it "names the project's queue in the command its warning offers" do
+      first = project_item
+      follower = project_item(needs: [{"item" => first, "until" => "completed"}])
+      warning = command.rm(ids: [first], project: "api").first["warnings"].first
+
+      expect(warning).to include("code" => "needed_item_removed", "items" => [follower], "removed" => [first])
+      expect(warning["message"]).to include("`work-queue rm #{follower} --project api`")
     end
   end
 
@@ -1950,6 +2112,182 @@ RSpec.describe Workspace::Commands::WorkQueue do
         store.transaction { |q| q.refresh_detail(hold["id"], commits_detail.merge("paths" => ["a\e]0;x\a.rb"], "paths_total" => 1)) }
         expect(output.string).not_to include("\e")
       end
+    end
+  end
+
+  describe "needs in list, show, active and the pass text" do
+    def finish_item(id, outcome, **options)
+      store.transaction { |queue| queue.finish(id, outcome: outcome, **options) }
+    end
+
+    def row_of(id, queues = command.list["queues"])
+      queues.first["items"].find { |item| item["id"] == id }
+    end
+
+    let(:first) { queue_item }
+    let(:follower) { queue_item(needs: [{"item" => first, "until" => "completed"}]) }
+
+    it "gives a waiting item its needs, blockers and reason, and one line below the table" do
+      follower
+      result = command.list
+
+      expect(row_of(follower, result["queues"])).to include("reason" => "need_waiting", "needs" => [{"item" => first, "until" => "completed"}],
+        "blocked_by" => [{"item" => first, "title" => "rpiv", "until" => "completed", "state" => "queued"}])
+      expect(row_of(first, result["queues"])).not_to include("needs", "blocked_by")
+      expect(output.string).to include("  #{follower}: it needs #{first} (rpiv) to succeed; it is queued\n")
+      expect(output.string.scan("  #{follower}: it needs").size).to eq(1)
+    end
+
+    it "gives a ready item an empty blocked_by and no line" do
+      follower
+      finish_item(first, "succeeded")
+      row = row_of(follower)
+
+      expect(row).to include("blocked_by" => [], "needs" => [{"item" => first, "until" => "completed"}])
+      expect(row["reason"]).to be_nil
+      expect(output.string).not_to include("it needs")
+    end
+
+    it "names a need that is not merged, with its commit" do
+      first
+      store.transaction { |queue| queue.claim_next(claimed_by: {"pid" => 1, "started" => nil}) }
+      finish_item(first, "succeeded", commit: "abcdef1234567890")
+      merged = queue_item(needs: [{"item" => first, "until" => "merged"}])
+
+      expect(row_of(merged)["blocked_by"]).to eq([{"item" => first, "title" => "rpiv", "until" => "merged", "state" => "not_merged", "commit" => "abcdef1234567890"}])
+      expect(output.string).to include("commit abcdef12 is not there yet")
+    end
+
+    it "says a need failed, removed or without a commit, and what helps" do
+      first
+      finish_item(first, "failed")
+      follower
+      expect(row_of(follower)).to include("reason" => "need_failed")
+      expect(output.string).to include("  #{follower}: it needs #{first} (rpiv) to succeed, but it ended as failed; ")
+    end
+
+    it "says a need on an item that was removed is failed" do
+      first
+      follower
+      store.transaction { |queue| queue.remove([first]) }
+      expect(row_of(follower)["blocked_by"]).to eq([{"item" => first, "title" => nil, "until" => "completed", "state" => "removed"}])
+      expect(output.string).to include("it is no longer in the queue or its history")
+    end
+
+    it "says a need that left no commit can't be checked" do
+      first
+      store.transaction { |queue| queue.claim_next(claimed_by: {"pid" => 1, "started" => nil}) }
+      finish_item(first, "succeeded")
+      merged = queue_item(needs: [{"item" => first, "until" => "merged"}])
+
+      expect(row_of(merged)).to include("reason" => "need_failed")
+      expect(output.string).to include("no commit was recorded for it")
+    end
+
+    it "does not read the history when no queued item has needs" do
+      queue_item
+      expect(histories["api-w"]).not_to receive(:entries)
+      command.list
+    end
+
+    it "does not read the history when a pending item answers every need" do
+      follower
+      expect(histories["api-w"]).not_to receive(:entries)
+      command.list
+    end
+
+    it "lists on, and claims no failure, when the history can't be read" do
+      first
+      store.transaction { |queue| queue.claim_next(claimed_by: {"pid" => 1, "started" => nil}) }
+      finish_item(first, "succeeded")
+      follower
+      allow(histories["api-w"]).to receive(:entries).and_raise(Errno::EACCES)
+      row = row_of(follower)
+
+      expect(row).to include("needs" => [{"item" => first, "until" => "completed"}])
+      expect(row).not_to include("blocked_by")
+      expect(row["reason"]).to be_nil
+      expect(output.string).not_to include("it needs")
+    end
+
+    it "reads the queue before the history, so an item that ends in between is still listed" do
+      first
+      store.transaction { |queue| queue.claim_next(claimed_by: {"pid" => 1, "started" => nil}) }
+      finish_item(first, "succeeded")
+      follower
+      allow(histories["api-w"]).to receive(:entries) do
+        store.transaction { |queue| queue.remove([follower]) }
+        [{"id" => first, "outcome" => "succeeded"}]
+      end
+
+      expect(row_of(follower)).to include("blocked_by" => [])
+    end
+
+    it "prints a queue without needs as before" do
+      queue_item
+      command.list
+      expect(output.string).not_to include("it needs")
+      expect(command.list["queues"].first["items"].first.keys).not_to include("needs", "blocked_by")
+    end
+
+    it "uses the same lines in a watch frame" do
+      follower
+      io = StringIO.new
+      loop = double("loop")
+      allow(loop).to receive(:run) { |**, &block| block.call(io) }
+      cmd = described_class.new(store_factory: ->(name) { stores[name] }, history_factory: ->(name) { histories[name] },
+        advance: advance, decisions: decisions, run_store: run_store, checkout: checkout, go: go, status_scope: status_scope,
+        agent_ensurer: agent_ensurer, agent_running: agent_running, clock: clock, working_dir: "/repo/api-w", output: output,
+        error_output: error_output, input: input, watch_loop: loop)
+      cmd.watch_list(name: "api-w")
+
+      expect(io.string).to include("  #{follower}: it needs #{first}")
+    end
+
+    it "gives a project's queue the same rows" do
+      lead = project_stores["api"].add(kind: "workflow", spec: {})[1]["id"]
+      project_stores["api"].add(kind: "workflow", spec: {}, needs: [{"item" => lead, "until" => "completed"}])
+      queues = command.list(project: "api")["queues"]
+      row = queues.find { |q| q["scope"] == "project" }["items"].last
+
+      expect(row).to include("reason" => "need_waiting")
+      expect(row["blocked_by"].first).to include("item" => lead, "state" => "queued")
+    end
+
+    it "shows the same lines and blockers for one item" do
+      follower
+      result = command.show(id: follower)
+
+      expect(result["item"]).to include("reason" => "need_waiting", "blocked_by" => [include("item" => first, "state" => "queued")])
+      expect(output.string).to include("  it needs #{first} (rpiv) to succeed; it is queued\n")
+    end
+
+    it "gives the active item its needs and an empty blocked_by" do
+      store.set_enabled(true)
+      first
+      follower
+      store.transaction { |queue| queue.claim_next(claimed_by: {"pid" => 1, "started" => nil}) }
+      finish_item(first, "succeeded")
+      store.transaction { |queue| queue.claim_next(claimed_by: {"pid" => 1, "started" => nil}) }
+      result = command.active
+
+      expect(result["item"]).to include("id" => follower, "blocked_by" => [], "needs" => [{"item" => first, "until" => "completed"}])
+    end
+
+    it "words a pass that started nothing for its needs, and the problem" do
+      allow(advance).to receive(:call).and_return([{"outcome" => "unchanged", "reason" => "need_waiting", "id" => "bbbb2222",
+                                                    "blocked_by" => [{"item" => "aaaa1111", "title" => "rpiv", "until" => "completed", "state" => "active"}], "problem" => "no network."}])
+      command.advance
+
+      expect(output.string).to eq("Nothing started: bbbb2222 needs aaaa1111 (rpiv) to succeed; it is active. The default branch could not be checked: no network.\n")
+    end
+
+    it "words a failed need's pass" do
+      allow(advance).to receive(:call).and_return([{"outcome" => "unchanged", "reason" => "need_failed", "id" => "bbbb2222",
+                                                    "blocked_by" => [{"item" => "aaaa1111", "title" => nil, "until" => "completed", "state" => "failed"}], "problem" => nil}])
+      command.advance
+
+      expect(output.string).to start_with("Nothing started: bbbb2222 needs aaaa1111 to succeed, but it ended as failed; ")
     end
   end
 end

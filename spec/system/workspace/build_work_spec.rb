@@ -26,11 +26,17 @@ RSpec.describe "Workspace.build_cli work" do
         store = Workspace::WorkQueueStore.new(path: config.work_queue_path("queued"), workspace: "queued",
           history: Workspace::WorkQueueHistory.new(path: config.work_queue_history_path("queued")))
         store.add(kind: "workflow", spec: {"workflow" => "rpiv", "inputs" => {}})
+        needed = store.snapshot["items"].first["id"]
+        _, follower, = store.add(kind: "workflow", spec: {"workflow" => "rpiv", "inputs" => {}}, needs: [{"item" => needed, "until" => "completed"}])
 
         doc = JSON.parse(run.call("work", "--json"))
 
         expect(doc).to include("ok" => true, "complete" => true)
         expect(doc["items"].map { |item| item["id"] }).to include("queue:queued:#{store.snapshot["items"].first["id"]}")
+        waiting = doc["items"].find { |item| item["id"] == "queue:queued:#{follower["id"]}" }
+        expect(waiting).to include("state" => "queued")
+        expect(waiting["reason"]).to include("code" => "need_waiting")
+        expect(waiting["blocked_by"]).to match([include("kind" => "queue_item", "id" => needed, "state" => "queued", "until" => "completed")])
         goal = doc["items"].find { |item| item["workspace"] == "planned" }
         expect(goal).to include("id" => "goal:planned", "title" => "Ship it", "state" => "done")
         expect(goal["reason"]["since"]).to match(/\A\d{4}-\d\d-\d\dT/)

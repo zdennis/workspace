@@ -906,14 +906,28 @@ module Workspace
     #   does not exist or git could not answer
     def branch_vs_base(path, branch)
       return nil unless ref_exists?(path, "refs/heads/#{branch}")
-      remote = !remote_url(path).nil?
-      base = remote ? remote_default_ref(path) : %w[main master].find { |name| ref_exists?(path, "refs/heads/#{name}") }
+      remote, base = merge_base_choice(path)
       return {"base" => nil, "ahead" => nil, "merged" => false} if base.nil? && remote
       return nil unless base
       stdout, _, status = capture_git("-C", path, "rev-list", "--count", "#{base}..refs/heads/#{branch}")
       return nil unless status.success?
       ahead = stdout.strip.to_i
       {"base" => base, "ahead" => ahead, "merged" => ahead.zero?}
+    end
+
+    # Where one commit stands against the default branch, by the same base rule as {#branch_vs_base}.
+    #
+    # @param path [String] a checkout of the repository
+    # @param commit [String] a full commit id; a branch name or a short id is not looked up, since it could name another commit later
+    # @return [Hash] `base` (nil when an origin has no fetched default branch) and `merged`: true
+    #   when the commit is reachable from the base, false when it is not or an origin has no fetched
+    #   default branch; `merged` is nil when the commit is not a full id in the repository or, with no remote,
+    #   no local default branch exists
+    def commit_vs_base(path, commit)
+      remote, base = merge_base_choice(path)
+      return {"base" => base, "merged" => nil} unless commit.to_s.match?(/\A\h{40,64}\z/) && commit_exists?(path, commit)
+      return {"base" => nil, "merged" => remote ? false : nil} if base.nil?
+      {"base" => base, "merged" => ancestor?(path, commit, base)}
     end
 
     # @param path [String] a checkout of the repository
@@ -1360,6 +1374,16 @@ module Workspace
     end
 
     private
+
+    # The one choice of base for the merged rule: the origin's default branch when a remote exists
+    # (nil when never fetched), else the local main or master.
+    #
+    # @return [Array] `[remote present, base ref or nil]`
+    def merge_base_choice(path)
+      remote = !remote_url(path).nil?
+      base = remote ? remote_default_ref(path) : %w[main master].find { |name| ref_exists?(path, "refs/heads/#{name}") }
+      [remote, base]
+    end
 
     def in_repo(repo)
       repo ? ["git", "-C", repo] : ["git"]

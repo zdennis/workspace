@@ -23,7 +23,9 @@ class FakeGit
   # @param remote_names [Array<String>, Hash, nil] `remote_names` per checkout
   # @param path_in_commit [Boolean, Hash, nil] `path_in_commit?`, per `[commit, file]` when a Hash
   # @param fetch_commit [String, Hash, nil] `fetch_commit`, per `[remote, ref]` when a Hash
-  def initialize(remote_url: nil, paths: {}, head_name: nil, current_branch_name: nil, worktree_branch: nil, common_dir_from_files: nil, root: nil, remote_names: nil, path_in_commit: nil, fetch_commit: nil)
+  # @param commit_vs_base [Hash, Proc, nil] `commit_vs_base` per commit when a Hash; a Proc is called with `(path, commit)`
+  # @param fetch [Array, Proc, nil] `fetch`'s `[success, stderr]`; a Proc is called with `(path, *refs)`; a Proc may raise
+  def initialize(remote_url: nil, paths: {}, head_name: nil, current_branch_name: nil, worktree_branch: nil, common_dir_from_files: nil, root: nil, remote_names: nil, path_in_commit: nil, fetch_commit: nil, commit_vs_base: nil, fetch: nil)
     @remote_url = remote_url
     @paths = paths
     @head_name = head_name
@@ -34,6 +36,8 @@ class FakeGit
     @remote_names = remote_names
     @path_in_commit = path_in_commit
     @fetch_commit = fetch_commit
+    @commit_vs_base = commit_vs_base
+    @fetch = fetch
     @calls = []
   end
 
@@ -62,6 +66,18 @@ class FakeGit
   def fetch_commit(path, remote, ref)
     @calls << [:fetch_commit, path, remote, ref]
     @fetch_commit.is_a?(Hash) ? @fetch_commit[[remote, ref]] : @fetch_commit
+  end
+
+  def commit_vs_base(path, commit)
+    @calls << [:commit_vs_base, path, commit]
+    return @commit_vs_base.call(path, commit) if @commit_vs_base.respond_to?(:call)
+    @commit_vs_base.is_a?(Hash) ? @commit_vs_base[commit] : @commit_vs_base
+  end
+
+  def fetch(path, *refs, remote: "origin")
+    @calls << [:fetch, path, *refs]
+    return @fetch.call(path, *refs) if @fetch.respond_to?(:call)
+    @fetch || [true, ""]
   end
 
   def root = answer(:root, @root, nil)

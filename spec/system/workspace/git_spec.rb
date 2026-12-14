@@ -934,6 +934,83 @@ RSpec.describe Workspace::Git do
         end
       end
 
+      describe "#commit_vs_base" do
+        before do
+          run!("git", "checkout", "-b", "feature", chdir: @repo_dir)
+          commit_file("a.txt", "one\n")
+          @feature_sha = head_sha
+        end
+
+        def head_sha
+          Open3.capture3("git", "rev-parse", "HEAD", chdir: @repo_dir).first.strip
+        end
+
+        def push_main_to(sha)
+          run!("git", "update-ref", "refs/remotes/origin/main", sha, chdir: @repo_dir)
+        end
+
+        it "is not merged for a commit that is not on origin/main, and merged once it is" do
+          expect(git.commit_vs_base(@repo_dir, @feature_sha)).to eq("base" => "origin/main", "merged" => false)
+
+          push_main_to(@feature_sha)
+
+          expect(git.commit_vs_base(@repo_dir, @feature_sha)).to eq("base" => "origin/main", "merged" => true)
+        end
+
+        it "tests against the branch origin/HEAD names" do
+          run!("git", "branch", "trunk", "feature", chdir: @repo_dir)
+          run!("git", "push", "origin", "trunk", chdir: @repo_dir)
+          run!("git", "remote", "set-head", "origin", "trunk", chdir: @repo_dir)
+
+          expect(git.commit_vs_base(@repo_dir, @feature_sha)).to eq("base" => "origin/trunk", "merged" => true)
+        end
+
+        it "uses the local main with no remote" do
+          run!("git", "remote", "remove", "origin", chdir: @repo_dir)
+
+          expect(git.commit_vs_base(@repo_dir, @feature_sha)).to eq("base" => "main", "merged" => false)
+          run!("git", "checkout", "main", chdir: @repo_dir)
+          expect(git.commit_vs_base(@repo_dir, head_sha)).to eq("base" => "main", "merged" => true)
+        end
+
+        it "has no base and merged nil with no remote and no default branch" do
+          run!("git", "remote", "remove", "origin", chdir: @repo_dir)
+          run!("git", "branch", "-m", "main", "trunk", chdir: @repo_dir)
+
+          expect(git.commit_vs_base(@repo_dir, @feature_sha)).to eq("base" => nil, "merged" => nil)
+        end
+
+        it "is not merged, with no base, when an origin's default branch was never fetched" do
+          run!("git", "update-ref", "-d", "refs/remotes/origin/main", chdir: @repo_dir)
+
+          expect(git.commit_vs_base(@repo_dir, @feature_sha)).to eq("base" => nil, "merged" => false)
+        end
+
+        it "has merged nil for a commit the repository does not hold" do
+          expect(git.commit_vs_base(@repo_dir, "f" * 40)).to include("merged" => nil)
+        end
+
+        it "has merged nil for anything but a full commit id" do
+          ["main", "HEAD", @feature_sha[0, 10], "--all", "", nil].each do |name|
+            expect(git.commit_vs_base(@repo_dir, name)).to eq("base" => "origin/main", "merged" => nil)
+          end
+        end
+
+        it "still answers for a merge commit after its branch is deleted" do
+          run!("git", "checkout", "main", chdir: @repo_dir)
+          run!("git", "merge", "--no-ff", "-m", "merge feature", "feature", chdir: @repo_dir)
+          merge_sha = head_sha
+          run!("git", "branch", "-D", "feature", chdir: @repo_dir)
+
+          expect(git.commit_vs_base(@repo_dir, merge_sha)).to eq("base" => "origin/main", "merged" => false)
+
+          push_main_to(merge_sha)
+
+          expect(git.commit_vs_base(@repo_dir, merge_sha)).to eq("base" => "origin/main", "merged" => true)
+          expect(git.commit_vs_base(@repo_dir, @feature_sha)).to eq("base" => "origin/main", "merged" => true)
+        end
+      end
+
       describe "#commits_unpushed" do
         it "is nil for a branch with no upstream" do
           run!("git", "checkout", "-b", "local-only", chdir: @repo_dir)

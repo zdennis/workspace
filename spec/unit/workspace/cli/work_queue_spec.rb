@@ -14,6 +14,7 @@ RSpec.describe Workspace::CLI::WorkQueue do
       list: {"queues" => [{"workspace" => "app"}], "warnings" => []}, status: {"queues" => [], "warnings" => []},
       show: {"workspace" => "app", "item" => {"id" => "3fa9"}, "next_actions" => [], "warnings" => []},
       active: {"workspace" => "app", "item" => nil, "next_actions" => [], "warnings" => []},
+      graph: {"workspace" => "app", "graph" => {"nodes" => [], "edges" => []}, "warnings" => []},
       history_list: {"entries" => [], "next_actions" => [], "warnings" => []},
       history_show: {"workspace" => "app", "entry" => {"id" => "3fa9"}, "next_actions" => [], "warnings" => []})
   end
@@ -33,12 +34,61 @@ RSpec.describe Workspace::CLI::WorkQueue do
     expect { run(*args) }.to raise_error(Workspace::UsageError) { |e| return e.message }
   end
 
+  describe "graph" do
+    it "reads one workspace's queue, or a project's with --project" do
+      run("graph")
+      run("graph", "--project", "api")
+
+      expect(command).to have_received(:graph).with(name: nil, project: nil)
+      expect(command).to have_received(:graph).with(name: nil, project: "api")
+    end
+
+    it "gives one JSON document under graph" do
+      run("graph", "--json")
+
+      doc = JSON.parse(out.string)
+      expect(doc["graph"]).to eq("nodes" => [], "edges" => [])
+      expect(doc["workspace"]).to eq("app")
+    end
+
+    it "refuses an argument, a flag it does not take and both --name and --project" do
+      expect(usage_error("graph", "ab12")).to include("Unexpected argument: ab12")
+      expect(usage_error("graph", "--watch")).to include("--watch does not apply to 'work-queue graph'")
+      expect(usage_error("graph", "--name", "a", "--project")).to include("Give only one of --name and --project")
+    end
+  end
+
   describe "add" do
     it "queues a workflow item from its id, --ref, --prompt and each --input" do
       run("add", "workflow", "rpiv", "--ref", "PROJ-1", "--prompt", "Do it", "--input", "a=1", "--input", "b=x=y")
 
       expect(command).to have_received(:add).with(kind: "workflow", spec: {"workflow" => "rpiv", "ref" => "PROJ-1", "prompt" => "Do it", "inputs" => {"a" => "1", "b" => "x=y"}},
-        name: nil, position: :bottom, headless: false, on_fail: "stop", dedupe_key: nil, project: nil, target: nil, worktree: false, base: nil)
+        name: nil, position: :bottom, headless: false, on_fail: "stop", dedupe_key: nil, project: nil, target: nil, worktree: false, base: nil, needs: [])
+    end
+
+    describe "--needs" do
+      it "passes each need with its level, completed by default, for both kinds and on a project queue" do
+        run("add", "workflow", "rpiv", "--needs", "ab12", "--needs", "cd34:merged", "--needs", "ef56:completed")
+        run("add", "go", "PROJ-1", "--needs", "ab12:merged", "--project", "api")
+
+        expect(command).to have_received(:add).with(hash_including(kind: "workflow",
+          needs: [{"item" => "ab12", "until" => "completed"}, {"item" => "cd34", "until" => "merged"}, {"item" => "ef56", "until" => "completed"}]))
+        expect(command).to have_received(:add).with(hash_including(kind: "go", project: "api", needs: [{"item" => "ab12", "until" => "merged"}]))
+      end
+
+      it "refuses an empty id and any other word after the colon" do
+        expect(usage_error("add", "workflow", "rpiv", "--needs", ":merged")).to include("with an item id first")
+        expect(usage_error("add", "workflow", "rpiv", "--needs", "")).to include("with an item id first")
+        expect(usage_error("add", "workflow", "rpiv", "--needs", "ab12:done")).to include("give completed or merged")
+        expect(usage_error("add", "workflow", "rpiv", "--needs", "ab12:")).to include("give completed or merged")
+        expect(command).not_to have_received(:add)
+      end
+
+      it "refuses it with --from and --from-run, and on another verb" do
+        expect(usage_error("add", "--from", "t.json", "--needs", "ab12")).to include("--needs can't be used with --from: the list gives each task's needs")
+        expect(usage_error("add", "--from-run", "wr_1", "--needs", "ab12")).to include("--needs can't be used with --from-run")
+        expect(usage_error("list", "--needs", "ab12")).to include("--needs does not apply to 'work-queue list'")
+      end
     end
 
     it "passes --worktree and --base for both kinds" do
@@ -318,8 +368,11 @@ RSpec.describe Workspace::CLI::WorkQueue do
 
     it "removes every id given" do
       run("rm", "a1", "b2", "--name", "other")
+      run("rm", "a1", "--project", "api")
 
-      expect(command).to have_received(:rm).with(ids: %w[a1 b2], name: "other")
+      expect(command).to have_received(:rm).with(ids: %w[a1 b2], name: "other", project: nil)
+      expect(command).to have_received(:rm).with(ids: %w[a1], name: nil, project: "api")
+      expect(usage_error("rm", "a1", "--name", "a", "--project")).to include("Give only one of --name and --project")
       expect(usage_error("rm")).to include("needs at least one item ID")
     end
 
