@@ -349,8 +349,8 @@ New per-file detail goes there, never here.
 - `lib/workspace/spine_config.rb` — Reads `spine.template` and `spine.auto`, as written by `workspace config set`: which spine template `spine init` and `start` use, and whether `start` runs `spine init` on its own.
 - `lib/workspace/spine_evaluator.rb` — The verdict on a workspace's stages: a port of the app's `src/core/spine/model.ts`, so the CLI and the app judge a stage alike.
 - `lib/workspace/spine_facts.rb` — The plan, branch, pull request, review and pane facts a workspace's stages are judged against, by the same rules as the app.
-- `lib/workspace/spine_owner_report.rb` — Records `spine_changed` with `change: "owner_finished"` when the agent that owns a started stage ends its turn, so a reader can show "the stage's agent finished" without watching the pane.
-- `lib/workspace/spine_writer.rb` — Rewrites frontmatter keys of one spine stage file: any set of `status`, `note` and `owner`, plus `updated` and `updated_by` on every write; a status change on a stage that has opted in to a check (it has a `check:` key) also resets `check` and drops the.
+- `lib/workspace/spine_owner_report.rb` — Records `spine_changed` with `change: "owner_finished"` when the agent that owns a started stage ends its turn.
+- `lib/workspace/spine_writer.rb` — Rewrites frontmatter keys of one spine stage file: any set of `status`, `note` and `owner`, plus `updated` and `updated_by` on every write, and resets a `check:` on a status change.
 
 ### Panes and session monitor (`docs/architecture/panes.md`)
 
