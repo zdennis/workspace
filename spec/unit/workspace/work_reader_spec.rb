@@ -296,6 +296,12 @@ RSpec.describe Workspace::WorkReader do
     end
   end
 
+  describe Workspace::WorkReader::NoDaemonMonitor do
+    it "gives no panes and asks no daemon" do
+      expect(described_class.new.snapshot).to eq("panes" => [])
+    end
+  end
+
   describe Workspace::WorkReader::DaemonMonitor do
     let(:client) { instance_double(Workspace::AgentSnapshotClient) }
     let(:monitor) { described_class.new(workspace: "alpha", client: client) }

@@ -3,9 +3,15 @@ require "stringio"
 
 module Workspace
   module Commands
-    # `workspace cockpit`: a full-pane view over `workspace digest`. It reads the digest document once, then
-    # follows the digest's change lines on a thread and redraws as they come, while the key loop moves the
-    # selection and quits. With `once:` it prints one frame and reads no keys.
+    # `workspace cockpit`: a full-pane view over `workspace digest`. Live, it draws its first frame at once from
+    # the digest's saved state and a work read that asks no daemon, then follows the digest's change lines on a
+    # thread (which does the fold) and rereads the work on another, redrawing as they come, while the key loop
+    # moves the selection and quits. With `once:` it folds, prints one frame and reads no keys.
+    #
+    # The first frame is read only: the header says the situations are saved (or still being read), and a key that
+    # changes something says {STILL_READING} until the follow thread's first line or error has come, and on a work
+    # row until the first full work read has. That first work read has no pane facts, so a going run may show
+    # another state (such as no pane) until the full read lands.
     #
     # The follow thread runs {DigestCommand} in-process. It is stopped through the sleeper it waits on between
     # batches: the sleeper waits on a stop queue and raises `Interrupt` once quit is asked, which the follow
@@ -22,6 +28,21 @@ module Workspace
 
       # Seconds quit waits for the follow and work threads to end, together, before it kills them.
       JOIN_TIMEOUT = 1
+
+      # The status line text while the first fold runs and the digest has no saved state to show.
+      READING = "Reading the digest for the first time…"
+
+      # The status line text for a key that would change something before the data it acts on is read in full.
+      STILL_READING = "Still reading; nothing was done."
+
+      # Situation keys that only look, and so work on the saved frame before the first fold lands.
+      LOOK_KEYS = %w[f p].freeze
+
+      # The status line text when the follow thread ends on its own.
+      FEED_ENDED = "Live feed stopped: the digest follow ended"
+
+      # The cursor the follow thread starts from when the saved document gives none: every situation is caught up.
+      FIRST_CURSOR = "#{DigestDocument::CURSOR_PREFIX}0".freeze
 
       # The status line text for a key the selected situation does not offer.
       NOT_AVAILABLE = "not available here"
@@ -79,7 +100,9 @@ module Workspace
       # @param digest_factory [#call] `call(output:, sleeper:)` builds a {DigestCommand} that prints into
       #   +output+ and waits between follow batches through +sleeper+
       # @param work_items [#call, nil] `call` gives the work items ({WorkItems} shape); nil shows no Work section.
-      #   It runs on the key loop's thread for the first read and on a background thread for every reread.
+      #   `once:` reads it on the calling thread; live, a background thread reads it at once and on every reread.
+      # @param first_work_items [#call, nil] `call` gives the work items without asking any daemon (no pane
+      #   details), for the first live frame, read on the key loop's thread; nil starts the Work section empty
       # @param work_interval [Numeric] seconds between rereads while live
       # @param join_timeout [Numeric] seconds quit waits for both background threads, together, before killing them
       # @param view [Workspace::CockpitView] draws a frame
@@ -110,11 +133,12 @@ module Workspace
       # @param workspace_root [#call, nil] `call(name)` gives a workspace's checkout path, or nil when it is gone
       # @param project_detector [Workspace::ProjectDetector, nil] names the workspace a checkout path belongs to
       # @param env [Hash{String=>String}] the environment the cockpit reads (`TMUX_PANE`), never `ENV`
-      def initialize(digest_factory:, view:, terminal_factory:, work_items: nil, work_interval: WORK_INTERVAL, join_timeout: JOIN_TIMEOUT, output: $stdout, clock: Time, focus: nil, focus_output: nil, tmux: nil,
+      def initialize(digest_factory:, view:, terminal_factory:, work_items: nil, first_work_items: nil, work_interval: WORK_INTERVAL, join_timeout: JOIN_TIMEOUT, output: $stdout, clock: Time, focus: nil, focus_output: nil, tmux: nil,
         workflow: nil, workflow_output: nil, workflow_error_output: nil, inbox: nil, inbox_output: nil, inbox_error_output: nil,
         ask: nil, ask_output: nil, ask_error_output: nil, work_queue: nil, work_queue_output: nil, work_queue_error_output: nil, workspace_root: nil, project_detector: nil, env: {})
         @digest_factory = digest_factory
         @work_items = work_items
+        @first_work_items = first_work_items
         @work_interval = work_interval
         @join_timeout = join_timeout
         @view = view
@@ -168,20 +192,24 @@ module Workspace
       end
 
       # The key loop. The status line, the overlay and the detail switch live for one call; the actions keys
-      # name read and set them through {#act}.
+      # name read and set them through {#act}. The first frame comes from the saved digest and the daemon-free
+      # work read, so nothing it waits on can be a daemon; the fold and the full work read fill it in through
+      # the feed queue.
       def run(terminal, width, height, only, color)
         @status = nil
         @feed_error = nil
         @work_error = nil
+        @folded = false
+        @work_ready = @work_items.nil?
         @overlay = nil
         @redraw = false
         @detail = true
         @size = [height, width]
-        model = CockpitModel.new(read_document(only), work: first_work)
+        model = CockpitModel.new(saved_document(only), work: quick_work)
         feed = Queue.new
         stop = Queue.new
         work_wake = Queue.new
-        thread = start_follow(model.cursor, only, feed, stop)
+        thread = start_follow(model.cursor || FIRST_CURSOR, only, feed, stop)
         work_thread = start_work(feed, work_wake)
         @work_thread = work_thread
         @work_wake = work_wake
@@ -201,7 +229,30 @@ module Workspace
       def render(model, terminal, width, height, color)
         rows, cols = terminal.size
         @view.render(model, width: width || cols, height: height || rows, color: color, overlay: @overlay,
-          status: @status || @feed_error || @work_error, now: @clock.now, detail: @detail)
+          status: @status || @feed_error || @work_error || (READING if !@folded && @saved_at.nil?), now: @clock.now,
+          detail: @detail, reading: !@folded, saved_at: @saved_at, failed: !@folded && !@feed_error.nil?)
+      end
+
+      # Whether a key on this situation or work row must wait: it would change something, and what the row shows
+      # is not yet read in full.
+      def still_reading?(key, target)
+        if target&.key?("row_id")
+          !@work_ready && !LOOK_KEYS.include?(key)
+        else
+          !@folded && !LOOK_KEYS.include?(key)
+        end
+      end
+
+      # What a gated key says: why the row is not read yet when the feed or the work read failed, else that it
+      # still is being read.
+      def gated_status(target)
+        if target&.key?("row_id")
+          @work_error ? "#{@work_error}; nothing was done." : STILL_READING
+        elsif @feed_error
+          "#{@feed_error}; nothing was done."
+        else
+          STILL_READING
+        end
       end
 
       # What one key does. An overlay takes the keys first: Esc closes it and Ctrl-C quits.
@@ -218,10 +269,12 @@ module Workspace
           @detail = !@detail
         elsif CockpitModel::ACTION_KEYS.include?(key)
           target = model.selected || model.selected_work
-          if model.actions_for(target).include?(key)
-            act(key, target, terminal)
-          else
+          if !model.actions_for(target).include?(key)
             @status = NOT_AVAILABLE
+          elsif still_reading?(key, target)
+            @status = gated_status(target)
+          else
+            act(key, target, terminal)
           end
         end
         nil
@@ -245,10 +298,11 @@ module Workspace
       end
 
       # Runs a confirmed action only when the live situation still offers the key and its key and refs are the
-      # ones the overlay named; else nothing is done.
+      # ones the overlay named, and what it shows is read in full; else nothing is done.
       def confirm_still_holds(model, confirmed)
         key = confirmed.fetch(:key)
         was = confirmed.fetch(:situation)
+        return @status = gated_status(was) if still_reading?(key, was)
         return confirm_work_still_holds(model, confirmed) if was.key?("row_id")
         current = model.situation(was["id"])
         if current && model.actions_for(current).include?(key) && current["key"] == was["key"] && current["refs"] == was["refs"]
@@ -562,12 +616,18 @@ module Workspace
       end
 
       def start_follow(cursor, only, feed, stop)
-        sleeper = ->(seconds) { raise Interrupt if stop.pop(timeout: seconds) }
+        stopping = false
+        sleeper = lambda do |seconds|
+          next unless stop.pop(timeout: seconds)
+          stopping = true
+          raise Interrupt
+        end
         digest = @digest_factory.call(output: LineSink.new(feed), sleeper: sleeper)
         thread = Thread.new do
           digest.call(follow: true, json: true, only: only, since: cursor)
+          feed << [:error, FEED_ENDED] unless stopping
         rescue Interrupt
-          nil
+          feed << [:error, FEED_ENDED] unless stopping
         rescue Exception => e # rubocop:disable Lint/RescueException
           feed << [:error, "Live feed stopped: #{e.message}"]
         end
@@ -599,10 +659,12 @@ module Workspace
             @feed_error = value
           when :work
             @work_error = nil
+            @work_ready = true
             work = value
           when :work_error
             @work_error = value
           else
+            @folded = true
             @feed_error = nil
             changed = true
             model.apply_line(value)
@@ -625,7 +687,7 @@ module Workspace
         @work_items ? @work_items.call : []
       end
 
-      # The first read, on the key loop's thread: a failure shows on the status line and leaves the section empty.
+      # The `once:` read, on the calling thread: a failure shows on the status line and leaves the section empty.
       def first_work
         read_work
       rescue => e
@@ -633,14 +695,23 @@ module Workspace
         []
       end
 
-      # Rereads the work items every +work_interval+ seconds and whenever the key loop wakes it, and hands each
-      # result to the key loop through +feed+. Hold and release write no event, so only a reread sees them.
+      # The first live read, on the key loop's thread and over no daemon; a failure shows like {#first_work}'s.
+      def quick_work
+        @first_work_items ? @first_work_items.call : []
+      rescue => e
+        @work_error = "Could not read work: #{e.message}"
+        []
+      end
+
+      # Reads the work items at once, then every +work_interval+ seconds and whenever the key loop wakes it, and
+      # hands each result to the key loop through +feed+. Hold and release write no event, so only a reread sees them.
       # Wakes queued before a read starts are dropped, so a burst of changes makes one read. Closing +wake+ stops
       # the thread, and a read that ends after that is dropped. A failed read sends its message and keeps the
       # last items; anything worse than a StandardError ends the thread with a message.
       def start_work(feed, wake)
         return nil unless @work_items
         interval = @work_interval
+        wake << :wake
         thread = Thread.new do
           loop do
             wake.pop(timeout: interval)
@@ -659,6 +730,16 @@ module Workspace
         end
         thread.report_on_exception = false
         thread
+      end
+
+      # The last saved digest state, never folded: nothing here waits on the lock or a daemon. Until the follow
+      # thread sends its first line, the header says when it was saved, or that it is reading when nothing was.
+      def saved_document(only)
+        buffer = StringIO.new
+        @digest_factory.call(output: buffer, sleeper: ->(_seconds) {}).call(saved: true, json: true, only: only)
+        document = JSON.parse(buffer.string)
+        @saved_at = document["saved_at"]
+        document
       end
 
       def read_document(only)

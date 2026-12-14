@@ -1765,7 +1765,18 @@ module Workspace
         project.members.each { |member| names[member.workspace] = project.name if member.workspace }
       end
     end
-    work_reader = work_reader_over.call(status: workflow_status, monitor_for: ->(workspace) { WorkReader::DaemonMonitor.new(workspace: workspace, client: agent_snapshot_client) }, project_of: ->(workspace) { work_project_names_of.call[workspace] })
+    # The CLI's readers: over each workspace's daemon (up to 0.25 s each), or over none at all, with empty panes.
+    daemon_monitor_for = ->(workspace) { WorkReader::DaemonMonitor.new(workspace: workspace, client: agent_snapshot_client) }
+    cli_work_reader = lambda do |marks: true, daemons: true|
+      status, monitor_for = if daemons
+        [workflow_status, daemon_monitor_for]
+      else
+        monitor = WorkReader::NoDaemonMonitor.new
+        [status_over.call(monitor), ->(_workspace) { monitor }]
+      end
+      work_reader_over.call(status: status, monitor_for: monitor_for, project_of: ->(workspace) { work_project_names_of.call[workspace] }, marks: marks)
+    end
+    work_reader = cli_work_reader.call
     build_work_command = lambda do |reader:|
       Commands::Work.new(reader: reader, run_store: workflow_store, status: workflow_status, scope: status_scope, task_store: task_store,
         queue_workspaces: -> { Dir.glob(config.work_queue_path("*")).map { |path| File.basename(File.dirname(path)) } & project_config.available_projects },
@@ -1792,11 +1803,14 @@ module Workspace
       cockpit_ask_error_output = StringIO.new
       cockpit_work_queue_output = StringIO.new
       cockpit_work_queue_error_output = StringIO.new
-      # The cockpit's own reader builds no run marks (dots, loops), which its rows never show, so a reread stays light.
-      cockpit_work = build_work_command.call(reader: work_reader_over.call(status: workflow_status, monitor_for: ->(workspace) { WorkReader::DaemonMonitor.new(workspace: workspace, client: agent_snapshot_client) }, project_of: ->(workspace) { work_project_names_of.call[workspace] }, marks: false))
+      # The cockpit's own readers build no run marks (dots, loops), which its rows never show, so a reread stays
+      # light; its first frame reads over no daemon, so a daemon that does not answer can't hold it up.
+      cockpit_work = build_work_command.call(reader: cli_work_reader.call(marks: false))
+      cockpit_first_work = build_work_command.call(reader: cli_work_reader.call(marks: false, daemons: false))
       Commands::Cockpit.new(
         digest_factory: digest_factory,
         work_items: -> { cockpit_work.document.fetch("items") },
+        first_work_items: -> { cockpit_first_work.document.fetch("items") },
         view: CockpitView.new,
         terminal_factory: -> { CockpitTerminal.new(input: terminal_input, output: output) },
         output: output,

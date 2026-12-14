@@ -20,6 +20,15 @@ module Workspace
       "h" => "hold", "s" => "skip", "t" => "to top"
     }.freeze
 
+    # The header's text in place of the counts while the digest has no saved situations and the first fold runs.
+    READING = "reading the digest…".freeze
+
+    # The header's mark after the counts while they come from saved state and the first fold runs.
+    UPDATING = "updating…".freeze
+
+    # The header's text, and the body's after "Nothing to show:", when the first fold failed and nothing was saved.
+    UNREAD = "could not read the digest".freeze
+
     FOOTER = "j/k move f focus p peek P pause r resume u unpause a approve d done i ask h hold s skip t top q quit".freeze
     private_constant :FOOTER
 
@@ -47,21 +56,27 @@ module Workspace
     # @param status [String, nil] the status line text
     # @param now [Time, nil] the time ages are counted to; defaults to the clock's now
     # @param detail [Boolean] draw the selected situation's detail block; when false its lines go to the rows
+    # @param reading [Boolean] the situations are not folded yet: the header says they were saved +saved_at+ and
+    #   are updating, or, with no +saved_at+, header and body say the digest is being read instead of all clear
+    # @param saved_at [String, nil] ISO 8601 time the shown situations were saved; read only with +reading+
+    # @param failed [Boolean] with +reading+: the first fold failed, so the header drops "updating" and, with no
+    #   +saved_at+, header and body say the digest could not be read instead of all clear
     # @return [String] exactly `height` lines joined by newlines, each at most `width` columns
-    def render(model, width:, height:, color: false, overlay: nil, status: nil, now: nil, detail: true)
+    def render(model, width:, height:, color: false, overlay: nil, status: nil, now: nil, detail: true, reading: false, saved_at: nil, failed: false)
       now ||= @clock.now
       return frame([fit("Terminal too narrow: the cockpit needs #{MIN_WIDTH} columns.", width)], height) if width < MIN_WIDTH
 
       overlay = normalize(overlay)
       style = Style.new(color)
       bottom = [status_line(overlay, status, width, style), fit(FOOTER, width)]
-      top = [style.bold(fit(header(model), width))]
+      empty_reading = reading && saved_at.nil?
+      top = [style.bold(fit(header(model, reading, saved_at, now, failed), width))]
       middle_height = height - top.size - bottom.size
       middle = if overlay && overlay[:type] == :peek
         peek_box(overlay, width, middle_height)
       else
         block = detail ? detail_block(model, width, style) : []
-        rows = body_lines(model, middle_height - block.size, width, now, style)
+        rows = body_lines(model, middle_height - block.size, width, now, style, empty_reading, failed)
         rows + block
       end
       frame(top + middle + bottom, height)
@@ -96,11 +111,17 @@ module Workspace
       lines.join("\n")
     end
 
-    def header(model)
+    # The strip counts; unfolded, a mark that they are saved and updating, or the reading text in their place.
+    def header(model, reading, saved_at, now, failed)
+      return "Cockpit  #{failed ? UNREAD : READING}" if reading && saved_at.nil?
       counts = model.counts
       parts = DigestDocument::CLASSES.select { |name| counts[name] > 0 }
         .map { |name| "#{counts[name]} #{DigestDocument::STRIP_LABELS.fetch(name)}" }
-      "Cockpit  " + (parts.empty? ? DigestDocument::ALL_CLEAR : parts.join(" · "))
+      strip = "Cockpit  " + (parts.empty? ? DigestDocument::ALL_CLEAR : parts.join(" · "))
+      return strip unless reading
+      saved = age(saved_at, now)
+      when_saved = {"now" => " just now", "-" => ""}.fetch(saved, " #{saved} ago")
+      "#{strip} · saved#{when_saved}#{", #{UPDATING}" unless failed}"
     end
 
     def status_line(overlay, status, width, style)
@@ -116,9 +137,11 @@ module Workspace
 
     # The group headings and rows, folded to `budget` lines. The pinned classes come first in the model's
     # order, so they are filled first; a group that can't show its heading and one row folds whole.
-    def body_lines(model, budget, width, now, style)
+    def body_lines(model, budget, width, now, style, empty_reading, failed)
       return [] if budget < 1
-      if model.empty?
+      if model.empty? && empty_reading
+        return [fit(failed ? "  Nothing to show: #{UNREAD}." : "  Nothing to show yet: #{READING}", width)] + [""] * (budget - 1)
+      elsif model.empty?
         return [fit("  Nothing is waiting on you: #{DigestDocument::ALL_CLEAR}.", width)] + [""] * (budget - 1)
       end
 

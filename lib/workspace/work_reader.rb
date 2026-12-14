@@ -36,6 +36,15 @@ module Workspace
       end
     end
 
+    # A monitor that never asks a daemon and has no panes, for a read that must not wait on one (the cockpit's
+    # first frame). Goals and runs are judged without panes, as when no daemon answers.
+    class NoDaemonMonitor
+      # @return [Hash] `{"panes" => []}`
+      def snapshot
+        {"panes" => []}
+      end
+    end
+
     # @param status [#runs] {WorkflowStatus}: `runs(workspace:)` gives `{"runs" => [...]}`
     # @param goal_reader_for [#call] given the workspace, gives its {GoalReader} (`#read(runs:)`); the CLI builds
     #   it over a {DaemonMonitor}, the daemon over its own monitor

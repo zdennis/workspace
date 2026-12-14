@@ -35,22 +35,32 @@ RSpec.describe Workspace::Commands::Cockpit do
   let(:follow_threads) { [] }
   let(:sleeps) { Queue.new }
 
+  # When the saved document was saved; nil reads as no saved state yet.
+  let(:saved_at) { "2026-12-06T11:59:00Z" }
+  # The saved document the first live frame reads; nil takes the next one-shot document.
+  let(:saved_document) { nil }
+
   let(:digest_factory) do
     docs = documents
     calls = digest_calls
     threads = follow_threads
     slept = sleeps
     script = follow
+    saved_doc = saved_document
+    stamp = saved_at
     lambda do |output:, sleeper:|
       Class.new do
-        define_method(:call) do |json: false, follow: false, only: nil, since: nil|
-          calls << {json: json, follow: follow, only: only, since: since}
+        define_method(:call) do |json: false, follow: false, only: nil, since: nil, saved: false|
+          calls << {json: json, follow: follow, only: only, since: since, saved: saved}
           if follow
             threads << Thread.current
             script.call(output, ->(seconds) {
               slept << seconds
               sleeper.call(seconds)
             })
+          elsif saved
+            doc = saved_doc || ((docs.size > 1) ? docs.shift : docs.first)
+            output.puts JSON.generate(doc.merge("saved_at" => stamp))
           else
             output.puts JSON.generate((docs.size > 1) ? docs.shift : docs.first)
           end
@@ -60,14 +70,16 @@ RSpec.describe Workspace::Commands::Cockpit do
   end
 
   # Scripted keys and recorded frames. A step `{until: -> { ... }, key:}` reads as a timeout until its condition
-  # holds (or 2s pass), then gives its key. When the script runs out it gives Ctrl-C, so no loop runs on.
+  # holds (or 2s pass), then gives its key. When the script runs out it gives Ctrl-C, so no loop runs on. Given
+  # +ready+, no key comes before it holds for the frames drawn (or 2s pass).
   let(:terminal_class) do
     Class.new do
       attr_reader :frames, :closed, :lines, :prompts
 
-      def initialize(keys, size)
+      def initialize(keys, size, ready = nil)
         @keys = keys
         @size = size
+        @ready = ready
         @frames = []
         @closed = false
         @lines = []
@@ -92,6 +104,14 @@ RSpec.describe Workspace::Commands::Cockpit do
       end
 
       def read_key(timeout:)
+        if @ready
+          @ready_deadline ||= Process.clock_gettime(Process::CLOCK_MONOTONIC) + 2
+          unless @ready.call(@frames) || Process.clock_gettime(Process::CLOCK_MONOTONIC) > @ready_deadline
+            sleep 0.005
+            return nil
+          end
+          @ready = nil
+        end
         step = @keys.first
         return :interrupt if step.nil? && @keys.empty?
         return @keys.shift unless step.is_a?(Hash)
@@ -106,7 +126,15 @@ RSpec.describe Workspace::Commands::Cockpit do
     end
   end
   let(:keys) { ["q"] }
-  let(:terminal) { terminal_class.new(keys, [20, 100]) }
+  # Whether the scripted keys wait for the first fold to land: the header no longer marks saved or reading state.
+  let(:await_fold) { true }
+  let(:folded) do
+    lambda do |frames|
+      frame = frames.last.to_s
+      !frame.include?(Workspace::CockpitView::UPDATING) && !frame.include?(Workspace::CockpitView::READING)
+    end
+  end
+  let(:terminal) { terminal_class.new(keys, [20, 100], (folded if await_fold)) }
   let(:terminal_factory) { -> { terminal } }
 
   let(:command) do
@@ -134,6 +162,13 @@ RSpec.describe Workspace::Commands::Cockpit do
     runner&.join(1)
   end
 
+  # The frames drawn once the first fold landed, without the saved frame drawn before it.
+  def folded_frames
+    terminal.frames.reject do |frame|
+      frame.include?(Workspace::CockpitView::UPDATING) || frame.include?(Workspace::CockpitView::READING)
+    end
+  end
+
   def follow_thread_ended
     follow_threads.each { |thread| expect(thread.join(1)).not_to be_nil }
     expect(follow_threads).not_to be_empty
@@ -152,7 +187,7 @@ RSpec.describe Workspace::Commands::Cockpit do
       expect(output.string).not_to include("\e[")
       expect(output.string.lines.size).to eq(40)
       expect(factory_calls).to be_empty
-      expect(digest_calls).to eq([{json: true, follow: false, only: nil, since: nil}])
+      expect(digest_calls).to eq([{json: true, follow: false, only: nil, since: nil, saved: false}])
     end
 
     it "takes the size, the classes and color" do
@@ -180,7 +215,7 @@ RSpec.describe Workspace::Commands::Cockpit do
       run_cockpit
 
       expect(terminal.closed).to be(true)
-      expect(terminal.frames.size).to eq(1)
+      expect(folded_frames.size).to eq(1)
       expect(last_frame.split("\n", -1).size).to eq(20)
       expect(last_frame).to include("alpha")
       expect(terminal.frames.last).to include("\e[7m")
@@ -206,12 +241,12 @@ RSpec.describe Workspace::Commands::Cockpit do
     end
   end
 
-  it "starts the follow thread after the document's cursor with the classes asked for" do
+  it "starts the follow thread after the saved document's cursor with the classes asked for" do
     run_cockpit(only: ["need"])
 
     expect(digest_calls).to eq([
-      {json: true, follow: false, only: ["need"], since: nil},
-      {json: true, follow: true, only: ["need"], since: "d1.5"}
+      {json: true, follow: false, only: ["need"], since: nil, saved: true},
+      {json: true, follow: true, only: ["need"], since: "d1.5", saved: false}
     ])
   end
 
@@ -222,7 +257,7 @@ RSpec.describe Workspace::Commands::Cockpit do
 
     run_cockpit
 
-    marks = terminal.frames.map { |frame| plain(frame)[/^> (\w+)/, 1] }
+    marks = folded_frames.map { |frame| plain(frame)[/^> (\w+)/, 1] }
     expect(marks).to eq(%w[alpha beta alpha beta alpha])
   end
 
@@ -232,7 +267,7 @@ RSpec.describe Workspace::Commands::Cockpit do
 
     run_cockpit
 
-    expect(terminal.frames.map { |frame| frame.include?("Reason:") }).to eq([true, false, true])
+    expect(folded_frames.map { |frame| frame.include?("Reason:") }).to eq([true, false, true])
   end
 
   it "does nothing on Esc, a timeout or an unknown key" do
@@ -240,7 +275,7 @@ RSpec.describe Workspace::Commands::Cockpit do
 
     run_cockpit
 
-    expect(terminal.frames.size).to eq(1)
+    expect(folded_frames.size).to eq(1)
     expect(digest_calls.size).to eq(2)
     follow_thread_ended
   end
@@ -915,6 +950,185 @@ RSpec.describe Workspace::Commands::Cockpit do
       expect(output.string).not_to include("WORK (")
     end
 
+    context "the first live frame, while the fold and the full work read are blocked" do
+      let(:fold_gate) { Queue.new }
+      let(:work_gate) { Queue.new }
+      let(:saved_document) { {"schema_version" => 1, "ok" => true, "cursor" => "d1.4", "situations" => [stuck], "counts" => {}} }
+      let(:follow) do
+        gate = fold_gate
+        opened = gate_situation
+        lambda do |out, sleeper|
+          gate.pop
+          out.puts JSON.generate({"type" => "follow_started", "cursor" => "d1.5", "counts" => {}})
+          out.puts JSON.generate({"type" => "situation_updated", "situation" => opened, "cursor" => "d1.5"})
+          loop { sleeper.call(0.25) }
+        rescue Interrupt
+          nil
+        end
+      end
+      let(:gate_situation) { gate }
+      let(:first_reads) { [] }
+      let(:await_fold) { false }
+      let(:calls) { [] }
+      let(:workflow_output) { StringIO.new }
+      let(:wq_output) { StringIO.new }
+      let(:workflow_double) do
+        recorded = calls
+        out = workflow_output
+        Class.new do
+          define_method(:approve) do |run:, step: nil, caller_pane: nil|
+            recorded << [:approve, run, step]
+            out.puts "Approved #{step}"
+            {"outcome" => "approved"}
+          end
+        end.new
+      end
+      let(:work_queue_double) do
+        recorded = calls
+        out = wq_output
+        Class.new do
+          define_method(:hold) do |id:, name: nil, project: nil|
+            recorded << [:hold, id, name]
+            out.puts "Held #{id}"
+            []
+          end
+        end.new
+      end
+      let(:command) do
+        gate = work_gate
+        reads = work_reads
+        quick = first_reads
+        described_class.new(digest_factory: digest_factory, view: view, terminal_factory: terminal_factory,
+          output: output, clock: clock, work_interval: 60,
+          workflow: workflow_double, workflow_output: workflow_output, workflow_error_output: StringIO.new,
+          work_queue: work_queue_double, work_queue_output: wq_output, work_queue_error_output: StringIO.new,
+          work_items: lambda {
+            reads << 1
+            gate.pop
+            [work_item("queue:ws:1", "full job")]
+          },
+          first_work_items: lambda {
+            quick << 1
+            [work_item("queue:ws:1", "quick job")]
+          })
+      end
+
+      # Waits until both readers are blocked, keeps the frames drawn so far, then releases both.
+      def release_when_blocked(drawn)
+        lambda do
+          next false unless fold_gate.num_waiting > 0 && work_gate.num_waiting > 0
+          drawn.replace(terminal.frames.map { |frame| plain(frame) }) if drawn.empty?
+          fold_gate << :go if fold_gate.empty?
+          work_gate << :go if work_gate.empty?
+          true
+        end
+      end
+
+      it "is drawn from the saved state before either returns, and the rows fill in after release" do
+        drawn = []
+        keys.replace([{until: release_when_blocked(drawn), key: nil},
+          {until: -> { last_frame.include?("beta") && last_frame.include?("full job") }, key: "q"}])
+
+        run_cockpit
+
+        expect(drawn).not_to be_empty
+        expect(drawn.first).to include("alpha").and include("quick job")
+        expect(drawn.first).not_to include("beta")
+        expect(drawn.first).not_to include("full job")
+        expect(drawn.first).not_to include(described_class::READING)
+        expect(last_frame).to include("alpha").and include("beta").and include("full job")
+        expect(last_frame).not_to include("quick job")
+        expect(first_reads.size).to eq(1)
+        expect(work_reads.size).to eq(1)
+        expect(digest_calls.first).to include(saved: true, follow: false)
+        expect(digest_calls.last).to include(follow: true, since: "d1.4")
+        expect(digest_calls.count { |c| !c[:follow] }).to eq(1)
+        follow_thread_ended
+      end
+
+      it "marks the header as saved and updating until the fold lands" do
+        drawn = []
+        keys.replace([{until: release_when_blocked(drawn), key: nil},
+          {until: -> { last_frame.include?("beta") }, key: "q"}])
+
+        run_cockpit
+
+        expect(drawn.first.lines.first).to include("1 stuck · saved 1m ago, #{Workspace::CockpitView::UPDATING}")
+        expect(last_frame.lines.first).not_to include(Workspace::CockpitView::UPDATING)
+      end
+
+      context "with a gate in the saved state" do
+        let(:saved_document) { {"schema_version" => 1, "ok" => true, "cursor" => "d1.4", "situations" => [gate], "counts" => {}} }
+
+        it "a then y calls nothing and says it is still reading until the fold lands, then approves" do
+          before_fold = nil
+          asked_before_fold = nil
+          release_fold = lambda do
+            next false unless last_frame.include?(described_class::STILL_READING)
+            before_fold = calls.dup
+            asked_before_fold = terminal.frames.any? { |frame| frame.include?("(y/N)") }
+            fold_gate << :go if fold_gate.empty?
+            work_gate << :go if work_gate.empty?
+            true
+          end
+          keys.replace([{until: -> { fold_gate.num_waiting > 0 }, key: "a"},
+            {until: release_fold, key: "y"},
+            {until: -> { !last_frame.include?(Workspace::CockpitView::UPDATING) }, key: "a"},
+            {until: -> { last_frame.include?("Approve step plan of run wr_2? (y/N)") }, key: "y"},
+            {until: -> { last_frame.include?("Approved plan") }, key: "q"}])
+
+          run_cockpit
+
+          expect(before_fold).to eq([])
+          expect(asked_before_fold).to be(false)
+          expect(calls).to eq([[:approve, "wr_2", "plan"]])
+        end
+      end
+
+      it "refuses a work row's key until the full work read lands, after the fold has" do
+        keys.replace([{until: -> {
+          fold_gate << :go if fold_gate.empty? && fold_gate.num_waiting > 0
+          work_gate.num_waiting > 0 && !last_frame.include?(Workspace::CockpitView::UPDATING)
+        }, key: "j"},
+          {until: -> { last_frame.match?(/^> beta/) }, key: "j"},
+          {until: -> { last_frame.match?(/^> ws .*quick job/) }, key: "h"},
+          {until: -> {
+            next false unless last_frame.include?(described_class::STILL_READING)
+            work_gate << :go if work_gate.empty?
+            true
+          }, key: nil},
+          {until: -> { last_frame.include?("full job") }, key: "h"},
+          {until: -> { last_frame.include?("(y/N)") }, key: "y"},
+          {until: -> { last_frame.include?("Held 1") }, key: "q"}])
+
+        run_cockpit
+
+        expect(calls).to eq([[:hold, "1", "ws"]])
+      end
+
+      context "with no saved state and no cursor" do
+        let(:saved_at) { nil }
+        let(:saved_document) { {"schema_version" => 1, "ok" => true, "situations" => [], "counts" => {}} }
+
+        it "shows the empty groups and says it is reading, then the fold fills it from the first revision" do
+          drawn = []
+          keys.replace([{until: release_when_blocked(drawn), key: nil},
+            {until: -> { last_frame.include?("beta") && last_frame.include?("full job") }, key: "q"}])
+
+          run_cockpit
+
+          expect(drawn.first).to include(described_class::READING)
+          expect(drawn.first.lines.first).to include(Workspace::CockpitView::READING)
+          expect(drawn.first).not_to include(Workspace::DigestDocument::ALL_CLEAR)
+          expect(drawn.first).not_to include("alpha")
+          expect(last_frame).to include("beta").and include("full job")
+          expect(last_frame).not_to include(described_class::READING)
+          expect(digest_calls.last).to include(follow: true, since: "d1.0")
+          follow_thread_ended
+        end
+      end
+    end
+
     context "while live, after a digest change" do
       let(:release) { Queue.new }
       let(:reads) { Queue.new }
@@ -1096,6 +1310,45 @@ RSpec.describe Workspace::Commands::Cockpit do
     end
   end
 
+  context "when the follow thread ends before its first line" do
+    let(:saved_at) { nil }
+    let(:saved_document) { {"schema_version" => 1, "ok" => true, "situations" => [], "counts" => {}} }
+    let(:await_fold) { false }
+    let(:ending) { nil }
+    let(:follow) do
+      raised = ending
+      lambda do |_out, _sleeper|
+        raise raised if raised
+        nil
+      end
+    end
+
+    it "stops saying it is reading and says the feed stopped" do
+      keys.replace([{until: -> { last_frame.include?(described_class::FEED_ENDED) }, key: "q"}])
+
+      run_cockpit
+
+      expect(last_frame).to include(described_class::FEED_ENDED)
+      expect(last_frame).not_to include(Workspace::CockpitView::READING)
+      expect(last_frame).not_to include(described_class::READING)
+      follow_thread_ended
+    end
+
+    context "on an Interrupt the cockpit did not ask for" do
+      let(:ending) { Interrupt }
+
+      it "stops saying it is reading and says the feed stopped" do
+        keys.replace([{until: -> { last_frame.include?(described_class::FEED_ENDED) }, key: "q"}])
+
+        run_cockpit
+
+        expect(last_frame).to include(described_class::FEED_ENDED)
+        expect(last_frame).not_to include(Workspace::CockpitView::READING)
+        follow_thread_ended
+      end
+    end
+  end
+
   context "when the follow thread raises something other than a StandardError" do
     let(:follow) do
       lambda do |out, _sleeper|
@@ -1113,6 +1366,118 @@ RSpec.describe Workspace::Commands::Cockpit do
       follow_thread_ended
     end
   end
+  context "when the follow thread ends before the first fold, over a saved gate" do
+    let(:saved_document) { {"schema_version" => 1, "ok" => true, "cursor" => "d1.4", "situations" => [gate], "counts" => {}} }
+    let(:await_fold) { false }
+    let(:calls) { [] }
+    let(:follow) { ->(_out, _sleeper) {} }
+    let(:workflow_double) do
+      recorded = calls
+      Class.new do
+        define_method(:approve) do |run:, step: nil, caller_pane: nil|
+          recorded << [:approve, run, step]
+          {"outcome" => "approved"}
+        end
+      end.new
+    end
+    let(:command) do
+      described_class.new(digest_factory: digest_factory, view: view, terminal_factory: terminal_factory,
+        output: output, clock: clock, workflow: workflow_double, workflow_output: StringIO.new,
+        workflow_error_output: StringIO.new)
+    end
+
+    it "keeps a and y inert, says why, and stops saying updating" do
+      keys.replace([{until: -> { last_frame.include?(described_class::FEED_ENDED) }, key: "a"},
+        {until: -> { last_frame.include?("#{described_class::FEED_ENDED}; nothing was done.") }, key: "y"},
+        {until: -> { terminal.frames.size > 3 && last_frame.include?(described_class::FEED_ENDED) }, key: "q"}])
+
+      run_cockpit
+
+      expect(calls).to be_empty
+      expect(terminal.frames.none? { |frame| frame.include?("(y/N)") }).to be(true)
+      expect(terminal.frames.any? { |frame| plain(frame).include?("#{described_class::FEED_ENDED}; nothing was done.") }).to be(true)
+      expect(last_frame).not_to include(described_class::STILL_READING)
+      expect(last_frame).not_to include(Workspace::CockpitView::UPDATING)
+      expect(last_frame).to include("beta")
+    end
+  end
+
+  context "when the follow thread ends before the first fold, with no saved state" do
+    let(:saved_at) { nil }
+    let(:saved_document) { {"schema_version" => 1, "ok" => true, "situations" => [], "counts" => {}} }
+    let(:await_fold) { false }
+    let(:follow) { ->(_out, _sleeper) {} }
+
+    it "says the digest could not be read, not all clear" do
+      keys.replace([{until: -> { last_frame.include?(described_class::FEED_ENDED) }, key: "q"}])
+
+      run_cockpit
+
+      expect(last_frame.lines.first).to include(Workspace::CockpitView::UNREAD)
+      expect(last_frame).to include("Nothing to show: #{Workspace::CockpitView::UNREAD}.")
+      expect(last_frame).not_to include(Workspace::DigestDocument::ALL_CLEAR)
+      expect(last_frame).not_to include(Workspace::CockpitView::READING)
+    end
+  end
+
+  describe "a work row before the full work read lands" do
+    def queued(title, pane: nil)
+      {"id" => "queue:ws:1", "kind" => "queue", "state" => "queued", "title" => title, "workspace" => "ws",
+       "project" => "proj", "queue" => {"workspace" => "ws"}, "position" => 1, "tmux" => pane ? {"pane" => pane} : {},
+       "reason" => {"code" => "queued", "text" => "waiting", "since" => "2026-12-06T11:00:00Z"}}
+    end
+
+    let(:saved_document) { {"schema_version" => 1, "ok" => true, "cursor" => "d1.4", "situations" => [], "counts" => {}} }
+    let(:work_gate) { Queue.new }
+    let(:calls) { [] }
+    let(:first_pane) { nil }
+    let(:full_read) { -> { work_gate.pop } }
+    let(:focus_double) do
+      recorded = calls
+      Class.new do
+        define_method(:call) do |project, **options|
+          recorded << [:focus, project, options]
+        end
+      end.new
+    end
+    let(:command) do
+      read = full_read
+      pane = first_pane
+      described_class.new(digest_factory: digest_factory, view: view, terminal_factory: terminal_factory,
+        output: output, clock: clock, work_interval: 60, join_timeout: 0.2, focus: focus_double,
+        focus_output: StringIO.new, work_items: -> { read.call },
+        first_work_items: -> { [queued("quick job", pane: pane)] })
+    end
+
+    context "when the full read fails" do
+      let(:full_read) { -> { raise StandardError, "boom" } }
+
+      it "shows the work error on a gated key, not still reading" do
+        keys.replace([{until: -> { last_frame.include?("Could not read work: boom") }, key: "h"},
+          {until: -> { last_frame.include?("Could not read work: boom; nothing was done.") }, key: "q"}])
+
+        run_cockpit
+
+        expect(last_frame).not_to include(described_class::STILL_READING)
+        expect(last_frame).not_to include("(y/N)")
+      end
+    end
+
+    context "when the first row has a pane" do
+      let(:first_pane) { "%9" }
+
+      it "lets f focus it" do
+        keys.replace([{until: -> { last_frame.include?("quick job") }, key: "f"},
+          {until: -> { calls.any? }, key: "q"}])
+
+        run_cockpit
+
+        expect(calls).to eq([[:focus, "ws", {pane: "%9"}]])
+        expect(last_frame).not_to include(described_class::STILL_READING)
+      end
+    end
+  end
+
   describe "the item keys of a work row" do
     let(:calls) { [] }
     let(:wq_output) { StringIO.new }

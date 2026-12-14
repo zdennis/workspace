@@ -38,9 +38,15 @@ RSpec.describe Workspace::Commands::Cockpit do
     end
   end
 
-  # Reads as a timeout until the follow thread has slept once (or 2s pass), then presses q.
-  let(:terminal) do
+  # Whether the terminal presses q, given the frames drawn so far; by default once the follow thread has slept
+  # and a frame from its first fold is drawn.
+  let(:quit_when) do
     slept = sleeps
+    ->(frames) { !slept.empty? && !frames.last.to_s.include?(Workspace::CockpitView::READING) }
+  end
+  # Reads as a timeout until +quit_when+ holds (or 2s pass), then presses q.
+  let(:terminal) do
+    quit = quit_when
     Class.new do
       attr_reader :frames, :closed
 
@@ -64,7 +70,7 @@ RSpec.describe Workspace::Commands::Cockpit do
       end
 
       define_method(:read_key) do |timeout:|
-        return "q" unless slept.empty? && Process.clock_gettime(Process::CLOCK_MONOTONIC) < @deadline
+        return "q" if quit.call(@frames) || Process.clock_gettime(Process::CLOCK_MONOTONIC) >= @deadline
         sleep 0.005
         nil
       end
@@ -78,6 +84,13 @@ RSpec.describe Workspace::Commands::Cockpit do
 
   before { FileUtils.mkdir_p(hook_dir) }
   after { FileUtils.remove_entry(dir) }
+
+  def hook(type, seq, pane: "%1", **fields)
+    File.open(File.join(hook_dir, "api.jsonl"), "a") do |file|
+      file.puts JSON.generate({"type" => type, "at" => format("2026-12-05T11:00:%02d.000Z", seq), "workspace" => "api",
+                               "pane_id" => pane, "boot_id" => "B", "seq" => seq}.merge(fields.transform_keys(&:to_s)))
+    end
+  end
 
   it "quits on q while the real digest follows and prints nothing, and its thread ends" do
     runner = Thread.new { command.call(tty: true, color: false) }
@@ -95,18 +108,32 @@ RSpec.describe Workspace::Commands::Cockpit do
     runner&.join(1)
   end
 
+  context "over a saved digest" do
+    let(:quit_when) { ->(frames) { frames.last.to_s.include?("2 need you") } }
+
+    it "draws the first frame from it, then the fold adds what came since" do
+      hook("permission_requested", 1, tool: "Bash")
+      digest_factory.call(output: StringIO.new, sleeper: ->(_seconds) {}).call(json: true)
+      hook("permission_requested", 2, pane: "%2", tool: "Bash")
+      runner = Thread.new { command.call(tty: true, color: false) }
+      runner.report_on_exception = false
+
+      expect(runner.join(3)).not_to be_nil
+      runner.value
+      expect(terminal.frames.first).to include("%1")
+      expect(terminal.frames.first).not_to include(described_class::READING)
+      expect(terminal.frames.last).to include("2 need you")
+    ensure
+      runner&.kill
+      runner&.join(1)
+    end
+  end
+
   context "with --once over seeded situations" do
     let(:output) { StringIO.new }
     let(:once_command) do
       described_class.new(digest_factory: digest_factory, view: Workspace::CockpitView.new,
         terminal_factory: -> { raise "--once opens no terminal" }, output: output)
-    end
-
-    def hook(type, seq, **fields)
-      File.open(File.join(hook_dir, "api.jsonl"), "a") do |file|
-        file.puts JSON.generate({"type" => type, "at" => format("2026-12-05T11:00:%02d.000Z", seq), "workspace" => "api",
-                                 "pane_id" => "%1", "boot_id" => "B", "seq" => seq}.merge(fields.transform_keys(&:to_s)))
-      end
     end
 
     it "prints one frame of the folded situations at the given size" do
@@ -157,7 +184,7 @@ RSpec.describe Workspace::Commands::Cockpit do
       Workspace::Commands::Ask.new(config: config, project_detector: detector, pane_sender: pane_sender,
         env: {"TMUX_PANE" => "%7", "TMUX" => "/tmp/sock,4242,0"}, output: ask_output, error_output: ask_error_output)
     end
-    # Opens the selected ask, types the answer and quits.
+    # Once the first fold lands (or 2s pass), opens the selected ask, types the answer and quits.
     let(:answer_terminal) do
       Class.new do
         attr_reader :frames, :prompts
@@ -166,6 +193,7 @@ RSpec.describe Workspace::Commands::Cockpit do
           @frames = []
           @prompts = []
           @keys = ["i", "q"]
+          @deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 2
         end
 
         def open
@@ -181,6 +209,10 @@ RSpec.describe Workspace::Commands::Cockpit do
         end
 
         def read_key(timeout:)
+          if @frames.last.to_s.include?(Workspace::CockpitView::UPDATING) && Process.clock_gettime(Process::CLOCK_MONOTONIC) < @deadline
+            sleep 0.005
+            return nil
+          end
           @keys.shift || "q"
         end
 
@@ -211,6 +243,8 @@ RSpec.describe Workspace::Commands::Cockpit do
       ask.call(question: "Which bucket for staging?", default: "prod", working_dir: root_b)
       b_store = Workspace::AskStore.new(path: config.ask_state_path("b"), error_output: StringIO.new)
       b_id = b_store.list.first["id"]
+      # An earlier digest run saved the ask, so the first frame lists it before any key is read.
+      digest_factory.call(output: StringIO.new, sleeper: ->(_seconds) {}).call(json: true)
 
       Dir.chdir(root_a) { answer_command.call(tty: true, color: false) }
 

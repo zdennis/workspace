@@ -68,6 +68,52 @@ RSpec.describe Workspace::CockpitView do
     expect(lines[1]).to eq("  Nothing is waiting on you: all clear.")
   end
 
+  context "while reading" do
+    it "says it is reading, not all clear, with no saved state" do
+      frame = render(model_for([]), height: 12, reading: true, status: "Could not read work: boom")
+      lines = frame.split("\n", -1)
+
+      expect(lines.first).to eq("Cockpit  reading the digest…")
+      expect(lines[1]).to eq("  Nothing to show yet: reading the digest…")
+      expect(frame).not_to include("all clear")
+    end
+
+    it "marks saved counts with their age and that they are updating" do
+      lines = render(model_for([stuck, gate]), reading: true, saved_at: "2026-12-06T11:58:00Z").split("\n", -1)
+
+      expect(lines.first).to eq("Cockpit  1 stuck · 1 need you · saved 2m ago, updating…")
+      expect(lines[1]).to eq("STUCK (1)")
+    end
+
+    it "says just now for a save under a minute old, and keeps all clear marked as saved" do
+      lines = render(model_for([]), height: 12, reading: true, saved_at: "2026-12-06T11:59:30Z").split("\n", -1)
+
+      expect(lines.first).to eq("Cockpit  all clear · saved just now, updating…")
+      expect(lines[1]).to eq("  Nothing is waiting on you: all clear.")
+    end
+
+    it "leaves the age out when the saved time does not parse" do
+      expect(render(model_for([]), reading: true, saved_at: "garbled").lines.first.chomp).to eq("Cockpit  all clear · saved, updating…")
+    end
+
+    it "says the digest could not be read, not all clear, when the first fold failed with no saved state" do
+      lines = render(model_for([]), height: 12, reading: true, failed: true).split("\n", -1)
+
+      expect(lines.first).to eq("Cockpit  could not read the digest")
+      expect(lines[1]).to eq("  Nothing to show: could not read the digest.")
+    end
+
+    it "drops updating from the saved header when the first fold failed" do
+      lines = render(model_for([stuck]), reading: true, failed: true, saved_at: "2026-12-06T11:58:00Z").split("\n", -1)
+
+      expect(lines.first).to eq("Cockpit  1 stuck · saved 2m ago")
+    end
+
+    it "draws the plain header once not reading, whatever saved_at says" do
+      expect(render(model_for([stuck]), saved_at: "2026-12-06T11:58:00Z").lines.first.chomp).to eq("Cockpit  1 stuck")
+    end
+  end
+
   it "draws no escape bytes with color off and inverse and bold with color on" do
     model = model_for([stuck, gate])
 
