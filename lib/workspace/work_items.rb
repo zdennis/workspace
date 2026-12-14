@@ -148,7 +148,7 @@ module Workspace
       else queue_item["state"].to_s
       end
       item("queue:#{workspace}:#{queue_item["id"]}", "queue", workspace, project, WorkQueueItem.summary(queue_item), state,
-        {"code" => code, "text" => text, "since" => queue_item["started_at"] || queue_item["added_at"], "source" => "queue"},
+        {"code" => code, "text" => text, "since" => hold ? hold["at"] : queue_item["started_at"] || queue_item["added_at"], "source" => "queue"},
         tmux.merge("pane" => nil), blocked_by: waiting ? verdict.blockers.map { |blocker| queue_blocker(blocker) } : [], run: run_id ? {"id" => run_id, "workflow" => nil, "node" => nil, "attempt" => nil, "loops" => {}, "dots" => nil} : nil,
         actions: WorkItems.actions(WorkQueueItem.item_actions(queue_item, ["--name", workspace])))
     end

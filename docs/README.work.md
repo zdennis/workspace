@@ -79,7 +79,7 @@ States come from the rules that already exist ([`workflow status`](README.workfl
 
 ### Queue items with needs
 
-A queued item that a person put on hold (`work-queue hold`) keeps `state: "queued"`, with `reason.code` `on_hold`, a `reason.text` that says it is on hold and the `release` action first, whatever its needs say.
+A queued item that a person put on hold (`work-queue hold`) keeps `state: "queued"`, with `reason.code` `on_hold`, a `reason.text` that says it is on hold, the time it was put on hold as `reason.since` and the `release` action first, whatever its needs say.
 
 A queued item that [needs other items](README.work-queue.md#items-that-need-others) keeps `state: "queued"`. While a need is unmet, its `reason.code` is `need_waiting` (the item needed is queued, running or its commit is not on the default branch yet) or `need_failed` (it ended as anything but `succeeded`, was removed, or has no recorded commit to check), and `reason.text` says which. The verdict is worked out each time you read, never stored. Merges are judged from the commits a work-queue pass has already seen, since no git runs here, so a merge no pass has seen yet shows as `not_merged`. When the history of finished items can't be read, the items are still listed with their plain `queued` code, and `warnings` names the source `queue_history`; read only when a queued item has needs.
 
