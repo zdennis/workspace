@@ -224,6 +224,40 @@ RSpec.describe Workspace::PromptQueueDesk do
     end
   end
 
+  describe "#send_prompt that may not wait and does not clear first" do
+    def send_now = desk.send_prompt("pane_id" => "%5", "text" => "run the specs", "when_idle" => false)
+
+    it "types now when the pane is ready" do
+      expect(send_now).to include("ok" => true, "delivered" => true)
+      expect(typed).to eq(["run the specs"])
+    end
+
+    it "types nothing and leaves the queue empty against a draft in the input line" do
+      state[:screen] = "────────\n❯ half a thought\n"
+
+      expect(send_now).to include("ok" => false, "error" => "pane_busy")
+      expect(typed).to eq([])
+      expect(store.entries).to eq([])
+    end
+
+    it "types nothing and leaves the queue empty against an open dialog" do
+      typing_refusal = Workspace::PromptTyper::Result.new(outcome: :refused, code: "not_ready", reason: "dialog_open", message: "a dialog is open")
+      allow(typer).to receive(:type).and_return(typing_refusal)
+
+      expect(send_now).to include("ok" => false, "error" => "pane_busy")
+      expect(typed).to eq([])
+      expect(store.entries).to eq([])
+    end
+
+    it "refuses a pane that waits on a person before queueing anything" do
+      typing[:state] = "waiting"
+
+      expect(send_now).to include("ok" => false, "error" => "pane_waiting")
+      expect(typed).to eq([])
+      expect(store.entries).to eq([])
+    end
+  end
+
   describe "#send_prompt to a working pane" do
     before { working! }
 

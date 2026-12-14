@@ -29,10 +29,11 @@ RSpec.describe Workspace::WorkflowEngine, "with a fan_out group under way" do
   let(:git) { FakeGit.new(worktree_branch: "feature/x") }
   let(:guard) { instance_double(Workspace::WorkflowGuard, base: {"base_sha" => "0" * 40, "base_guard" => {}}, head: "1" * 40) }
   let(:notes) { instance_double(Workspace::Commands::Notes, info: {"dir" => File.join(@dir, "notes")}) }
+  let(:checker) { ->(**) { {exit_code: 0, timed_out: false} } }
   let(:claimant) { {"pid" => 4242, "started" => "Sun Oct  4 12:00:00 2026"} }
   subject(:engine) do
     Workspace.build_workflow_engine(store: store, resources: resources, composer: FakeStepComposer.new, panes: panes,
-      checker: ->(**) { {exit_code: 0, timed_out: false} },
+      checker: ->(**args) { checker.call(**args) },
       commands_config: instance_double(Workspace::CommandsConfig, for_project: {test: nil, lint: nil}),
       lineage: instance_double(Workspace::WorkspaceLineage, resolve: Workspace::WorkspaceLineage::Lineage.new(name: "app")), git: git,
       guard: guard, excludes: Workspace::GitExclude.new(git: git), gate_note: Workspace::WorkflowGateNote.new(notes: notes),
@@ -265,6 +266,105 @@ RSpec.describe Workspace::WorkflowEngine, "with a fan_out group under way" do
 
       expect(run["current"]).to eq(cursor)
       expect(run["steps"][other]["continue_pending"]).to be_a(Hash)
+    end
+  end
+
+  describe "the message to siblings that reported done and are held for background work" do
+    let(:tasks) { [{"id" => "b1", "type" => "shell"}] }
+
+    def ready(*ids)
+      ids.each do |id|
+        panes.rows[id] = {"kind" => "claude", "state" => "idle", "idle_seconds" => 300}
+        panes.turn_over << id
+      end
+    end
+
+    def finish(*steps)
+      steps.each do |step|
+        path = File.join(worktree, ".workflow", "wr_1", "#{step}.md")
+        FileUtils.mkdir_p(File.dirname(path))
+        File.write(path, "done\n")
+        File.utime(now.first, now.first, path)
+        engine.report("wr_1", actor: "agent", status: "pass", step: step)
+      end
+    end
+
+    def hold(step) = engine.turn_ended("wr_1", actor: "agent", pane: pane(step), step: step, background: tasks)
+
+    it "sends siblings in their own panes one line each, in one tick" do
+      start
+      finish("lint", "test")
+      %w[lint test].each { |step| hold(step) }
+      ready(pane("lint"), pane("test"))
+      now[0] += 300
+
+      engine.tick("wr_1", actor: "daemon")
+
+      expect(panes.typed.map { |each| each[:pane] }).to contain_exactly(pane("lint"), pane("test"))
+      expect(events("step_reminded").map { |line| line["step"] }).to contain_exactly("lint", "test")
+      expect(engine.tick("wr_1", actor: "daemon")).to be_nil
+    end
+
+    it "sends one sibling its line though the other's pane is not ready, or refuses it" do
+      start
+      finish("lint", "test")
+      %w[lint test].each { |step| hold(step) }
+      refusing = run["current"]
+      ready(pane(other))
+      now[0] += 300
+
+      engine.tick("wr_1", actor: "daemon")
+      expect(panes.typed.map { |each| each[:pane] }).to eq([pane(other)])
+
+      ready(pane(refusing))
+      panes.type_results << {ok: false, code: "pane_busy"}
+      now[0] += 60
+      engine.tick("wr_1", actor: "daemon")
+      expect(attempts(refusing).last["background_reminder"]).to include("count" => 0, "refused" => "pane_busy")
+      expect(events("step_reminded").map { |line| line["step"] }).to eq([other])
+    end
+
+    it "sends two sub-agent siblings of one pane one line between them" do
+      start(Workspace::WorkflowDefinition.parse("steps:\n  checks:\n    checkout: shared\n    execution_mode: subagents\n    fan_out:\n" \
+        "      lint:\n        prompt: Do lint.\n        produces: [lint.md]\n      test:\n        prompt: Do test.\n        produces: [test.md]\n",
+        id: "flow", source: "global", path: "/defs/flow.yml"))
+      finish("lint", "test")
+      engine.turn_ended("wr_1", actor: "agent", pane: "%5", group: "checks", background: tasks)
+      ready("%5")
+      now[0] += 300
+
+      engine.tick("wr_1", actor: "daemon")
+
+      expect(panes.typed.map { |each| each[:pane] }).to eq(["%5"])
+      expect(panes.typed.first[:text]).to start_with("Steps lint and test are reported done and their files are in place")
+      expect(events("step_reminded").map { |line| line["step"] }).to eq(%w[lint test])
+      expect(engine.tick("wr_1", actor: "daemon")).to be_nil
+    end
+
+    describe "while another sibling's check runs" do
+      let(:wanted) { [] }
+      let(:checker) do
+        lambda do |stop_when:, **|
+          engine.tick("wr_1", actor: "daemon")
+          wanted << !stop_when.call
+          {exit_code: 0, timed_out: false}
+        end
+      end
+
+      it "leaves the check wanted, and its result is applied" do
+        start(flow(lint: "status: {run: bin/lint}\n"))
+        finish("test")
+        hold("test")
+        ready(pane("test"))
+        now[0] += 300
+
+        pass("lint")
+
+        expect(panes.typed.map { |each| each[:pane] }).to eq([pane("test")])
+        expect(wanted).to eq([true])
+        expect(state("lint")).to eq("passed")
+        expect(state("test")).to eq("running")
+      end
     end
   end
 

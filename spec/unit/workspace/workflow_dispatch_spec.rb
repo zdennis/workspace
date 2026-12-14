@@ -932,6 +932,137 @@ RSpec.describe Workspace::WorkflowDispatch do
     end
   end
 
+  describe "#type_reminder" do
+    let(:at) { "2026-11-10T11:59:58Z" }
+    let(:seen) { "2026-11-10T11:50:00Z" }
+    let(:target) { {pane: "%3", steps: [{step: "plan", attempt: 1, seen_at: seen}]} }
+    let(:claim) { {"count" => 1, "at" => at} }
+
+    def held(**overrides)
+      reason = {"code" => "turn_ended_background", "seen_at" => seen, "reported_done" => true, "details" => {"missing" => [], "stale" => []}}
+      store.runs["wr_1"] = run_hash("reason" => reason, "steps" => {"plan" => {"state" => "running", "attempts" => [{"n" => 1, "background_reminder" => claim.dup}]}}, **overrides)
+    end
+
+    def over(panes) = described_class.new(change: change, store: store, resources: resources, panes: panes, prompt: prompt, attempt_record: attempt_record, guard: guard, clock: -> { now })
+
+    def type(given = panes) = over(given).type_reminder("wr_1", target, at: at, actor: "daemon", cause: "tick")
+
+    def reminder(n = 0) = store.runs["wr_1"]["steps"]["plan"]["attempts"][n]["background_reminder"]
+
+    it "types the line through the daemon, never as a kick, keeps the claim and records step_reminded" do
+      held
+
+      expect(type).to eq(ok: true)
+
+      expect(panes.calls).to eq([[:type_if_idle, {workspace: "app", pane: "%3", text: Workspace::WorkflowTransitions.reminder_line(store.runs["wr_1"], target)}]])
+      expect(store.events).to eq([["wr_1", "step_reminded", {"step" => "plan", "attempt" => 1, "pane" => "%3", "count" => 1, "delivered" => true,
+                                                             "actor" => "daemon", "cause" => "tick", "from_state" => nil, "to_state" => nil}]])
+      expect(reminder).to eq(claim)
+      expect(change.calls).to be_empty
+    end
+
+    %w[pane_busy pane_waiting pane_not_ready queue_full no_daemon no_such_pane not_an_agent unsupported_agent usage].each do |code|
+      it "gives the claim back after #{code}, with no event" do
+        held
+
+        expect(type(RecordingWorkflowPanes.new(typed: {ok: false, code: code, message: "no"}))).to include(ok: false, code: code)
+
+        expect(reminder).to eq("count" => 0, "at" => at, "tried_at" => now.iso8601, "refused" => code)
+        expect(store.events + change.events).to be_empty
+      end
+    end
+
+    %w[not_submitted not_delivered connection_failed unreadable_reply something_new].each do |code|
+      it "keeps the claim after #{code}, since the line may have arrived, and records the code" do
+        held
+
+        type(RecordingWorkflowPanes.new(typed: {ok: false, code: code, message: "maybe"}))
+
+        expect(reminder).to eq(claim)
+        expect(store.events.map { |event| event.last.slice("count", "delivered", "code") }).to eq([{"count" => 1, "delivered" => false, "code" => code}])
+        expect(change.calls).to be_empty
+      end
+    end
+
+    it "keeps the claim when the typing raises" do
+      held
+      raising = Class.new(RecordingWorkflowPanes) { def type_if_idle(**) = raise(IOError, "closed") }
+
+      expect(type(raising.new)).to eq(ok: false, code: "error", message: "closed")
+
+      expect(reminder).to eq(claim)
+      expect(store.events.last.last).to include("delivered" => false, "code" => "error")
+    end
+
+    it "types nothing into a run paused since the claim, and gives the claim back as run_paused" do
+      held("paused" => {"since" => "2026-11-10T11:59:59Z", "by" => "person"})
+
+      expect(type).to include(ok: false, code: "run_paused")
+
+      expect(panes.calls).to be_empty
+      expect(reminder).to include("count" => 0, "refused" => "run_paused")
+      expect(store.events).to be_empty
+    end
+
+    it "types nothing once the step left the hold, its seen_at or the attempt, the run was parked, or a group turn waits to judge it" do
+      changes = {
+        hold: ->(run) { run["reason"] = nil },
+        seen_at: ->(run) { run["reason"]["seen_at"] = "2026-11-10T11:59:59Z" },
+        attempt: ->(run) { run["steps"]["plan"]["attempts"] << {"n" => 2} },
+        parked: ->(run) { run["parked"] = {"pane" => "%3", "expires_at" => "2026-11-10T13:00:00Z"} },
+        group_turn: ->(run) { run["group_turn"] = {"siblings" => ["plan"]} }
+      }
+
+      changes.each_value do |change_run|
+        held
+        change_run.call(store.runs["wr_1"])
+        expect(type).to include(ok: false, code: "moved_on")
+        expect(reminder).to include("count" => 0, "refused" => "moved_on")
+      end
+      expect(panes.calls).to be_empty
+      expect(store.events).to be_empty
+    end
+
+    it "types nothing without the claim it was given, and leaves another's claim as it is" do
+      held
+      store.runs["wr_1"]["steps"]["plan"]["attempts"].last["background_reminder"] = {"count" => 1, "at" => "2026-11-10T11:59:59Z"}
+
+      expect(type).to include(code: "moved_on")
+
+      expect(panes.calls).to be_empty
+      expect(reminder).to eq("count" => 1, "at" => "2026-11-10T11:59:59Z")
+    end
+
+    it "gives back the claim on its own attempt only" do
+      held
+      store.runs["wr_1"]["steps"]["plan"]["attempts"] << {"n" => 2, "background_reminder" => claim.dup}
+
+      type
+
+      expect(reminder(0)).to include("count" => 0, "refused" => "moved_on")
+      expect(reminder(1)).to eq(claim)
+    end
+
+    context "when the run ended meanwhile" do
+      let(:finished) { ["wr_1"] }
+
+      it "types nothing and raises nothing" do
+        held("state" => "cancelled")
+
+        expect(type).to include(ok: false, code: "moved_on")
+
+        expect(panes.calls).to be_empty
+        expect(store.events).to be_empty
+      end
+
+      it "raises nothing when it ended while the line was refused" do
+        held
+
+        expect(type(RecordingWorkflowPanes.new(typed: {ok: false, code: "pane_busy"}))).to include(code: "pane_busy")
+      end
+    end
+  end
+
   describe "#deliver" do
     let(:path) { File.join(@dir, ".workflow", "wr_1", "steps", "plan.1.prompt.md") }
     let(:delivery) { {"step" => "plan", "attempt" => 1, "workspace" => "app", "pane" => "%3", "text" => "Read #{path} and follow it.", "fresh" => false, "worktree" => @dir, "cause" => "next_step"} }

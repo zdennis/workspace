@@ -125,13 +125,11 @@ module Workspace
     end
 
     # @param clear_first [Boolean, nil] true adds "clear_first" and "when_idle"
-    # @param when_idle [Boolean, nil] written only with +clear_first+
+    # @param when_idle [Boolean, nil] written with +clear_first+, and alone when false (type now or not at all)
     def self.prompt_send(pane_id:, text:, workspace: nil, clear_first: nil, when_idle: nil)
       fields = {"pane_id" => pane_id, "text" => text}
-      if clear_first
-        fields["clear_first"] = true
-        fields["when_idle"] = when_idle
-      end
+      fields["clear_first"] = true if clear_first
+      fields["when_idle"] = when_idle if clear_first || when_idle == false
       build(PROMPT_SEND, workspace, fields, keep: %w[pane_id text when_idle])
     end
 

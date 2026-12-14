@@ -379,6 +379,242 @@ RSpec.describe Workspace::WorkflowTransitions do
     end
   end
 
+  describe ".reminder_due" do
+    let(:seen) { now - described_class::REMIND_AFTER }
+
+    def hold(seen_at: seen.iso8601, details: {}, **fields)
+      {"code" => "turn_ended_background", "since" => "2026-10-04T10:00:00Z", "seen_at" => seen_at, "reported_done" => true,
+       "details" => {"step" => "a", "attempt" => 2, "missing" => [], "stale" => [], "tasks" => ["shell"]}.merge(details)}.merge(fields.transform_keys(&:to_s))
+    end
+
+    def held(reason = hold, reminder: nil, **fields)
+      last = {"n" => 2}.merge(reminder ? {"background_reminder" => reminder} : {})
+      run_with(steps: {"a" => step("running", {"n" => 1, "ended_at" => "2026-10-04T09:00:00Z"}, last)},
+        **{"state" => "waiting", "pane" => "%1", "reason" => reason}.merge(fields.transform_keys(&:to_s)))
+    end
+
+    def due(run, at = now) = described_class.reminder_due(run, at)
+
+    let(:target) { {pane: "%1", steps: [{step: "a", attempt: 2, seen_at: seen.iso8601}]} }
+
+    it "answers the pane, the step, its last attempt and the hold's seen_at" do
+      expect(due(held)).to eq(target)
+    end
+
+    it "is due from REMIND_AFTER after seen_at, not from since" do
+      expect(described_class::REMIND_AFTER).to eq(300)
+      expect(due(held, now - 1)).to be_nil
+      expect(due(held, now)).to eq(target)
+    end
+
+    it "is due up to BACKGROUND_HOLD after seen_at and not past it" do
+      expect(due(held, seen + described_class::BACKGROUND_HOLD)).to eq(target)
+      expect(due(held, seen + described_class::BACKGROUND_HOLD + 1)).to be_nil
+    end
+
+    it "is not due when seen_at can't be read" do
+      expect(due(held(hold(seen_at: "soon")))).to be_nil
+      expect(due(held(hold(seen_at: nil)))).to be_nil
+    end
+
+    it "is not due when the turn did not report done" do
+      expect(due(held(hold.except("reported_done")))).to be_nil
+    end
+
+    it "is not due for another reason, or none" do
+      expect(due(held(hold.merge("code" => "turn_ended_incomplete")))).to be_nil
+      expect(due(held(nil))).to be_nil
+    end
+
+    it "is not due while a file is missing, stale or invalid" do
+      expect(due(held(hold(details: {"missing" => ["/x/a.md"]})))).to be_nil
+      expect(due(held(hold(details: {"stale" => ["/x/a.md"]})))).to be_nil
+      expect(due(held(hold(details: {"invalid" => [{"file" => "/x/a.md", "rule" => "symlink"}]})))).to be_nil
+      expect(due(held(hold.except("details")))).to be_nil
+    end
+
+    it "is not due for a paused run" do
+      expect(due(held(paused: {"since" => now.iso8601, "by" => "person"}))).to be_nil
+    end
+
+    it "is not due for a parked run, though the park names a pane the run waits on" do
+      parked = held(parked: {"pane" => "%1", "expires_at" => (now + 60).iso8601})
+      expect(Workspace::WorkflowTurnStuck.waiting_pane(parked)).to eq("%1")
+      expect(due(parked)).to be_nil
+    end
+
+    it "is not due for an ended run, or a step that is no longer running" do
+      expect(due(held(state: "cancelled"))).to be_nil
+      run = held
+      run["steps"]["a"]["state"] = "passed"
+      expect(due(run)).to be_nil
+    end
+
+    it "is not due when the run has no pane" do
+      expect(due(held(pane: nil))).to be_nil
+    end
+
+    it "is due once for an attempt, and again for the next attempt" do
+      sent = held(reminder: {"count" => 1, "at" => now.iso8601})
+      expect(due(sent, now + described_class::REMIND_RETRY)).to be_nil
+      sent["steps"]["a"]["attempts"] << {"n" => 3}
+      expect(due(sent)).to eq(pane: "%1", steps: [{step: "a", attempt: 3, seen_at: seen.iso8601}])
+    end
+
+    it "is due again REMIND_RETRY after a try that typed nothing, and not before" do
+      expect(described_class::REMIND_RETRY).to eq(60)
+      tried = held(reminder: {"count" => 0, "tried_at" => now.iso8601, "refused" => "pane_busy"})
+      expect(due(tried, now + 59)).to be_nil
+      expect(due(tried, now + 60)).to eq(target)
+    end
+
+    it "does not wait on a tried_at that is absent or can't be read" do
+      expect(due(held(reminder: {"count" => 0}))).to eq(target)
+      expect(due(held(reminder: {"count" => 0, "tried_at" => "soon"}))).to eq(target)
+    end
+
+    describe "as a wake" do
+      it "wakes as :remind from REMIND_AFTER, and as :background once the hold is past its limit" do
+        expect(described_class.wakeable?(held, now - 1)).to be_nil
+        expect(described_class.wakeable?(held, now)).to eq(:remind)
+        expect(described_class.wakeable?(held, seen + described_class::BACKGROUND_HOLD)).to eq(:remind)
+        expect(described_class.wakeable?(held, seen + described_class::BACKGROUND_HOLD + 1)).to eq(:background)
+      end
+
+      it "does not wake for a claimed or just tried message, but still expires a claimed hold" do
+        claimed = held(reminder: {"count" => 1, "at" => now.iso8601})
+        tried = held(reminder: {"tried_at" => now.iso8601})
+
+        expect(described_class.wakeable?(claimed, now + 3600)).to be_nil
+        expect(described_class.wakeable?(claimed, seen + described_class::BACKGROUND_HOLD + 1)).to eq(:background)
+        expect(described_class.wakeable?(tried, now + 59)).to be_nil
+        expect(described_class.wakeable?(tried, now + 60)).to eq(:remind)
+      end
+    end
+
+    describe ".reminder_claimed?" do
+      let(:at) { now.iso8601 }
+      let(:claim) { {"count" => 1, "at" => at} }
+
+      def claimed?(run, given = at) = described_class.reminder_claimed?(run, target, given)
+
+      it "stands while the step waits on the same pane, attempt, hold and claim" do
+        expect(claimed?(held(reminder: claim))).to be(true)
+      end
+
+      it "does not stand without that claim on the attempt" do
+        expect(claimed?(held)).to be(false)
+        expect(claimed?(held(reminder: claim.merge("count" => 0)))).to be(false)
+        expect(claimed?(held(reminder: claim), (now + 1).iso8601)).to be(false)
+      end
+
+      it "does not stand once the hold, its seen_at, the attempt or the pane changed" do
+        expect(claimed?(held(nil, reminder: claim))).to be(false)
+        expect(claimed?(held(hold.merge("code" => "turn_ended_incomplete"), reminder: claim))).to be(false)
+        expect(claimed?(held(hold(seen_at: now.iso8601), reminder: claim))).to be(false)
+        expect(claimed?(held(reminder: claim, pane: "%2"))).to be(false)
+        later = held(reminder: claim)
+        later["steps"]["a"]["attempts"] << {"n" => 3, "background_reminder" => claim}
+        expect(claimed?(later)).to be(false)
+      end
+
+      it "does not stand for a parked, paused or ended run, one on another step, or a step a group turn waits to judge" do
+        expect(claimed?(held(reminder: claim, parked: {"pane" => "%1"}))).to be(false)
+        expect(claimed?(held(reminder: claim, paused: {"by" => "person"}))).to be(false)
+        expect(claimed?(held(reminder: claim, state: "cancelled"))).to be(false)
+        expect(claimed?(held(reminder: claim, current: "b"))).to be(false)
+        expect(claimed?(held(reminder: claim, group_turn: {"siblings" => ["a"]}))).to be(false)
+      end
+    end
+
+    context "with fan_out siblings" do
+      def siblings(a: {}, b: {}, **fields)
+        steps = {"a" => a, "b" => b}.to_h { |id, own| [id, step("running", {"n" => 1}).merge("reason" => hold).merge(own)] }
+        run = run_with(steps: steps, current: "b", **{"pane" => "%1"}.merge(fields))
+        run["definition"]["steps"].each { |each| each["group"] = "checks" }
+        run
+      end
+
+      let(:both) { {pane: "%1", steps: %w[a b].map { |id| {step: id, attempt: 1, seen_at: seen.iso8601} }} }
+
+      it "answers one target for the siblings that share a pane, the same read on either" do
+        run = siblings
+        expect(due(run)).to eq(both)
+        expect(due(described_class.at_step(run, "a"))).to eq(both)
+      end
+
+      it "wakes for a sibling off the cursor, read on its own step" do
+        run = siblings(a: {"pane" => "%2"}, b: {"pane" => "%3", "reason" => nil})
+
+        cause, view = described_class.step_wake(run, now)
+
+        expect([cause, view["current"]]).to eq([:remind, "a"])
+      end
+
+      it "is not due while a running sibling in the pane is not finished" do
+        [nil, hold.except("reported_done"), hold(seen_at: (seen + 1).iso8601), {"code" => "waiting_agent_input", "details" => {}}].each do |reason|
+          run = siblings(a: {"reason" => reason})
+          expect(due(run)).to be_nil
+          expect(due(described_class.at_step(run, "a"))).to be_nil
+        end
+      end
+
+      it "is not due when a sibling in the pane was already sent its message" do
+        expect(due(siblings(a: {"attempts" => [{"n" => 1, "background_reminder" => {"count" => 1}}]}))).to be_nil
+      end
+
+      it "leaves out a sibling that passed or has not started" do
+        %w[passed pending].each do |state|
+          expect(due(siblings(a: {"state" => state, "reason" => nil}))).to eq(pane: "%1", steps: [{step: "b", attempt: 1, seen_at: seen.iso8601}])
+        end
+      end
+
+      it "is not due for a sibling whose later turn end waits to be judged after another sibling's check" do
+        run = siblings(a: {"state" => "checking", "reason" => nil})
+        waiting = run.merge("group_turn" => {"group" => "g", "siblings" => ["b"], "background" => []})
+        expect(due(described_class.at_step(run, "b"))).to eq(pane: "%1", steps: [{step: "b", attempt: 1, seen_at: seen.iso8601}])
+        expect(due(described_class.at_step(waiting, "b"))).to be_nil
+      end
+
+      it "judges siblings with their own panes alone" do
+        run = siblings(a: {"pane" => "%2", "reason" => nil}, b: {"pane" => "%3"})
+        expect(due(run)).to eq(pane: "%3", steps: [{step: "b", attempt: 1, seen_at: seen.iso8601}])
+        expect(due(described_class.at_step(run, "a"))).to be_nil
+      end
+    end
+  end
+
+  describe ".reminder_line" do
+    def line(produces)
+      run = run_with(steps: produces.transform_values { step("running", {"n" => 1}) })
+      run["definition"]["steps"].each { |each| each["produces"] = produces[each["id"]] }
+      described_class.reminder_line(run, {pane: "%1", steps: produces.keys.map { |id| {step: id, attempt: 1, seen_at: now.iso8601} }})
+    end
+
+    let(:ask) { "Stop any background work you no longer need, then end your turn with your status line." }
+
+    it "says the step is done and its files are in place" do
+      expect(line("a" => ["a.md"])).to eq("Step a is reported done and its files are in place, but background work from this conversation " \
+        "is still running, so the step is being held. #{ask}")
+    end
+
+    it "leaves out the files for a step with no produces" do
+      expect(line("a" => [])).to eq("Step a is reported done, but background work from this conversation is still running, so the step is being held. #{ask}")
+      expect(line("a" => nil)).to eq(line("a" => []))
+    end
+
+    it "names every step, and speaks of files only when each has some" do
+      expect(line("a" => ["a.md"], "b" => ["b.md"], "c" => ["c.md"])).to eq("Steps a, b and c are reported done and their files are in place, " \
+        "but background work from this conversation is still running, so the steps are being held. #{ask}")
+      expect(line("a" => ["a.md"], "b" => [])).to start_with("Steps a and b are reported done, but background work")
+    end
+
+    it "is one line in every wording" do
+      lines = [{"a" => ["a.md"]}, {"a" => []}, {"a" => ["a.md"], "b" => ["b.md"]}, {"a" => [], "b" => []}].map { |each| line(each) }
+      expect(lines).to all(satisfy { |each| !each.include?("\n") })
+    end
+  end
+
   describe "attempt counts" do
     let(:run) do
       run_with(:steps => {"a" => step("failed", {"n" => 1}, {"n" => 2, "redelivered" => true}), "b" => step("running", {"n" => 1})}, "extra_attempts" => 1)

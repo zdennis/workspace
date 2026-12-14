@@ -309,6 +309,11 @@ class RecordingDispatch
     @continue_kick
   end
 
+  def type_reminder(run_id, target, at:, actor:, cause:)
+    @calls << [:type_reminder, run_id, target, {at: at, actor: actor, cause: cause}]
+    {ok: true}
+  end
+
   def check_pane(pane, run_id: nil)
     @calls << [:check_pane, pane, {run_id: run_id}]
     raise Workspace::Error.new("Pane #{pane} is busy.", code: "pane_has_run", details: {"pane" => pane}) if @busy.include?(pane)
@@ -386,7 +391,9 @@ class RecordingWorkflowPanes
   # @param idle [Array<String>] the panes whose agent the daemon says has ended its turn
   # @param pids [Hash{String=>Integer}] the process tmux started in each pane; nil for one it does not list
   # @param spawned [Array<Hash>] what each +spawn_author+ answers, in order
-  def initialize(bound: {}, runs_on: {}, dead: [], kick: {ok: true}, same: true, gone: [], restarted: [], reviewing: {}, no_daemon: false, on_kick: nil, turn_over: [], rows: {}, idle: [], pids: {}, spawned: [])
+  # @param typed [Hash] what +type_if_idle+ answers
+  def initialize(bound: {}, runs_on: {}, dead: [], kick: {ok: true}, typed: {ok: true}, same: true, gone: [], restarted: [], reviewing: {}, no_daemon: false, on_kick: nil, turn_over: [], rows: {}, idle: [], pids: {}, spawned: [])
+    @typed = typed
     @spawned = spawned.dup
     @pids = pids
     @idle = idle
@@ -497,6 +504,11 @@ class RecordingWorkflowPanes
     @calls << [:kick, {workspace: workspace, pane: pane, text: text, fresh: fresh, run_id: run_id, opened: opened}]
     @on_kick&.call(workspace: workspace, pane: pane, text: text, fresh: fresh, run_id: run_id)
     @kick
+  end
+
+  def type_if_idle(workspace:, pane:, text:)
+    @calls << [:type_if_idle, {workspace: workspace, pane: pane, text: text}]
+    @typed
   end
 end
 

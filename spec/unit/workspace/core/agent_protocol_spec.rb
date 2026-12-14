@@ -81,8 +81,14 @@ RSpec.describe Workspace::AgentProtocol do
       expect(message).to include("when_idle" => false)
     end
 
-    it "leaves clear_first and when_idle out unless clear_first is set" do
+    it "leaves when_idle out when it is true and clear_first is not set" do
       expect(described_class.prompt_send(pane_id: "%1", text: "t", when_idle: true).keys).to eq(%w[type pane_id text])
+    end
+
+    it "writes when_idle alone when it is false, without clear_first" do
+      message = described_class.prompt_send(pane_id: "%1", text: "t", when_idle: false)
+      expect(message.keys).to eq(%w[type pane_id text when_idle])
+      expect(message["when_idle"]).to eq(false)
     end
   end
 

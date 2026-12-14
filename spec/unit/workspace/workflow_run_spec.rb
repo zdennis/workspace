@@ -318,6 +318,14 @@ RSpec.describe Workspace::WorkflowRun do
     end
   end
 
+  describe "Attempt#background_reminder" do
+    it "reads the stored record, nil when the attempt has none" do
+      stored = {"count" => 0, "at" => "2026-10-04T12:00:00Z", "tried_at" => "2026-10-04T12:00:00Z", "refused" => "pane_busy"}
+      expect(Workspace::WorkflowRun::Attempt.from_h("n" => 1, "background_reminder" => stored).background_reminder).to eq(stored)
+      expect(Workspace::WorkflowRun::Attempt.from_h("n" => 1).background_reminder).to be_nil
+    end
+  end
+
   describe "Attempt#thawed" do
     it "gives an unfrozen deep copy that changes nothing in the attempt" do
       attempt = Workspace::WorkflowRun::Attempt.from_h("n" => 1, "head" => {"before" => "a"}, "packs" => [{"ref" => "x"}])

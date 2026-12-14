@@ -2344,6 +2344,77 @@ RSpec.describe Workspace::WorkflowEngine do
         expect(stored_run(store, "wr_1")["state"]).to eq("waiting")
       end
 
+      describe "reported_done" do
+        let(:transcript) { File.join(@dir, "held-session.jsonl") }
+
+        def say(text)
+          File.write(transcript, [
+            {type: "user", message: {role: "user", content: "go"}},
+            {type: "assistant", timestamp: "2026-10-04T12:00:00Z", message: {role: "assistant", content: [{type: "text", text: text}]}}
+          ].map { |entry| JSON.generate(entry) }.join("\n") + "\n")
+        end
+
+        def held_turn(text = nil)
+          say(text) if text
+          now[0] += 60
+          engine.turn_ended("wr_1", actor: "agent", pane: "%5", turn_started: now[0] - 10, background: tasks, transcript_path: (transcript if text))
+        end
+
+        def reason = stored_run(store, "wr_1")["reason"]
+
+        it "is set for a done line" do
+          held_turn("Waiting.\nWORKFLOW_STATUS: done - plan.md is ready")
+
+          expect(reason).to include("code" => "turn_ended_background", "reported_done" => true)
+        end
+
+        it "is set for step done --status done" do
+          engine.report("wr_1", actor: "agent", status: "done", summary: "ready")
+          held_turn
+
+          expect(reason).to include("code" => "turn_ended_background", "reported_done" => true)
+        end
+
+        it "is set for a plain step done" do
+          engine.report("wr_1", actor: "agent", status: "pass", summary: "ready")
+          held_turn
+
+          expect(reason).to include("code" => "turn_ended_background", "reported_done" => true)
+        end
+
+        it "is absent when the turn gave no line" do
+          held_turn
+
+          expect(reason).not_to have_key("reported_done")
+        end
+
+        it "is absent for a running line" do
+          held_turn("Working.\nWORKFLOW_STATUS: running - tests going")
+
+          expect(reason).not_to have_key("reported_done")
+        end
+
+        it "drops when a later held turn gives no line and returns when one says done" do
+          held_turn("Done.\nWORKFLOW_STATUS: done - ok")
+          expect(reason).to include("reported_done" => true)
+
+          held_turn("Nothing to say.")
+          expect(reason).not_to have_key("reported_done")
+
+          held_turn("Done.\nWORKFLOW_STATUS: done - ok")
+          expect(reason).to include("reported_done" => true)
+        end
+
+        it "writes no workflow_changed when the key comes or goes" do
+          held_turn("Nothing.")
+          events.clear
+          held_turn("Done.\nWORKFLOW_STATUS: done - ok")
+          held_turn("Nothing.")
+
+          expect(events).to eq([])
+        end
+      end
+
       it "announces one workflow_changed across three Stops that list the same tasks" do
         events.clear
         2.times do
@@ -2504,6 +2575,139 @@ RSpec.describe Workspace::WorkflowEngine do
         engine.turn_ended("wr_1", actor: "agent", pane: "%5", background: tasks)
 
         expect(stored_run(store, "wr_1")["reason"]).to include("code" => "turn_ended_background", "since" => "2026-10-04T13:33:00Z")
+      end
+
+      describe "the message to a step that reported done" do
+        before do
+          panes.rows["%5"] = {"kind" => "claude", "state" => "idle", "idle_seconds" => 300}
+          panes.turn_over << "%5"
+        end
+
+        def finish(summary = "ready")
+          now[0] += 60
+          artifact("plan.md")
+          engine.report("wr_1", actor: "agent", status: "pass", summary: summary)
+          hold_again
+        end
+
+        def hold_again
+          engine.turn_ended("wr_1", actor: "agent", pane: "%5", turn_started: now[0] - 10, background: tasks)
+        end
+
+        def reminded = history_lines.select { |line| line["type"] == "step_reminded" }
+
+        it "types nothing at 4:59, one line at 5:00 and none later, from a second engine too" do
+          finish
+          kicks = panes.kicks.size
+          now[0] += 299
+          expect(engine.tick("wr_1", actor: "daemon")).to be_nil
+          expect(panes.typed).to be_empty
+
+          now[0] += 1
+          events.clear
+          engine.tick("wr_1", actor: "daemon")
+          expect(panes.typed.map { |each| each[:pane] }).to eq(["%5"])
+          expect(panes.typed.first[:text]).to start_with("Step plan is reported done and its files are in place, but background work")
+          expect(reminded).to match([a_hash_including("step" => "plan", "attempt" => 1, "pane" => "%5", "count" => 1, "delivered" => true, "actor" => "daemon", "cause" => "tick")])
+          expect(events).to eq([])
+
+          second = build_engine
+          [0, 60, 3600].each do |seconds|
+            now[0] += seconds
+            [engine, second].each { |each| expect(each.tick("wr_1", actor: "daemon")).to be_nil }
+          end
+          expect(panes.typed.size).to eq(1)
+          expect(panes.kicks.size).to eq(kicks)
+          expect(stored_run(store, "wr_1")["steps"]["plan"]["attempts"].size).to eq(1)
+        end
+
+        it "writes no history line and announces nothing for a try the pane could not take, and tries again a minute later" do
+          finish
+          panes.turn_over.clear
+          now[0] += 300
+          events.clear
+          before = history
+
+          expect(engine.tick("wr_1", actor: "daemon")).not_to be_nil
+          panes.turn_over << "%5"
+          now[0] += 59
+          expect(engine.tick("wr_1", actor: "daemon")).to be_nil
+
+          expect([history, events, panes.typed]).to eq([before, [], []])
+          now[0] += 1
+          engine.tick("wr_1", actor: "daemon")
+          expect(panes.typed.size).to eq(1)
+        end
+
+        it "tries again after a refusal that typed nothing, and not after an answer that may have" do
+          finish
+          panes.type_results.push({ok: false, code: "pane_busy"}, {ok: false, code: "connection_failed"})
+          now[0] += 300
+          engine.tick("wr_1", actor: "daemon")
+          expect(reminded).to be_empty
+
+          now[0] += 60
+          engine.tick("wr_1", actor: "daemon")
+          now[0] += 60
+          expect(engine.tick("wr_1", actor: "daemon")).to be_nil
+
+          expect(panes.typed.size).to eq(2)
+          expect(reminded).to match([a_hash_including("delivered" => false, "code" => "connection_failed")])
+        end
+
+        it "sends no second line after a later turn end that still lists tasks, and starts the 90 minutes again" do
+          finish
+          now[0] += 300
+          engine.tick("wr_1", actor: "daemon")
+          now[0] += 80 * 60
+          hold_again
+
+          now[0] += 90 * 60
+          expect(engine.tick("wr_1", actor: "daemon")).to be_nil
+          expect(panes.typed.size).to eq(1)
+          now[0] += 1
+          expect(engine.tick("wr_1", actor: "daemon")["reason"]["code"]).to eq("turn_ended_incomplete")
+          expect(panes.typed.size).to eq(1)
+        end
+
+        it "types nothing while a newer turn end's advance has not stored its result, and the step then passes" do
+          finish
+          now[0] += 310
+          panes.rows["%5"]["main_turn_over_since"] = (now[0] - 1).iso8601(3)
+
+          engine.tick("wr_1", actor: "daemon")
+          expect(panes.typed).to be_empty
+
+          run = engine.turn_ended("wr_1", actor: "agent", pane: "%5", turn_started: now[0] - 20, stopped_at: now[0] - 1, background: [])
+          expect(run["steps"]["plan"]["state"]).to eq("passed")
+        end
+
+        it "types a minute after a newer turn end whose advance was lost" do
+          finish
+          now[0] += 310
+          panes.rows["%5"]["main_turn_over_since"] = (now[0] - 1).iso8601(3)
+          engine.tick("wr_1", actor: "daemon")
+
+          now[0] += 60
+          engine.tick("wr_1", actor: "daemon")
+
+          expect(panes.typed.size).to eq(1)
+        end
+
+        it "may send a new attempt a message of its own" do
+          finish
+          now[0] += 300
+          engine.tick("wr_1", actor: "daemon")
+          engine.turn_ended("wr_1", actor: "agent", pane: "%5", background: [])
+          engine.reject("wr_1", actor: "person", note: "Split it.")
+          finish("again")
+          now[0] += 300
+
+          engine.tick("wr_1", actor: "daemon")
+
+          expect(panes.typed.size).to eq(2)
+          expect(reminded.map { |line| line["attempt"] }).to eq([1, 2])
+        end
       end
 
       it "holds a step whose files exist while tasks are listed, and passes it on the next Stop that lists none" do

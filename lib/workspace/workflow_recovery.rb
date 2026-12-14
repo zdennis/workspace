@@ -77,6 +77,10 @@ module Workspace
     # {WorkflowTransitions::PARK_SECONDS} (`how: "expired"`). A step whose undelivered line's retry is due
     # ({WorkflowTransitions.redelivery}) has it typed again as the sweep's {#redeliver} does, once its pane reads settled
     # before the lock ({WorkflowPanes.settled?}); a pane not settled yet waits for a later tick, spending no retry.
+    # A step that reported done and is held only for background work gets one message per attempt
+    # ({WorkflowTransitions.reminder_due}): its pane and files are read before the lock, the message is claimed on the
+    # attempt under it, and the line typed after it ({WorkflowDispatch#type_reminder}). A pane that can't take the line
+    # is noted as tried and asked again {WorkflowTransitions::REMIND_RETRY} later. The run's cursor stays where it was.
     # Does nothing while another process is changing the run.
     #
     # @param run_id [String]
@@ -88,11 +92,11 @@ module Workspace
       # While a fan_out group is under way each sibling that wakes gets its own act in this tick, one change each and
       # never two for one step; a run whose acted step is in no group stops after the one, as it always has.
       loop do
-        run, step = tick_once(run_id, actor: actor, skip: acted_on)
+        run, *steps = tick_once(run_id, actor: actor, skip: acted_on)
         break unless run
         result = run
-        break unless step && WorkflowRun.step_scoped?(run.to_h, step) && acted_on.size < MAX_SIBLING_TICKS
-        acted_on << step
+        break unless steps.first && WorkflowRun.step_scoped?(run.to_h, steps.first) && acted_on.size < MAX_SIBLING_TICKS
+        acted_on.concat(steps)
       end
       result
     end
@@ -102,7 +106,8 @@ module Workspace
     private_constant :MAX_SIBLING_TICKS
 
     # One act of {#tick}, on the cursor's step or the first other sibling that wakes, steps in +skip+ left out.
-    # @return [Array(WorkflowRun, String), nil] the run afterwards and the step acted on; nil when nothing was done
+    # @return [Array<WorkflowRun, String>, nil] the run afterwards and the step acted on, or every step one message was
+    #   for; nil when nothing was done
     def tick_once(run_id, actor:, skip: [])
       follow = nil
       acted = false
@@ -114,6 +119,8 @@ module Workspace
       undelivered = skip.empty? ? undelivered_ready(run_id) : nil
       redelivering = nil
       stops = @downtime&.spans(@clock.call) || []
+      reminder = reminder_ready(run_id, skip, alive, stops)
+      reminded_at = nil
       continuing = nil
       run = @change.call(run_id, actor: actor, cause: "tick", nonblocking: true) do |read, ctx|
         stored = read.thawed
@@ -151,6 +158,12 @@ module Workspace
         when :background
           acted = true
           expire_background(stored)
+        when :remind
+          reminded_at = take_reminder(stored, reminder)
+          acted = !reminded_at.nil?
+          # The line changes no step, so the cursor goes back: a check of the cursor's step that is running is dropped
+          # once the cursor leaves it.
+          stored["current"] = cursor
         when :round
           acted = true
           stored.replace(@evaluation.review_ended(stored, ctx: ctx).thawed)
@@ -177,6 +190,11 @@ module Workspace
       end
       return nil unless run && acted
       redelivered(run_id, run, *redelivering, actor, "tick") if redelivering
+      if reminded_at
+        target, ready = reminder
+        @dispatch.type_reminder(run_id, target, at: reminded_at, actor: actor, cause: "tick") if ready
+        return [run, *target[:steps].map { |each| each[:step] }]
+      end
       if continuing
         @dispatch.type_continue(run_id, continuing, workspace: run.workspace, text: WorkflowTransitions.continue_line(WorkflowTransitions.at_step(run.to_h, step)), actor: actor, cause: "tick")
         return [run, step]
@@ -886,6 +904,73 @@ module Workspace
     def expire_continue(run)
       mark = WorkflowRun.slots(run, run["current"]).delete("continue_pending")
       @change.event(run, "continue_pending_ended", {"step" => mark["step"], "attempt" => mark["attempt"], "pane" => mark["pane"], "how" => "expired"})
+    end
+
+    # Before the lock: the message due to the first step, not in +skip+, that wakes for one, and whether its line may be
+    # typed now ({#reminder_typeable?}). Nil when none is due.
+    # @return [Array(Hash, Boolean), nil] {WorkflowTransitions.reminder_due}'s target and the answer
+    def reminder_ready(run_id, skip, alive, stops)
+      return nil unless @panes
+      run = @store.run(run_id).to_h
+      now = @clock.call
+      view = WorkflowTransitions.step_views(run).find do |each|
+        !skip.include?(each["current"]) && WorkflowTransitions.wakeable?(each, now, alive: alive, stops: stops) == :remind
+      end
+      target = view && WorkflowTransitions.reminder_due(view, now)
+      target && [target, reminder_typeable?(run, target)]
+    rescue Workspace::Error, SystemCallError
+      nil
+    end
+
+    # Whether the pane is still the run's, its agent's turn is over, not just now ({#turn_end_settled?}) and not hung (by
+    # the daemon's mark or the run's own record, {WorkflowTurnStuck}), and every file of the target's steps is still in
+    # place. Anything that can't be read is no.
+    def reminder_typeable?(run, target)
+      pane = target[:pane]
+      return false unless @panes.bound_on(pane)&.fetch(:run_id) == run["id"]
+      row = @panes.pane_row(run["workspace"], pane)
+      return false if row.nil? || WorkflowTurnStuck.hung?(WorkflowTurnStuck.record(run, pane), row)
+      return false unless turn_end_settled?(row) && @panes.main_turn_over?(run["workspace"], pane)
+      target[:steps].all? { |each| files_current?(run, each[:step]) }
+    rescue Workspace::Error, SystemCallError
+      false
+    end
+
+    # Whether the pane's last turn end is at least {WorkflowTransitions::REMIND_SETTLE} old. A row with no
+    # `main_turn_over_since` (a daemon restarted since the Stop, or an event after it) goes by the last hook event the
+    # daemon had, if any, and by how long the screen has been quiet. A time that can't be read is no, as
+    # {WorkflowPanes#main_turn_over?} takes it.
+    def turn_end_settled?(row)
+      limit = WorkflowTransitions::REMIND_SETTLE
+      stopped = row["main_turn_over_since"]
+      return false if stopped.nil? && row["idle_seconds"].to_i < limit
+      at = stopped || row["last_event_at"]
+      at.nil? || @clock.call - Time.iso8601(at) >= limit
+    rescue ArgumentError, TypeError
+      false
+    end
+
+    def files_current?(run, step)
+      produces = Array(run["definition"]["steps"].find { |each| each["id"] == step }["produces"])
+      started = Time.iso8601(run.dig("steps", step, "attempts").last["started_at"])
+      strict = WorkflowProduced.strict?(run["definition"])
+      produces.all? { |file| WorkflowProduced.inspect_file(File.join(run["artifacts_dir"], file), strict: strict).current?(started) }
+    end
+
+    # Under the lock: when the message read before it is still the one due, claims it on each step's attempt ("count" and
+    # "at") and drops an earlier refusal's code, or, for a pane or files not ready, notes the try ("tried_at") so the next
+    # waits its turn.
+    # @return [String, nil] the time written; nil when nothing was
+    def take_reminder(run, reminder)
+      target, ready = reminder
+      return nil unless target && WorkflowTransitions.reminder_due(run, @clock.call) == target
+      at = now_iso
+      target[:steps].each do |each|
+        attempt = run["steps"][each[:step]]["attempts"].last
+        kept = attempt["background_reminder"].is_a?(Hash) ? attempt["background_reminder"] : {}
+        attempt["background_reminder"] = ready ? kept.except("refused").merge("count" => 1, "at" => at) : kept.merge("tried_at" => at)
+      end
+      at
     end
 
     def typed_pane_over(run_id, alive)
