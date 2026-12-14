@@ -226,4 +226,368 @@ RSpec.describe Workspace::WorkspaceLeftovers do
       end
     end
   end
+
+  describe "the queue items of a workspace that is to go" do
+    let(:runs) { {} }
+    let(:run_store) do
+      double("run_store", unarchived: [], finished_since: []).tap do |store|
+        allow(store).to receive(:run) { |id| runs.fetch(id) { raise Workspace::Error.new("No workflow run #{id}.", code: "unknown_run", details: {"run_id" => id}) } }
+      end
+    end
+    let(:lock_holder) { double("lock_holder", holder_alive?: false) }
+    let(:reconcile) { Workspace::WorkQueueReconcile.new(run_store: run_store, lock_holder: lock_holder, status: double("status")) }
+    let(:projects) { {} }
+    let(:own) { queue_store_for.call("gone") }
+    let(:app) { project_queue("app") }
+    let(:own_queue) { {"workspace" => "gone"} }
+    let(:app_queue) { {"project" => "app"} }
+    subject(:leftovers) do
+      described_class.new(inbox_for: inbox_for, ask_store_for: ask_store_for, event_log: event_log, queue_store_for: queue_store_for,
+        project_queues: -> { projects }, reconcile: reconcile, run_store: run_store)
+    end
+
+    def project_queue(name)
+      projects[name] ||= Workspace::WorkQueueStore.new(path: File.join(tmpdir, "project-#{name}.json"), project: name, event_log: event_log,
+        history: Workspace::WorkQueueHistory.new(path: File.join(tmpdir, "project-history-#{name}.jsonl")))
+    end
+
+    def add(store, workflow = "rpiv", **options) = store.add(kind: "workflow", spec: {"workflow" => workflow}, **options)[1]["id"]
+
+    # Adds an item and claims it, which needs every item before it finished.
+    def claim(store, **options)
+      id = add(store, **options)
+      token = store.transaction { |queue| queue.claim_next(claimed_by: {"pid" => 1, "started" => "t0"}, where: ->(item) { item["id"] == id })["claim"] }
+      [id, token]
+    end
+
+    def activate(store, run_id, **options)
+      id, token = claim(store, **options)
+      store.transaction { |queue| queue.record_run(id, claim: token, run_id: run_id) }
+      id
+    end
+
+    def hold(store, id, reason, pause: false)
+      store.transaction do |queue|
+        queue.hold(id, reason: reason)
+        queue.pause(reason) if pause
+      end
+    end
+
+    def a_run(id, state: "running", workspace: "gone", **fields)
+      runs[id] = Workspace::WorkflowRun.from_h({"id" => id, "state" => state, "workspace" => workspace, "steps" => {}}.merge(fields.transform_keys(&:to_s)))
+    end
+
+    def unreadable_run(id)
+      allow(run_store).to receive(:run).with(id).and_raise(Workspace::Error.new("can't be read", code: "unknown_run", details: {"run_id" => id, "path" => "/runs/#{id}.json"}))
+    end
+
+    def asked(ends_runs: true) = leftovers.queued_work("gone", ends_runs: ends_runs)
+
+    def ended(ends_runs: true) = leftovers.cancel_queued("gone", ends_runs: ends_runs)
+
+    def history(store) = store.history.entries.map { |entry| [entry["id"], entry["outcome"], entry["reason"], entry.dig("result", "run_id")] }
+
+    def nothing = {items: [], starting: [], unreadable: []}
+
+    def entry(id, outcome, reason, run_id: nil, queue: own_queue)
+      {"id" => id, "what" => "rpiv", "outcome" => outcome, "reason" => reason, "run_id" => run_id, "queue" => queue}
+    end
+
+    describe "a queued item, one on hold included" do
+      let!(:ids) { [add(own), add(own, "bugfix")].tap { |_, held| own.put_on_hold(held) } }
+
+      it "refuses" do
+        expect(asked).to eq(nothing.merge(items: [
+          {"id" => ids[0], "state" => "queued", "what" => "rpiv", "queue" => own_queue},
+          {"id" => ids[1], "state" => "queued", "what" => "bugfix", "queue" => own_queue}
+        ]))
+        expect(asked(ends_runs: false)).to eq(asked)
+      end
+
+      it "is cancelled, and the queue's pause lifted" do
+        own.pause("failed")
+
+        expect(ended).to eq(items: [entry(ids[0], "cancelled", "workspace_gone"), entry(ids[1], "cancelled", "workspace_gone").merge("what" => "bugfix")],
+          runs_going: [], warnings: [])
+        expect(own.snapshot).to include("items" => [], "paused" => nil)
+        expect(history(own)).to eq(ids.map { |id| [id, "cancelled", "workspace_gone", nil] })
+      end
+    end
+
+    describe "a queued item of a project's queue" do
+      let!(:pinned) { add(app, target: "gone") }
+      let!(:others) { [add(app), add(app, target: "any"), add(app, target: "gone-too")] }
+
+      it "refuses only when pinned to the workspace" do
+        expect(asked).to eq(nothing.merge(items: [{"id" => pinned, "state" => "queued", "what" => "rpiv", "queue" => app_queue}]))
+      end
+
+      it "is cancelled only when pinned, the others and the queue's pause staying" do
+        app.pause("failed")
+
+        expect(ended).to eq(items: [entry(pinned, "cancelled", "workspace_gone", queue: app_queue)], runs_going: [], warnings: [])
+        expect(app.snapshot["items"].map { |item| item["id"] }).to eq(others)
+        expect(app.snapshot["paused"]).to include("reason" => "failed")
+      end
+    end
+
+    describe "a starting item whose claimant is alive" do
+      let!(:id) { claim(own).first }
+
+      before { allow(lock_holder).to receive(:holder_alive?).and_return(true) }
+
+      it "refuses as a start under way, apart from the rest" do
+        expect(asked).to eq(nothing.merge(starting: [{"id" => id, "state" => "starting", "what" => "rpiv", "queue" => own_queue}]))
+      end
+
+      it "stays as it is, with a warning that names it and its queue, while the others end" do
+        queued = add(own)
+        pinned, = claim(app, target: "gone")
+        before = own.snapshot["items"].first
+
+        result = ended
+
+        expect(result).to eq(items: [entry(queued, "cancelled", "workspace_gone")], runs_going: [], warnings: [
+          "Item #{id} is still being started by another process, so it was left in the queue of gone.",
+          "Item #{pinned} is still being started by another process, so it was left in the queue of project app."
+        ])
+        expect(own.snapshot["items"]).to eq([before])
+        expect(app.snapshot["items"]).to match([include("id" => pinned, "state" => "starting")])
+      end
+    end
+
+    describe "a starting item whose claimant died" do
+      let!(:id) { claim(own).first }
+
+      def made(**fields)
+        token = own.snapshot["items"].first["claim"]
+        run = a_run("r1", note: "Started by work-queue item #{id} (claim #{token})", **fields)
+        allow(run_store).to receive(:unarchived).and_return([run])
+      end
+
+      it "refuses when it made no run, and is cancelled" do
+        expect(asked).to eq(nothing.merge(items: [{"id" => id, "state" => "starting", "what" => "rpiv", "queue" => own_queue}]))
+        expect(ended[:items]).to eq([entry(id, "cancelled", "workspace_gone")])
+      end
+
+      it "is judged by the run it made, which history names" do
+        made(workspace: "gone-own")
+
+        expect(asked[:items]).to eq([{"id" => id, "state" => "starting", "what" => "rpiv", "queue" => own_queue, "run_id" => "r1", "run_workspace" => "gone-own"}])
+        expect(ended[:items]).to eq([entry(id, "skipped", "workspace_gone", run_id: "r1")])
+        expect(history(own)).to eq([[id, "skipped", "workspace_gone", "r1"]])
+      end
+
+      it "does not refuse when that run has ended, and ends as it did" do
+        made(state: "completed")
+
+        expect(asked).to eq(nothing)
+        expect(ended[:items]).to eq([entry(id, "succeeded", nil, run_id: "r1")])
+      end
+    end
+
+    describe "a current item whose run has ended" do
+      it "goes ahead, and ends as the run did, with its failure" do
+        id = activate(own, "r1")
+        a_run("r1", state: "failed", failure: {"step" => "verify", "cause" => "check"})
+
+        expect(asked).to eq(nothing)
+        expect(asked(ends_runs: false)).to eq(nothing)
+        expect(ended).to eq(items: [entry(id, "failed", "failed", run_id: "r1")], runs_going: [], warnings: [])
+        expect(own.history.entries.last.dig("result", "error")).to eq("verify failed: check")
+        expect(own.snapshot["paused"]).to be_nil
+      end
+
+      it "is succeeded for a run that completed, also held and without ends_runs" do
+        id = activate(own, "r1")
+        hold(own, id, "stalled", pause: true)
+        a_run("r1", state: "completed")
+
+        expect(ended(ends_runs: false)[:items]).to eq([entry(id, "succeeded", nil, run_id: "r1")])
+        expect(own.snapshot["paused"]).to be_nil
+      end
+    end
+
+    describe "a current item whose run is going in the workspace itself" do
+      let!(:id) { activate(own, "r1") }
+
+      before { a_run("r1") }
+
+      it "goes ahead when the command ends its runs, and is cancelled" do
+        expect(asked).to eq(nothing)
+        expect(ended).to eq(items: [entry(id, "cancelled", "workspace_gone", run_id: "r1")], runs_going: [], warnings: [])
+      end
+
+      it "refuses when the command leaves the run going, and is skipped with the run named" do
+        hold(own, id, "gate")
+
+        expect(asked(ends_runs: false)).to eq(nothing.merge(items: [
+          {"id" => id, "state" => "held", "what" => "rpiv", "queue" => own_queue, "run_id" => "r1", "run_workspace" => "gone"}
+        ]))
+        expect(ended(ends_runs: false)).to eq(items: [entry(id, "skipped", "workspace_gone", run_id: "r1")],
+          runs_going: [{"run_id" => "r1", "workspace" => "gone", "id" => id, "queue" => own_queue}], warnings: [])
+      end
+    end
+
+    [true, false].each do |ends_runs|
+      it "refuses for a run going in the item's own workspace, and skips the item, with ends_runs #{ends_runs}" do
+        id = activate(own, "r1", worktree: true)
+        a_run("r1", workspace: "gone-own")
+
+        expect(asked(ends_runs: ends_runs)).to eq(nothing.merge(items: [
+          {"id" => id, "state" => "active", "what" => "rpiv", "queue" => own_queue, "run_id" => "r1", "run_workspace" => "gone-own"}
+        ]))
+        expect(ended(ends_runs: ends_runs)).to eq(items: [entry(id, "skipped", "workspace_gone", run_id: "r1")],
+          runs_going: [{"run_id" => "r1", "workspace" => "gone-own", "id" => id, "queue" => own_queue}], warnings: [])
+      end
+
+      it "goes ahead for a run whose file is missing, and ends the item interrupted, with ends_runs #{ends_runs}" do
+        id = activate(own, "r1")
+
+        expect(asked(ends_runs: ends_runs)).to eq(nothing)
+        expect(ended(ends_runs: ends_runs)).to eq(items: [entry(id, "interrupted", "unknown_run", run_id: "r1")], runs_going: [], warnings: [])
+      end
+
+      it "refuses for a run that can't be read, and skips the item with a warning, with ends_runs #{ends_runs}" do
+        id = activate(own, "r1")
+        unreadable_run("r1")
+
+        expect(asked(ends_runs: ends_runs)).to eq(nothing.merge(items: [
+          {"id" => id, "state" => "active", "what" => "rpiv", "queue" => own_queue, "run_id" => "r1", "run_workspace" => nil}
+        ]))
+        expect(ended(ends_runs: ends_runs)).to eq(items: [entry(id, "skipped", "workspace_gone", run_id: "r1")], runs_going: [],
+          warnings: ["Run r1 of item #{id} in the queue of gone can't be read, so it may still be going; the item is recorded as skipped."])
+      end
+    end
+
+    it "ends an active item that has no run id as interrupted" do
+      id = activate(own, nil)
+
+      expect(asked).to eq(nothing)
+      expect(ended[:items]).to eq([entry(id, "interrupted", "unknown_run")])
+    end
+
+    describe "the pause of a project's queue after its pinned current item ended" do
+      let(:paused) { app.snapshot["paused"]&.fetch("reason") }
+
+      it "pauses for a failed and a cancelled run, as a pass would" do
+        %w[failed cancelled].each do |state|
+          activate(app, "r1", target: "gone")
+          a_run("r1", state: state)
+          ended
+          expect(app.snapshot["paused"]).to include("reason" => state)
+          app.resume
+        end
+      end
+
+      it "pauses for a run whose file is missing, also with on_fail continue" do
+        activate(app, "r1", target: "gone", on_fail: "continue")
+        ended
+        expect(paused).to eq("unknown_run")
+      end
+
+      it "goes on after a failed run with on_fail continue, and after one that completed" do
+        activate(app, "r1", target: "gone", on_fail: "continue")
+        a_run("r1", state: "failed")
+        ended
+        activate(app, "r2", target: "gone")
+        a_run("r2", state: "completed")
+        ended
+
+        expect(history(app).map { |row| row[1] }).to eq(%w[failed succeeded])
+        expect(paused).to be_nil
+      end
+
+      it "goes on after an item whose run it leaves going or the command ends" do
+        {"gone-own" => "skipped", "gone" => "cancelled"}.each do |workspace, outcome|
+          activate(app, "r1", target: "gone")
+          a_run("r1", workspace: workspace)
+          expect(ended[:items].first).to include("outcome" => outcome, "queue" => app_queue)
+          expect(app.snapshot["paused"]).to be_nil
+        end
+      end
+
+      it "is lifted when the held item that caused it is the one that ended" do
+        id = activate(app, "r1", target: "gone")
+        hold(app, id, "stalled", pause: true)
+        a_run("r1")
+        ended
+        expect(paused).to be_nil
+      end
+
+      it "gives way to the pause of the run's own end when the held item's run failed" do
+        id = activate(app, "r1", target: "gone")
+        hold(app, id, "stalled", pause: true)
+        a_run("r1", state: "failed")
+        ended
+        expect(paused).to eq("failed")
+      end
+
+      it "stays when the held item did not cause it" do
+        app.pause("launch_failed")
+        id = activate(app, "r1", target: "gone")
+        hold(app, id, "gate")
+        a_run("r1")
+        ended
+        expect(paused).to eq("launch_failed")
+      end
+    end
+
+    it "judges again when it ends the items, so a run that ended since the look is recorded as it ended" do
+      id = activate(own, "r1", worktree: true)
+      a_run("r1", workspace: "gone-own")
+      expect(asked[:items].size).to eq(1)
+      a_run("r1", workspace: "gone-own", state: "completed")
+
+      expect(ended).to eq(items: [entry(id, "succeeded", nil, run_id: "r1")], runs_going: [], warnings: [])
+    end
+
+    it "only reads when it looks, and makes no file where there is no queue" do
+      expect(asked).to eq(nothing)
+      expect(ended).to eq(items: [], runs_going: [], warnings: [])
+      expect(Dir.children(tmpdir)).to be_empty
+
+      add(own)
+      add(app)
+      FileUtils.rm(Dir.glob(File.join(tmpdir, "*.lock")))
+      before = Dir.children(tmpdir).to_h { |file| [file, File.binread(File.join(tmpdir, file))] }
+      asked
+      expect(Dir.children(tmpdir).to_h { |file| [file, File.binread(File.join(tmpdir, file))] }).to eq(before)
+    end
+
+    it "takes no lock on a project's queue that has no item pinned to the workspace" do
+      add(app)
+      expect(app).not_to receive(:transaction)
+      ended
+    end
+
+    it "names a queue that can't be read, and goes on with the others" do
+      File.write(own.path, "{not json")
+      File.write(project_queue("bad").path, JSON.generate("items" => [{"id" => "i1", "target" => "gone", "state" => "active", "result" => "oops"}]))
+      pinned = add(app, target: "gone")
+
+      look = asked
+      expect(look[:items].map { |item| item["id"] }).to eq([pinned])
+      expect(look[:unreadable]).to match([
+        {"queue" => own_queue, "path" => own.path, "message" => include("is not valid JSON")},
+        {"queue" => {"project" => "bad"}, "path" => projects["bad"].path, "message" => be_a(String)}
+      ])
+
+      result = ended
+      expect(result[:items].map { |item| item["id"] }).to eq([pinned])
+      expect(result[:warnings]).to match([start_with("Could not end the items of gone in the queue of gone: "),
+        start_with("Could not end the items of gone in the queue of project bad: ")])
+      expect(File.read(own.path)).to eq("{not json")
+    end
+
+    it "cuts a long summary short" do
+      own.add(kind: "go", spec: {"argument" => "fix it " * 40})
+      expect(asked[:items].first["what"].length).to eq(80)
+    end
+
+    it "gives the flags that address a queue" do
+      expect(described_class.queue_flags(own_queue)).to eq(["--name", "gone"])
+      expect(described_class.queue_flags(app_queue)).to eq(["--project", "app"])
+    end
+  end
 end

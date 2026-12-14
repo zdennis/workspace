@@ -393,6 +393,22 @@ RSpec.describe Workspace::Config, "inbox paths" do
     expect(File.dirname(config.project_work_queue_path("api"))).not_to eq(config.pipeline_state_dir("api"))
   end
 
+  it "names the projects that have a work queue file, sorted, and none when there is no directory" do
+    Dir.mktmpdir do |dir|
+      allow(config).to receive(:state_dir).and_return(dir)
+      expect(config.project_work_queue_names).to eq([])
+      %w[web .dotfiles api].each do |name|
+        FileUtils.mkdir_p(File.dirname(config.project_work_queue_path(name)))
+        File.write(config.project_work_queue_path(name), "{}")
+      end
+      FileUtils.mkdir_p(File.join(dir, "projects", "history-only"))
+      File.write(config.project_work_queue_history_path("history-only"), "")
+      File.write(File.join(dir, "projects", "work-queue.json"), "{}")
+
+      expect(config.project_work_queue_names).to eq(%w[.dotfiles api web])
+    end
+  end
+
   it "files a workspace under .inbox/workspace and the global list at .inbox/global.json" do
     expect(config.inbox_path("workspace", "api.fix-login")).to eq(File.join(config.inbox_dir, "workspace", "api.fix-login.json"))
     expect(config.inbox_path("global")).to eq(File.join(config.inbox_dir, "global.json"))

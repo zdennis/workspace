@@ -269,6 +269,37 @@ RSpec.describe Workspace::WorkQueueReconcile do
       end
     end
 
+    describe "#finish_ended and #pause_after" do
+      let(:sha) { "a" * 40 }
+
+      def finish_ended = store.transaction { |queue| reconcile.finish_ended(queue, queue.current, run_store.run("r1")) }
+
+      def pause_after(entry) = store.transaction { |queue| reconcile.pause_after(queue, entry) }
+
+      it "finishes the item of a completed run as succeeded, with its final commit" do
+        a_run(state: "completed", step: {"state" => "passed", "attempts" => [{"n" => 1, "ended_at" => "2026-12-14T10:00:00Z", "head" => {"after" => sha}}]})
+
+        expect(finish_ended).to include("id" => "aaaa1111", "outcome" => "succeeded", "reason" => nil, "commit" => sha, "result" => include("run_id" => "r1"))
+        expect(store.snapshot).to include("items" => [], "paused" => nil)
+      end
+
+      it "finishes the item of a failed run as failed, with the failure, and does not pause the queue" do
+        a_run(state: "failed", failure: {"step" => "verify", "cause" => "check"})
+        expect(finish_ended).to include("outcome" => "failed", "reason" => "failed", "result" => include("error" => "verify failed: check"))
+        expect(store.snapshot).to include("items" => [], "paused" => nil)
+      end
+
+      it "pauses for an interrupted item always and a failed or cancelled one unless it continues" do
+        stops = {["interrupted", "continue"] => true, ["failed", "stop"] => true, ["cancelled", "stop"] => true,
+                 ["failed", "continue"] => false, ["cancelled", "continue"] => false, ["succeeded", "stop"] => false}
+        stops.each do |(outcome, on_fail), expected|
+          expect(pause_after("outcome" => outcome, "on_fail" => on_fail, "reason" => "why-#{outcome}")).to be(expected)
+          expect(store.snapshot["paused"]&.fetch("reason")).to eq(expected ? "why-#{outcome}" : nil)
+          store.resume
+        end
+      end
+    end
+
     it "holds a run whose own step waits at a gate with no look, an unknown one and one out of date, without pausing" do
       looks = {none: -> {}, unknown: -> { seen(:unknown) }, stale: -> { seen(:going).with(fingerprint: ["other"]) }}
       looks.each_value do |made|
