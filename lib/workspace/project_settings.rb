@@ -1,3 +1,4 @@
+require "pathname"
 require "yaml"
 require "fileutils"
 
@@ -44,8 +45,7 @@ module Workspace
     # @raise [Workspace::ConfigParseError] if the file exists but isn't a valid YAML mapping, or can't be reached
     def load_global_strict
       path = global_config_path
-      check_reachable(File.dirname(path), path)
-      check_reachable(path, path)
+      Pathname.new(path).ascend { |entry| check_reachable(entry.to_s, path) }
       read_strict(path)
     end
 

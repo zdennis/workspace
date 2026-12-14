@@ -165,7 +165,15 @@ RSpec.describe Workspace::ProjectSettings do
     it "raises when the config directory is a link to one that isn't there" do
       linked = File.join(tmpdir, "linked")
       File.symlink(File.join(tmpdir, "unmounted"), linked)
-      allow(settings).to receive(:global_config_path).and_return(File.join(linked, "config.yml"))
+      allow(config).to receive(:workspace_config_dir).and_return(linked)
+
+      expect { settings.load_global_strict }.to raise_error(Workspace::ConfigParseError, /isn't there/)
+    end
+
+    it "raises when a directory further up is a link to one that isn't there" do
+      linked = File.join(tmpdir, "dot-config")
+      File.symlink(File.join(tmpdir, "unmounted"), linked)
+      allow(config).to receive(:workspace_config_dir).and_return(File.join(linked, "workspace"))
 
       expect { settings.load_global_strict }.to raise_error(Workspace::ConfigParseError, /isn't there/)
     end
