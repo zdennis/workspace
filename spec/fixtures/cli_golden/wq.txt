@@ -21,7 +21,7 @@ Usage: workspace work-queue add workflow ID [--ref REF] [--prompt TEXT] [--input
        workspace work-queue rm ITEM... [--name WORKSPACE] [--json]
        workspace work-queue move ITEM (--before ID | --after ID | --top | --bottom) [--if-revision N] [--name WORKSPACE] [--json]
        workspace work-queue cancel [ITEM] [--and-continue] [--name WORKSPACE] [--json]
-       workspace work-queue enable [--name WORKSPACE | --project [NAME]] [--json]
+       workspace work-queue enable [--max-runs N] [--max-tokens N] [--name WORKSPACE | --project [NAME]] [--json]
        workspace work-queue disable [--name WORKSPACE | --project [NAME]] [--json]
        workspace work-queue resume [--name WORKSPACE | --project [NAME]] [--json]
        workspace work-queue skip [ITEM] [--name WORKSPACE] [--json]
@@ -71,6 +71,8 @@ Run `workspace work-queue VERB --help` for a verb's options.
         --input K=V                  add: a workflow input (repeatable)
         --text                       add go: ARG is free text, not a ticket, pull request or branch
         --workflow ID                add go: the workflow to run instead of the one config picks
+        --max-runs N                 enable: pause the queue after N runs; replaces both limits and starts a new count
+        --max-tokens N               enable: pause the queue once its runs have used N tokens (checked between runs); replaces both limits and starts a new count
         --and-continue               cancel: go on to the next item instead of pausing the queue
         --since DATE                 history list: finished at or after this date (2026-01-31 or 2026-01-31T09:00:00Z)
         --state STATE                history list: only this outcome (succeeded, failed, cancelled, skipped, interrupted, launch_failed)

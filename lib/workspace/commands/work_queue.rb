@@ -70,6 +70,7 @@ module Workspace
         @output = output
         @error_output = error_output
         @input = input
+        @limits = WorkQueueLimits.new(run_store: run_store)
       end
 
       # @param name [String, nil] the workspace
@@ -148,19 +149,35 @@ module Workspace
 
       # Turns the queue on for a workspace and makes sure its agent daemon runs, which then advances the queue;
       # for a project's own queue it makes sure no daemon is started, but warns when no member's one answers.
+      # Either limit replaces both and starts a new count. With neither, a queue that is already on keeps its
+      # limits and its count, and one that was off loses any it had.
       #
-      # @return [Array<Hash>] one row: `enabled` or `unchanged`; with `warnings` when a daemon could not be started
-      def enable(name: nil, project: nil)
-        return project_toggle(project, true, "enabled") if project
-        [with_daemon(toggle(name, true, "enabled").first, workspace_of(name))]
+      # @param max_runs [Integer, nil] stop starting items after this many runs
+      # @param max_tokens [Integer, nil] stop starting items once the counted runs have used this many tokens
+      # @return [Array<Hash>] one row: `enabled` or `unchanged`; with `limits` ({Workspace::WorkQueueLimits#reading})
+      #   while the queue has limits, `limits_removed` (`max_runs`, `max_tokens`) when its earlier ones went,
+      #   `next_actions` when a queue with either is still paused, and `warnings` when a daemon could not be started
+      def enable(name: nil, project: nil, max_runs: nil, max_tokens: nil)
+        if project
+          proj, store = project_queue(project, "enabled")
+          row = enable_queue(store, "project '#{proj.name}'", queue_flags(proj.name, true), max_runs: max_runs, max_tokens: max_tokens)
+          return [with_project_daemons(row.merge("project" => proj.name), proj)]
+        end
+        workspace = workspace_of(name)
+        row = enable_queue(@store_factory.call(workspace), "'#{workspace}'", queue_flags(workspace, false), max_runs: max_runs, max_tokens: max_tokens)
+        [with_daemon(row, workspace)]
       end
 
       # Turns the queue off for a workspace or a project. The current item keeps being read by a pass.
       #
       # @return [Array<Hash>] one row: `disabled` or `unchanged`
       def disable(name: nil, project: nil)
-        return project_toggle(project, false, "disabled") if project
-        toggle(name, false, "disabled")
+        if project
+          proj, store = project_queue(project, "disabled")
+          return [disable_queue(store, "project '#{proj.name}'").merge("project" => proj.name)]
+        end
+        workspace = workspace_of(name)
+        [disable_queue(@store_factory.call(workspace), "'#{workspace}'")]
       end
 
       # Clears the queue's pause and nothing else, for a workspace's own or a project's own queue.
@@ -533,15 +550,11 @@ module Workspace
         row.merge("warnings" => [{"code" => "daemon_not_running", "project" => proj.name, "message" => message}])
       end
 
-      # Turns a project's own queue on or off. No daemon is started — any member's one runs the pass —
-      # but an enabling that no member's daemon answers warns the way a project add does.
-      def project_toggle(project, value, word)
+      # A project and the store of its own queue.
+      def project_queue(project, word)
         raise Workspace::Error, "work-queue #{word} --project is not available: no project queue was wired" unless @project_store_factory
         proj = resolve_project(project)
-        changed = @project_store_factory.call(proj.name).set_enabled(value)
-        @output.puts(changed ? "The queue of project '#{proj.name}' is #{word}." : "The queue of project '#{proj.name}' is already #{word}.")
-        rows = [row(changed ? word : "unchanged", nil, nil).merge("project" => proj.name)]
-        value ? rows.map { |each| with_project_daemons(each, proj) } : rows
+        [proj, @project_store_factory.call(proj.name)]
       end
 
       # Clears a project queue's pause and nothing else.
@@ -553,11 +566,65 @@ module Workspace
         [row(changed ? "resumed" : "unchanged", nil, nil).merge("project" => proj.name)]
       end
 
-      def toggle(name, value, word)
-        workspace = workspace_of(name)
-        changed = @store_factory.call(workspace).set_enabled(value)
-        @output.puts(changed ? "The queue of '#{workspace}' is #{word}." : "The queue of '#{workspace}' is already #{word}.")
-        [row(changed ? word : "unchanged", nil, nil)]
+      def enable_queue(store, label, flags, max_runs:, max_tokens:)
+        outcome, extra, notes = store.transaction { |queue| turn_on(queue, flags, max_runs, max_tokens) }
+        @output.puts "The queue of #{label} is #{"already " if outcome == "unchanged"}enabled."
+        notes.each { |note| @output.puts note }
+        row(outcome, nil, nil).merge(extra)
+      end
+
+      def disable_queue(store, label)
+        changed = store.set_enabled(false)
+        @output.puts "The queue of #{label} is #{"already " unless changed}disabled."
+        row(changed ? "disabled" : "unchanged", nil, nil)
+      end
+
+      # Turns the queue on and settles its limits. The toggle goes first: turning an off queue on drops
+      # the limits it has, so new ones are set after it.
+      #
+      # @return [Array] the outcome, the row's further keys and the sentences that follow the first
+      def turn_on(queue, flags, max_runs, max_tokens)
+        before = queue.limits
+        changed = queue.set_enabled(true)
+        if max_runs || max_tokens
+          limits = queue.set_limits(max_runs: max_runs, max_tokens: max_tokens)
+          with_other_pause(queue, flags, "enabled", {"limits" => @limits.reading(limits)},
+            "It is limited to #{limits_text(limits)}, and a new count has started.")
+        elsif changed && before
+          with_other_pause(queue, flags, "enabled", {"limits_removed" => before.slice("max_runs", "max_tokens")},
+            "Its earlier limits were removed: #{limits_text(before)}.")
+        elsif changed
+          ["enabled", {}, []]
+        elsif queue.paused&.dig("reason") == WorkQueueStore::LIMIT_REASON
+          still_at_limit(queue, flags)
+        elsif before
+          reading = @limits.reading(before)
+          note = "It keeps its limits and its count: #{WorkQueueLimits.text(reading)}."
+          note += " It has reached a limit, so it will pause instead of starting the next item." if reading["reached"]
+          with_other_pause(queue, flags, "unchanged", {"limits" => reading}, note)
+        else
+          ["unchanged", {}, []]
+        end
+      end
+
+      def still_at_limit(queue, flags)
+        extra = @limits.refuse(queue, flags).slice("limits", "next_actions")
+        figures = ": #{WorkQueueLimits.text(extra["limits"])}" if extra["limits"]
+        hint = WorkQueueLimits.enable_hint(extra["next_actions"].first)
+        ["unchanged", extra, ["It is still paused at its limit#{figures}. To go on, run `#{hint}`."]]
+      end
+
+      # Adds what a pause with another cause needs said: it outlives a change of limits.
+      def with_other_pause(queue, flags, outcome, extra, note)
+        return [outcome, extra, [note]] unless queue.paused
+        resume = NextAction.build("work-queue resume", *flags)
+        pause = "It is still paused (#{TerminalText.escape(queue.paused["reason"].to_s)}); run `workspace #{[resume["action"], *flags].join(" ")}` to go on."
+        [outcome, extra.merge("next_actions" => [resume]), [note, pause]]
+      end
+
+      def limits_text(limits)
+        {"run" => limits["max_runs"], "token" => limits["max_tokens"]}.compact
+          .map { |unit, count| "#{count} #{unit}#{"s" unless count == 1}" }.join(" and ")
       end
 
       # The daemon is what advances an enabled queue; one that can't be started is a warning on the row, never a failure.

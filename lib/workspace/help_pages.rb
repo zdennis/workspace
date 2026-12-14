@@ -2293,27 +2293,45 @@ module Workspace
         ]
       },
       "enable" => {
-        usage: ["work-queue enable [--name WORKSPACE | --project [NAME]] [--json]"],
+        usage: ["work-queue enable [--max-runs N] [--max-tokens N] [--name WORKSPACE | --project [NAME]] [--json]"],
         summary: "Turn a queue on — a workspace's or a project's own",
         about: [
           "A queue is off until it is enabled; `work-queue add` alone does not run anything. Enable a workspace's and",
           "its agent daemon (started now if none runs) advances it: after each turn of an agent ends and on its scan.",
           "Enable a project's own with --project and any member's agent daemon delivers it. The setting is kept in the",
           "queue file. A daemon that can't be started, or a project whose members' daemons all answer nothing, is a",
-          "warning; then run `workspace agentd --ensure`, or `workspace work-queue advance` by hand."
+          "warning; then run `workspace agentd --ensure`, or `workspace work-queue advance` by hand.",
+          "",
+          "With --max-runs or --max-tokens the queue pauses once its runs have used that much, instead of starting the",
+          "next item. Giving either flag replaces both limits and starts a new count. The runs it starts from then on are",
+          "counted. The check is between runs, so one run can go past --max-tokens. Agents that record no tokens are held",
+          "only by --max-runs.",
+          "Running enable again on a queue that is already on, without limit flags, keeps its limits and its count.",
+          "Turning an off queue on without limit flags means no limits: any it had are removed.",
+          "A queue paused at its limit goes on with `work-queue enable` and a limit flag. A pause with another cause stays."
         ],
-        options: [NAME_OPT, WQ_PROJECT_OPT_ACTION, JSON_OPT],
+        options: [
+          ["--max-runs N", "Pause the queue after N runs"],
+          ["--max-tokens N", "Pause the queue once its runs have used N tokens"],
+          NAME_OPT, WQ_PROJECT_OPT_ACTION, JSON_OPT
+        ],
         examples: [
           ["workspace work-queue enable", "turn the queue on; the agent daemon starts the first item"],
           ["workspace work-queue enable --name api.worktree-x", "turn on another workspace's queue"],
           ["workspace work-queue enable --project api", "turn on the project's own queue"],
+          ["workspace work-queue enable --max-runs 5", "pause after five runs"],
+          ["workspace work-queue enable --max-runs 5 --max-tokens 20000000", "pause at whichever comes first"],
           ["workspace work-queue enable --json", "one JSON document: `enabled` or `unchanged`"]
         ]
       },
       "disable" => {
         usage: ["work-queue disable [--name WORKSPACE | --project [NAME]] [--json]"],
         summary: "Turn a queue off — a workspace's or a project's own",
-        about: ["The running item keeps going and is still read by a pass; no new item starts."],
+        about: [
+          "The running item keeps going and is still read by a pass; no new item starts. Limits set with",
+          "`work-queue enable --max-runs` or `--max-tokens` are removed when the queue is enabled again, unless they are",
+          "given again."
+        ],
         options: [NAME_OPT, WQ_PROJECT_OPT_ACTION, JSON_OPT],
         examples: [
           ["workspace work-queue disable", "stop the queue from starting anything new"],
