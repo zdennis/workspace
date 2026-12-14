@@ -1086,6 +1086,8 @@ RSpec.describe Workspace::WorkflowGuard do
           add_remote
           git("checkout", "-q", "-b", "topic")
           before = guard.head(repo)
+          # origin/topic must exist: with no copy of its own there is nothing to exempt, by wildcard or by name.
+          git("push", "-q", "origin", "topic")
           two_commits
           git("push", "-q", "origin", "topic:foo/topic")
           expect(guard.head(repo)).not_to eq(before)
