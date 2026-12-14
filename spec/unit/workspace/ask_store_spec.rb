@@ -108,6 +108,16 @@ RSpec.describe Workspace::AskStore do
   end
 
   describe "#answer" do
+    it "stores answered_by when given and leaves it off when not" do
+      by = {"actor" => "agent", "via" => {"kind" => "claude", "pane" => "%3", "session" => nil}}
+      with = store.add(question: "q1", default: "d1")
+      without = store.add(question: "q2", default: "d2")
+
+      expect(store.answer(with["id"], "a", answered_by: by)["answered_by"]).to eq(by)
+      expect(store.answer(without["id"], "a")).not_to have_key("answered_by")
+      expect(store.list.map { |r| r["answered_by"] }).to eq([by, nil])
+    end
+
     it "marks a question answered and records the answer" do
       record = store.add(question: "q1", default: "d1")
 

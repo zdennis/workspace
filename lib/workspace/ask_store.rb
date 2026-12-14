@@ -80,14 +80,16 @@ module Workspace
     #
     # @param id [String]
     # @param answer [String]
+    # @param answered_by [Hash, nil] `{"actor", "via"}` of who answered; left off when nil, as on older records
     # @return [Hash, nil] the updated record, or nil when no open question has this id
-    def answer(id, answer)
+    def answer(id, answer, answered_by: nil)
       @writer.exclusive do |data|
         record = records_in(data).find { |r| r["id"] == id && r["status"] == "open" }
         next nil unless record
         record["answer"] = answer
         record["status"] = "answered"
         record["answered_at"] = now_iso
+        record["answered_by"] = answered_by if answered_by
         record
       end
     end
