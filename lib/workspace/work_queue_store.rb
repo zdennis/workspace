@@ -101,10 +101,11 @@ module Workspace
       # @param added_by [String, nil]
       # @param target [String, nil] `"any"` or the workspace to run the item in; nil means
       #   the item's own queue's workspace
+      # @param source [Hash, nil] where the item came from, such as a task list; the key is left out when nil
       # @return [Array(Symbol, Hash, Integer)] `:added` or `:unchanged`, the item and its position from 1
       # @raise [Workspace::Error] `queue_full`, `invalid_queue_target`, `unknown_queue_item`,
       #   `ambiguous_queue_item` or `item_active` for a `before:` target that is not queued
-      def add(kind:, spec:, position: :bottom, headless: false, on_fail: "stop", dedupe_key: nil, added_by: nil, target: nil)
+      def add(kind:, spec:, position: :bottom, headless: false, on_fail: "stop", dedupe_key: nil, added_by: nil, target: nil, source: nil)
         if dedupe_key
           same = items.find { |i| i["dedupe_key"] == dedupe_key }
           return [:unchanged, same, items.index(same) + 1] if same
@@ -122,6 +123,7 @@ module Workspace
                 "on_fail" => on_fail, "added_at" => @store.now, "added_by" => added_by,
                 "dedupe_key" => dedupe_key, "target" => target, "state" => "queued", "started_at" => nil,
                 "reason" => nil, "result" => {"run_id" => nil, "log_path" => nil, "error" => nil}}
+        item["source"] = source if source
         index = insertion_index(position)
         items.insert(index, item)
         [:added, item, index + 1]
