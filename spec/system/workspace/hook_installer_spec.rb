@@ -284,7 +284,42 @@ RSpec.describe Workspace::HookInstaller do
 
       installer.install(provider, tmpdir, command)
 
-      expect(settings["hooks"]["Stop"]).to eq([{"hooks" => [{"type" => "command", "command" => command}]}, own])
+      expect(settings["hooks"]["Stop"]).to eq([{"hooks" => [{"type" => "command", "command" => command, "timeout" => 30}]}, own])
+    end
+  end
+
+  describe "Claude Code's hook timeouts" do
+    let(:events) { Workspace::AgentProvider::CLAUDE_EVENTS.keys }
+
+    def entries = settings["hooks"].values.flatten.flat_map { |g| g["hooks"] }
+
+    it "writes the timeout on a fresh install" do
+      installer.install(provider, tmpdir, command)
+
+      expect(settings["hooks"]["SessionEnd"].first["hooks"].first["timeout"]).to eq(10)
+      expect(settings["hooks"]["Stop"].first["hooks"].first["timeout"]).to eq(30)
+    end
+
+    it "upgrades an install made without it in place, adding no second entry" do
+      installer.install(provider, tmpdir, command)
+      old = settings
+      old["hooks"].each_value { |groups| groups.each { |g| g["hooks"].each { |h| h.delete("timeout") } } }
+      write_settings(old)
+      expect(installer.installed?(provider, tmpdir, command)).to be false
+
+      expect(installer.install(provider, tmpdir, command)).to be true
+
+      expect(settings["hooks"].transform_values(&:size).values.uniq).to eq([1])
+      expect(entries).to all(include("timeout"))
+      expect(installer.installed?(provider, tmpdir, command)).to be true
+    end
+
+    it "is removed by uninstall with the rest of workspace's entries" do
+      installer.install(provider, tmpdir, command)
+
+      installer.uninstall(provider, tmpdir, command)
+
+      expect(settings).not_to have_key("hooks")
     end
   end
 

@@ -151,8 +151,14 @@ RSpec.describe Workspace::AgentProvider do
       expect(settings["hooks"]["PostToolUseFailure"].first).not_to have_key("matcher")
     end
 
-    it "gives Claude Code's hooks no timeout, as before" do
-      expect(settings["hooks"].values.flatten.flat_map { |e| e["hooks"] }).to all(satisfy { |h| !h.key?("timeout") })
+    it "gives each Claude Code hook a timeout longer than the limit session-event sets on itself" do
+      entry = Workspace::CLI::SessionEventEntry
+      timeouts = settings["hooks"].transform_values { |groups| groups.flat_map { |e| e["hooks"] }.map { |h| h["timeout"] }.uniq }
+
+      expect(timeouts.fetch("SessionEnd")).to eq([10])
+      expect(timeouts.fetch("SessionEnd").first).to be > entry::SESSION_END_LIMIT
+      expect(timeouts.except("SessionEnd").values.flatten.uniq).to eq([30])
+      expect(30).to be > entry::RUN_LIMIT
     end
 
     describe "for Codex" do

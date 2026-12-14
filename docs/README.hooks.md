@@ -30,6 +30,8 @@ The hooks workspace installs for Claude Code cover `SessionStart`, `SessionEnd`,
 
 Hooks installed before `PostToolUseFailure` was added read as out of date: `workspace doctor` reports the project's hooks as not installed, and a tool that failed stays open in `sessions --json` (`open_tools`) until the next hook event. Run `workspace init` again to add it. Esc sends neither hook, so it is not what this is about; see `question_open` after Esc in [`workflow`](README.workflow.md).
 
+Each Claude Code hook entry carries a `timeout`: 10 seconds for `SessionEnd`, 30 for the rest. Each is longer than the limit `session-event` sets on itself (see [`session-event`](README.session-event.md#time-limits)), so the hook ends itself first and Claude Code's timeout is only the backstop. Hooks installed before the timeout was added read as out of date: `workspace doctor` reports them as not installed until you run `workspace init` (or `doctor --fix`) again, which updates each entry in place and adds no second one; `hooks uninstall` removes it as before. A `.claude/settings.json` that is committed to git shows a diff after that. Codex's timeouts are unchanged.
+
 ### Other checkouts (`--name`, `--project`)
 
 Without them, `claude` works on the checkout of the current directory. `--name WS` works on that workspace's checkout and `--project` on every checkout of the project; each gets its own file, backup and result. A checkout whose directory is gone is `skipped`; one whose file can't be read is `failed` and the others still go. Codex's file is user-level, so `--agent codex` with `--name` or `--project` (or both flags together) is a `usage` error. Unknown names fail with `unknown_workspace`, `not_in_workspace` or an uncoded `error` when no project is found.
