@@ -1683,6 +1683,7 @@ RSpec.describe Workspace::SessionMonitor do
     let(:times) { [start] }
     let(:clock) { Struct.new(:source) { def now = source[0] }.new(times) }
     let(:limit) { 1800 }
+    let(:detector) { Workspace::AgentDetector.new }
     let(:event_log) { nil }
     let(:processes) { [process(200, 1, "-zsh", start - 7200), process(250, 200, "claude", start - 3600)] }
     let(:panes) { [{id: "%2", index: 1, pid: 200, command: "node", cwd: "/project", title: "Claude"}] }
@@ -1695,7 +1696,7 @@ RSpec.describe Workspace::SessionMonitor do
 
     def new_monitor
       described_class.new(tmux: tmux, process_tree: process_tree, session_name: "proj", idle_after: 30, clock: clock,
-        event_log: event_log, turn_stuck_after: -> { limit })
+        detector: detector, event_log: event_log, turn_stuck_after: -> { limit })
     end
 
     subject(:monitor) { new_monitor }
@@ -1749,6 +1750,18 @@ RSpec.describe Workspace::SessionMonitor do
       hook("tool_start", tool: "Bash", tool_use_id: "t1")
       expect(monitor.turn_stuck?("%2")).to be(false)
       expect(row).to include("turn_stuck" => false, "turn_stuck_since" => nil, "unstuck_at" => times[0].iso8601(3))
+    end
+
+    context "with the agent running under a configured name" do
+      let(:detector) { Workspace::AgentDetector.new(aliases: {"claude" => ["claude-dev"]}) }
+      let(:processes) { [process(200, 1, "-zsh", start - 7200), process(250, 200, "claude-dev", start - 3600)] }
+
+      it "is reported" do
+        hang
+        scans(1)
+
+        expect(row).to include("turn_stuck" => true)
+      end
     end
 
     it "is false for a pane not scanned yet" do

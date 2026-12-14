@@ -390,6 +390,15 @@ RSpec.describe Workspace::TurnStuckCheck do
       end
     end
 
+    it "leaves out the new child of an older MCP server, with a claude below that server too" do
+      child("node mcp-server.js", start - 3000)
+      server = processes.last[:pid]
+      child("claude -p summarize", start - 2000, ppid: server)
+      child("ruby helper.rb", start + 5, ppid: server)
+      hang
+      expect(stuck?).to be(true)
+    end
+
     it "looks past a background helper of the agent" do
       processes.insert(1, process(240, 200, "claude daemon run", start - 3600))
       child("ruby slow_hook.rb", start + 5)
