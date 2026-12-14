@@ -1079,7 +1079,7 @@ RSpec.describe Workspace::WorkflowEvaluation do
     describe "against the checkout the round began with" do
       let(:snapshot) { {"head" => "a" * 40, "tree_sha256" => "t" * 64} }
       let(:round) { super().merge("snapshot" => snapshot) }
-      let(:progress) { Workspace::WorkflowProgress.new(change: change, store: store, dispatch: RecordingDispatch.new, attempt_record: RecordingAttemptRecord.new, panes: panes, log_tail: RecordingLogTail.new, clock: -> { now }) }
+      let(:progress) { Workspace::WorkflowProgress.new(change: change, store: store, dispatch: RecordingDispatch.new, attempt_record: RecordingAttemptRecord.new, panes: panes, log_tail: RecordingLogTail.new, failure_signature: Workspace::WorkflowFailureSignature.new, clock: -> { now }) }
 
       it "goes on to the tally when nothing changed" do
         stored(reviewing)
@@ -1289,7 +1289,7 @@ RSpec.describe Workspace::WorkflowEvaluation do
 
     describe "with its revision computed again" do
       let(:round) { {"round" => 1, "delivery" => nil, "pane" => "%9", "started_at" => "2026-11-10T11:30:00.000Z", "pending" => ["skeptic"], "redeliveries" => 0, "revision" => "rev1"} }
-      let(:progress) { Workspace::WorkflowProgress.new(change: change, store: store, dispatch: RecordingDispatch.new, attempt_record: RecordingAttemptRecord.new, panes: panes, log_tail: RecordingLogTail.new, clock: -> { now }) }
+      let(:progress) { Workspace::WorkflowProgress.new(change: change, store: store, dispatch: RecordingDispatch.new, attempt_record: RecordingAttemptRecord.new, panes: panes, log_tail: RecordingLogTail.new, failure_signature: Workspace::WorkflowFailureSignature.new, clock: -> { now }) }
 
       def ended(revision, **overrides)
         evaluation(review_tally: tally, review_revision: revision, **overrides).turn_ended("wr_1", actor: "agent", pane: "%9")

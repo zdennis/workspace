@@ -222,6 +222,10 @@
           "ended_at": "2026-10-04T12:03:00.000Z",
           "outcome": "failed",
           "code": "require_inbox_item",
+          "failure_signature": {
+            "digest": "ebfa97a5cbe78c315c30e0ceffdf2f193f61bf66d1fc88b838d2d9db82d91632",
+            "blank": true
+          },
           "outputs": [
             {
               "file": "diagnosis.md",

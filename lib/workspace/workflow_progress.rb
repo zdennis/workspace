@@ -25,6 +25,7 @@ module Workspace
     # @param attempt_record [Workspace::WorkflowAttemptRecord] records what each attempt ended with
     # @param panes [Workspace::WorkflowPanes] finds, compares and unbinds the run's pane
     # @param log_tail [Workspace::WorkflowLogTail] reads the end of a failed check's log for `on_fail`'s `log_tail`
+    # @param failure_signature [Workspace::WorkflowFailureSignature] what each failed attempt is compared by, stored on it
     # @param review_tally [#open_round, nil] makes each round's directory as the round starts ({WorkflowReviewTally#open_round});
     #   nil makes none
     # @param guard [#round_snapshot, nil] takes the checkout's snapshot as each round starts ({WorkflowGuard#round_snapshot});
@@ -38,13 +39,14 @@ module Workspace
     # @param review_summary [Workspace::WorkflowReviewSummary, nil] writes each decided round's `summary.md` and posts the run and
     #   step's inbox item; nil writes and posts none
     # @param clock [#call] returns the current Time
-    def initialize(change:, store:, dispatch:, attempt_record:, panes:, log_tail:, review_tally: nil, guard: nil, holder: nil, round_rerun: nil, review_summary: nil, clock: -> { Time.now })
+    def initialize(change:, store:, dispatch:, attempt_record:, panes:, log_tail:, failure_signature:, review_tally: nil, guard: nil, holder: nil, round_rerun: nil, review_summary: nil, clock: -> { Time.now })
       @change = change
       @store = store
       @dispatch = dispatch
       @attempt_record = attempt_record
       @panes = panes
       @log_tail = log_tail
+      @failure_signature = failure_signature
       @review_tally = review_tally
       @guard = guard
       @review_summary = review_summary
@@ -681,6 +683,18 @@ module Workspace
       run["ended_at"] = ended_iso
     end
 
+    # Puts the failure's signature on the ended attempt; none when the failure can't be compared. An accepted guard stop
+    # comes here with the guard failure's signature already taken off ({WorkflowEvaluation#evaluate_accepted}).
+    def sign(ended, failure)
+      signature = @failure_signature.of(failure, summary: said(ended))
+      ended["failure_signature"] = signature if signature
+    end
+
+    # The agent's one line about the attempt: its reported outcome's, its consumed state report's, or its status line's.
+    def said(attempt)
+      attempt.dig("reported", "summary") || attempt["report_summary"] || attempt.dig("status_report", "detail")
+    end
+
     def fail_in(run, failure, ctx)
       step = step_def(run)
       last = step_state(run)["attempts"].last
@@ -688,6 +702,7 @@ module Workspace
       again = last["guard_accepted"] && last["ended_at"]
       ended = last.merge("ended_at" => again ? last["ended_at"] : ended_iso, "outcome" => "failed")
       ended["code"] = failure["code"] if failure["code"].is_a?(String)
+      sign(ended, failure)
       again ? (step_state(run)["attempts"][-1] = ended) : record_end(run, ended)
       state = step_state(run)
       attempt = state["attempts"].last

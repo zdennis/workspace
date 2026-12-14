@@ -180,6 +180,7 @@ RSpec.describe Workspace::WorkflowEngine do
       engine.turn_ended("wr_1", actor: "agent", pane: "%5")
 
       expect(attempt).to include("outcome" => "failed", "code" => "check_failed", "head" => {"before" => "1" * 40, "after" => "1" * 40})
+      expect(attempt["failure_signature"]).to include("digest" => /\A\h{64}\z/, "log" => /\.1\.check\.log\z/)
       expect(attempt["outputs"].first).to include("file" => "plan.md", "bytes" => 5)
     end
 
@@ -2197,6 +2198,7 @@ RSpec.describe Workspace::WorkflowEngine do
 
         expect(guard).not_to have_received(:commits_since)
         expect(run["steps"]["build"]["attempts"].last["outcome"]).to eq("failed")
+        expect(run["steps"]["build"]["attempts"].last["failure_signature"]).to include("digest" => /\A\h{64}\z/, "blank" => true)
       end
 
       it "holds on a missing produces file before looking at any proof" do
@@ -2994,6 +2996,52 @@ RSpec.describe Workspace::WorkflowEngine do
         "exit_code" => 3, "log" => %r{build\.1\.require-test\.\h{8}\.log\z})
       expect(check_calls.size).to eq(1)
       expect(guard).not_to have_received(:commits_since)
+    end
+
+    it "stores a signature on a failed proof's attempt, with the proof's log" do
+      start(flow, inputs: {})
+      self_retry_spent
+      during << -> { File.write(check_calls.last[:log], "1 failure\n") }
+      check_results << {exit_code: 3, timed_out: false}
+      engine.turn_ended("wr_1", actor: "agent", pane: "%5")
+
+      expect(attempt["outcome"]).to eq("failed")
+      expect(attempt["failure_signature"]).to include("digest" => /\A\h{64}\z/, "log" => %r{build\.1\.require-test\.\h{8}\.log\z})
+      expect(attempt["failure_signature"]).not_to have_key("blank")
+    end
+
+    it "tells two silent failures apart by what the agent's explicit state reports said" do
+      start(flow, inputs: {})
+      ["fixed the parser", "fixed the lexer"].each do |summary|
+        engine.report("wr_1", actor: "agent", status: "done", summary: summary)
+        check_results << {exit_code: 3, timed_out: false}
+        engine.turn_ended("wr_1", actor: "agent", pane: "%5")
+      end
+
+      failed = stored_run(store, "wr_1")["steps"]["build"]["attempts"]
+      expect(failed.map { |each| each.values_at("outcome", "report_summary") }).to eq([["failed", "fixed the parser"], ["failed", "fixed the lexer"]])
+      expect(failed.map { |each| each["failure_signature"]["blank"] }).to eq([true, true])
+      expect(failed.map { |each| each["failure_signature"]["digest"] }.uniq.size).to eq(2)
+    end
+
+    it "stores no signature on a passed attempt" do
+      start(flow, inputs: {})
+      engine.turn_ended("wr_1", actor: "agent", pane: "%5")
+
+      expect(attempt["outcome"]).to eq("passed")
+      expect(attempt).not_to have_key("failure_signature")
+    end
+
+    it "stores no signature when the failed proof's log is over the cap" do
+      stub_const("Workspace::WorkflowFailureSignature::MAX_BYTES", 8)
+      start(flow, inputs: {})
+      self_retry_spent
+      during << -> { File.write(check_calls.last[:log], "a log longer than eight bytes\n") }
+      check_results << {exit_code: 3, timed_out: false}
+      engine.turn_ended("wr_1", actor: "agent", pane: "%5")
+
+      expect(attempt["outcome"]).to eq("failed")
+      expect(attempt).not_to have_key("failure_signature")
     end
 
     it "stores a moved remote's before and after in failed_check" do
