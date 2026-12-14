@@ -35,7 +35,7 @@ RSpec.describe Workspace::Commands::Finish do
     allow(kill_command).to receive(:dev_stopped).and_return(false)
     allow(kill_command).to receive(:refuse_queued_work!).and_return([])
     allow(kill_command).to receive(:force_ends_items).and_return("")
-    allow(kill_command).to receive(:leftovers_result).and_return(nil)
+    allow(kill_command).to receive_messages(leftovers_result: nil, queue_result: nil)
     allow(project_config).to receive(:config_path_for)
       .with("myproject.worktree-PROJ-123")
       .and_return(config_path)
@@ -614,11 +614,12 @@ RSpec.describe Workspace::Commands::Finish, "work queue items" do
   let(:found) { {items: [], starting: [], unreadable: []} }
   let(:ended) { {items: [], runs_going: [], warnings: []} }
   let(:leftovers) { double("leftovers", clear: {inbox: 0, asks: 0, warnings: []}, queued_work: found, cancel_queued: ended) }
+  let(:settings) { double("settings", remove: nil) }
   let(:pull_request) { double("pull_request", find_or_create: {"outcome" => "created", "url" => "https://example.test/pull/1"}) }
   let(:out) { StringIO.new }
 
   subject(:command) do
-    kill = Workspace::Commands::Kill.new(git: git, project_config: project_config, project_settings: double("settings", remove: nil), stop_command: double("stop", call: []),
+    kill = Workspace::Commands::Kill.new(git: git, project_config: project_config, project_settings: settings, stop_command: double("stop", call: []),
       project_detector: double("detector"), leftovers: leftovers, output: out, input: StringIO.new)
     described_class.new(git: git, project_config: project_config, kill_command: kill, project_detector: double("detector"), pull_request: pull_request, output: out, error_output: StringIO.new)
   end
@@ -715,6 +716,63 @@ RSpec.describe Workspace::Commands::Finish, "work queue items" do
     error = refusal
     expect(error.message).not_to include("pull request")
     expect(error.details).not_to have_key("pr_url")
+  end
+
+  describe "the JSON of a kill that fails after it ended the items" do
+    before do
+      ended[:items] = [{"id" => "aaaa1111", "what" => "rpiv", "outcome" => "skipped", "reason" => "workspace_gone", "run_id" => "wr_1", "queue" => own}]
+      ended[:runs_going] = [{"run_id" => "wr_1", "workspace" => "app.worktree-y", "id" => "aaaa1111", "queue" => own}]
+      ended[:warnings] = ["left one"]
+    end
+
+    let(:said) do
+      {"worktree_removed" => true,
+       "queue_cancelled" => [{"id" => "aaaa1111", "outcome" => "skipped", "reason" => "workspace_gone", "run_id" => "wr_1", "queue" => own}],
+       "next_actions" => [{"action" => "workflow cancel", "args" => ["wr_1"], "needs" => []}],
+       "warnings" => ["Run wr_1 of work queue item aaaa1111 is still going in 'app.worktree-y'; it was left alone.", "left one"]}
+    end
+
+    it "says what was removed and ended, beside the error's own details" do
+      allow(settings).to receive(:remove).and_raise(Workspace::Error.new("late", code: "lock_timeout", details: {"path" => "/x"}))
+
+      expect(command.call(name, json: true)).to eq({exit_code: 1})
+      expect(JSON.parse(out.string)).to eq("schema_version" => 1, "ok" => false, "error" => "late", "code" => "lock_timeout", "details" => {"path" => "/x"}.merge(said))
+    end
+
+    [Errno::EACCES.new("settings"), IOError.new("closed stream")].each do |error|
+      it "says so for #{error.class} too" do
+        allow(settings).to receive(:remove).and_raise(error)
+
+        expect(command.call(name, json: true)).to eq({exit_code: 1})
+        expect(JSON.parse(out.string)).to eq("schema_version" => 1, "ok" => false, "error" => error.message, "code" => "error", "details" => said)
+      end
+    end
+
+    it "has only worktree_removed when the queue held nothing" do
+      ended.merge!(items: [], runs_going: [], warnings: [])
+      allow(settings).to receive(:remove).and_raise(Workspace::Error, "late")
+
+      command.call(name, json: true)
+
+      expect(JSON.parse(out.string)["details"]).to eq("worktree_removed" => true)
+    end
+
+    it "still raises a system error when nothing was removed" do
+      allow(git).to receive(:remove_worktree).and_raise(Errno::EACCES)
+
+      expect { command.call(name, json: true) }.to raise_error(Errno::EACCES)
+      expect(out.string).to eq("")
+    end
+
+    it "says nothing of an earlier call's removal in a refusal that comes before the kill" do
+      allow(settings).to receive(:remove).and_raise(Workspace::Error, "late")
+      command.call(name, json: true)
+      allow(git).to receive(:changed_files_count).and_return(1)
+
+      command.call(name, json: true)
+
+      expect(out.string.lines.map { |line| JSON.parse(line).key?("details") }).to eq([true, false])
+    end
   end
 
   it "puts the refusal in the JSON envelope, with the commands that clear the way" do

@@ -66,28 +66,38 @@ module Workspace
         finished = finish!(project, pr: pr, force: force, working_dir: working_dir, quiet: true, &after_remove)
         document = {"schema_version" => JSON_SCHEMA_VERSION, "ok" => true, "project" => finished, "outcome" => @outcome, "pr_url" => @pr_url}
         document["dev_stopped"] = true if @kill_command.dev_stopped
-        warnings = []
+        told = []
         if (held = @kill_command.notes_inside_worktree)
           document["notes_inside_worktree"] = held
-          warnings << Commands::Kill.notes_sentence(held)
+          told << Commands::Kill.notes_sentence(held)
         end
-        queue = @kill_command.leftovers_result&.dig(:queue)
-        row = Commands::Kill.queue_row(queue)
-        document["queue_cancelled"] = row[:queue_cancelled] if row[:queue_cancelled]
-        document["next_actions"] = row[:next_actions] if row[:next_actions]
-        # Sentences only, as this document's `warnings` always were; `next_actions` says which runs are meant.
-        warnings.concat(row[:warnings].to_a.map { |warning| warning["message"] }, queue ? queue[:warnings] : [])
-        document["warnings"] = warnings if warnings.any?
+        document.merge!(queue_facts(@kill_command.leftovers_result&.dig(:queue), told))
         @output.puts JSON.generate(document)
         {exit_code: 0}
-      rescue Workspace::Error => e
-        @output.puts JSON.generate(Workspace::JsonEnvelope.from_exception(JSON_SCHEMA_VERSION, e))
+      rescue Workspace::Error, SystemCallError, IOError => e
+        # Set only once the worktree is removed. Before the kill it would be what an earlier call left.
+        queue = @kill_command.queue_result if @kill_started
+        raise unless queue || e.is_a?(Workspace::Error)
+        document = Workspace::JsonEnvelope.from_exception(JSON_SCHEMA_VERSION, e)
+        document["details"] = {**document["details"].to_h, "worktree_removed" => true, **queue_facts(queue)} if queue
+        @output.puts JSON.generate(document)
         {exit_code: 1}
+      end
+
+      # @param queue [Hash, nil] what Kill did with the work queue items
+      # @param told [Array<String>] warnings that come before the queue's
+      # @return [Hash] `queue_cancelled`, `next_actions` and `warnings`, each only when there are any
+      def queue_facts(queue, told = [])
+        row = Commands::Kill.queue_row(queue)
+        # Sentences only, as this document's `warnings` always were; `next_actions` says which runs are meant.
+        warnings = told + row[:warnings].to_a.map { |warning| warning["message"] } + (queue ? queue[:warnings] : [])
+        {"queue_cancelled" => row[:queue_cancelled], "next_actions" => row[:next_actions], "warnings" => (warnings if warnings.any?)}.compact
       end
 
       def finish!(project, pr:, working_dir:, force:, quiet: false, &after_remove)
         @pr_url = nil
         @outcome = nil
+        @kill_started = false
         project ||= @project_detector.detect(working_dir)
         unless project
           raise Workspace::Error.new("No workspace found for #{working_dir}. Run from inside a worktree workspace or name one (--name WS).",
@@ -122,6 +132,7 @@ module Workspace
         # committed or edited since the check above is refused, not deleted.
         # force skips those checks too: the person asked for it.
         begin
+          @kill_started = true
           @kill_command.call(project, confirm: false, force: force, quiet: quiet, working_dir: working_dir, outcome: @outcome, &after_remove)
         rescue Workspace::UnsavedWorkError => e
           raise with_pull_request(Workspace::Error.new(

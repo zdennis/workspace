@@ -64,7 +64,7 @@ Under `--json`, the `post_kill` hook doesn't run, so stdout carries only the JSO
 | Code | Meaning |
 |------|---------|
 | 0 | Finished (removed) |
-| 1 | Not clean/pushed, work queue items in the way, no config found, `gh` failed, or another error — nothing was removed |
+| 1 | Not clean/pushed, work queue items in the way, no config found, `gh` failed, or another error. Nothing was removed, unless `--json` says `worktree_removed` |
 
 ## `--json`
 
@@ -76,7 +76,7 @@ Success:
 {"schema_version": 1, "ok": true, "project": "myproject.worktree-PROJ-123", "outcome": "pushed", "pr_url": null}
 ```
 
-Error (nothing was removed):
+Error (nothing was removed, unless `details.worktree_removed` is there):
 
 ```json
 {"schema_version": 1, "ok": false, "error": "'myproject.worktree-PROJ-123' has 2 changed file(s) at /path/to/worktree.\nCommit or stash them before finishing, or rerun with --force to finish anyway.", "code": "unsaved_work"}
@@ -86,6 +86,7 @@ Error (nothing was removed):
 - `schema_version` is bumped only on a breaking change to this shape.
 - `notes_inside_worktree` is present, with a sentence in `warnings`, only when the workspace's notes directory was inside the worktree and held files, which finishing deleted: `{"schema_version": 1, "ok": true, "project": "…", "notes_inside_worktree": {"dir": "/abs/tmp/workspace-notes", "files": 3}, "warnings": ["The notes directory /abs/tmp/workspace-notes holds 3 files and is inside the worktree; removing the worktree deletes them."]}`. `warnings` is a list of sentences, absent when there are none. In plain-text mode `finish` prints the same sentence, prefixed `Warning:`, before it removes anything.
 - `queue_cancelled` is present only when `finish` ended work queue items: `[{"id":"3fa9c1d2","outcome":"cancelled","reason":"workspace_gone","run_id":null,"queue":{"workspace":"app.worktree-x"}}]`, as on the row of [`kill`](README.kill.md#json-output). Read `outcome`, as not every one is `cancelled`. For a run left going, or one that could not be ended, `next_actions` has the `workflow cancel RUN` that ends it, and `warnings` a sentence that names it (here a plain sentence, not the `run_still_going` object of `kill`'s row). A queue that could not be read, and an item left because it was being started, are sentences in `warnings` too.
+- When `finish` fails after the worktree is removed, the error's `details` has `worktree_removed: true`, with the `queue_cancelled`, `next_actions` and `warnings` described above, each only when there are any. The config, settings or session may be left behind. `details.worktree_removed` is absent when nothing was removed.
 - A refusal over work queue items has `code` `queued_work` or `item_starting`, with the `details` and `retry` that [`kill`](README.kill.md#json-output) gives.
 - `pr_url` is always present: the URL of the pull request `--pr` found or opened, or `null` without `--pr`, when `gh` is not installed, or when no URL came back.
 - `dev_stopped: true` is present only when the worktree held the `devenv` lock and `finish` stopped that dev environment before removing the worktree (as [`kill`](README.kill.md) does); the key is absent otherwise.
