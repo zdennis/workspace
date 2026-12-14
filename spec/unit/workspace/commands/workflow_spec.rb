@@ -419,6 +419,15 @@ RSpec.describe Workspace::Commands::Workflow do
       TEXT
     end
 
+    it "says which steps continue on a repeated failure" do
+      data = Workspace::WorkflowDefinition.parse("steps:\n  a:\n    prompt: Go.\n    on_repeat: continue\n  b:\n    prompt: Go.\n    on_repeat: stop\n", id: "flow", source: "global", path: "/defs/flow.yml")
+      allow(catalog).to receive(:find).with("flow", project: anything).and_return(data)
+
+      command.show(id: "flow")
+
+      expect(output.string.lines.grep(/on repeat/)).to eq(["  a            on repeat: continue\n"])
+    end
+
     it "prints one definition as a document, with its source, path and hash" do
       allow(catalog).to receive(:find).with("flow", project: anything).and_return(definition)
 

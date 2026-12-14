@@ -160,6 +160,10 @@ steps:
 
   plan_review:
     title: Plan review
+    # A rejection prints nothing from this step's check, so rejections for different reasons can look
+    # like one failure. Without this, a third one with the same summary would stop the run; the loop
+    # back to plan is bounded by on_fail's max and the run's max_attempts.
+    on_repeat: continue
     # The tally reads the three verdict files and writes the summary the plan step reads for
     # the last round's objections, and posts the round's outcome to the person's inbox. It is
     # a fresh conversation with no reviewer's reasoning in it.

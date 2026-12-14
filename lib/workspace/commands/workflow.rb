@@ -2331,6 +2331,7 @@ module Workspace
         when "stop" then traits << "on fail: stop"
         end
         traits << "continues the conversation" if step["context"] == "continue"
+        traits << "on repeat: continue" if step["on_repeat"] == "continue"
         traits.join(" · ")
       end
 
