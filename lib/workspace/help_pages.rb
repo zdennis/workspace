@@ -2376,7 +2376,7 @@ module Workspace
           "`add --from --retry-failed` later queues the list's text, not the edit. A running, starting or held item can't be edited;",
           "an edit that changes nothing says `unchanged`."],
         options: [NAME_OPT, WQ_PROJECT_OPT_ACTION,
-          ["--prompt TEXT", "The new task text"],
+          ["--prompt TEXT", "The new task text (not blank)"],
           ["--input K=V", "Set one workflow input (repeatable)"],
           ["--on-fail MODE", "stop or continue"],
           ["--if-revision N", "Refuse with stale_revision unless the queue's revision is N"],

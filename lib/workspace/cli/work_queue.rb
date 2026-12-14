@@ -349,6 +349,7 @@ module Workspace
         unless options[:given].intersect?(%i[prompt input on_fail])
           raise UsageError, "work-queue edit needs a change: give --prompt, --input or --on-fail. Run 'workspace work-queue edit --help'."
         end
+        raise UsageError, "work-queue edit: --prompt needs text; an empty one would wipe the task." if options[:given].include?(:prompt) && options[:prompt].to_s.strip.empty?
         inputs = parse_inputs(options[:inputs])
         check_on_fail(options)
         revision = revision_of(options)

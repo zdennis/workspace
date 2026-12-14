@@ -363,6 +363,8 @@ RSpec.describe Workspace::CLI::WorkQueue do
       expect(usage_error("edit")).to include("needs an item ID")
       expect(usage_error("edit", "3fa9")).to include("needs a change: give --prompt, --input or --on-fail")
       expect(usage_error("edit", "3fa9", "--input", "nokey")).to include("--input needs KEY=VALUE")
+      expect(usage_error("edit", "3fa9", "--prompt", "")).to include("--prompt needs text")
+      expect(usage_error("edit", "3fa9", "--prompt", "  \n ", "--on-fail", "continue")).to include("--prompt needs text")
       expect(usage_error("edit", "3fa9", "--on-fail", "maybe")).to include("Unknown --on-fail")
       expect(usage_error("edit", "3fa9", "--prompt", "x", "--if-revision", "x")).to include("whole number")
       expect(usage_error("edit", "3fa9", "--prompt", "x", "--top")).to include("--top does not apply to 'work-queue edit'")
