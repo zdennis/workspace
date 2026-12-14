@@ -517,6 +517,7 @@ New per-file detail goes there, never here.
 - `lib/workspace/commands/capabilities.rb` — Prints what this CLI can do, so a caller can ask instead of comparing version numbers.
 - `lib/workspace/commands/claude.rb` — Deactivates and reactivates Claude in project tmux panes.
 - `lib/workspace/commands/cleanup.rb` — Detects and removes zombie sessions from state.
+- `lib/workspace/commands/cleanup_leftovers.rb` — `cleanup --leftovers`: closes what gone workspaces left open.
 - `lib/workspace/commands/config.rb` — Sets, reads, and unsets a config key by dotted key (`workspace config set/get/unset`), so callers don't need to hand-edit YAML.
 - `lib/workspace/commands/finish.rb` — Finishes a worktree project: verifies its branch is clean and fully pushed (optionally opening a PR with `gh`), then removes it the same way Commands::Kill does.
 - `lib/workspace/commands/focus.rb` — Brings a project's iTerm window to the front, optionally shaking or highlighting it.

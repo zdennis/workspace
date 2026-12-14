@@ -25,11 +25,16 @@ RSpec.describe "build_cli's workspace leftovers wiring" do
       given[:leftovers] = kwargs
       stand_in
     end
-    {kill: Workspace::Commands::Kill, prune: Workspace::Commands::Prune}.each do |key, klass|
+    {kill: Workspace::Commands::Kill, prune: Workspace::Commands::Prune, cleanup: Workspace::Commands::CleanupLeftovers}.each do |key, klass|
       allow(klass).to receive(:new) do |**kwargs|
         given[key] = kwargs
         double(key.to_s).as_null_object
       end
+    end
+    judge = instance_double(Workspace::GoneWorkspaces)
+    allow(Workspace::GoneWorkspaces).to receive(:new) do |**kwargs|
+      given[:judge] = kwargs
+      given[:judge_built] = judge
     end
     Workspace.build_cli(output: StringIO.new, error_output: StringIO.new, input: StringIO.new, tmux: FakeTmux.new)
   end
@@ -42,5 +47,31 @@ RSpec.describe "build_cli's workspace leftovers wiring" do
   it "builds it over the workspace's own inbox and ask stores" do
     expect(given[:leftovers][:inbox_for].call("p.worktree-x")).to be_a(Workspace::InboxStore)
     expect(given[:leftovers][:ask_store_for].call("p.worktree-x")).to be_a(Workspace::AskStore)
+  end
+
+  it "gives it, and the judge, the workspace's own work queue" do
+    path = Workspace::Config.new.work_queue_path("p.worktree-x")
+    expect(given[:leftovers][:queue_store_for].call("p.worktree-x")).to have_attributes(class: Workspace::WorkQueueStore, path: path)
+    expect(given[:judge][:queue_store_for].call("p.worktree-x")).to have_attributes(class: Workspace::WorkQueueStore, path: path)
+  end
+
+  it "gives CleanupLeftovers the judge, the same WorkspaceLeftovers and the startup locks" do
+    expect(given[:cleanup]).to include(judge: be(given[:judge_built]), leftovers: be(given[:kill][:leftovers]),
+      locks: an_instance_of(Workspace::NameMigration))
+  end
+
+  it "has the judge read the projects afresh each time" do
+    config = Workspace::Config.new
+    FileUtils.mkdir_p(config.tmuxinator_dir)
+    look = lambda do |root|
+      FileUtils.mkdir_p(File.join(ENV["HOME"], root))
+      File.write(config.config_path_for("app"), "root: #{File.join(ENV["HOME"], root)}\n")
+      given[:judge][:worktree_names].call.lookup("app-feat").present
+    end
+    feat = File.join(ENV["HOME"], "moved/.worktrees/feat")
+    FileUtils.mkdir_p(feat)
+
+    expect(look.call("first")).to be_empty
+    expect(look.call("moved")).to eq([feat])
   end
 end

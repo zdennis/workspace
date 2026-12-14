@@ -197,6 +197,15 @@ RSpec.describe Workspace::WorkspaceLeftovers do
         expect(bare.clear("gone", reason: "workspace_gone", queue: true)).to eq(inbox: 0, asks: 0, queue: 0, warnings: [])
       end
 
+      it "warns about an item of an odd shape and still says what else it closed" do
+        ask_store_for.call("gone").add(question: "q", default: "d")
+        File.write(queue_path.call("gone"), JSON.generate("items" => [{"id" => "i1", "state" => "queued", "result" => "oops"}]))
+
+        result = leftovers.clear("gone", reason: "workspace_gone", queue: true)
+
+        expect(result).to include(asks: 1, queue: 0, warnings: [start_with("Could not cancel the queue items of gone: ")])
+      end
+
       it "warns about a corrupt queue and still closes questions and inbox items" do
         add_item("open")
         ask_store_for.call("gone").add(question: "q", default: "d")

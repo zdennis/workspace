@@ -96,7 +96,7 @@ workspace <subcommand> [options]
 | binding | [README](docs/README.binding.md) | Bind a pane to a workflow run, PR review or play, so it, and the packs it was sent, survive `/clear` and compaction |
 | capabilities | [README](docs/README.capabilities.md) | Print what this CLI supports, as feature revisions (for scripts and the UI) |
 | capture | [README](docs/README.capture.md) | Print a tmux pane's scrollback buffer to stdout, or as JSON (`--json`, `--follow`) |
-| cleanup | [README](docs/README.cleanup.md) | Detect and remove zombie sessions from state |
+| cleanup | [README](docs/README.cleanup.md) | Detect and remove zombie sessions from state, or close what gone workspaces left open |
 | cockpit | [README](docs/README.cockpit.md) | A full-pane, live view of the digest's open situations, with keys to focus, peek, resume, approve, mark inbox items done and answer asks; `--once` prints one frame |
 | config | [README](docs/README.config.md) | Show, validate, set, get, unset, edit or describe (keys) project or global configuration |
 | current | [README](docs/README.current.md) | Print the workspace project name for the current directory |

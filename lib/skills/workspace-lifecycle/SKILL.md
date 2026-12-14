@@ -19,9 +19,10 @@ Worktree workspace names look like `<project>.worktree-<branch>`. Pass one with 
 | `prune [--name WS] [--force]` | Every worktree workspace, in all projects, whose PR is closed or merged or whose directory is gone: session, worktree (notes inside it too), config, settings, state. The branch stays. Also closes each workspace's own inbox items and withdraws its open questions. | Prompts, but `--json` skips the prompt. It still skips unsaved work unless `--force`. | Yes |
 | `remove [NAME]` | The tmuxinator config, the project settings and the state entry, each copied aside first. Directory, worktrees and notes stay. | Asks unless `--yes`. Refuses a running session and a worktree project. | Yes |
 | `cleanup [--force]` | State entries whose tmux session or window is gone. | Asks unless `--force`. | Yes |
+| `cleanup --leftovers [--force]` | The open questions, inbox items and queue items of workspaces that no longer exist: withdrawn, marked done and cancelled, for good. A workspace that still exists, even stopped, is left alone, and one that can't be judged is skipped with the reason. | Asks unless `--force`. | Yes |
 | `relaunch` | Stops the current workspace (or the named ones) and launches it again, so its running agent sessions restart. `--all` relaunches every active workspace. Run from a pane of a workspace it relaunches, it goes on in the background (its log path printed; the log's last line is the result) and your own pane closes with the session. | None. | No |
 
-Choose by intent. Pause but keep everything: `stop`. Work is pushed and the branch is done: `finish`. Throw the worktree away: `kill`. Many merged PRs: `prune`. Forget a plain project: `stop`, then `remove`. Dead state entries only: `cleanup`.
+Choose by intent. Pause but keep everything: `stop`. Work is pushed and the branch is done: `finish`. Throw the worktree away: `kill`. Many merged PRs: `prune`. Forget a plain project: `stop`, then `remove`. Dead state entries only: `cleanup`. Questions and queue items of workspaces deleted by hand: `cleanup --leftovers`.
 
 ## Never unasked
 
@@ -34,7 +35,7 @@ These end other people's work: `stop`, `finish`, `kill`, `prune`, `remove`, `cle
 - Unattended with no person to ask: record the need with `workspace ask`, say which command and workspace, and stop. See workspace-inbox.
 - Run these from outside the session they end; `kill` ends its own session last.
 - Before `prune`, run `workspace prune --dry-run --json` and read the rows. Then `prune --json --name WS` for each one the person approved.
-- To see what `remove` or `cleanup` would take: `remove NAME --dry-run`, `cleanup --dry-run --json`.
+- To see what `remove` or `cleanup` would take: `remove NAME --dry-run`, `cleanup --dry-run --json`, `cleanup --leftovers --dry-run --json`. The last one without `--json` marks a workspace whose directory nothing records as "path unknown": name it to the person before you close anything.
 
 ## Additive commands
 

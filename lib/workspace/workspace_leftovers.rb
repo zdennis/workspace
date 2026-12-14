@@ -34,9 +34,11 @@ module Workspace
 
     private
 
+    # Any error, since a record of an odd shape raises what its store never meant to, and what the
+    # other halves closed must still be told.
     def guarded(warnings, prefix)
       yield
-    rescue Workspace::Error, SystemCallError => e
+    rescue => e
       warnings << "#{prefix}: #{e.message}"
       0
     end

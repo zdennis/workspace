@@ -9,27 +9,40 @@ the corresponding tmux session or iTerm window no longer exists.
 
 Lists all zombie sessions and asks for confirmation before removing.
 
+With --leftovers it closes what workspaces that no longer exist left open instead:
+it withdraws their questions, resolves their inbox items and cancels their queue
+items. A workspace that still exists, even a stopped one, is never touched, and
+one that can't be judged is skipped with the reason. No command undoes this, so
+look at --leftovers --dry-run first.
+
 Options:
-    -f, --force                      Skip confirmation and remove zombies immediately
-        --dry-run                    List what would be removed; no prompt, nothing changes, exit 0
+    -f, --force                      Skip confirmation and remove zombies (or close leftovers) immediately
+        --dry-run                    List what would be removed or closed; no prompt, nothing changes, exit 0
         --tmux-dead-only             Count only entries whose tmux session is gone (a closed window alone
                                      does not make an entry a zombie)
+        --leftovers                  Close the questions, inbox items and queue items of workspaces that are gone,
+                                     and leave the state file alone. 'path unknown' marks a workspace when nothing
+                                     says where it was. Exit 3 when some of them could not be closed, 1 when none could
         --json                       Print one action document (see docs/README.json.md) instead of text, which goes
                                      to stderr; without --force the prompt still asks (or fails under --no-input).
                                      Rows carry tmux_alive and window_alive (null: headless, or iTerm's windows
-                                     could not be listed; a window that could not be read is never called gone)
+                                     could not be listed; a window that could not be read is never called gone).
+                                     With --leftovers they carry asks_withdrawn, inbox_resolved, queue_cancelled
+                                     and path_unknown, and kept counts the workspaces with open records that exist
 
 Examples:
   workspace cleanup    # list zombie sessions and ask before removing them from state
   workspace cleanup --dry-run --json    # report the zombies, change nothing
   workspace cleanup --tmux-dead-only --force    # remove only entries with no tmux session
   workspace cleanup --force    # remove all zombie sessions immediately
+  workspace cleanup --leftovers --dry-run    # list what gone workspaces left open, change nothing
+  workspace cleanup --leftovers    # list it, then ask before closing it
 --- stderr
 --- end
 ### workspace cleanup --help --json
 --- exit 0
 --- stdout
-{"usage":["workspace cleanup [options]"],"description":"Detect and remove zombie sessions from state.\nA zombie session is one where the state file has an entry but\nthe corresponding tmux session or iTerm window no longer exists.\n\nLists all zombie sessions and asks for confirmation before removing.","options":[{"flags":"-f, --force","description":"Skip confirmation and remove zombies immediately"},{"flags":"--dry-run","description":"List what would be removed; no prompt, nothing changes, exit 0"},{"flags":"--tmux-dead-only","description":"Count only entries whose tmux session is gone (a closed window alone does not make an entry a zombie)"},{"flags":"--json","description":"Print one action document (see docs/README.json.md) instead of text, which goes to stderr; without --force the prompt still asks (or fails under --no-input). Rows carry tmux_alive and window_alive (null: headless, or iTerm's windows could not be listed; a window that could not be read is never called gone)"}],"examples":[{"command":"workspace cleanup","scenario":"list zombie sessions and ask before removing them from state"},{"command":"workspace cleanup --dry-run --json","scenario":"report the zombies, change nothing"},{"command":"workspace cleanup --tmux-dead-only --force","scenario":"remove only entries with no tmux session"},{"command":"workspace cleanup --force","scenario":"remove all zombie sessions immediately"}]}
+{"usage":["workspace cleanup [options]"],"description":"Detect and remove zombie sessions from state.\nA zombie session is one where the state file has an entry but\nthe corresponding tmux session or iTerm window no longer exists.\n\nLists all zombie sessions and asks for confirmation before removing.","options":[{"flags":"-f, --force","description":"Skip confirmation and remove zombies (or close leftovers) immediately"},{"flags":"--dry-run","description":"List what would be removed or closed; no prompt, nothing changes, exit 0"},{"flags":"--tmux-dead-only","description":"Count only entries whose tmux session is gone (a closed window alone does not make an entry a zombie)"},{"flags":"--leftovers","description":"Close the questions, inbox items and queue items of workspaces that are gone, and leave the state file alone. 'path unknown' marks a workspace when nothing says where it was. Exit 3 when some of them could not be closed, 1 when none could"},{"flags":"--json","description":"Print one action document (see docs/README.json.md) instead of text, which goes to stderr; without --force the prompt still asks (or fails under --no-input). Rows carry tmux_alive and window_alive (null: headless, or iTerm's windows could not be listed; a window that could not be read is never called gone). With --leftovers they carry asks_withdrawn, inbox_resolved, queue_cancelled and path_unknown, and kept counts the workspaces with open records that exist"}],"examples":[{"command":"workspace cleanup","scenario":"list zombie sessions and ask before removing them from state"},{"command":"workspace cleanup --dry-run --json","scenario":"report the zombies, change nothing"},{"command":"workspace cleanup --tmux-dead-only --force","scenario":"remove only entries with no tmux session"},{"command":"workspace cleanup --force","scenario":"remove all zombie sessions immediately"},{"command":"workspace cleanup --leftovers --dry-run","scenario":"list what gone workspaces left open, change nothing"},{"command":"workspace cleanup --leftovers","scenario":"list it, then ask before closing it"}],"sections":[{"heading":"With --leftovers it closes what workspaces that no longer exist left open instead","text":"it withdraws their questions, resolves their inbox items and cancels their queue\nitems. A workspace that still exists, even a stopped one, is never touched, and\none that can't be judged is skipped with the reason. No command undoes this, so\nlook at --leftovers --dry-run first."}]}
 --- stderr
 --- end
 ### workspace cleanup --bogus
