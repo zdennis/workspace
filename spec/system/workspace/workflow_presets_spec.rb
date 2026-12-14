@@ -205,7 +205,7 @@ RSpec.describe "the shipped workflow presets" do
     it "pins the sha256 of rpiv.yml and rpiv-auto-approve.yml, so an edit to either is made on purpose" do
       sha = ->(id) { Digest::SHA256.file(File.join(config.builtin_workflows_dir, "#{id}.yml")).hexdigest }
       expect(sha.call("rpiv")).to eq("69edfbfa525406b80090106941b15d9020f4217099a7e66c99241a1134ece3b0")
-      expect(sha.call("rpiv-auto-approve")).to eq("5494678ca5fc526b60d97b34d62e20b1063b740d0a03af5e4d8e4405bfd52f91")
+      expect(sha.call("rpiv-auto-approve")).to eq("001a75e9163501cb8f8561b96397f74a0c156d5494536ff3b3094595a897c18a")
     end
 
     it "imports research, implement and verify from lib/workflows/steps/ in rpiv and rpiv-auto-approve, each equal to the library step" do

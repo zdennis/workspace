@@ -2,7 +2,12 @@ schema_version: 0.1
 id: rpiv-auto-approve
 title: Research, Plan, Implement, Verify, Code review (auto-approve)
 description: One feature end to end with no person, three isolated reviewer conversations
-  the engine runs in parallel on the plan, a test-backed verify loop, and a code review of the built branch by three more reviewer conversations the engine runs.
+  the engine runs in parallel on the plan, a test-backed verify loop, and a code review of the
+  built branch by three reviewers the engine runs. The code review runs the project's test command
+  once more and adds an author turn and a review round, up to 3. One measured run, of
+  rpiv-auto-approve-v2 on a small two-file change with a 2-second test command, spent about
+  310k tokens (cache reads not counted) and 1.6 minutes on it, so add your own test time; a larger
+  change or a rejected round costs more too.
 
 use_when: A feature or change to build end to end when no person will review the plan.
 
@@ -25,10 +30,9 @@ instructions: |
 # group's two loops back to plan (a reviewer that times out or reports a failure) cost four
 # each (plan and the three reviewers): 8. Research adds 1; implement and verify add 2, and
 # verify's three trips back to implement 6. 1 + 5 + 45 + 8 + 2 + 6 = 67. code_review adds its 3
-# review rounds (3) and 2 loops back to implement of 3 steps each (implement, verify, code_review: 6),
-# 9 more: 76. A reviewer that
-# fails its guard stops the group at the join for a person. Attempts a redelivery re-runs do
-# not count.
+# review rounds (3) and 2 loops back to implement of 3 steps each (implement, verify and
+# code_review: 6), 9 more: 76. A reviewer that fails its guard stops the group at the join for a
+# person. Attempts a redelivery re-runs do not count.
 max_attempts: 76
 
 steps:

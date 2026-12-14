@@ -1,7 +1,12 @@
 schema_version: 0.1
 id: rpiv-auto-approve-v2
 title: Research, Plan, Implement, Verify, Code review (auto-approve, built-in reviewers)
-description: One feature end to end with no person, three reviewers the engine runs on the plan in one review window, a test-backed verify loop, and a code review of the built branch by three more reviewers the engine runs.
+description: One feature end to end with no person, three reviewers the engine runs on the plan in
+  one review window, a test-backed verify loop, and a code review of the built branch by three more
+  reviewers the engine runs. The code review runs the project's test command once more and adds an
+  author turn and a review round, up to 3. One measured run, on a small two-file change with a
+  2-second test command, spent about 310k tokens (cache reads not counted) and 1.6 minutes on it,
+  so add your own test time; a larger change or a rejected round costs more too.
 extends: rpiv
 
 use_when: A feature or change to build end to end when no person will review the plan.
@@ -21,6 +26,7 @@ max_attempts: 30
 timeout: 10h
 # About 35M counted tokens at worst (plan and research turns, reviewer sub-agents, implement
 # and verify turns); 40M lets a worst-case run finish its rounds before the budget stops it.
+# code_review's 3 rounds and 2 loops come to about 2M more at the size of the one measured run.
 budget:
   tokens: 40000000
 
