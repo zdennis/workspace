@@ -584,8 +584,8 @@ module Workspace
   # @param downtime [Workspace::WorkflowDowntime, nil] the machine's recorded downtime, cut from the run, step and round
   #   clocks the engine reads (default: none, so they run on wall time)
   # @param exec_program [#problem] judges argument 1 of each `exec` proof when a run starts (default: {WorkflowExecProgram}, a lookup on this process's PATH)
-  # @param transcript [#last_assistant_message] reads a transcript's last assistant message, for the status line a turn ends with
   # @param needs [Workspace::WorkflowNeeds, nil] judges a definition's `needs:` in the start preflight (default: nil, which skips that check)
+  # @param transcript [#last_assistant_message] reads a transcript's last assistant message, for the status line a turn ends with
   #   (default: a new {TranscriptSummary})
   # @param clock [#call] returns the current Time
   # @param prompt_writer [#call] writes a step's instructions file, given the path, the text and an +encoding:+, as +File.write+ does
@@ -1170,10 +1170,10 @@ module Workspace
     end
     workflow_alerts = WorkflowAlerts.new(alert_config: alert_config, log_path: File.join(config.state_dir, "workflow-alerts.log"), error_output: error_output, event_log: event_log)
     workflow_run_inbox = WorkflowRunInbox.new(inbox_for: workflow_inbox_for, event_log: event_log, inbox_dir: config.inbox_dir, error_output: error_output)
-    workflow_engine = build_workflow_engine(
     workflow_needs = WorkflowNeeds.new(git: git, library: library, features: Commands::Capabilities::FEATURES)
-      store: workflow_store,
+    workflow_engine = build_workflow_engine(
       needs: workflow_needs,
+      store: workflow_store,
       resources: RunResources.new(lock_namespace: lock_namespace, lock_holder: lock_holder, lock_config: lock_config, terminator: process_group_terminator),
       composer: instruction_composer,
       panes: workflow_panes,
