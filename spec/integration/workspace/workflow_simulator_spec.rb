@@ -793,3 +793,34 @@ RSpec.describe Workspace::WorkflowSimulator, "against the engine's own rules" do
     expect(failed).to include("outcome" => "stopped")
   end
 end
+
+RSpec.describe Workspace::WorkflowSimulator::SimChecker, "default log" do
+  let(:dir) { Dir.mktmpdir("wf-sim-checker") }
+  let(:script) { Workspace::WorkflowSimScript.parse("steps: {}\n", definition: {"steps" => [{"id" => "verify"}]}, source: "s.yml") }
+
+  after { FileUtils.rm_rf(dir) }
+
+  def signature_of(attempt, checker: described_class.new(script))
+    log = File.join(dir, "verify.#{attempt}.check.log")
+    checker.call(log: log)
+    Workspace::WorkflowFailureSignature.new.of({"code" => "failed_check", "exit_code" => 1, "log" => log}, summary: nil)
+  end
+
+  it "names the step and attempt, so two attempts give different signatures" do
+    first = signature_of(1)
+    second = signature_of(2)
+
+    expect(File.read(File.join(dir, "verify.2.check.log"))).to eq("simulated check, attempt 2 of verify\n")
+    expect(first["digest"]).not_to eq(second["digest"])
+  end
+
+  it "gives the same signature to the same log: written twice" do
+    scripted = Workspace::WorkflowSimScript.parse(
+      "steps:\n  verify:\n    - {check: fail, log: same}\n    - {check: fail, log: same}\n",
+      definition: {"steps" => [{"id" => "verify", "status" => {"run" => "true"}}]}, source: "s.yml"
+    )
+    checker = described_class.new(scripted)
+
+    expect(signature_of(1, checker: checker)["digest"]).to eq(signature_of(2, checker: checker)["digest"])
+  end
+end

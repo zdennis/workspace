@@ -776,6 +776,8 @@ steps:
     - {}                                                # attempt 3 passes
 ```
 
+A failed check with no `log:` writes `simulated check, attempt N of STEP`, so each attempt's log differs and a script does not read as a repeat by accident. To script a repeat (the same failure twice, which stops the run unless the step says `on_repeat: continue`), give the same `log:` to each attempt.
+
 | Key of an attempt | Meaning (default) |
 |-------------------|-------------------|
 | `writes` | The `produces:` files written (all of them) |
