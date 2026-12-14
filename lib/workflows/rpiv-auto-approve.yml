@@ -230,7 +230,7 @@ steps:
   #   uses: the test command takes the test-db lock, as verify does.
   #   status: each attempt's tests must pass before a review round opens.
   #   require tracked_clean: the check tests the working tree, so a fix commit that breaks the
-  #     tests must not pass on an uncommitted repair.
+  #     tests must not pass on an uncommitted repair. Untracked files are not seen.
   #   on_fail: a failing check goes back through implement at most twice (not for a guard or a
   #     check error). With on_fail set, an unmet tracked_clean goes back through implement
   #     too and spends one of those 2 loops.

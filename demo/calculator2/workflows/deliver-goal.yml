@@ -177,7 +177,8 @@ steps:
     after: code_review
     title: Acceptance
     # Resumes the session of the step before it instead of opening a fresh one for a step that changes nothing.
-    # code_review's 3 review rounds are counted over the whole run, so the pass after a failed acceptance uses one of them.
+    # code_review's 3 review rounds are counted over the whole run, so the pass after a failed acceptance uses one of them;
+    # with none left the run stops there as review_rounds_spent.
     context: continue
     prompt: "Change nothing; end your turn."
     guard: config
