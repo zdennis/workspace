@@ -14,7 +14,8 @@ module Workspace
     # - `changed`: what no longer matches the record, named the same way; a snapshot that differs without a workflow
     #   that does is `workflows`
     # - `unreadable`: what could not be read, named the same way; it is neither missing nor changed
-    Row = Data.define(:id, :version, :source, :ref, :commit, :state, :missing, :changed, :unreadable) do
+    # - `projects`: the recorded projects, also those whose settings file is gone; empty for a bundle without settings
+    Row = Data.define(:id, :version, :source, :ref, :commit, :state, :missing, :changed, :unreadable, :projects) do
       # @return [Boolean] whether nothing is missing, changed or unreadable
       def clean? = missing.empty? && changed.empty? && unreadable.empty?
     end
@@ -47,7 +48,7 @@ module Workspace
       check_library(record, missing, changed, unreadable)
       check_projects(record, missing, changed, unreadable)
       Row.new(id: record["id"], version: record["version"], source: record["source"], ref: record["ref"], commit: record["commit"],
-        state: state_of(record, missing), missing: missing, changed: changed, unreadable: unreadable)
+        state: state_of(record, missing), missing: missing, changed: changed, unreadable: unreadable, projects: record["projects"].keys.sort)
     end
 
     def state_of(record, missing)

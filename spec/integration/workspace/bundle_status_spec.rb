@@ -57,7 +57,7 @@ RSpec.describe Workspace::BundleStatus do
   it "reports a whole bundle as installed and clean" do
     install
     expect(row).to have_attributes(id: "team", version: "1.0", source: "acme/bundles/team", ref: "main", commit: "a" * 40,
-      state: "installed", missing: [], changed: [], unreadable: [])
+      state: "installed", missing: [], changed: [], unreadable: [], projects: ["shop"])
     expect(row).to be_clean
   end
 
@@ -85,6 +85,7 @@ RSpec.describe Workspace::BundleStatus do
     install
     FileUtils.rm_f(settings_path)
     expect(row).to be_clean
+    expect(row.projects).to eq(["shop"])
   end
 
   it "names an edited workflow, and a missing one" do

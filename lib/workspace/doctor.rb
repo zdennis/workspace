@@ -82,11 +82,12 @@ module Workspace
     # @param process_tree [Workspace::ProcessTree, nil] lists the running agent daemons for that check; nil skips it
     # @param alert_config [Workspace::AlertConfig, nil] says which of `alerts.notify` and `alerts.workflow` are unset; nil skips the `workflow-alerts` row
     # @param default_needs [Workspace::WorkflowDefaultNeeds, nil] judges the default workflow's `needs:` for the `workflow-needs` row; nil skips it
+    # @param bundle_status [Workspace::BundleStatus, nil] compares the installed bundles with the disk for the `bundles` rows; nil skips them
     # @param working_dir [String] directory to detect the current project from
     # @param output [IO] output stream for results
     # @param env [Hash] the environment; a non-empty NO_COLOR turns color off
     def initialize(config:, state:, hook_installer:, project_detector:, which: nil, command_probe: CommandProbe.new, app_probe: AppProbe.new, git: nil,
-      pipeline_config: nil, permission_policy_config: nil, hooks_config: nil, launch_mode: nil, project_settings: nil, plan: nil, snapshot_client: nil, project_catalog: nil, agent_commands: nil, project_config: nil, main_agent: nil, file_backup: nil, writer: nil, event_log: nil, skills: nil, library: nil, template_validator: nil, template_status: nil, template_apply: nil, run_health: nil, review_orphans: nil, tmux: nil, daemon_stopper: nil, process_tree: nil, sweep_schedule: nil, alert_config: nil, default_needs: nil, gone_workspaces: nil, sweep_last_path: nil, sweep_log_path: nil, clock: -> { Time.now }, working_dir: Dir.pwd, output: $stdout, env: ENV)
+      pipeline_config: nil, permission_policy_config: nil, hooks_config: nil, launch_mode: nil, project_settings: nil, plan: nil, snapshot_client: nil, project_catalog: nil, agent_commands: nil, project_config: nil, main_agent: nil, file_backup: nil, writer: nil, event_log: nil, skills: nil, library: nil, template_validator: nil, template_status: nil, template_apply: nil, run_health: nil, review_orphans: nil, tmux: nil, daemon_stopper: nil, process_tree: nil, sweep_schedule: nil, alert_config: nil, default_needs: nil, bundle_status: nil, gone_workspaces: nil, sweep_last_path: nil, sweep_log_path: nil, clock: -> { Time.now }, working_dir: Dir.pwd, output: $stdout, env: ENV)
       @launch_mode = launch_mode || LaunchMode.new(project_settings: ProjectSettings.new(config: config), which: which)
       @config = config
       @state = state
@@ -120,6 +121,7 @@ module Workspace
       @sweep_schedule = sweep_schedule
       @alert_config = alert_config
       @default_needs = default_needs
+      @bundle_status = bundle_status
       @gone_workspaces = gone_workspaces
       @sweep_last_path = sweep_last_path
       @sweep_log_path = sweep_log_path
@@ -190,6 +192,7 @@ module Workspace
       check_workflow_sweep
       check_workflow_alerts
       check_workflow_needs
+      check_bundles
       check_leftovers
       check_orphan_daemons(orphans, fixed: fix)
       # A failed --fix is a `fix` row, so `doctor --fix` still exits non-zero
@@ -719,6 +722,68 @@ module Workspace
     rescue Workspace::Error, SystemCallError => e
       add_row("workflow-needs", "warn", "workflow needs: could not check the default workflow: #{TerminalText.escape(e.message.lines.first.to_s.strip)}",
         fix: "correct workflows.default or the workflow it names, then run 'workspace doctor' again")
+    end
+
+    # Names the installed bundles, and warns for each one that has something missing or unreadable or whose install
+    # never finished. What the person changed is a hint only. Adds no row when no bundle is installed, and a record
+    # that can't be read is one warning. Read only, and `--fix` leaves it: an install can bring new commands.
+    def check_bundles
+      return unless @bundle_status
+      whole, broken = @bundle_status.call.partition { |row| row.state == BundleStore::INSTALLED && row.unreadable.empty? }
+      if whole.any?
+        add_row("bundles", "ok", "bundles: #{whole.map { |row| bundle_name(row) }.join(", ")}", hints: whole.flat_map { |row| bundle_changed_hints(row) })
+      end
+      broken.each { |row| broken_bundle_row(row) }
+    rescue Workspace::Error, SystemCallError => e
+      add_row("bundles", "warn", "bundles: could not check them: #{TerminalText.escape(e.message.lines.first.to_s.strip)}",
+        fix: "correct what the message names, then run 'workspace doctor' again")
+    end
+
+    def bundle_name(row) = TerminalText.escape("#{row.id} #{row.version}")
+
+    def bundle_changed_hints(row)
+      return [] if row.changed.empty?
+      ["#{TerminalText.escape(row.id)}: changed since the install, which is fine if you did it: #{TerminalText.escape(row.changed.join(", "))}"]
+    end
+
+    def broken_bundle_row(row)
+      interrupted = row.state == BundleStatus::INTERRUPTED
+      state = if interrupted then "was not installed to the end"
+      else
+        row.missing.any? ? "is not complete" : "could not be checked in full"
+      end
+      parts = {"missing" => row.missing, "can't be read" => row.unreadable}.reject { |_, items| items.empty? }
+      details = parts.map { |text, items| "; #{text}: #{TerminalText.escape(items.join(", "))}" }.join
+      install = "workspace bundle install #{Shellwords.escape(row.source)}" if interrupted || row.missing.any?
+      place = bundle_install_place(row, interrupted)
+      fixes = [("run '#{TerminalText.escape(install)}'#{place}" if install),
+        ("correct the files that can't be read, then run 'workspace doctor' again" if row.unreadable.any?)].compact
+      add_row("bundles", "warn", "bundle #{bundle_name(row)} #{state}#{details}", fix: fixes.join("\n"), fix_command: (install if place.empty?),
+        hints: fixes.map { |fix| "fix: #{fix}" } + bundle_setting_hints(row, interrupted) + bundle_changed_hints(row))
+    end
+
+    # Where the install has to run: a missing setting is put back only in the project it runs in, while an
+    # interrupted install is finished in all of them.
+    def bundle_install_place(row, interrupted)
+      owners = interrupted ? [] : missing_bundle_settings(row).map(&:first).uniq
+      names = (owners.empty? ? row.projects : owners).map { |name| TerminalText.escape(name) }
+      return "" if names.empty?
+      return " inside the project #{names.first}, since the bundle has settings" if names.size == 1
+      " inside #{owners.empty? ? "one" : "each"} of the projects #{names.join(", ")}, since the bundle has settings"
+    end
+
+    # A setting with another value counts as changed, which is no warning.
+    def bundle_setting_hints(row, interrupted)
+      return [] if interrupted
+      missing_bundle_settings(row).map do |project, key|
+        command = "workspace config set --scope project --name #{Shellwords.escape(project)} #{Shellwords.escape(key)} VALUE"
+        "if you took #{TerminalText.escape(key)} out on purpose, give it a value of your own and this warning goes away: #{TerminalText.escape(command)}"
+      end
+    end
+
+    # @return [Array<Array(String, String)>] project and key of each missing setting
+    def missing_bundle_settings(row)
+      row.missing.filter_map { |item| item.delete_prefix("setting ").rpartition(" ").values_at(0, 2) if item.start_with?("setting ") }
     end
 
     # Warns when a workspace's notes directory is in iCloud Drive: launchd jobs cannot read there, so a review
