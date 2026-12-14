@@ -445,6 +445,59 @@ RSpec.describe Workspace::WorkQueueStore do
       expect(store.transaction { |q| q.hold("zzzz", reason: "x") }).to be_nil
     end
 
+    describe "a held item's detail" do
+      let(:detail) { {"problem" => "commits", "commits" => [{"sha" => "abc1234", "subject" => "Work"}]} }
+
+      before { store.transaction { |q| q.adopt(q.claim_next(claimed_by: holder)["id"], run_id: "r") } }
+
+      it "stores the detail on the held item, leaves the key out without one, and drops it on unhold" do
+        store.transaction { |q| q.hold("aaaa1111", reason: "failed_work_on_branch", detail: detail) }
+        expect(store.find("aaaa")).to include("state" => "held", "detail" => detail)
+        store.transaction { |q| q.unhold("aaaa1111") }
+        expect(store.find("aaaa")).not_to have_key("detail")
+        store.transaction { |q| q.hold("aaaa1111", reason: "gate") }
+        expect(store.find("aaaa")).not_to have_key("detail")
+      end
+
+      it "keeps the detail in the history entry when the item finishes" do
+        store.transaction { |q| q.hold("aaaa1111", reason: "failed_work_on_branch", detail: detail) }
+        store.transaction { |q| q.finish("aaaa1111", outcome: "skipped", reason: "failed_work_on_branch") }
+        expect(history.entries(prune: false).last).to include("detail" => detail)
+      end
+
+      it "replaces the detail of a held item with refresh_detail, touching neither state, reason nor pause" do
+        store.transaction { |q| q.hold("aaaa1111", reason: "failed_work_on_branch", detail: detail) }
+        store.pause("failed_work_on_branch")
+        paused = store.snapshot["paused"]
+        newer = detail.merge("problem" => "cleared")
+        store.transaction { |q| q.refresh_detail("aaaa1111", newer) }
+        expect(store.find("aaaa")).to include("state" => "held", "reason" => "failed_work_on_branch", "detail" => newer)
+        expect(store.snapshot["paused"]).to eq(paused)
+      end
+
+      it "does not move the revision when the same detail is given again" do
+        store.transaction { |q| q.hold("aaaa1111", reason: "failed_work_on_branch", detail: detail) }
+        before = store.snapshot["revision"]
+        store.transaction { |q| q.refresh_detail("aaaa1111", detail.dup) }
+        expect(store.snapshot["revision"]).to eq(before)
+      end
+
+      it "removes the detail key when given nil, and changes nothing for an item with none" do
+        store.transaction { |q| q.hold("aaaa1111", reason: "gate", detail: {"step" => "b"}) }
+        store.transaction { |q| q.refresh_detail("aaaa1111", nil) }
+        expect(store.find("aaaa")).not_to have_key("detail")
+        before = store.snapshot["revision"]
+        store.transaction { |q| q.refresh_detail("aaaa1111", nil) }
+        expect(store.snapshot["revision"]).to eq(before)
+      end
+
+      it "refreshes only a held item" do
+        expect(store.transaction { |q| q.refresh_detail("aaaa1111", detail) }).to be_nil
+        expect(store.transaction { |q| q.refresh_detail("zzzz", detail) }).to be_nil
+        expect(store.find("aaaa")).not_to have_key("detail")
+      end
+    end
+
     it "holds only an active item and unholds only a held one, returning nil otherwise" do
       expect(store.transaction { |q| q.hold("aaaa1111", reason: "gate") }).to be_nil
       expect(store.transaction { |q| q.unhold("aaaa1111") }).to be_nil

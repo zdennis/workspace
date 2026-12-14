@@ -56,7 +56,7 @@ A [work queue](README.work-queue.md#watching-a-queue) writes one line per transi
 |---|---|
 | `work_queue_item_started` | `id`, `kind`, `what` (what it runs, in one line: the item's workflow, ref and prompt or text, cut to 80 characters), `run_id`. Written once the item's run is recorded, or adopted after the pass that started it died |
 | `work_queue_item_finished` | `id`, `outcome` (`succeeded`, `failed`, `cancelled`, `skipped`, `interrupted` or `launch_failed`), `reason`, `run_id` (`null` when no run was made) |
-| `work_queue_item_held` | `id`, `reason` (`gate`, `parked`, `failed_check`, `budget_spent` or `run_timed_out`) |
+| `work_queue_item_held` | `id`, `reason` (`gate`, `parked`, `failed_check`, `budget_spent` or `run_timed_out`), and `detail` (an object, as the [item row](README.json.md#work-queue) gives it) only when the hold carries one. A later change to a held item's detail writes no line |
 | `work_queue_paused` | `reason` (`failed`, `cancelled`, `launch_failed`, `claim_lost`, `interrupted`, `unknown_run`, `failed_check`, `budget_spent` or `run_timed_out`), `id` (the current item, `null` for none). Not written again while the queue stays paused |
 | `work_queue_resumed` | none |
 

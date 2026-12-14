@@ -11,7 +11,7 @@ module Workspace
   # (`{reason, at}` or nil) and `items`.
   #
   # An item is `queued`, `starting` (claimed: it carries `claim`, `claimed_at`
-  # and `claimed_by`), `active` (it carries `result.run_id`) or `held`. Items
+  # and `claimed_by`), `active` (it carries `result.run_id`) or `held`. A held item may carry a `detail`. Items
   # that are not `queued` come first, and at most one exists. A finished item
   # leaves the file and goes to the {WorkQueueHistory} inside the same lock.
   #
@@ -242,21 +242,44 @@ module Workspace
       #
       # @param id [String] the item's exact id
       # @param reason [String]
+      # @param detail [Hash, nil] what is in the way, stored on the item and put on the `work_queue_item_held`
+      #   event; the key is left out when nil
       # @return [Hash, nil] the item, or nil when it is gone or not `active`
-      def hold(id, reason:)
+      def hold(id, reason:, detail: nil)
         item = items.find { |i| i["id"] == id && i["state"] == "active" }
         return nil unless item
-        @events << [EventLog::WORK_QUEUE_ITEM_HELD, {"id" => id, "reason" => reason}]
-        item.merge!("state" => "held", "reason" => reason)
+        @events << [EventLog::WORK_QUEUE_ITEM_HELD, {"id" => id, "reason" => reason}.merge(detail ? {"detail" => detail} : {})]
+        item["state"] = "held"
+        item["reason"] = reason
+        item["detail"] = detail if detail
+        item
       end
 
-      # Puts a `held` item back to `active`. Any other state, or an unknown id, changes nothing.
+      # Puts a `held` item back to `active`, dropping its detail. Any other state, or an unknown id, changes nothing.
       #
       # @param id [String] the item's exact id
       # @return [Hash, nil] the item, or nil when it is gone or not `held`
       def unhold(id)
         item = items.find { |i| i["id"] == id && i["state"] == "held" }
-        item&.merge!("state" => "active", "reason" => nil)
+        return nil unless item
+        item.delete("detail")
+        item.merge!("state" => "active", "reason" => nil)
+      end
+
+      # Replaces the detail of a `held` item. Records no event and touches neither the item's state and reason
+      # nor the queue's pause; the same detail again changes nothing. A nil detail removes the key, and on an
+      # item with none changes nothing.
+      #
+      # @param id [String] the item's exact id
+      # @param detail [Hash, nil]
+      # @return [Hash, nil] the item, or nil when it is gone or not `held`
+      def refresh_detail(id, detail)
+        item = items.find { |i| i["id"] == id && i["state"] == "held" }
+        return nil unless item
+        if detail.nil? then item.delete("detail")
+        elsif item["detail"] != detail then item["detail"] = detail
+        end
+        item
       end
 
       # Takes an item out of the queue for the history. The entry is appended after

@@ -25,4 +25,66 @@ RSpec.describe Workspace::WorkQueueItem do
       expect(argv(item).map(&:first)).to eq(["workflow approve", "work-queue skip", "work-queue cancel"])
     end
   end
+  describe ".detail_text" do
+    it "is nil for an item with no detail, an unknown reason or a detail it does not read" do
+      expect(described_class.detail_text({"reason" => "gate"})).to be_nil
+      expect(described_class.detail_text({"reason" => "budget_spent", "detail" => {"step" => "a"}})).to be_nil
+      expect(described_class.detail_text({"reason" => "gate", "detail" => {}})).to be_nil
+      expect(described_class.detail_text({"reason" => "failed_work_on_branch", "detail" => {"problem" => "other"}})).to be_nil
+    end
+
+    it "shows three commits and counts the rest, then the changed paths with their total" do
+      commits = (1..5).map { |n| {"sha" => "c#{n}", "subject" => "s#{n}"} }
+      detail = {"problem" => "commits", "commits" => commits, "paths" => %w[a b], "paths_total" => 7}
+      text = described_class.detail_text({"reason" => "failed_work_on_branch", "detail" => detail})
+      expect(text).to eq("5 commits since the run began: c1 s1; c2 s2; c3 s3 and 2 more. Changed paths: a, b and 5 more.")
+    end
+
+    it "reads the run id of a stored item for a gate's approve command" do
+      item = {"reason" => "gate", "detail" => {"step" => "b"}, "result" => {"run_id" => "wr_1"}}
+      expect(described_class.detail_text(item)).to eq("Step b waits at its gate; approve it with `workspace workflow approve wr_1 --step b`.")
+    end
+  end
+  describe ".detail_text with a thin or odd detail" do
+    def text(problem, **detail) = described_class.detail_text({"reason" => "failed_work_on_branch", "detail" => {"problem" => problem}.merge(detail)})
+
+    it "says one commit in the singular, with an 8 character sha" do
+      expect(text("commits", "commits" => [{"sha" => "0123456789abcdef", "subject" => "Fix"}])).to eq("1 commit since the run began: 01234567 Fix.")
+    end
+
+    it "says at least the limit when the list is full" do
+      commits = (1..Workspace::WorkQueueBranchCheck::LIMIT).map { |n| {"sha" => "c#{n}", "subject" => "s#{n}"} }
+      expect(text("commits", "commits" => commits)).to start_with("At least 20 commits since the run began: c1 s1; c2 s2; c3 s3 and 17 more.")
+    end
+
+    it "gives plain sentences when fields are missing or empty" do
+      expect(text("commits", "commits" => [])).to eq("Commits were made since the run began.")
+      expect(text("commits", "commits" => [{"sha" => "", "subject" => ""}])).to eq("1 commit since the run began.")
+      expect(text("switched", "branch" => "", "start_branch" => "")).to eq("Another branch is checked out.")
+      expect(text("switched", "branch" => "x")).to eq("Branch x is checked out, not the one the item started on.")
+      expect(text("switched", "start_branch" => "y")).to eq("Another branch is checked out; the item started on y.")
+      expect(text("moved", "start" => "", "head" => nil)).to eq("HEAD moved since the run began.")
+    end
+
+    it "cuts shas in the moved sentence to 8 characters" do
+      expect(text("moved", "start" => "0123456789ab", "head" => "fedcba9876543210")).to eq("HEAD moved from 01234567 to fedcba98.")
+    end
+
+    it "puts the queue's flags in the cleared command" do
+      item = {"reason" => "failed_work_on_branch", "detail" => {"problem" => "cleared"}}
+      expect(described_class.detail_text(item, flags: ["--project", "api"])).to eq("The checkout is clear; `workspace work-queue resume --project api` goes on.")
+      expect(described_class.detail_text(item)).to eq("The checkout is clear; `workspace work-queue resume` goes on.")
+    end
+
+    it "names a gate's step without an approve command when there is no run id, and ignores an empty step" do
+      expect(described_class.detail_text({"reason" => "gate", "detail" => {"step" => "b"}})).to eq("Step b waits at its gate.")
+      expect(described_class.detail_text({"reason" => "gate", "detail" => {"step" => ""}})).to be_nil
+    end
+
+    it "escapes control characters in a step and a path" do
+      expect(described_class.detail_text({"reason" => "gate", "detail" => {"step" => "b\e"}})).not_to include("\e")
+      expect(text("dirty")).to eq("The checkout has uncommitted changes.")
+      expect(text("switched", "branch" => "x", "start_branch" => "y", "paths" => ["a\e.rb"], "paths_total" => 1)).not_to include("\e")
+    end
+  end
 end

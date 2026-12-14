@@ -85,6 +85,16 @@ RSpec.describe Workspace::WorkQueueStore, "events" do
     expect(event_log.events).to eq([["work_queue_item_held", "api-w", {"id" => id, "reason" => "gate", "workspace" => "api-w"}]])
   end
 
+  it "puts a hold's detail on work_queue_item_held, and records nothing for a refresh" do
+    id = add
+    active(id)
+    event_log.events.clear
+    store.transaction { |q| q.hold(id, reason: "gate", detail: {"step" => "b"}) }
+    store.transaction { |q| q.refresh_detail(id, {"step" => "c"}) }
+
+    expect(event_log.events).to eq([["work_queue_item_held", "api-w", {"id" => id, "reason" => "gate", "detail" => {"step" => "b"}, "workspace" => "api-w"}]])
+  end
+
   it "records work_queue_item_finished with its outcome and run, once" do
     id = add
     active(id)
