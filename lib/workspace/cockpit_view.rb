@@ -11,7 +11,7 @@ module Workspace
     # Narrowest frame the view draws; below it the frame says the terminal is too narrow.
     MIN_WIDTH = 60
 
-    # Classes that are never folded away when the rows outrun the height.
+    # Classes drawn before the Work section, so the fold fills them first.
     PINNED = %w[stuck need].freeze
 
     # What each action key does, as the detail block and footer name it.
@@ -24,11 +24,12 @@ module Workspace
 
     WORKSPACE_COLUMN = 18
     AGE_COLUMN = 4
+    QUEUE_TAG_COLUMN = 10
     DETAIL_LINES = 4
     BOLD = "\e[1m".freeze
     INVERSE = "\e[7m".freeze
     RESET = "\e[0m".freeze
-    private_constant :WORKSPACE_COLUMN, :AGE_COLUMN, :DETAIL_LINES, :BOLD, :INVERSE, :RESET
+    private_constant :WORKSPACE_COLUMN, :AGE_COLUMN, :QUEUE_TAG_COLUMN, :DETAIL_LINES, :BOLD, :INVERSE, :RESET
 
     # @param clock [#now] where the age column reads the time when `render` gets no `now:`
     def initialize(clock: Time)
@@ -120,14 +121,48 @@ module Workspace
         return [fit("  Nothing is waiting on you: #{DigestDocument::ALL_CLEAR}.", width)] + [""] * (budget - 1)
       end
 
-      entries = model.groups.flat_map do |group|
-        heading = style.bold(fit("#{DigestDocument::STRIP_LABELS.fetch(group[:class]).upcase} (#{group[:count]})", width))
-        rows = group[:situations].map { |s| [row(s, model, width, now, style), true, false, s["id"] == model.selected_id] }
-        [[heading, false, true, false]] + rows
-      end
+      groups = model.groups.group_by { |group| PINNED.include?(group[:class]) }
+      entries = (groups.fetch(true, []).flat_map { |group| group_entries(group, model, width, now, style) } +
+        work_entries(model, width, now, style) +
+        groups.fetch(false, []).flat_map { |group| group_entries(group, model, width, now, style) })
       return pad(entries.map(&:first), budget) if entries.size <= budget
 
       pad(fold(entries, budget - 1, width), budget)
+    end
+
+    def group_entries(group, model, width, now, style)
+      heading = style.bold(fit("#{DigestDocument::STRIP_LABELS.fetch(group[:class]).upcase} (#{group[:count]})", width))
+      rows = group[:situations].map { |s| [row(s, model, width, now, style), true, false, s["id"] == model.selected_id] }
+      [[heading, false, true, false]] + rows
+    end
+
+    def work_entries(model, width, now, style)
+      items = model.work_rows
+      return [] if items.empty?
+      heading = style.bold(fit("WORK (#{items.size})", width))
+      [[heading, false, true, false]] +
+        items.map { |item| [work_row(item, model, width, now, style), true, false, item["row_id"] == model.selected_id] }
+    end
+
+    # One work item: workspace or `@project`, its state and title, `queue#position` and its age.
+    def work_row(item, model, width, now, style)
+      selected = item["row_id"] == model.selected_id
+      reason_width = width - 2 - WORKSPACE_COLUMN - 1 - 1 - AGE_COLUMN
+      tag = queue_tag(item)
+      text_width = reason_width - QUEUE_TAG_COLUMN - 1
+      body = "#{fit("#{item["state"]}: #{item["title"]}", text_width).ljust(text_width)} #{tag.rjust(QUEUE_TAG_COLUMN)}"
+      owner = item["workspace"] || (item["project"] ? "@#{item["project"]}" : "")
+      text = "#{selected ? "> " : "  "}#{fit(owner, WORKSPACE_COLUMN).ljust(WORKSPACE_COLUMN)} #{body} " \
+        "#{age((item["reason"] || {})["since"], now).rjust(AGE_COLUMN)}"
+      selected ? style.inverse(text) : text
+    end
+
+    def queue_tag(item)
+      queue = item["queue"]
+      return "" unless queue.is_a?(Hash) && item["position"]
+      name = queue["workspace"] || (queue["project"] && "@#{queue["project"]}")
+      return "" unless name
+      fit("#{name}##{item["position"]}", QUEUE_TAG_COLUMN)
     end
 
     # Keeps the selected row and its heading first, so the selection is never folded away; the rest fill the
@@ -186,6 +221,8 @@ module Workspace
     end
 
     def detail_block(model, width, style)
+      work = model.selected_work
+      return work_detail(work, model, width, style) if work
       situation = model.selected
       return [""] * DETAIL_LINES unless situation
       keys = model.actions_for(situation)
@@ -194,6 +231,19 @@ module Workspace
         style.bold(fit("── #{situation["key"]} ", width).ljust(width, "─")),
         fit("Reason: #{situation["reason"]}", width),
         fit("Refs: #{refs_text(situation["refs"])}", width),
+        fit("Actions: #{actions}", width)
+      ]
+    end
+
+    def work_detail(item, model, width, style)
+      keys = model.actions_for(item)
+      actions = keys.empty? ? "none" : keys.map { |k| "#{k} #{ACTION_LABELS.fetch(k)}" }.join("  ")
+      run = item["run"]
+      run = run["id"] if run.is_a?(Hash)
+      [
+        style.bold(fit("── #{item["title"].to_s.empty? ? item["id"] : item["title"]} ", width).ljust(width, "─")),
+        fit("Reason: #{(item["reason"] || {})["text"]}", width),
+        fit("Run: #{run.to_s.empty? ? "none" : run}", width),
         fit("Actions: #{actions}", width)
       ]
     end

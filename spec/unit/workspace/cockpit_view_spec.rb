@@ -195,6 +195,96 @@ RSpec.describe Workspace::CockpitView do
     expect(frame).to include(" 2h")
   end
 
+  describe "work rows" do
+    def work_item(id, state: "running", title: "a task", workspace: "ws", queue: nil, position: nil, since: "2026-12-06T11:00:00Z", run: nil, text: "going", tmux: {})
+      {"id" => id, "kind" => "queue", "state" => state, "title" => title, "workspace" => workspace, "project" => "proj",
+       "queue" => queue, "position" => position, "run" => run, "tmux" => tmux,
+       "reason" => {"code" => "x", "text" => text, "since" => since}}
+    end
+
+    def work_model(situations, items)
+      Workspace::CockpitModel.new({"cursor" => "d1.1", "situations" => situations}, work: items)
+    end
+
+    it "draws a Work heading with owner, state, title, queue tag and age after stuck and need" do
+      items = [work_item("run:a", title: "build it"), work_item("queue:ws:1", state: "queued", title: "later", queue: {"workspace" => "ws"}, position: 2),
+        work_item("queue:@proj:2", state: "queued", title: "proj job", workspace: nil, queue: {"project" => "proj"}, position: 1)]
+      lines = render(work_model([stuck, gate], items)).split("\n", -1)
+
+      expect(lines.index("WORK (3)")).to be > lines.index("NEED YOU (1)")
+      expect(lines.grep(/running: build it\s+1h/).size).to eq(1)
+      expect(lines.grep(/\A  ws +queued: later\s+ws#2\s+1h\z/).size).to eq(1)
+      expect(lines.grep(/\A  @proj +queued: proj job\s+@proj#1\s+1h\z/).size).to eq(1)
+    end
+
+    it "draws work rows, not all clear, when only work rows exist, and selects the first" do
+      frame = render(work_model([], [work_item("run:a", title: "build it")]), color: true)
+
+      expect(frame).not_to include("all clear.")
+      expect(frame).to include("\e[7m> ws")
+    end
+
+    it "shows the reason, run and keys of a selected work row" do
+      model = work_model([], [work_item("run:a", run: {"id" => "wr_9"}, text: "step build running", tmux: {"pane" => "%4"})])
+      lines = render(model).split("\n", -1)
+
+      expect(lines).to include("── a task ".ljust(100, "─"), "Reason: step build running", "Run: wr_9", "Actions: f focus")
+    end
+
+    it "falls back to the id, no run and no actions for a bare work row" do
+      item = {"id" => "queue:ws:1", "kind" => "queue", "state" => "queued", "workspace" => "ws"}
+      lines = render(work_model([], [item])).split("\n", -1)
+
+      expect(lines).to include("── queue:ws:1 ".ljust(100, "─"), "Reason: ", "Run: none", "Actions: none")
+    end
+
+    it "shows stuck and need first and counts every hidden row in one fold line at 100x30" do
+      list = 6.times.map { |i| situation("s#{i}", klass: "stuck", workspace: "stuck#{i}") }
+      list += 6.times.map { |i| situation("n#{i}", klass: "need", workspace: "need#{i}") }
+      items = 20.times.map { |i| work_item("run:#{i}", workspace: "work#{i}") }
+      lines = render(work_model(list, items), height: 30).split("\n", -1)
+      body = lines[1, 23]
+
+      expect(lines.size).to eq(30)
+      6.times { |i| expect(body.join("\n")).to include("stuck#{i}", "need#{i}") }
+      expect(body).to include("… 13 more")
+      expect(body.grep(/more\z/).size).to eq(1)
+    end
+
+    it "keeps a selected work row visible past the fold" do
+      list = 6.times.map { |i| situation("s#{i}", klass: "stuck", workspace: "stuck#{i}") }
+      model = work_model(list, 20.times.map { |i| work_item("run:#{i}", workspace: "work#{i}") })
+      15.times { model.move(1) }
+      lines = render(model, height: 20, color: true).split("\n", -1)
+
+      expect(lines.grep(/\e\[7m> work/).size).to eq(1)
+      expect(lines.join("\n")).to include("WORK (20)")
+    end
+
+    it "escapes item titles and stays within the width" do
+      evil = work_item("run:e", title: "\e[2Jwipe\r\n" + "x" * 200, workspace: "w\e]0;x\a", queue: {"workspace" => "q\e[1m"}, position: 1)
+      frame = render(work_model([], [evil]), width: 70, height: 20)
+
+      expect(frame).not_to include("\e")
+      expect(frame).to include("\\e[2Jwipe\\r\\n")
+      expect(frame.split("\n", -1).map(&:length).max).to be <= 70
+    end
+
+    [7, 12, 20, 40].each do |h|
+      [60, 80, 200].each do |w|
+        it "draws #{h} lines within #{w} columns with work rows" do
+          items = 12.times.map { |i| work_item("run:#{i}", title: "t" * 150, workspace: "w#{i}", queue: {"workspace" => "w#{i}"}, position: i + 1) }
+          model = work_model([stuck, gate, review], items)
+          4.times { model.move(1) }
+          lines = render(model, width: w, height: h, color: true, status: "s" * 300).split("\n", -1)
+
+          expect(lines.size).to eq(h)
+          expect(lines.map { |l| l.gsub(/\e\[[0-9;]*m/, "").length }.max).to be <= w
+        end
+      end
+    end
+  end
+
   describe "overlays" do
     let(:model) { model_for([stuck, gate]) }
 
