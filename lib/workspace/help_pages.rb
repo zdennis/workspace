@@ -2188,7 +2188,8 @@ module Workspace
           "--dry-run too. --from-run reads the `tasks.json` a step of the run wrote, also after its worktree is gone,",
           "and refuses one the run does not stand by. A task already queued or done is left alone, so the same add can",
           "be repeated; one that ended without succeeding is named, and queued again only with --retry-failed.",
-          "--headless, --on-fail and --target apply to every task; the other item flags can't be used with a list."
+          "--headless, --on-fail and --target apply to every task; the other item flags can't be used with a list.",
+          "The format and the refusals are under \"Task lists\" in docs/README.work-queue.md."
         ],
         options: [NAME_OPT,
           ["--project NAME", "The project's own queue (NAME, a member workspace or a path; bare: the project of the current workspace)"],
