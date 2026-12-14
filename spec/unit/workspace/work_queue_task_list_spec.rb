@@ -62,6 +62,12 @@ RSpec.describe Workspace::WorkQueueTaskList do
       ])
     end
 
+    it "takes each of the sizes S, M and L" do
+      list = parse(document(task("T1", size: "S"), task("T2", size: "M"), task("T3", size: "L")))
+
+      expect(list.tasks.map { |task| task.source["size"] }).to eq(%w[S M L])
+    end
+
     it "lets a task name its own workflow and inputs" do
       list = parse(document(task("T1", workflow: "fix", inputs: {"pr" => "12"}), task("T2")))
 
