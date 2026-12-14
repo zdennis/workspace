@@ -267,11 +267,11 @@ RSpec.describe Workspace::Commands::Workflow do
     end
 
     it "reports a regex that runs out of time as regex_timeout in --json" do
-      checker = double("check ids", call: result(passed: false, reason: "regex_timeout", message: "check-ids: --each-line-matches /(a+)+$/ took too long on a line"))
+      checker = double("check ids", call: result(passed: false, reason: "regex_timeout", undecided: true, message: "check-ids: --each-line-matches /(a+)+$/ took too long on a line"))
 
-      expect(wired(checker).step_check_ids(**keywords, line_regex: /(a+)+$/, json: true)).to eq(exit_code: 1)
+      expect(wired(checker).step_check_ids(**keywords, line_regex: /(a+)+$/, json: true)).to eq(exit_code: 126)
 
-      expect(JSON.parse(output.string)).to include("ok" => false, "reason" => "regex_timeout", "defined_path" => "/art/req.md")
+      expect(JSON.parse(output.string)).to include("ok" => false, "reason" => "regex_timeout", "undecided" => true, "defined_path" => "/art/req.md")
     end
   end
 
