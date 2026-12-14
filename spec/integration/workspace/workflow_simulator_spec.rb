@@ -381,7 +381,7 @@ RSpec.describe Workspace::WorkflowSimulator do
 
     it "runs rpiv-auto-approve's three reviewers again after its tally rejects and plan revises, and passes the tally on round 2" do
       preset = PresetSimulation.definition("rpiv-auto-approve")
-      script = Workspace::WorkflowSimScript.parse("steps:\n  plan_review:\n    - {check: fail, log: \"skeptic rejected\\n\"}\n    - {}\n", definition: preset.to_h, source: "s.yml")
+      script = Workspace::WorkflowSimScript.parse("steps:\n  plan_review:\n    - {check: fail, log: \"skeptic rejected\\n\"}\n    - {}\n  code_review:\n    - {reviews: {correctness: approve, tests: approve, maintainability: approve}}\n", definition: preset.to_h, source: "s.yml")
 
       result = simulator.call(definition: preset, script: script, inputs: PresetSimulation.inputs(preset))
 
@@ -393,7 +393,7 @@ RSpec.describe Workspace::WorkflowSimulator do
       looped = rows(result, "step_dispatching").drop_while { |row| row["cause"] != "loop" }
       expect(looped.map { |row| row.values_at("step", "attempt", "cause") }).to eq([
         ["plan", 2, "loop"], ["review_supportive", 2, "next_step"], ["review_skeptical", 2, "next_step"],
-        ["review_implementer", 2, "next_step"], ["plan_review", 2, "next_step"], ["implement", 1, "next_step"], ["verify", 1, "next_step"]
+        ["review_implementer", 2, "next_step"], ["plan_review", 2, "next_step"], ["implement", 1, "next_step"], ["verify", 1, "next_step"], ["code_review", 1, "next_step"]
       ])
       # Round 2 types into the reviewers' own panes from round 1, making none.
       by_step = rows(result, "step_dispatching").select { |row| reviewers.include?(row["step"]) }.group_by { |row| row["step"] }

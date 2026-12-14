@@ -1,0 +1,5 @@
+# The script the rpiv-auto-approve golden plays: the plan's reviewers approve round 1 and the code_review round approves all
+# three of its reviewers (a review with no entry never approves), so the run completes.
+steps:
+  code_review:
+    - reviews: {correctness: approve, tests: approve, maintainability: approve}

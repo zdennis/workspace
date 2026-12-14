@@ -67,14 +67,14 @@ RSpec.describe "the shipped workflow presets" do
         guards = catalog.find(id).to_h["steps"].to_h { |step| [step["id"], step["guard"]] }
         expect(guards.select { |_, guard| guard }).to eq((id == "rpiv-auto-approve") ? {
           "research" => "unchanged", "plan" => "unchanged", "review_supportive" => "unchanged", "review_skeptical" => "unchanged",
-          "review_implementer" => "unchanged", "plan_review" => "config"
+          "review_implementer" => "unchanged", "plan_review" => "config", "code_review" => "config"
         } : {"research" => "unchanged", "plan" => "config"}), id
       end
     end
 
     it "pins on_fail and the run allowance the loop default was tuned against" do
       expect(catalog.find("rpiv").to_h["max_attempts"]).to eq(14)
-      expect(catalog.find("rpiv-auto-approve").to_h["max_attempts"]).to eq(67)
+      expect(catalog.find("rpiv-auto-approve").to_h["max_attempts"]).to eq(76)
       expect(catalog.find("rpiv-auto-approve-v2").to_h["max_attempts"]).to eq(21)
 
       rpiv = catalog.find("rpiv").to_h["steps"].find { |step| step["id"] == "verify" }
@@ -92,6 +92,16 @@ RSpec.describe "the shipped workflow presets" do
       stops = ->(id, *names) { catalog.find(id).to_h["steps"].to_h { |step| [step["id"], step["on_fail"]] }.values_at(*names) }
       expect(stops.call("investigate", "reproduce", "diagnose", "fix")).to all(eq("stop"))
       expect(stops.call("pr-feedback", "fix")).to all(eq("stop"))
+    end
+
+    it "gives rpiv-auto-approve's code_review the host keys the library step leaves out" do
+      step = catalog.find("rpiv-auto-approve").to_h["steps"].find { |each| each["id"] == "code_review" }
+
+      expect(step["uses"]).to eq(["test-db"])
+      expect(step["status"]).to eq({"command" => "test", "timeout" => 2400.0})
+      expect(step["require"]).to eq([{"tracked_clean" => true}])
+      expect(step["on_fail"]).to eq({"goto" => "implement", "max" => 2, "context" => "continue", "except" => %w[guard check_error]})
+      expect(step["review"]["max_rounds"]).to eq(3)
     end
 
     %w[rpiv rpiv-auto-approve rpiv-auto-approve-v2].each do |id|
@@ -183,7 +193,7 @@ RSpec.describe "the shipped workflow presets" do
     it "pins the sha256 of rpiv.yml and rpiv-auto-approve.yml, so an edit to either is made on purpose" do
       sha = ->(id) { Digest::SHA256.file(File.join(config.builtin_workflows_dir, "#{id}.yml")).hexdigest }
       expect(sha.call("rpiv")).to eq("69edfbfa525406b80090106941b15d9020f4217099a7e66c99241a1134ece3b0")
-      expect(sha.call("rpiv-auto-approve")).to eq("ce2933af7bed1d87e183be28ffcda04848dbff15bae0ce34b8a59c4b40b64f01")
+      expect(sha.call("rpiv-auto-approve")).to eq("5494678ca5fc526b60d97b34d62e20b1063b740d0a03af5e4d8e4405bfd52f91")
     end
 
     it "imports research, implement and verify from lib/workflows/steps/ in rpiv and rpiv-auto-approve, each equal to the library step" do
