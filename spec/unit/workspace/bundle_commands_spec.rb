@@ -127,9 +127,9 @@ RSpec.describe Workspace::BundleCommands do
       expect(names - described_class.settings).to eq([])
     end
 
-    it "lists the template a project uses, and no other setting" do
-      expect(of_defaults("tmuxinator: {template: web, worktree_template: small}\nhandoff: {threshold: 20}\ncommands: {lint: null}\n"))
-        .to eq("tmuxinator.template" => "web", "tmuxinator.worktree_template" => "small")
+    it "lists the template and the agent a project uses, and no other setting" do
+      expect(of_defaults("tmuxinator: {template: web, worktree_template: small}\nagent: {kind: codex, recovery: {enabled: true}}\nhandoff: {threshold: 20}\ncommands: {lint: null}\n"))
+        .to eq("agent.kind" => "codex", "tmuxinator.template" => "web", "tmuxinator.worktree_template" => "small")
     end
 
     it "lists a dotted key, and refuses it beside the nested one" do

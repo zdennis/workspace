@@ -95,7 +95,7 @@ Error: Bundle team has 2 new or changed commands that workspace would run. Nothi
 
 Each line of a command has a `|` in front. On a first install every command is new, so a bundle with any command needs `--yes`. A command the new version no longer has needs no yes.
 
-These are listed: a step's `status`, `guard`, `require` (`exec` and `command`) and review `revision`; every setting that is a command, such as `commands.test`; the choice of a tmuxinator template; and each template in `library/template/`. A template is shown as a digest of its files, so read those files themselves.
+These are listed: a step's `status`, `guard`, `require` (`exec` and `command`) and review `revision`; every setting that is a command, such as `commands.test`; the choice of a tmuxinator template or of the agent (`agent.kind`); and each template in `library/template/`. A template is shown as a digest of its files, so read those files themselves.
 
 **`--yes` accepts what the source holds at that moment.** A branch can move between your reading and your install. To accept exactly what you read, do one of these:
 
@@ -121,12 +121,15 @@ One fault refuses the whole bundle, and the error names every fault found. No op
 |---|---|
 | Hooks: `hooks`, `worktree_hooks` and `pipeline` settings, `hooks:` in a skill or agent, a `hooks.json` file | They run commands without anyone starting them |
 | Permission rules, and settings that loosen a permission: `agent.permissions.rules`, a default other than `ask` or `deny`, a `hang_guard` other than `deny_with_hint`, `allowed-tools`, `permissionMode`, `mcpServers` and the like in a skill or agent | What an agent may do without asking is your choice |
+| `notes.dir` or `notes.default_dir` in a hidden directory, such as `.claude/skills` | A spine template copied there could be a skill with hooks |
+| A file in a spine template that isn't Markdown | It is copied into your project, where a tool such as a test runner could run it |
+| A `handoff.*_prompt` that starts with `!`, or has a `%` outside a placeholder such as `%{doc}` | An agent can run a line with `!` in front as a shell command |
 | `settings.json` and `settings.local.json` | Coding agents read hooks and permissions from them |
 | Links, git submodules and names that start with a dot | They can point outside the bundle, or go unseen |
 | Files in a place nothing reads, such as `workflows/ship.yaml`, `library/play/notes.txt` or an unknown kind in `library/`. Files in `workflows/` and `project-defaults/` that aren't YAML, such as a README, are fine and do nothing | You would think they were installed |
 | A workflow, library entry or setting that is not valid | It would fail later, in a run |
 
-The first four rows are `bundle_forbidden`, the others `bundle_invalid`.
+The first seven rows are `bundle_forbidden`, the others `bundle_invalid`.
 
 Two more cases are refused because of what is there already:
 

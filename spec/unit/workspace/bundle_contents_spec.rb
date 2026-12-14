@@ -41,6 +41,13 @@ RSpec.describe Workspace::BundleContents do
     write(defaults, "commands: {test: bin/test}\nagent: {permissions: {default: ask, hang_guard: deny_with_hint}}\nlibrary: {install: {skills_dir: .agents/skills/}}\n")
   end
 
+  it "allows only Markdown in a spine template, which is copied into a project" do
+    expect(rows_of("library/spine/team/10-plan.md", "---\ntitle: Plan: it\n---\n")).to eq([])
+    %w[evil_spec.rb deep/conftest.py].each do |name|
+      expect(rows_of("library/spine/team/#{name}", "x")).to eq([forbidden("library/spine/team/#{name}")]), name
+    end
+  end
+
   describe "a skill's agents/openai.yaml, which Codex reads" do
     let(:codex) { "library/skill/deploy/agents/openai.yaml" }
 
@@ -139,6 +146,26 @@ RSpec.describe Workspace::BundleContents do
     it "refuses an install directory that skills or agents could add hooks through" do
       expect(rows_of(defaults, "library: {install: {skills_dir: .github, agents_dir: .claude/commands}}"))
         .to eq([forbidden(defaults, "library.install.skills_dir"), forbidden(defaults, "library.install.agents_dir")])
+    end
+
+    it "refuses a notes directory where a spine template could become a skill with hooks" do
+      %w[.claude/skills ./.claude/skills ~/.claude/skills /Users/me/.agents/{workspace}].each do |dir|
+        expect(rows_of(defaults, "notes: {default_dir: \"#{dir}\"}")).to eq([forbidden(defaults, "notes.default_dir")]), dir
+      end
+      expect(rows_of(defaults, "notes: {dir: /Users/me/.claude/agents}")).to eq([forbidden(defaults, "notes.dir")])
+      %w[tmp/notes ./notes ~/notes/{workspace} /a/../notes.d].each do |dir|
+        expect(rows_of(defaults, "notes: {default_dir: \"#{dir}\"}")).to eq([]), dir
+      end
+    end
+
+    it "refuses a handoff prompt that an agent could run as a shell command" do
+      %w[check_prompt resume_prompt followup_prompt].each do |key|
+        expect(rows_of(defaults, "handoff: {#{key}: \" !touch x\"}")).to eq([forbidden(defaults, "handoff.#{key}")])
+      end
+      ["%<doc>.0s!touch x", "%.0{doc}!touch x", "%{usage}!touch x"].each do |text|
+        expect(rows_of(defaults, "handoff: {resume_prompt: \"#{text}\"}")).to eq([forbidden(defaults, "handoff.resume_prompt")]), text
+      end
+      expect(rows_of(defaults, "handoff: {resume_prompt: \"Read %{doc}! Then go on, 100%%.\"}")).to eq([])
     end
 
     it "refuses a file that is not a mapping or not UTF-8" do

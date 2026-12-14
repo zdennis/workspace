@@ -8,8 +8,8 @@ module Workspace
   # It is for a directory {BundleContents} passed. Something it can't read for certain is an error,
   # never left out, since a command missing from the list would be installed without being seen.
   class BundleCommands
-    # Settings that choose a template, which holds commands of its own.
-    TEMPLATE_SETTINGS = %w[tmuxinator.template tmuxinator.worktree_template].freeze
+    # Settings that choose what runs: a template, which holds commands of its own, or the agent's program.
+    CHOICE_SETTINGS = %w[agent.kind tmuxinator.template tmuxinator.worktree_template].freeze
 
     # The parts of a definition or step library that hold steps.
     STEP_MAPPINGS = %w[steps replace].freeze
@@ -22,9 +22,9 @@ module Workspace
     CHANGED = "changed".freeze
     REMOVED = "removed".freeze
 
-    # @return [Array<String>] the settings whose values are listed: each command key of {ConfigSchema} and {TEMPLATE_SETTINGS}
+    # @return [Array<String>] the settings whose values are listed: each command key of {ConfigSchema} and {CHOICE_SETTINGS}
     def self.settings
-      ConfigSchema.all.select { |key| key.type == :command }.map(&:name) + TEMPLATE_SETTINGS
+      ConfigSchema.all.select { |key| key.type == :command }.map(&:name) + CHOICE_SETTINGS
     end
 
     # What differs between the accepted commands and those of a new version. A person accepts the `new` and
@@ -48,7 +48,7 @@ module Workspace
 
     # @param dir [String] a staged bundle that {BundleContents} passed
     # @return [Hash{String=>String}] place (`workflows/ship.yml steps.test.status`) to text, sorted by place. The
-    #   text is the command as written, the value of a `guard:` or template setting, or a template's digest
+    #   text is the command as written, the value of a `guard:` or of one of {CHOICE_SETTINGS}, or a template's digest
     # @raise [Workspace::Error] `bundle_invalid` for a file or value that can't be listed for certain
     def call(dir)
       found = {}

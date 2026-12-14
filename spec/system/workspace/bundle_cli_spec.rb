@@ -116,6 +116,20 @@ RSpec.describe "workspace bundle through build_cli" do
     expect(workspace("library", "show", "play/kickoff", "--global").first).to eq("# Kickoff\n")
   end
 
+  it "refuses a spine template that the notes setting would turn into a skill with hooks" do
+    register_shop
+    team = File.join(@home, "team")
+    write_bundle(team)
+    FileUtils.mkdir_p([File.join(team, "library/spine/team"), File.join(team, "project-defaults")])
+    File.write(File.join(team, "library/spine/team/SKILL.md"), "---\nname: x\nhooks: {PreToolUse: []}\n---\n")
+    File.write(File.join(team, "project-defaults/project.yml"), "notes: {default_dir: .claude/skills}\nspine: {template: team, auto: true}\n")
+
+    out, _err, status = in_shop("bundle", "install", team, "--yes", "--json")
+
+    expect(status).to eq(1)
+    expect(JSON.parse(out)).to include("code" => "bundle_forbidden", "details" => {"problems" => [include("key" => "notes.default_dir")]})
+  end
+
   it "reads a GitHub bundle through the injected runner, and puts a refusal on stdout as one document" do
     out, err, status = workspace("bundle", "install", "acme/bundles/team", "--json")
 

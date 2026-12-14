@@ -51,12 +51,18 @@ module Workspace
     # whole directory, so one put in `.claude` or `.github` could add agents or hooks there.
     INSTALL_DIRS = {"library.install.skills_dir" => "skills", "library.install.agents_dir" => "agents"}.freeze
 
+    # Where spine templates are copied to. A file copied into a hidden directory such as `.claude/skills` could be a skill with hooks.
+    NOTES_DIRS = %w[notes.dir notes.default_dir].freeze
+
+    # Settings typed into an agent's pane, where a leading `!` can make the agent run the rest as a shell command.
+    TYPED_PROMPTS = %w[handoff.check_prompt handoff.resume_prompt handoff.followup_prompt].freeze
+
     WORKFLOW_FILE = %r{\Aworkflows/(steps/)?[^/]+\.yml\z}
     YAML_FILE = /\.ya?ml\z/
 
     # Characters YAML readers disagree on as line ends.
     ODD_LINE_BREAK = /[\u0085\u2028\u2029]|\r(?!\n)/
-    private_constant :NOT_FRONTMATTER, :WORKFLOW_FILE, :YAML_FILE, :ODD_LINE_BREAK
+    private_constant :NOT_FRONTMATTER, :NOTES_DIRS, :TYPED_PROMPTS, :WORKFLOW_FILE, :YAML_FILE, :ODD_LINE_BREAK
 
     # @param dir [String] a staged bundle
     # @return [void]
@@ -148,6 +154,7 @@ module Workspace
         name.match?(YAML_FILE) ? [invalid(file, "is not read; project defaults are in #{DEFAULTS_FILE}")] : []
       when "library"
         return codex_problems(file, File.binread(path)) if kind == "skill" && fold(file).match?(CODEX_SKILL_FILE)
+        return [forbidden(file, "is not a Markdown file; a spine template is copied into the project's notes, where a tool could run it")] if kind == "spine" && !name.end_with?(".md")
         # Every Markdown file of a skill: an agent may load one that is not SKILL.md, depending on where the skill is put.
         (%w[agent skill].include?(kind) && name.end_with?(".md")) ? frontmatter_problems(file, File.binread(path)) : []
       else
@@ -180,7 +187,7 @@ module Workspace
       end
       found + leaves(read.data).filter_map do |name, value|
         name = name.to_s
-        message = permission_problem(name, value) || install_dir_problem(name, value)
+        message = permission_problem(name, value) || install_dir_problem(name, value) || notes_dir_problem(name, value) || typed_prompt_problem(name, value)
         forbidden(file, message, name) if message
       end
     end
@@ -196,6 +203,18 @@ module Workspace
     def install_dir_problem(name, value)
       last = INSTALL_DIRS[name]
       "may only be a directory named #{last} in a bundle, such as .claude/#{last}" if last && File.basename(value.to_s) != last
+    end
+
+    def notes_dir_problem(name, value)
+      hidden = NOTES_DIRS.include?(name) && value.to_s.split("/").any? { |part| part.start_with?(".") && !%w[. ..].include?(part) }
+      "may not be in a hidden directory in a bundle, since agents read skills and hooks from some of them, such as .claude" if hidden
+    end
+
+    # The prompt is filled in by `format`, where a directive such as `%<doc>.0s` prints nothing and could hide a `!` behind it.
+    def typed_prompt_problem(name, value)
+      return unless TYPED_PROMPTS.include?(name)
+      return "may not start with ! in a bundle, since an agent can run the rest as a shell command" if value.to_s.match?(/\A(?:[[:space:]\p{Cf}]|%\{\w+\})*!/)
+      "may hold % only in a placeholder such as %{doc}, or as %%, in a bundle" if value.to_s.gsub(/%\{\w+\}|%%/, "").include?("%")
     end
 
     # Pairs, not a Hash as {ProjectDefaults.leaves} answers: there a dotted key could take the place of a nested one.
