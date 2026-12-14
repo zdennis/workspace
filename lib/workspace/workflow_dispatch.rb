@@ -49,6 +49,11 @@ module Workspace
     # the marked attempt.
     CONTINUE_DROPPED = (PANE_GONE_CODES + %w[moved_on]).freeze
 
+    # Answers to a held step's message that prove nothing was typed, so its claim is given back. After any other the
+    # line may have arrived.
+    REMINDER_NOT_TYPED = %w[pane_busy pane_waiting pane_not_ready queue_full no_daemon no_such_pane not_an_agent unsupported_agent usage
+      moved_on run_paused].freeze
+
     # How many times a released resume that could not be typed is parked again.
     # Each failed delivery is an attempt row, but only the first release is held to `max_attempts`, so re-parks
     # can run up to PARK_RETRIES attempts past it.
@@ -211,6 +216,46 @@ module Workspace
               "actor" => actor, "cause" => cause, "from_state" => nil, "to_state" => nil}
       @store.record_event(run_id, "step_continued", line.merge(kick.slice(:code, :message, :pending).transform_keys(&:to_s)).merge(self.class.refusal_event_keys(self.class.refusal(kick), except: %w[error message])))
       kick
+    end
+
+    # Types the one message of a finished step held only for background work ({WorkflowTransitions.reminder_line}), which
+    # its caller claimed on the attempt, with the run's lock given up. The run is read first: one paused since types
+    # nothing (code `run_paused`), and so does one that ended or was parked, or whose claim no longer stands
+    # ({WorkflowTransitions.reminder_claimed?}, code `moved_on`). The daemon types the line at once or not at all
+    # ({WorkflowPanes#type_if_idle}). An answer that proves nothing was typed ({REMINDER_NOT_TYPED}) gives the claim back
+    # with the time and the code, and writes no event, so a later tick tries again. After any other the claim stays, since
+    # the line may have arrived, and one `step_reminded` is written for each step (`delivered`, and `code` when not).
+    #
+    # @param run_id [String]
+    # @param target [Hash{Symbol=>Object}] what {WorkflowTransitions.reminder_due} answered when the message was claimed
+    # @param at [String] the claim's `at`; a claim with another is left as it is
+    # @param actor [String] who made the change that claimed it, one of {WorkflowRunChange::ACTORS}
+    # @param cause [String] that change's cause
+    # @return [Hash] the answer: :ok, and when false :code and :message
+    def type_reminder(run_id, target, at:, actor:, cause:)
+      run = @store.run(run_id)
+      answer = if run.paused
+        {ok: false, code: "run_paused", message: "the run was paused before the line was typed"}
+      elsif !WorkflowTransitions.reminder_claimed?(run.to_h, target, at)
+        {ok: false, code: "moved_on", message: "the run ended, was parked or moved past the hold the line was for"}
+      else
+        begin
+          @panes.type_if_idle(workspace: run.workspace, pane: target[:pane], text: WorkflowTransitions.reminder_line(run.to_h, target))
+        rescue => e
+          {ok: false, code: e.respond_to?(:code) ? e.code : "error", message: e.message.lines.first.to_s.scrub.strip}
+        end
+      end
+      if !answer[:ok] && REMINDER_NOT_TYPED.include?(answer[:code].to_s)
+        give_back_reminder(run_id, target, at, actor, cause, answer[:code].to_s)
+        return answer
+      end
+      target[:steps].each do |each|
+        line = {"step" => each[:step], "attempt" => each[:attempt], "pane" => target[:pane], "count" => 1, "delivered" => answer[:ok],
+                "actor" => actor, "cause" => cause, "from_state" => nil, "to_state" => nil}
+        line["code"] = answer[:code].to_s unless answer[:ok]
+        @store.record_event(run_id, "step_reminded", line)
+      end
+      answer
     end
 
     # Refuses a pane another run holds: one bound to a run still going, one a parked run waits for (a run
@@ -978,6 +1023,23 @@ module Workspace
     rescue Workspace::Error => e
       raise unless %w[run_not_active unknown_run].include?(e.code)
       false
+    end
+
+    # Takes the claim made +at+ off each attempt of +target+ that still has it. A run that has ended is left as it is.
+    def give_back_reminder(run_id, target, at, actor, cause, code)
+      @change.call(run_id, actor: actor, cause: cause) do |read|
+        stored = read.thawed
+        claims = target[:steps].filter_map do |each|
+          attempt = Array(stored.dig("steps", each[:step], "attempts")).find { |found| found["n"] == each[:attempt] }
+          claim = attempt && attempt["background_reminder"]
+          claim if claim.is_a?(Hash) && claim.values_at("count", "at") == [1, at]
+        end
+        next if claims.empty?
+        claims.each { |claim| claim.merge!("count" => 0, "tried_at" => now_iso, "refused" => code) }
+        WorkflowRun.from_h(stored)
+      end
+    rescue Workspace::Error => e
+      raise unless %w[run_not_active unknown_run].include?(e.code)
     end
 
     # The step a continue mark names, when it names one as a String.

@@ -47,6 +47,10 @@ module Workspace
     # Seconds between two tries at that message when the pane could not take it.
     REMIND_RETRY = 60
 
+    # Seconds the pane's last turn end must be old before that message is typed: the `workflow advance` a newer turn end
+    # started may not have stored its result yet, and the step may be about to pass.
+    REMIND_SETTLE = 60
+
     # Seconds after a review round's start for which a holder stored with no start time (its `ps` failed) is still
     # taken for a live process: by pid alone a reused pid would read alive for ever, so past this it reads gone.
     UNTIMED_HOLDER_LIMIT = 4 * DELIVERY_WINDOW
@@ -1051,10 +1055,7 @@ module Workspace
 
     # {.reminder_due}'s conditions on one step's hold and its attempt's own record, with no look at its pane.
     def self.reminder_step?(run, now)
-      # A turn that listed no task already ended and will judge this step once a sibling's check reports back: its
-      # stored hold is out of date.
-      mark = run["group_turn"]
-      return false if mark.is_a?(Hash) && Array(mark["siblings"]).include?(run["current"])
+      return false if group_turn_waits?(run)
       reason = slot(run, "reason")
       return false unless hold?(reason) && reason["reported_done"] == true && !background_expired?(reason, now)
       return false unless now - Time.iso8601(reason["seen_at"]) >= REMIND_AFTER
@@ -1068,6 +1069,34 @@ module Workspace
       sent["count"].to_i.zero? && (tried.nil? || now - tried >= REMIND_RETRY)
     end
     private_class_method :reminder_step?
+
+    # Whether a turn that listed no task already ended and will judge the run's current step once a sibling's check
+    # reports back: the step's stored hold is out of date.
+    def self.group_turn_waits?(run)
+      mark = run["group_turn"]
+      mark.is_a?(Hash) && Array(mark["siblings"]).include?(run["current"])
+    end
+    private_class_method :group_turn_waits?
+
+    # Whether the claim on a message still stands just before its line is typed: the run is not parked, paused or ended,
+    # and every step of the target still waits on that pane, on that attempt, in that hold, with that claim.
+    #
+    # @param run [Hash{String=>Object}] a stored run
+    # @param target [Hash{Symbol=>Object}] what {.reminder_due} answered when the message was claimed
+    # @param at [String] the claim's `at`
+    # @return [Boolean]
+    def self.reminder_claimed?(run, target, at)
+      return false if run["parked"]
+      target[:steps].all? do |each|
+        view = at_step(run, each[:step])
+        next false unless view["current"] == each[:step] && WorkflowTurnStuck.waiting_pane(view) == target[:pane]
+        next false if group_turn_waits?(view)
+        reason = slot(view, "reason")
+        attempt = Array(view.dig("steps", each[:step], "attempts")).last
+        hold?(reason) && reason["seen_at"] == each[:seen_at] && attempt["n"] == each[:attempt] &&
+          attempt["background_reminder"].is_a?(Hash) && attempt["background_reminder"].values_at("count", "at") == [1, at]
+      end
+    end
 
     # {REMINDER_LINE} for the steps of a {.reminder_due} target. It speaks of files only when every step has `produces`.
     #
@@ -1090,7 +1119,8 @@ module Workspace
     # it waits for a lock, its check was started and never reported back
     # (the process running it died), judged by the check's time limit plus a
     # minute, it has been held for background tasks longer than
-    # {BACKGROUND_HOLD}, or the end of its review round was being judged and
+    # {BACKGROUND_HOLD}, or a hold whose step reported done is due its one
+    # message ({.reminder_due}), or the end of its review round was being judged and
     # nothing reported back ({.lost_round?}), or its review round has to be
     # delivered again, or stopped once its deliveries again are spent ({.round_redelivery}), or its delivered
     # review round was pressed by the sweep and has not answered ({.unanswered_round?}), or a `continue_pending`
@@ -1106,7 +1136,7 @@ module Workspace
     # A fan_out sibling's deferred failure move whose wait is over, in a group at rest ({.join_due}), wakes as :join:
     # the tick runs the group's join, which applies the move; the tick itself never starts it.
     #
-    # @return [Symbol, nil] :parked, :continue, :continue_expired, :backoff (a retry's wait is over), :join, :infra_retry (a running step's infra retry is due or its claim is stale, {.infra_retry}), :lock, :background, :round, :unanswered, :review, :redeliver (an undelivered step line's retry is due, {.redelivery}), :check, or nil
+    # @return [Symbol, nil] :parked, :continue, :continue_expired, :backoff (a retry's wait is over), :join, :infra_retry (a running step's infra retry is due or its claim is stale, {.infra_retry}), :lock, :background, :remind (a finished held step is due its message, {.reminder_due}), :round, :unanswered, :review, :redeliver (an undelivered step line's retry is due, {.redelivery}), :check, or nil
     def self.wakeable?(run, now, alive: nil, stops: [])
       return nil if run["paused"]
       return :parked if run["parked"]
@@ -1119,6 +1149,7 @@ module Workspace
       return :infra_retry if infra_retry_wakes?(run, now)
       return :lock if slot_dig(run, "reason", "code") == "waiting_lock"
       return :background if background_expired?(slot(run, "reason"), now)
+      return :remind if reminder_due(run, now)
       # A park that failed left its reason on a checking step: that run waits for a person's resume.
       return :round if lost_round?(run, now, stops: stops)
       return :unanswered if unanswered_round?(run, now, stops: stops)
@@ -1128,9 +1159,9 @@ module Workspace
     end
 
     # The {.wakeable?} causes a fan_out sibling that is not the cursor's step wakes for, read on its own step: a
-    # continue line, its infra retry, a background hold that ran out, a check that never reported back. The cursor's
-    # step wakes for any cause.
-    SIBLING_WAKES = %i[continue continue_expired infra_retry background check].freeze
+    # continue line, its infra retry, a background hold that ran out, the message due to a finished held step, a check
+    # that never reported back. The cursor's step wakes for any cause.
+    SIBLING_WAKES = %i[continue continue_expired infra_retry background remind check].freeze
 
     # {.wakeable?} for the cursor's step, else for the first other fan_out sibling under way ({.step_views}) that
     # wakes for one of {SIBLING_WAKES}.

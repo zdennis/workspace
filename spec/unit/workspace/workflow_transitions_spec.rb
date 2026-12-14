@@ -473,6 +473,60 @@ RSpec.describe Workspace::WorkflowTransitions do
       expect(due(held(reminder: {"count" => 0, "tried_at" => "soon"}))).to eq(target)
     end
 
+    describe "as a wake" do
+      it "wakes as :remind from REMIND_AFTER, and as :background once the hold is past its limit" do
+        expect(described_class.wakeable?(held, now - 1)).to be_nil
+        expect(described_class.wakeable?(held, now)).to eq(:remind)
+        expect(described_class.wakeable?(held, seen + described_class::BACKGROUND_HOLD)).to eq(:remind)
+        expect(described_class.wakeable?(held, seen + described_class::BACKGROUND_HOLD + 1)).to eq(:background)
+      end
+
+      it "does not wake for a claimed or just tried message, but still expires a claimed hold" do
+        claimed = held(reminder: {"count" => 1, "at" => now.iso8601})
+        tried = held(reminder: {"tried_at" => now.iso8601})
+
+        expect(described_class.wakeable?(claimed, now + 3600)).to be_nil
+        expect(described_class.wakeable?(claimed, seen + described_class::BACKGROUND_HOLD + 1)).to eq(:background)
+        expect(described_class.wakeable?(tried, now + 59)).to be_nil
+        expect(described_class.wakeable?(tried, now + 60)).to eq(:remind)
+      end
+    end
+
+    describe ".reminder_claimed?" do
+      let(:at) { now.iso8601 }
+      let(:claim) { {"count" => 1, "at" => at} }
+
+      def claimed?(run, given = at) = described_class.reminder_claimed?(run, target, given)
+
+      it "stands while the step waits on the same pane, attempt, hold and claim" do
+        expect(claimed?(held(reminder: claim))).to be(true)
+      end
+
+      it "does not stand without that claim on the attempt" do
+        expect(claimed?(held)).to be(false)
+        expect(claimed?(held(reminder: claim.merge("count" => 0)))).to be(false)
+        expect(claimed?(held(reminder: claim), (now + 1).iso8601)).to be(false)
+      end
+
+      it "does not stand once the hold, its seen_at, the attempt or the pane changed" do
+        expect(claimed?(held(nil, reminder: claim))).to be(false)
+        expect(claimed?(held(hold.merge("code" => "turn_ended_incomplete"), reminder: claim))).to be(false)
+        expect(claimed?(held(hold(seen_at: now.iso8601), reminder: claim))).to be(false)
+        expect(claimed?(held(reminder: claim, pane: "%2"))).to be(false)
+        later = held(reminder: claim)
+        later["steps"]["a"]["attempts"] << {"n" => 3, "background_reminder" => claim}
+        expect(claimed?(later)).to be(false)
+      end
+
+      it "does not stand for a parked, paused or ended run, one on another step, or a step a group turn waits to judge" do
+        expect(claimed?(held(reminder: claim, parked: {"pane" => "%1"}))).to be(false)
+        expect(claimed?(held(reminder: claim, paused: {"by" => "person"}))).to be(false)
+        expect(claimed?(held(reminder: claim, state: "cancelled"))).to be(false)
+        expect(claimed?(held(reminder: claim, current: "b"))).to be(false)
+        expect(claimed?(held(reminder: claim, group_turn: {"siblings" => ["a"]}))).to be(false)
+      end
+    end
+
     context "with fan_out siblings" do
       def siblings(a: {}, b: {}, **fields)
         steps = {"a" => a, "b" => b}.to_h { |id, own| [id, step("running", {"n" => 1}).merge("reason" => hold).merge(own)] }
@@ -487,6 +541,14 @@ RSpec.describe Workspace::WorkflowTransitions do
         run = siblings
         expect(due(run)).to eq(both)
         expect(due(described_class.at_step(run, "a"))).to eq(both)
+      end
+
+      it "wakes for a sibling off the cursor, read on its own step" do
+        run = siblings(a: {"pane" => "%2"}, b: {"pane" => "%3", "reason" => nil})
+
+        cause, view = described_class.step_wake(run, now)
+
+        expect([cause, view["current"]]).to eq([:remind, "a"])
       end
 
       it "is not due while a running sibling in the pane is not finished" do

@@ -309,6 +309,11 @@ class RecordingDispatch
     @continue_kick
   end
 
+  def type_reminder(run_id, target, at:, actor:, cause:)
+    @calls << [:type_reminder, run_id, target, {at: at, actor: actor, cause: cause}]
+    {ok: true}
+  end
+
   def check_pane(pane, run_id: nil)
     @calls << [:check_pane, pane, {run_id: run_id}]
     raise Workspace::Error.new("Pane #{pane} is busy.", code: "pane_has_run", details: {"pane" => pane}) if @busy.include?(pane)

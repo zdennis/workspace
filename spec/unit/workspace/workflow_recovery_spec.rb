@@ -1027,6 +1027,270 @@ RSpec.describe Workspace::WorkflowRecovery do
     end
   end
 
+  describe "#tick on a finished step held for background work" do
+    around do |example|
+      Dir.mktmpdir("wf-remind") do |dir|
+        @dir = dir
+        example.run
+      end
+    end
+
+    let(:seen) { (now - 300).iso8601 }
+    let(:idle_row) { {"kind" => "claude", "state" => "idle", "idle_seconds" => 300} }
+    let(:target) { {pane: "%3", steps: [{step: "build", attempt: 1, seen_at: seen}]} }
+    let(:file) { File.join(@dir, "build.md") }
+
+    def held_reason = {"code" => "turn_ended_background", "since" => seen, "seen_at" => seen, "reported_done" => true, "details" => {"missing" => [], "stale" => []}}
+
+    def held(extra = {})
+      File.write(file, "done\n")
+      File.utime(now, now, file)
+      hash = run_hash(state: "waiting", reason: held_reason, extra: {"artifacts_dir" => @dir}.merge(extra))
+      hash["definition"]["produces_check"] = "strict"
+      hash["definition"]["steps"].first["produces"] = ["build.md"]
+      stored(hash)
+    end
+
+    def panes(**overrides)
+      RecordingWorkflowPanes.new(runs_on: {"%3" => "wr_1"}, rows: {"%3" => idle_row}, turn_over: ["%3"], **overrides)
+    end
+
+    def tick(panes = self.panes, change: self.change)
+      described_class.new(change: change, store: store, dispatch: dispatch, progress: progress, evaluation: evaluation, panes: panes, clock: -> { clock_at.first })
+        .tick("wr_1", actor: "daemon")
+    end
+
+    def reminder(step = "build") = store.runs["wr_1"]["steps"][step]["attempts"].last["background_reminder"]
+
+    it "claims the message on the attempt, then has it typed, once" do
+      held
+
+      expect(tick).to be_a(Workspace::WorkflowRun)
+
+      expect(reminder).to eq("count" => 1, "at" => now.iso8601)
+      expect(dispatch.calls).to eq([[:type_reminder, "wr_1", target, {at: now.iso8601, actor: "daemon", cause: "tick"}]])
+      expect(change.events).to be_empty
+      expect(tick).to be_nil
+      expect(dispatch.calls.size).to eq(1)
+    end
+
+    def expect_tried(panes = self.panes)
+      expect(tick(panes)).to be_a(Workspace::WorkflowRun)
+      expect(reminder).to eq("tried_at" => now.iso8601)
+      expect(dispatch.calls).to be_empty
+      expect(change.events).to be_empty
+      expect(store.events).to be_empty
+    end
+
+    it "only notes the try when the pane is bound to another run, or to none" do
+      held
+      expect_tried(panes(runs_on: {"%3" => "wr_9"}))
+      held
+      expect_tried(panes(runs_on: {}))
+    end
+
+    it "only notes the try when the pane has no row" do
+      held
+      expect_tried(panes(rows: {}))
+    end
+
+    it "only notes the try when the daemon marks the turn as hung" do
+      held
+      expect_tried(panes(rows: {"%3" => idle_row.merge("turn_stuck" => true)}))
+    end
+
+    it "only notes the try when the run's own record of a hang still stands, and types once the daemon has proof" do
+      hung = {"hung_panes" => {"%3" => {"since" => "2026-11-10T11:30:00.000Z"}}}
+      held(hung)
+      expect_tried
+
+      held(hung)
+      tick(panes(rows: {"%3" => idle_row.merge("unstuck_at" => "2026-11-10T11:40:00.000Z")}))
+      expect(dispatch.calls.map(&:first)).to eq([:type_reminder])
+    end
+
+    it "only notes the try when the turn is not proven over" do
+      held
+      expect_tried(panes(turn_over: []))
+    end
+
+    describe "the age of the pane's last turn end" do
+      def row(**fields) = panes(rows: {"%3" => idle_row.merge(fields.transform_keys(&:to_s))})
+
+      def ago(seconds) = (now - seconds).iso8601(3)
+
+      def expect_typed(panes)
+        tick(panes)
+        expect(reminder).to include("count" => 1)
+        expect(dispatch.calls.map(&:first)).to eq([:type_reminder])
+      end
+
+      before { held }
+
+      it "only notes the try while a Stop is less than REMIND_SETTLE old" do
+        expect(Workspace::WorkflowTransitions::REMIND_SETTLE).to eq(60)
+        expect_tried(row(main_turn_over_since: ago(59.9)))
+      end
+
+      it "types once it is that old, though it is newer than the hold's seen_at and the screen moved since" do
+        expect_typed(row(main_turn_over_since: ago(60), last_event_at: ago(1), idle_seconds: 0))
+      end
+
+      it "goes by the last hook event when the row has no Stop" do
+        expect_tried(row(main_turn_over_since: nil, last_event_at: ago(59)))
+        held
+        expect_typed(row(main_turn_over_since: nil, last_event_at: ago(60)))
+      end
+
+      it "goes by the quiet screen when a restarted daemon has had no event" do
+        expect_tried(row(main_turn_over_since: nil, last_event_at: nil, idle_seconds: 59))
+        held
+        expect_typed(row(main_turn_over_since: nil, last_event_at: nil, idle_seconds: 60))
+      end
+
+      it "only notes the try when the time can't be read" do
+        expect_tried(row(main_turn_over_since: "yesterday"))
+      end
+    end
+
+    it "only notes the try when a file is gone, empty or older than the attempt" do
+      held
+      File.delete(file)
+      expect_tried
+      held
+      File.write(file, "")
+      expect_tried
+      held
+      File.utime(now - 7200, now - 7200, file)
+      expect_tried
+    end
+
+    it "only notes the try when reading the pane raises" do
+      raising = Class.new(RecordingWorkflowPanes) { def bound_on(_pane) = raise(Workspace::Error, "no tmux") }
+      held
+      expect_tried(raising.new)
+    end
+
+    it "asks again a minute after a try, keeping the last refusal's code until the message is claimed" do
+      held
+      store.runs["wr_1"]["steps"]["build"]["attempts"].last["background_reminder"] = {"count" => 0, "at" => "t", "tried_at" => (now - 60).iso8601, "refused" => "pane_busy"}
+      tick(panes(turn_over: []))
+      expect(reminder).to include("count" => 0, "tried_at" => now.iso8601, "refused" => "pane_busy")
+
+      clock_at[0] = now + 59
+      expect(tick).to be_nil
+      clock_at[0] = now + 60
+      expect(tick).not_to be_nil
+      expect(reminder).to eq("count" => 1, "at" => (now + 60).iso8601, "tried_at" => now.iso8601)
+      expect(dispatch.calls.size).to eq(1)
+    end
+
+    it "does nothing when the hold changed between the read and the lock" do
+      changing = Class.new(RecordingWorkflowPanes) do
+        attr_accessor :on_read
+
+        def main_turn_over?(workspace, pane)
+          on_read.call
+          super
+        end
+      end
+      given = changing.new(runs_on: {"%3" => "wr_1"}, rows: {"%3" => idle_row}, turn_over: ["%3"])
+      # A later turn end, held long enough to be due a message of its own.
+      given.on_read = -> { store.runs["wr_1"]["reason"]["seen_at"] = (now - 301).iso8601 }
+      held
+
+      expect(tick(given)).to be_nil
+
+      expect(reminder).to be_nil
+      expect(dispatch.calls).to be_empty
+    end
+
+    it "types nothing when another process is changing the run" do
+      held
+
+      expect(tick(change: RecordingRunChange.new(store.runs, busy: ["wr_1"]))).to be_nil
+
+      expect(reminder).to be_nil
+      expect(dispatch.calls).to be_empty
+    end
+
+    it "asks no pane and types nothing while it holds the run's lock" do
+      held
+      locked = [false]
+      during = []
+      locking = Class.new(RecordingRunChange) do
+        define_method(:call) do |run_id, **options, &block|
+          super(run_id, **options) do |run, ctx|
+            locked[0] = true
+            block.call(run, ctx)
+          ensure
+            locked[0] = false
+          end
+        end
+      end
+      watched_panes = Class.new(RecordingWorkflowPanes) do
+        %i[bound_on pane_row main_turn_over? type_if_idle kick pane_pid idle? pane_of run_on step_on].each do |name|
+          define_method(name) do |*args, **options|
+            during << [name, locked[0]]
+            super(*args, **options)
+          end
+        end
+      end
+      watched_dispatch = Class.new(RecordingDispatch) do
+        define_method(:type_reminder) do |*args, **options|
+          during << [:type_reminder, locked[0]]
+          super(*args, **options)
+        end
+      end
+      given = watched_panes.new(runs_on: {"%3" => "wr_1"}, rows: {"%3" => idle_row}, turn_over: ["%3"])
+
+      described_class.new(change: locking.new(store.runs), store: store, dispatch: watched_dispatch.new, progress: progress, evaluation: evaluation,
+        panes: given, clock: -> { now }).tick("wr_1", actor: "daemon")
+
+      expect(during.map(&:first)).to include(:bound_on, :pane_row, :main_turn_over?, :type_reminder)
+      expect(during.map(&:last)).to all(be(false))
+    end
+
+    describe "with fan_out siblings" do
+      def siblings(build: {}, lint: {}, current: "lint")
+        hash = held("current" => current, "reason" => nil)
+        hash["definition"]["steps"] = %w[build lint].map { |id| {"id" => id, "group" => "checks", "produces" => []} }
+        hash["steps"] = {"build" => build, "lint" => lint}.to_h do |id, own|
+          [id, {"state" => "running", "attempts" => [{"n" => 1, "started_at" => "2026-11-10T11:00:00Z"}], "reason" => held_reason}.merge(own)]
+        end
+        hash
+      end
+
+      it "acts once for siblings that share the pane, on both attempts" do
+        siblings
+
+        tick
+
+        expect(dispatch.calls.size).to eq(1)
+        expect(dispatch.calls.first[2]).to eq(pane: "%3", steps: %w[build lint].map { |id| {step: id, attempt: 1, seen_at: seen} })
+        expect([reminder("build"), reminder("lint")]).to all(eq("count" => 1, "at" => now.iso8601))
+      end
+
+      it "notes one shared try on both attempts" do
+        siblings
+
+        tick(panes(turn_over: []))
+
+        expect(change.calls.size).to eq(2)
+        expect([reminder("build"), reminder("lint")]).to all(eq("tried_at" => now.iso8601))
+      end
+
+      it "leaves the cursor on the step it was on when another sibling is sent its message" do
+        siblings(build: {"pane" => "%4"}, lint: {"state" => "checking", "reason" => nil, "attempts" => [{"n" => 1, "check" => {"started_at" => now.iso8601}}]})
+
+        run = tick(panes(runs_on: {"%4" => "wr_1"}, rows: {"%4" => idle_row}, turn_over: ["%4"]))
+
+        expect(dispatch.calls.map { |call| call[2][:steps].map { |each| each[:step] } }).to eq([["build"]])
+        expect([run.current, store.runs["wr_1"]["current"]]).to eq(%w[lint lint])
+      end
+    end
+  end
+
   describe "#redeliver" do
     let(:dispatch) { RecordingDispatch.new(appends: true) }
 

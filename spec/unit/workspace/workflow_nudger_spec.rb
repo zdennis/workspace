@@ -389,6 +389,38 @@ RSpec.describe Workspace::WorkflowNudger do
       end
     end
 
+    describe "a finished step held for background work" do
+      def held_run(seen_at: "2026-10-04T12:25:00Z", reminder: nil)
+        run("wr_1", "app").merge("pane" => "%3", "reason" => {"code" => "turn_ended_background", "seen_at" => seen_at, "reported_done" => true,
+                                                              "details" => {"missing" => [], "stale" => []}}).tap do |hash|
+          hash["steps"]["verify"]["attempts"].last["background_reminder"] = reminder if reminder
+        end
+      end
+
+      it "wakes the run with the reason remind once its message is due" do
+        going([held_run])
+
+        expect(nudger.tick("app", hook_log: hook_log)).to eq(%w[wr_1])
+        expect(hook_log.lines.first).to eq(["workflow_advance_started", nil, {"run_id" => "wr_1", "cause" => "tick", "reason" => "remind"}])
+      end
+
+      it "does not wake it before, once the message is claimed, or within a minute of a try" do
+        [held_run(seen_at: "2026-10-04T12:25:01Z"), held_run(reminder: {"count" => 1, "at" => "2026-10-04T12:26:00Z"}),
+          held_run(reminder: {"tried_at" => "2026-10-04T12:29:01Z"})].each do |each|
+          going([each])
+          expect(nudger.tick("app")).to eq([])
+        end
+      end
+
+      it "wakes it with the reason background once the hold is past 90 minutes" do
+        going([held_run(seen_at: "2026-10-04T10:59:59Z")])
+
+        nudger.tick("app", hook_log: hook_log)
+
+        expect(hook_log.lines.first.last).to include("reason" => "background")
+      end
+    end
+
     it "does not run `advance` for a paused run, though it waits for a lock" do
       going([
         run("wr_1", "app", reason: "waiting_lock").merge("paused" => {"since" => "2026-10-04T12:00:00Z", "by" => "person", "text" => nil}),
