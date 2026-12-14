@@ -57,7 +57,7 @@ module Workspace
     # @param transcript [#last_assistant_message, nil] reads the last assistant message of a transcript path ({TranscriptSummary}), for the
     #   status line a turn ended with (default: none, so no status is read)
     # @param ask_for [#call, nil] given a workspace name, its ask store ({AskStore}), where a stated `needs_input` with a detail
-    #   records one `workspace ask` entry (default: none, so none is recorded)
+    #   records one `workspace ask` entry (default: none, so none is recorded), and where an ask the agent made itself is looked for
     # @param clock [#call] returns the current Time
     def initialize(change:, store:, progress:, panes:, checker:, require_check:, guard:, commands_config:, inbox_for: nil, ask_for: nil, review_round: nil, review_tally: nil, review_closer: nil,
       review_revision: nil, round_rerun: nil, transcript: nil, clock: -> { Time.now })
@@ -503,7 +503,8 @@ module Workspace
     #
     # A stated `needs_input` or `stuck` holds the run with `waiting_agent_input`, whatever the checks would say. An
     # out-of-band `reported` outcome wins over the line, so a step with one is never held by it. The step stays
-    # `running`; a resume decides it as a turn's end would.
+    # `running`; a resume decides it as a turn's end would. `agent_asked` is in the reason's details only when the
+    # agent ran `workspace ask` itself this turn: that command already told the person, so {WorkflowAlerts} does not.
     #
     # @return [Boolean] whether the run was held
     def status_hold(run, step, state, attempt, turn_started, stated)
@@ -511,10 +512,32 @@ module Workspace
       state["state"] = "running"
       run["state"] = "waiting"
       details = {"step" => step["id"], "attempt" => attempt["n"], "state" => stated["state"], "detail" => stated["detail"].to_s}
+      details["agent_asked"] = true if agent_asked?(run, step, turn_started)
       slots = WorkflowRun.slots(run, step["id"])
       slots["reason"] = stop_reason(slots["reason"], turn_started, "waiting_agent_input", details)
       record_ask(run, attempt, stated)
       true
+    end
+
+    # Whether the step's agent ran `workspace ask` in the turn that began at +turn_started+, the ask answered since or
+    # not. With no known start the answer is no: an ask from an earlier turn would silence a new stop. Anything that
+    # can't be read is no ask either, so the person is told twice rather than not at all.
+    def agent_asked?(run, step, turn_started)
+      return false unless @ask_for && turn_started
+      pane = bound_pane(run, step["id"])
+      return false unless pane
+      @ask_for.call(run["workspace"]).list.any? do |ask|
+        ask["pane"] == pane && ask["default"] != ASK_DEFAULT && asked_since?(ask, turn_started)
+      end
+    rescue
+      false
+    end
+
+    # `asked_at` is whole seconds, so the turn's start is cut to its second too.
+    def asked_since?(ask, turn_started)
+      Time.iso8601(ask["asked_at"].to_s).to_i >= turn_started.to_i
+    rescue ArgumentError
+      false
     end
 
     # A stated `needs_input` with a detail records one `workspace ask` entry, so it shows in `sessions` and the derived

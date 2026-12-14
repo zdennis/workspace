@@ -12,6 +12,11 @@ module Workspace
     SYMBOLS = {"ok" => "✓", "warn" => "⚠", "fail" => "✗", "skipped" => "⊘"}.freeze
     STATUS_COLORS = {"ok" => "\e[32m", "warn" => "\e[33m", "fail" => "\e[31m", "skipped" => "\e[2m"}.freeze
     COLOR_RESET = "\e[0m"
+    # The command that sets each key the `workflow-alerts` row reports; docs/README.workflow.md documents the same two lines.
+    ALERT_FIX_COMMANDS = {
+      "alerts.notify" => %q{workspace config set --scope global alerts.notify -- "osascript -e 'display notification (system attribute \"WORKSPACE_ALERT_TEXT\") with title \"workspace\"'"},
+      "alerts.workflow" => "workspace config set --scope global alerts.workflow gate,failed,stalled"
+    }.freeze
 
     # Looks a command up on PATH with `which` and reads its version output.
     class CommandProbe
@@ -75,11 +80,12 @@ module Workspace
     # @param tmux [Workspace::Tmux, nil] says whether tmux's `renumber-windows` is on; nil skips that check
     # @param daemon_stopper [Workspace::AgentDaemonStopper, nil] stops an orphaned agent daemon by workspace name for `--fix`; nil skips the `agentd-orphans` check
     # @param process_tree [Workspace::ProcessTree, nil] lists the running agent daemons for that check; nil skips it
+    # @param alert_config [Workspace::AlertConfig, nil] says which of `alerts.notify` and `alerts.workflow` are unset; nil skips the `workflow-alerts` row
     # @param working_dir [String] directory to detect the current project from
     # @param output [IO] output stream for results
     # @param env [Hash] the environment; a non-empty NO_COLOR turns color off
     def initialize(config:, state:, hook_installer:, project_detector:, which: nil, command_probe: CommandProbe.new, app_probe: AppProbe.new, git: nil,
-      pipeline_config: nil, permission_policy_config: nil, hooks_config: nil, launch_mode: nil, project_settings: nil, plan: nil, snapshot_client: nil, project_catalog: nil, agent_commands: nil, project_config: nil, main_agent: nil, file_backup: nil, writer: nil, event_log: nil, skills: nil, library: nil, template_validator: nil, template_status: nil, template_apply: nil, run_health: nil, review_orphans: nil, tmux: nil, daemon_stopper: nil, process_tree: nil, sweep_schedule: nil, sweep_last_path: nil, sweep_log_path: nil, clock: -> { Time.now }, working_dir: Dir.pwd, output: $stdout, env: ENV)
+      pipeline_config: nil, permission_policy_config: nil, hooks_config: nil, launch_mode: nil, project_settings: nil, plan: nil, snapshot_client: nil, project_catalog: nil, agent_commands: nil, project_config: nil, main_agent: nil, file_backup: nil, writer: nil, event_log: nil, skills: nil, library: nil, template_validator: nil, template_status: nil, template_apply: nil, run_health: nil, review_orphans: nil, tmux: nil, daemon_stopper: nil, process_tree: nil, sweep_schedule: nil, alert_config: nil, sweep_last_path: nil, sweep_log_path: nil, clock: -> { Time.now }, working_dir: Dir.pwd, output: $stdout, env: ENV)
       @launch_mode = launch_mode || LaunchMode.new(project_settings: ProjectSettings.new(config: config), which: which)
       @config = config
       @state = state
@@ -111,6 +117,7 @@ module Workspace
       @template_status = template_status
       @template_apply = template_apply
       @sweep_schedule = sweep_schedule
+      @alert_config = alert_config
       @sweep_last_path = sweep_last_path
       @sweep_log_path = sweep_log_path
       @clock = clock
@@ -178,6 +185,7 @@ module Workspace
       check_review_windows
       check_renumber_windows
       check_workflow_sweep
+      check_workflow_alerts
       check_orphan_daemons(orphans, fixed: fix)
       # A failed --fix is a `fix` row, so `doctor --fix` still exits non-zero
       # when there was nothing it could actually do.
@@ -644,6 +652,26 @@ module Workspace
     rescue Workspace::Error => e
       add_row("workflow-sweep", "warn", "workflow sweep: could not read its schedule: #{TerminalText.escape(e.message)}",
         fix: "run 'workspace workflow sweep --installed' to see the error")
+    end
+
+    # Warns when a workflow run that stops would tell nobody: `alerts.notify` or `alerts.workflow` is set in no
+    # layer. Reads for the detected workspace, or the global layer outside a project. Warns, never fails, and never
+    # reads a stored value: `alerts.notify` is a command and may hold a secret. Each fix is one command per missing
+    # key, so a command the person chose for the other key is never overwritten.
+    def check_workflow_alerts
+      return unless @alert_config
+      unset = @alert_config.unset_keys(@project_detector.detect(@working_dir).to_s)
+      return add_row("workflow-alerts", "ok", "workflow alerts: alerts.notify and alerts.workflow are set") if unset.empty?
+      commands = unset.map { |key| ALERT_FIX_COMMANDS.fetch(key) }
+      message = if unset.include?("alerts.notify")
+        "no alerts.notify command is set, so a workflow run that stops tells nobody"
+      else
+        "alerts.workflow is not set, so no workflow event runs the alerts.notify command"
+      end
+      add_row("workflow-alerts", "warn", message, fix: commands.join("\n"), fix_command: commands.join(" && "), hints: commands)
+    rescue Workspace::ConfigParseError => e
+      add_row("workflow-alerts", "warn", "workflow alerts: could not read the config: #{TerminalText.escape(e.message)}",
+        fix: "correct the file named above, then run 'workspace doctor' again")
     end
 
     # Warns when a workspace's notes directory is in iCloud Drive: launchd jobs cannot read there, so a review

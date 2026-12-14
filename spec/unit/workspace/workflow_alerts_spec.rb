@@ -239,6 +239,271 @@ RSpec.describe Workspace::WorkflowAlerts do
       end
     end
 
+    let(:first) { "2026-12-05T09:45:00Z" }
+    let(:later) { "2026-12-05T09:50:00Z" }
+
+    def question(since = first, state: "needs_input", **details)
+      {"code" => "waiting_agent_input", "since" => since,
+       "details" => {"step" => "plan", "attempt" => 1, "state" => state, "detail" => "which database?"}.merge(details.transform_keys(&:to_s))}
+    end
+
+    def failure(code) = {"code" => code, "since" => later}
+
+    def at_cursor(reason)
+      plain("state" => reason ? "waiting" : "running", "steps" => {"plan" => {"attempts" => [{"n" => 1}], "reason" => reason}.compact})
+    end
+
+    # The sibling +b+ with +reason+, the cursor on +current+.
+    def at_sibling(reason, current: "a")
+      definition = {"steps" => %w[a b].map { |id| {"id" => id, "group" => "checks"} }}
+      plain("definition" => definition, "current" => current, "state" => "waiting",
+        "steps" => {"a" => {"attempts" => [{"n" => 1}]}, "b" => {"attempts" => [{"n" => 1}], "reason" => reason}.compact})
+    end
+
+    def pass_through(*runs)
+      runs.each_cons(2) { |before, after| alerts.fire(alerts.marks(before), after) }
+    end
+
+    def sent_reasons = sent.map { |env| env["WORKSPACE_ALERT_REASON"] }
+
+    def line_reasons = lines.map { |line| line[:data]["reason"] }
+
+    describe "a step whose agent stopped for input" do
+      it "sends one failed alert and writes one line" do
+        pass_through(at_cursor(nil), at_cursor(question))
+
+        expect(sent.map { |env| env.values_at("WORKSPACE_ALERT_EVENT", "WORKSPACE_ALERT_STEP", "WORKSPACE_ALERT_REASON") }).to eq([%w[failed plan waiting_agent_input]])
+        expect(lines.map { |line| line[:data].values_at("kind", "step", "since", "dedupe_key") }).to eq([["failed", "plan", first, "wr_1/plan/waiting_agent_input"]])
+      end
+
+      it "says what the agent needs, without passing on the question" do
+        pass_through(at_cursor(nil), at_cursor(question), at_cursor(question(later, state: "stuck")))
+
+        expect(sent.map { |env| env["WORKSPACE_ALERT_TEXT"] }).to eq(["app: workflow run wr_1 needs an answer from you at plan", "app: workflow run wr_1 is stuck at plan"])
+        expect(sent.flat_map(&:values).join).not_to include("which database?")
+      end
+
+      it "still says a run has stalled when its step also waits for an answer" do
+        stalled = at_cursor(question).merge("sweep" => {"step" => "plan", "attempt" => 1, "stalled" => {"pane_gone" => first}})
+        pass_through(at_cursor(question), stalled)
+
+        expect(sent.map { |env| env["WORKSPACE_ALERT_TEXT"] }).to eq(["app: workflow run wr_1 has stalled at plan"])
+      end
+
+      it "is silent when the same stop is read again" do
+        pass_through(at_cursor(question), at_cursor(question))
+        pass_through(at_sibling(question), at_sibling(question))
+
+        expect(sent).to be_empty
+        expect(lines).to be_empty
+      end
+
+      it "sends a later question of the same attempt" do
+        pass_through(at_cursor(nil), at_cursor(question), at_cursor(question(later)))
+        expect(sent.size).to eq(2)
+
+        pass_through(at_sibling(nil), at_sibling(question), at_sibling(question(later)))
+        expect(sent.map { |env| env["WORKSPACE_ALERT_STEP"] }).to eq(%w[plan plan b b])
+      end
+
+      it "writes the line and sends nothing when the agent asked itself" do
+        pass_through(at_cursor(nil), at_cursor(question(agent_asked: true)))
+        pass_through(at_sibling(nil), at_sibling(question(agent_asked: true)))
+
+        expect(lines.map { |line| line[:data].values_at("kind", "step") }).to eq([%w[failed plan], %w[failed b]])
+        expect(sent).to be_empty
+      end
+
+      it "still sends a sibling's gate that starts in the change whose question the agent asked itself" do
+        gated = at_sibling(question(agent_asked: true))
+        gated["steps"]["a"]["gate"] = {"state" => "waiting"}
+        pass_through(at_sibling(nil), gated)
+
+        expect(sent.map { |env| env.values_at("WORKSPACE_ALERT_EVENT", "WORKSPACE_ALERT_STEP") }).to eq([%w[gate a]])
+        expect(lines.map { |line| line[:data].values_at("kind", "step") }).to contain_exactly(%w[gate a], %w[failed b])
+      end
+
+      it "sends one alert for a sibling that is not the cursor, under its own step" do
+        pass_through(at_sibling(nil), at_sibling(question))
+
+        expect(sent.map { |env| env["WORKSPACE_ALERT_TEXT"] }).to eq(["app: workflow run wr_1 needs an answer from you at b"])
+        expect(lines.size).to eq(1)
+      end
+
+      it "sends one alert, not two, for a sibling the cursor is on" do
+        pass_through(at_sibling(nil, current: "b"), at_sibling(question, current: "b"))
+
+        expect(sent.map { |env| env["WORKSPACE_ALERT_STEP"] }).to eq(%w[b])
+        expect(lines.size).to eq(1)
+      end
+
+      %w[failed_check budget_spent run_timed_out turn_ended_incomplete].each do |code|
+        {"the cursor" => :at_cursor, "a sibling" => :at_sibling}.each do |where, shape|
+          it "tells of each change between a question and #{code} on one attempt, at #{where}" do
+            runs = [nil, question, failure(code), question("2026-12-05T09:55:00Z")].map { |reason| (shape == :at_cursor) ? at_cursor(reason) : at_sibling(reason) }
+            pass_through(*runs)
+
+            expect(sent_reasons).to eq(["waiting_agent_input", code, "waiting_agent_input"])
+            expect(line_reasons).to eq(sent_reasons)
+          end
+
+          it "sends #{code} after a question the agent asked itself, at #{where}" do
+            runs = [nil, question(agent_asked: true), failure(code)].map { |reason| (shape == :at_cursor) ? at_cursor(reason) : at_sibling(reason) }
+            pass_through(*runs)
+
+            expect(sent_reasons).to eq([code])
+            expect(line_reasons).to eq(["waiting_agent_input", code])
+          end
+        end
+      end
+
+      it "stays silent between two of the older codes of one attempt" do
+        codes = %w[failed_check budget_spent run_timed_out turn_ended_incomplete]
+        pass_through(*codes.map { |code| at_cursor(failure(code)) })
+        pass_through(*codes.map { |code| at_sibling(failure(code)) })
+
+        expect(sent).to be_empty
+        expect(lines).to be_empty
+      end
+
+      it "does not repeat a sibling's question when the cursor leaves it and comes back" do
+        pass_through(at_sibling(nil, current: "b"), at_sibling(question, current: "b"), at_sibling(question, current: "a"), at_sibling(question, current: "b"))
+
+        expect(sent.map { |env| env["WORKSPACE_ALERT_STEP"] }).to eq(%w[b])
+        expect(lines.size).to eq(1)
+      end
+
+      it "sends the failure of a sibling whose question was told of, as the cursor comes back to it" do
+        pass_through(at_sibling(question, current: "a"), at_sibling(failure("failed_check"), current: "b"))
+
+        expect(sent.map { |env| env.values_at("WORKSPACE_ALERT_STEP", "WORKSPACE_ALERT_REASON") }).to eq([%w[b failed_check]])
+        expect(lines.size).to eq(1)
+      end
+    end
+
+    describe "a step a review stopped" do
+      def review(code, since = first) = {"code" => code, "since" => since, "details" => {"step" => "plan", "attempt" => 1, "round" => 1}}
+
+      Workspace::WorkflowTransitions::REVIEW_STOPS.each do |code|
+        it "sends one failed alert for #{code}" do
+          pass_through(at_cursor(nil), at_cursor(review(code)), at_cursor(review(code)))
+
+          expect(sent.map { |env| env.values_at("WORKSPACE_ALERT_EVENT", "WORKSPACE_ALERT_STEP", "WORKSPACE_ALERT_REASON", "WORKSPACE_ALERT_TEXT") })
+            .to eq([["failed", "plan", code, "app: workflow run wr_1 was stopped by its review (#{code}) at plan"]])
+          expect(lines.map { |line| line[:data].values_at("kind", "since", "dedupe_key") }).to eq([["failed", first, "wr_1/plan/#{code}"]])
+        end
+
+        %w[budget_spent run_timed_out failed_check waiting_agent_input].each do |after|
+          it "sends one more alert when #{code} turns into #{after}" do
+            pass_through(at_cursor(review(code)), at_cursor((after == "waiting_agent_input") ? question(later) : failure(after)))
+
+            expect(sent_reasons).to eq([after])
+            expect(line_reasons).to eq([after])
+          end
+        end
+      end
+
+      # A sibling can't take `review:` yet, so no run stores this; the mark is the same rule for both.
+      it "marks a sibling's review stop by the same rule" do
+        pass_through(at_sibling(nil), at_sibling(review("review_incomplete")), at_sibling(failure("budget_spent")))
+
+        expect(sent.map { |env| env.values_at("WORKSPACE_ALERT_STEP", "WORKSPACE_ALERT_REASON") }).to eq([%w[b review_incomplete], %w[b budget_spent]])
+      end
+
+      it "sends a later stop of the same review" do
+        pass_through(at_cursor(review("review_incomplete")), at_cursor(review("review_incomplete", later)))
+
+        expect(sent_reasons).to eq(%w[review_incomplete])
+      end
+    end
+
+    describe "a step whose line nothing will type again" do
+      def undelivered(error = "not_delivered", since: first)
+        {"code" => "waiting_you", "since" => since, "details" => {"kind" => "dispatch", "step" => "plan", "error" => error}}
+      end
+
+      def attempted(reason, count, **extra)
+        plain("state" => "waiting", "steps" => {"plan" => {"state" => "waiting", "attempts" => Array.new(count) { |i| {"n" => i + 1} }, "reason" => reason}.compact}, **extra)
+      end
+
+      def both(a, b, **extra)
+        run = at_sibling(b, **extra.slice(:current))
+        run["steps"]["a"]["reason"] = a if a
+        run.merge(extra.except(:current).transform_keys(&:to_s))
+      end
+
+      it "sends one stalled alert with the delivery's error code, and writes one line" do
+        pass_through(attempted(nil, 1), attempted(undelivered, 1), attempted(undelivered, 1))
+
+        expect(sent.size).to eq(1)
+        expect(sent.first).to include("WORKSPACE_ALERT_EVENT" => "stalled", "WORKSPACE_ALERT_STEP" => "plan", "WORKSPACE_ALERT_REASON" => "not_delivered",
+          "WORKSPACE_ALERT_CAUSE" => "not_delivered", "WORKSPACE_ALERT_TEXT" => "app: workflow run wr_1 could not be given its next instructions (not_delivered) at plan")
+        expect(lines.map { |line| line[:data].slice("kind", "step", "reason", "attempt", "since", "dedupe_key") }).to eq([
+          {"kind" => "stalled", "step" => "plan", "reason" => "not_delivered", "attempt" => 1, "since" => first, "dedupe_key" => "wr_1/plan/stalled:not_delivered"}
+        ])
+      end
+
+      it "is silent when the code changes on the same attempt, and sends a new attempt's" do
+        pass_through(attempted(undelivered, 1), attempted(undelivered("no_such_pane", since: later), 1))
+        expect(sent).to be_empty
+
+        pass_through(attempted(undelivered, 1), attempted(undelivered, 2))
+        expect(sent.size).to eq(1)
+      end
+
+      it "stays one alert when a person's parked resume of the line fails too" do
+        parked = {"id" => "p1", "expires_at" => "2026-12-05T11:00:00Z", "retries" => 0}
+        pass_through(attempted(nil, 1), attempted(undelivered, 1), attempted(undelivered, 1, "parked" => parked), attempted(undelivered("parked_timeout", since: later), 1))
+
+        expect(sent.map { |env| env["WORKSPACE_ALERT_REASON"] }).to eq(%w[not_delivered])
+      end
+
+      it "sends one for a step with no attempt" do
+        pass_through(attempted(nil, 0), attempted(undelivered, 0), attempted(undelivered, 0))
+
+        expect(sent.size).to eq(1)
+        expect(lines.first[:data]["attempt"]).to be_nil
+      end
+
+      it "sends one for each of two siblings, and none again as the cursor moves" do
+        pass_through(both(nil, nil), both(undelivered, undelivered("no_such_pane")), both(undelivered, undelivered("no_such_pane"), current: "b"))
+
+        expect(sent.map { |env| env.values_at("WORKSPACE_ALERT_STEP", "WORKSPACE_ALERT_CAUSE") }).to contain_exactly(%w[a not_delivered], %w[b no_such_pane])
+        expect(lines.size).to eq(2)
+      end
+
+      it "sends a sibling's line once while the cursor's own is parked to be typed again and then is not" do
+        again = {"id" => "p1", "expires_at" => "2026-12-05T11:00:00Z", "retries" => 1}
+        pass_through(both(nil, nil), both(nil, undelivered), both(undelivered("no_such_pane"), undelivered, parked: again), both(nil, undelivered))
+
+        expect(sent.map { |env| env["WORKSPACE_ALERT_STEP"] }).to eq(%w[b])
+      end
+
+      it "leaves out the sweep's own mark for a line it begins to type again" do
+        waiting = {"code" => "waiting_lock", "since" => first, "details" => {"step" => "plan"}}
+        pass_through(attempted(nil, 1), attempted(waiting, 1, "sweep" => {"step" => "plan", "attempt" => 1, "stalled" => {"undelivered" => first}}))
+
+        expect(sent).to be_empty
+        expect(lines).to be_empty
+      end
+
+      it "keeps the causes of a sweep stall and an undelivered line apart" do
+        stalled = attempted(undelivered, 1, "sweep" => {"step" => "plan", "attempt" => 1, "stalled" => {"pane_gone" => later, "agent_gone" => later}})
+        pass_through(attempted(nil, 1), stalled)
+
+        expect(sent.map { |env| env["WORKSPACE_ALERT_CAUSE"] }).to eq(["pane_gone,agent_gone", "not_delivered"])
+        expect(lines.map { |line| line[:data].values_at("since", "dedupe_key") }).to eq([
+          [later, "wr_1/plan/stalled:pane_gone"], [later, "wr_1/plan/stalled:agent_gone"], [first, "wr_1/plan/stalled:not_delivered"]
+        ])
+      end
+
+      it "sends it when the marks before the change could not be read" do
+        alerts.fire({gate: nil, failed: nil, stalled: [], finished: false}, attempted(undelivered, 1))
+
+        expect(sent.size).to eq(1)
+      end
+    end
+
     it "leaves max nil when nothing caps attempts" do
       alerts.fire(alerts.marks(plain), plain("state" => "completed"))
 

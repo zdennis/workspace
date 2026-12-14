@@ -119,6 +119,19 @@ RSpec.describe Workspace::Doctor, "workflow runs" do
       end
     end
 
+    it "has the workflow-alerts row in doctor --json, warning until both keys are set" do
+      out = StringIO.new
+      cli = Workspace.build_cli(output: out, error_output: StringIO.new, input: StringIO.new, env: {})
+      begin
+        cli.run(%w[doctor --json])
+      rescue SystemExit
+        nil
+      end
+      check = JSON.parse(out.string)["checks"].find { |c| c["id"] == "workflow-alerts" }
+
+      expect(check).to include("status" => "warn", "fix_command" => a_string_including("alerts.notify", "&&", "alerts.workflow gate,failed,stalled"))
+    end
+
     it "reports a run whose checkout is gone and a leaked lock, and writes nothing under the state directory" do
       config = Workspace::Config.new
       FileUtils.mkdir_p([config.workflow_runs_dir, File.join(config.lock_dir, "app-abc")])

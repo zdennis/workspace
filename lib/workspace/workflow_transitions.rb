@@ -875,6 +875,31 @@ module Workspace
       nil
     end
 
+    # The error code of a step's line that could not be typed and that nothing will type again: its reason is
+    # `waiting_you` or `pane_gone` with kind `dispatch`, and {.redelivery} answers nothing for it. An exhausted retry is
+    # nil too, since the sweep records that stall itself (`redelivery_exhausted`). A person's parked resume does not
+    # change the answer: nothing has retried the line yet. A park {WorkflowDispatch} made to try the line again
+    # (`retries` above 0) does, for the cursor's step only: `parked` is the run's, names no step, and waits for the cursor's.
+    #
+    # @param run [Hash{String=>Object}] a stored run
+    # @param now [Time]
+    # @param step [String, nil] the step whose line is read: the cursor's, or a fan_out sibling
+    # @return [String, nil] the code (the reason's own when the failure stored none); nil when there is no such line, for
+    #   a run that was only created (`not_started`), and for a run that can't be read
+    def self.undelivered(run, now, step: run["current"])
+      view = at_step(run, step)
+      reason = slot(view, "reason")
+      return nil unless reason.is_a?(Hash) && %w[waiting_you pane_gone].include?(reason["code"])
+      details = reason["details"]
+      return nil unless details.is_a?(Hash) && details["kind"] == "dispatch" && details["error"] != "not_started"
+      parked = run["parked"]
+      return nil if step == run["current"] && parked.is_a?(Hash) && parked["retries"].to_i.positive?
+      return nil if redelivery(view.except("parked"), now)
+      details["error"].to_s.empty? ? reason["code"] : details["error"].to_s
+    rescue ArgumentError, TypeError, NoMethodError
+      nil
+    end
+
     # Seconds an undelivered step line waits before retry +retries+ + 1: {PANE_BUSY_FIRST_BACKOFF} for the first
     # retry of a `pane_busy` refusal, else {REDELIVER_BACKOFF}'s entry.
     def self.redeliver_backoff(retries, code)

@@ -58,6 +58,21 @@ module Workspace
       }
     end
 
+    # Which of the keys a workflow alert needs no layer sets. Reads only whether a key is stored, never its value.
+    #
+    # @param workspace [String] the workspace to read, resolved to its parent project as {#for_workspace} does;
+    #   "" (or nil) reads the global layer alone
+    # @return [Array<String>] `alerts.notify` and `alerts.workflow`, in that order, whichever is unset
+    # @raise [Workspace::ConfigParseError] if a config file the read needs, the global one included, can't be parsed
+    def unset_keys(workspace)
+      view = if workspace.to_s.empty?
+        @config_resolver.view(workspace: "", upto: "global", strict_global: true)
+      else
+        view_for(workspace, strict_global: true)
+      end
+      %w[alerts.notify alerts.workflow].reject { |key| view.set?(key) }
+    end
+
     private
 
     # Every stored `alerts.*` value, or {} when a config file can't be parsed.
@@ -79,8 +94,8 @@ module Workspace
       nil
     end
 
-    def view_for(workspace)
-      @config_resolver.view(workspace: workspace, project: resolved_project(workspace))
+    def view_for(workspace, strict_global: false)
+      @config_resolver.view(workspace: workspace, project: resolved_project(workspace), strict_global: strict_global)
     end
 
     def setting(alerts, workspace, key)

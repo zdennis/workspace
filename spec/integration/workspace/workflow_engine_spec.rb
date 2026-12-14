@@ -603,6 +603,111 @@ RSpec.describe Workspace::WorkflowEngine do
       expect(free).to eq(true)
     end
 
+    describe "a turn that ends asking for a person" do
+      let(:ask_path) { File.join(@dir, "asks.json") }
+      let(:ask_store) { Workspace::AskStore.new(path: ask_path, error_output: StringIO.new) }
+      let(:ask_notices) { [] }
+      let(:ask_command) do
+        notices = ask_notices
+        notifier = Class.new do
+          define_method(:notify) { |env| notices << env }
+          define_method(:wait) {}
+        end
+        Workspace::Commands::Ask.new(config: instance_double(Workspace::Config, ask_state_path: ask_path),
+          project_detector: instance_double(Workspace::ProjectDetector, detect: "app.worktree-x"), alert_config: alert_config,
+          notifier_factory: ->(_command) { notifier.new }, env: {"TMUX_PANE" => "%5"}, output: StringIO.new, error_output: StringIO.new)
+      end
+      let(:alerts) { Workspace::WorkflowAlerts.new(alert_config: alert_config, spawner: spawner, error_output: error_stream, event_log: event_log, clock: -> { now.first }) }
+      let(:plan_flow) { definition("steps:\n  plan:\n    prompt: Plan.\n    produces: [plan.md]\n    on_fail: stop\n") }
+      subject(:engine) { build_engine(alerts: alerts, ask_for: ->(_workspace) { ask_store }) }
+
+      # AskStore stamps asks with Time.now, which has to agree with the engine's clock.
+      before do
+        allow(Time).to receive(:now) { now.first }
+        start(plan_flow, inputs: {})
+      end
+
+      # A turn that begins a minute on and ends a minute after that, with +line+ as its status line; the block runs in the turn.
+      def turn(line = nil)
+        now[0] += 60
+        started = now.first
+        yield if block_given?
+        now[0] += 60
+        transcript = File.join(@dir, "session.jsonl")
+        File.write(transcript, JSON.generate(type: "assistant", message: {role: "assistant", content: [{type: "text", text: "Turn over.\n#{line}"}]}) + "\n")
+        engine.turn_ended("wr_1", actor: "agent", pane: "%5", turn_started: started, transcript_path: transcript)
+      end
+
+      def agent_asks = ask_command.call(question: "which database?", default: "postgres", working_dir: worktree)
+
+      def notices = ask_notices.size + sent.size
+
+      def attempt = stored_run(store, "wr_1")["steps"]["plan"]["attempts"].last
+
+      def alert_lines = events.filter_map { |type, _project, data| data.values_at("kind", "reason") if type == "workflow_alert" }
+
+      it "tells the person once when the agent is stuck, with no ask recorded" do
+        turn("WORKFLOW_STATUS: stuck — no access")
+
+        expect(notices).to eq(1)
+        expect(ask_store.list).to be_empty
+        expect(alert_lines).to eq([%w[failed waiting_agent_input]])
+      end
+
+      it "tells the person once, through the alert, when the engine recorded the question" do
+        turn("WORKFLOW_STATUS: needs_input — which database?")
+
+        expect(attempt["asked_input"]).to be(true)
+        expect(ask_store.list.size).to eq(1)
+        expect(sent.map { |env| env["WORKSPACE_ALERT_REASON"] }).to eq(%w[waiting_agent_input])
+        expect(notices).to eq(1)
+      end
+
+      it "tells the person once, through the ask, when the agent ran workspace ask itself" do
+        turn("WORKFLOW_STATUS: needs_input — which database?") { agent_asks }
+
+        expect(ask_notices.size).to eq(1)
+        expect(notices).to eq(1)
+        expect(alert_lines).to eq([%w[failed waiting_agent_input]])
+      end
+
+      it "tells of a second question in the same attempt, though the first was the agent's own ask" do
+        turn("WORKFLOW_STATUS: needs_input — which database?") { agent_asks }
+        turn("WORKFLOW_STATUS: needs_input — which schema?")
+
+        expect(stored_run(store, "wr_1")["steps"]["plan"]["attempts"].size).to eq(1)
+        expect(sent.size).to eq(1)
+        expect(alert_lines.size).to eq(2)
+      end
+
+      it "tells of a turn that then ends with the step's file missing, in the same attempt" do
+        turn("WORKFLOW_STATUS: needs_input — which database?")
+        turn
+
+        expect(attempt["n"]).to eq(1)
+        expect(sent.map { |env| env["WORKSPACE_ALERT_REASON"] }).to eq(%w[waiting_agent_input turn_ended_incomplete])
+        expect(alert_lines).to eq([%w[failed waiting_agent_input], %w[failed turn_ended_incomplete]])
+      end
+
+      it "tells of that missing file through the alert when the question was the agent's own ask" do
+        turn("WORKFLOW_STATUS: needs_input — which database?") { agent_asks }
+        turn
+
+        expect(ask_notices.size).to eq(1)
+        expect(sent.map { |env| env["WORKSPACE_ALERT_REASON"] }).to eq(%w[turn_ended_incomplete])
+        expect(alert_lines).to eq([%w[failed waiting_agent_input], %w[failed turn_ended_incomplete]])
+      end
+
+      it "tells of a failure the agent then reports under on_fail: stop, in the same attempt" do
+        turn("WORKFLOW_STATUS: needs_input — which database?")
+        turn { engine.report("wr_1", actor: "agent", status: "fail", summary: "cannot plan") }
+
+        expect(attempt["n"]).to eq(1)
+        expect(sent.map { |env| env["WORKSPACE_ALERT_REASON"] }).to eq(%w[waiting_agent_input failed_check])
+        expect(alert_lines).to eq([%w[failed waiting_agent_input], %w[failed failed_check]])
+      end
+    end
+
     it "keeps working for a run stored before the setting, with no sweep marks" do
       start
       edit_run(store, "wr_1") { |run| run.delete("sweep") }
@@ -1740,6 +1845,54 @@ RSpec.describe Workspace::WorkflowEngine do
       expect(run["steps"]["plan"]).to include("state" => "waiting")
       expect(run["steps"]["plan"]["attempts"].last).to include("outcome" => "not_delivered").and(satisfy { |attempt| !attempt.key?("delivery") })
       expect(history.last(2)).to eq(%w[step_dispatching step_dispatched])
+    end
+
+    describe "alerts" do
+      let(:sent) { [] }
+      subject(:engine) do
+        config = instance_double(Workspace::AlertConfig, for_workspace: {notify: "notify-me", workflow: %w[gate failed stalled finished]})
+        build_engine(alerts: Workspace::WorkflowAlerts.new(alert_config: config, spawner: ->(_argv, env, _log) { sent << env }, clock: -> { now.first }))
+      end
+
+      it "sends one for a line nothing will type again, and none for a later tick" do
+        panes.kick_result = {ok: false, code: "not_delivered", message: "the agent did not take it"}
+        start
+        alerted = -> { sent.map { |env| env.values_at("WORKSPACE_ALERT_EVENT", "WORKSPACE_ALERT_STEP", "WORKSPACE_ALERT_REASON") } }
+        expect(alerted.call).to eq([%w[stalled plan not_delivered]])
+
+        2.times do
+          now[0] += 3600
+          engine.tick("wr_1", actor: "daemon")
+        end
+
+        expect(alerted.call).to eq([%w[stalled plan not_delivered]])
+      end
+
+      # The second follows a person's own resume, so it is news: the first said only that the retries ran out.
+      it "sends a second for a parked resume that times out after the retries ran out" do
+        panes.kick_result = {ok: false, code: "pane_busy", message: "busy"}
+        start(definition("redeliver: 1\nsteps:\n  plan:\n    prompt: Plan.\n"), inputs: {})
+        now[0] += 3600
+        engine.redeliver("wr_1", actor: "sweep", step: "plan", attempt: 1)
+        engine.note_stall("wr_1", actor: "sweep", step: "plan", attempt: 2, cause: "redelivery_exhausted")
+        expect(sent.map { |env| env["WORKSPACE_ALERT_CAUSE"] }).to eq(%w[redelivery_exhausted])
+
+        parked = engine.park("wr_1", actor: "person")["parked"]
+        engine.park_failed("wr_1", parked["id"], code: "parked_timeout", message: "the turn did not end", actor: "daemon")
+
+        expect(sent.map { |env| env["WORKSPACE_ALERT_CAUSE"] }).to eq(%w[redelivery_exhausted parked_timeout])
+      end
+
+      it "sends none for a busy pane's line, nor when the sweep types it again" do
+        panes.kick_result = {ok: false, code: "pane_busy", message: "busy"}
+        start
+        panes.kick_result = {ok: true}
+        now[0] += 3600
+        expect(engine.redeliver("wr_1", actor: "sweep", step: "plan", attempt: 1)).to eq(:redelivered)
+
+        expect(stored_run(store, "wr_1")["steps"]["plan"]["attempts"].size).to eq(2)
+        expect(sent).to be_empty
+      end
     end
 
     it "records the daemon's answer once, with whether the line landed" do
@@ -6828,6 +6981,97 @@ steps:
       expect(plan).not_to have_key("review")
       expect(plan["attempts"].map { |each| each["outcome"] }).to eq(["checks_passed", nil])
       expect(closed).to eq([["wr_1", {"workspace" => "app.worktree-x", "step" => "plan", "round" => 1, "pane" => "%9"}]])
+    end
+
+    describe "alerts" do
+      let(:sent) { [] }
+      let(:alerts) do
+        config = instance_double(Workspace::AlertConfig, for_workspace: {notify: "notify-me", workflow: %w[gate failed stalled finished]})
+        Workspace::WorkflowAlerts.new(alert_config: config, spawner: ->(_argv, env, _log) { sent << env }, event_log: event_log, clock: -> { now.first })
+      end
+
+      def alerting_engine(outcome, **overrides)
+        build_engine(review_round: round_runner, alerts: alerts,
+          review_tally: RecordingReviewTally.new(outcome: outcome, reviews: [{"reviewer" => "skeptic", "verdict" => outcome.to_s}]), **overrides)
+      end
+
+      def tokens(count) = {"input_tokens" => count, "output_tokens" => 0}
+
+      def end_round(engine)
+        now[0] += 60
+        engine.turn_ended("wr_1", actor: "agent", pane: "%9")
+      end
+
+      def reasons = sent.map { |env| env["WORKSPACE_ALERT_REASON"] }
+
+      it "sends one alert when a rejected round stops the run with its rounds used" do
+        engine = alerting_engine(:rejected)
+        start_reviewed(engine, reviewed_yaml.sub("review: [skeptic]", "review: {from: [skeptic], max_rounds: 1}"))
+
+        expect(end_round(engine)["reason"]["code"]).to eq("review_rejected")
+        engine.tick("wr_1", actor: "daemon")
+
+        expect(sent.map { |env| env.values_at("WORKSPACE_ALERT_EVENT", "WORKSPACE_ALERT_STEP", "WORKSPACE_ALERT_REASON") }).to eq([%w[failed plan review_rejected]])
+        expect(sent.first["WORKSPACE_ALERT_TEXT"]).to include("was stopped by its review (review_rejected) at plan")
+        expect(events.count { |type, _project, _data| type == "workflow_alert" }).to eq(1)
+      end
+
+      it "sends nothing for a rejected round that is tried again" do
+        engine = alerting_engine(:rejected)
+        start_reviewed(engine)
+
+        expect(end_round(engine)["steps"]["plan"]["attempts"].size).to eq(2)
+        expect(sent).to be_empty
+        expect(events.map(&:first)).not_to include("workflow_alert")
+      end
+
+      it "sends nothing more for a resume the token budget refuses, and alerts again when the round it then starts stops too" do
+        record = UsageAttemptRecord.new(default: tokens(600), round_usage: tokens(600), guard: guard, clock: -> { now.first })
+        engine = alerting_engine(:incomplete, attempt_record: record)
+        start_reviewed(engine, "redeliver: 0\nbudget: {tokens: 1000}\n#{reviewed_yaml}")
+        expect(end_round(engine)["reason"]["code"]).to eq("review_incomplete")
+
+        expect { engine.resume("wr_1", actor: "person") }.to raise_error(Workspace::Error) { |error| expect(error.code).to eq("budget_spent") }
+        expect(stored_run(store, "wr_1")["reason"]["code"]).to eq("review_incomplete")
+        expect(reasons).to eq(%w[review_incomplete])
+
+        engine.resume("wr_1", actor: "person", extra_tokens: 1000)
+        expect(reasons).to eq(%w[review_incomplete])
+        end_round(engine)
+
+        expect(reasons).to eq(%w[review_incomplete review_incomplete])
+      end
+
+      it "sends both stops when the round a resume starts is refused in the same change" do
+        refused = [nil, {code: "review_tampered", problem: "the round's directory was there before it began"}]
+        tally = RecordingReviewTally.new(outcome: :incomplete)
+        allow(tally).to receive(:open_round) { refused.shift }
+        engine = alerting_engine(:incomplete, review_tally: tally)
+        start_reviewed(engine, "redeliver: 0\n#{reviewed_yaml}")
+        end_round(engine)
+
+        expect(engine.resume("wr_1", actor: "person")["reason"]["code"]).to eq("review_tampered")
+        expect(reasons).to eq(%w[review_incomplete review_tampered])
+      end
+
+      it "sends budget_spent when the review a person resumed goes on to spend the token budget" do
+        outcomes = %i[incomplete rejected]
+        tally = RecordingReviewTally.new
+        allow(tally).to receive(:call) { {outcome: outcomes.shift, reviews: []} }
+        record = UsageAttemptRecord.new(default: tokens(600), guard: guard, clock: -> { now.first })
+        engine = alerting_engine(:incomplete, attempt_record: record, review_tally: tally)
+        start_reviewed(engine, "redeliver: 0\nbudget: {tokens: 1000}\n#{reviewed_yaml}")
+        end_round(engine)
+        engine.resume("wr_1", actor: "person")
+        expect(end_round(engine)["steps"]["plan"]["attempts"].size).to eq(2)
+
+        now[0] += 60
+        artifact("plan.md")
+        run = engine.turn_ended("wr_1", actor: "agent", pane: "%5")
+
+        expect(run["budget_hold"]).to eq("review_round" => 3)
+        expect(reasons).to eq(%w[review_incomplete budget_spent])
+      end
     end
 
     describe "a round start past the token budget or the run's timeout" do
