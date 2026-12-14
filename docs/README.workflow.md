@@ -255,8 +255,8 @@ wr_2612...gh  rpiv  api.fix-auth  running  step implement (attempt 1), running
 - **A running step, or a parked resume.** `current.stuck` is `code` `stalled` and `cause` `turn_stuck`, with `since`, `pane`, `turn_stuck_state` and `actions`. Another open stall the sweep noted, such as `agent_gone`, is named before a hang that is only on the record. The step does not get the `idle` flag, even when the pane reads `done` or `idle`.
 - **A step whose line was not typed, or may have been lost.** The reason keeps its code, `kind` and `error`, whatever the error is. Its `details` gain `turn_stuck` (`true`), `turn_stuck_since` and `turn_stuck_state`, and the text leads with the hang: the step's line was not typed (`dispatch`) or may not have arrived (`delivery`). The stored failure follows.
 - `turn_stuck_state` is `hung` while the daemon marks the pane. It is `standing` when only the run's record says so, as after a daemon restart: the text then says the hang was recorded at that time, and that the daemon has no current reading of the pane and may have restarted.
-- The `actions` are `focus`, `workflow resume` and `workflow cancel`, in that order. Escape may not free the agent; if it doesn't, stop it. A resume before that does not help: for a step whose line was not typed it is refused again and uses up an attempt, and for a running step a plain resume types nothing. When the pane reads `done` or `idle` that resume takes the turn as finished and decides the step, so a step with no `produces` can pass unfinished.
-- **A parked resume** has only `focus` and `workflow cancel` while the park lasts, since a plain resume can take its place and drop its `--from` and note. If Escape works, the agent daemon carries the parked resume out by itself once the turn is over and the input box is empty. If you stop the agent and only a shell is left in the pane, the parked resume ends without being carried out, and you have to give it again. Past its limit a park reads as a step whose line was not typed.
+- The `actions` are `focus`, `workflow resume` and `workflow cancel`, in that order. A resume doesn't help until the agent is free (see [What a resume can and can't do](#what-a-resume-can-and-cant-do)).
+- **A parked resume** has only `focus` and `workflow cancel` while the park lasts. If Escape works, the agent daemon carries the parked resume out by itself once the turn is over and the input box is empty. If you stop the agent and only a shell is left in the pane, the parked resume ends without being carried out, and you have to give it again. Past its limit a park reads as a step whose line was not typed.
 
 Nothing is said of a hang while the pane waits on a person, since Escape there would answer the question, nor in a pane tmux no longer has.
 
@@ -1554,11 +1554,36 @@ For a step that reads `running` (or, for the delivery row, waits on an undeliver
 A step's pane also counts as waiting when it shows a screen no hook reports: Claude Code's folder-trust and MCP-server-trust screens, and Codex's sign-in, folder-trust and approval screens. These are screen waits (wait key `screen`) and `workflows.permission_wait_limit` applies to them like a permission dialog. Claude Code's login screen is not recognised, because it could not be captured; if it blocks a step, only a step `timeout:` catches it.
 
 Before it takes a row, the sweep closes any stall it recorded earlier in the same attempt whose cause has cleared (see [Active time](#active-time)): the pane is alive again (`step_recovered` action `pane_back`), the pane's row is present and no longer shows a shell (`agent_back`), or the row is present with its `turn_failed` flag cleared (`turn_recovered`). `pane_gone` closes as soon as the bound pane is alive again, with no daemon needed. `agent_gone` and `turn_failed` need the daemon's pane row: a missing row, a down daemon, a shell still shown or a flag still set closes nothing. `--dry-run` writes nothing. The pass then goes on as usual, so the same pass can still time the step out. The step's, run's and round's timeouts, `on_timeout` and `timeout_action` all read active time, so none of them fires for time the machine was off or a stall was open. The same holds for the review rows below and for the check that a pressed agent answered: downtime does not count against its time to answer. The `stall` idle time is the pane's own idle reading and is not cut.
+
 #### A hung turn
 
-An agent's turn can hang with its spinner still moving. The agent daemon marks such a pane `turn_stuck` (see [`sessions`](README.sessions.md)), and the sweep records the hang on the run. By default it types and presses nothing for it: try Escape in the pane; if the agent doesn't answer, stop it. Resume only after that, since the pane takes no new line while the hung agent holds it. `workflows.turn_stuck` can have it press Escape once instead (see [Pressing Escape for a hung turn](#pressing-escape-for-a-hung-turn)).
+An agent's turn can hang with its spinner still moving. The pane then reads as working, it takes no new line, and waiting doesn't help. The agent daemon marks such a pane `turn_stuck`, and the sweep records the hang on the run and alerts. By default nothing is typed or pressed for it: try Escape in the pane; if the agent doesn't answer, stop it. Resume only after that.
 
-A hang belongs to the pane, not to the attempt. The run file keeps it as `hung_panes`, by pane id, with `since` (when the daemon marked the turn), `last_event_at`, `step` and `attempt`. A resume, `--from`, a retry or a new attempt leaves it there. Only proof from the daemon that is later than `since` removes it (`unstuck_at` in `sessions --json`: a hook event, a screen that stays still, a finished screen, or an agent that left the pane). A daemon that was just restarted has no proof yet, so the hang stands until it does. `hung_panes` is absent from a run that has no recorded hang.
+An agent that ignores Escape has to be ended from outside: find its process on the pane's terminal (`tmux display-message -p -t %5 '#{pane_tty}'`, then `ps -t` with that terminal) and `kill` it. Once the agent of a running step is gone, workspace restarts the step by itself after a minute by default (see [Automatic restarts](#automatic-restarts)), so look at `workflow status` before you resume.
+
+| Setting | Effect |
+|---------|--------|
+| `workflows.turn_stuck_after` | How long a turn may be silent before its pane is marked (default `30m`; `off` turns detection off) |
+| `workflows.turn_stuck` | `ask` (default) only records and alerts. `interrupt` also presses Escape once for each attempt (see [Pressing Escape for a hung turn](#pressing-escape-for-a-hung-turn)) |
+
+##### What counts as a hung turn
+
+A Claude Code pane whose screen has shown a moving spinner for `workflows.turn_stuck_after`, with no hook event and nothing open that explains the silence: no tool, sub-agent, permission dialog or question, and no child process the agent started during the turn. An MCP server older than the turn doesn't count as one. It doesn't matter whether the turn's `Stop` came first: a `/clear` that hangs between two steps is marked too, even when the pane reads `done`. [Hung-turn fields](README.sessions.md#hung-turn-fields) has the exact rules for what pauses the count and what proves that a turn is not hung.
+
+A long thinking turn with no tool calls looks the same: a spinner, no events and no child. Only the limit tells the two apart, so it is far above any healthy silence measured:
+
+| Source | Sample | Silence |
+|--------|--------|---------|
+| Hook event logs: gaps inside an open turn that end in a tool call or a permission request | 41,109 gaps, 508 panes, 2026-10-19 to 12-14 | 99.9% under 1.7 minutes; one over 10 minutes (1.1 hours), probably a finished turn, which shows no spinner |
+| Claude Code transcripts: the wait before each reply of the main agent, tool time left out | 61,476 gaps, 2,309 files, 2026-05-10 to 12-14 | 99.9% under 58 seconds; the longest 3.6 minutes |
+
+The numbers come from one person's machine, and the event logs have no lines from 11-25 to 12-05. A turn that hung or was interrupted while thinking leaves no reply, so it isn't in the second row. Keep that in mind before you set a lower limit.
+
+30 minutes is about eight times the longest wait for a reply. If a healthy turn is marked anyway, `ask` costs one alert, and the turn's next event clears the mark.
+
+##### What the sweep does for a hung turn
+
+A hang belongs to the pane, not to the attempt. The run file keeps it as `hung_panes`, by pane id, with `since` (when the daemon marked the turn), `last_event_at`, `step` and `attempt`. A resume, `--from`, a retry or a new attempt leaves it there. Only proof from the daemon that is later than `since` removes it (`unstuck_at` in `sessions --json`). A daemon that was just restarted has no proof yet, so the hang stands until it does. `hung_panes` is absent from a run that has no recorded hang.
 
 The sweep looks at the pane a step waits on: the pane of a running step, the pane a step's line could not be typed into (whatever the error, and whether or not a retry is left), and the pane a parked resume waits for.
 
@@ -1566,9 +1591,17 @@ The sweep looks at the pane a step waits on: the pane of a running step, the pan
 - While the hang only stands on the record, the row says so (`already_recorded`) and nothing is written or sent.
 - Once the daemon has later proof, the sweep removes the record and writes one `step_recovered` with action `unstuck` (`pane`, `since`). The step is then decided, or its line typed again, as usual.
 
-A running step in a hung pane is not decided, even when the pane reads `done` or `idle`, as it does when a `/clear` hangs after a turn's end. Its clocks keep running and its limits still apply: a pane that reads `working` is pressed for a due `on_timeout`, `timeout_action` or budget as below, and with `on_timeout: fail` a pane that reads anything else is failed with no press.
+A running step in a hung pane is not decided, even when the pane reads `done` or `idle`. Its clocks keep running and its limits still apply: a pane that reads `working` is pressed for a due `on_timeout`, `timeout_action` or budget as below, and with `on_timeout: fail` a pane that reads anything else is failed with no press.
 
-You can resume at any time. While the pane is still hung the line is refused, which uses up an attempt, and the hang stays on the record. In `workflow sweep --json` the `next_actions` for a hung step are `focus` (the pane), `workflow resume` and `workflow cancel`; a parked resume has no `workflow resume` there (see [A hung turn in status](#a-hung-turn-in-status)).
+In `workflow sweep --json` the `next_actions` for a hung step are the `actions` of [`workflow status`](#a-hung-turn-in-status).
+
+##### What a resume can and can't do
+
+A resume doesn't free a hung agent, and it is not refused either, since you may have pressed Escape a moment before the daemon could see that it worked. What it does while the agent is still hung:
+
+- **A step whose line was not typed, or any step with `--from`.** The line is refused again, which uses up an attempt. The hang stays on the record. The new attempt gets its own alert and, with `interrupt`, its own press, but only while the daemon marks the pane, not while the hang only stands on the record.
+- **A running step, with a plain resume.** Nothing is typed. When the pane reads `done` or `idle`, the resume takes the turn as finished and decides the step, so a step with no `produces` can pass unfinished.
+- **A parked resume** waits. A plain resume would take its place and drop its `--from` and note.
 
 ##### Pressing Escape for a hung turn
 
@@ -1587,6 +1620,29 @@ The sweep asks once for each attempt, for a running step, a step whose line coul
 When the press works, the daemon gets proof and the hang is cleared. A line that could not be typed is then typed again by the usual retry. A running step is decided with cause `interrupted`: its files and checks say whether it passed. **A step with no `produces` goes straight to its checks, so it can pass with its work unfinished.** The other interrupts do the same. Give such a step a `produces` or a check before you set `interrupt`.
 
 A [work queue](README.work-queue.md) waits two sweeps (10 minutes) before it holds on a hung step, with `ask` too. The alert has gone out by then.
+
+##### Known gaps of hung-turn detection
+
+A hang that gets no mark, or a late one:
+
+- **The daemon restarts before the hang is on a run.** The new daemon marks a pane only after a hook event from it, and a hung agent sends none.
+- **The daemon restarts in mid-turn.** It can't tell which of the agent's child processes are older than the turn, so a turn that hangs later gets no mark while the agent has any child but `caffeinate`, an MCP server included. That lasts until a `Stop` or a session event.
+- **An MCP server that started after the turn's first prompt**, as when an agent is launched with a prompt, counts as a child of that whole turn and pauses the count.
+- **Another tool's hook that never ends** is a live child process, and **a tool whose end event was lost** still counts as open. Both pause the count.
+- **An input box that is not on screen** pauses the count for as long as it is missing.
+- **Agents other than Claude Code** are never marked.
+
+A mark or a record that is wrong, or stays too long:
+
+- **A wait to retry an API call** normally counts as proof that the turn isn't hung. One that Claude Code draws in a form the screen rules don't know reads as a running turn, so it counts towards the limit.
+- **Turning detection off, or raising the limit,** takes the mark off a pane but leaves a recorded hang on its run until there is proof. With `off` the daemon no longer looks for a finished turn on a moving screen, so the proof has to be a hook event, a screen that stays still or an agent that left the pane.
+
+Telling and acting:
+
+- **One alert for each attempt and pane.** A second hang there is recorded and shown, with no alert.
+- **With `interrupt`, a step with no `produces` and no check can pass unfinished**, as above.
+- **The daemon checks the run before it presses, not the step.** A press asked for just before a `resume --from` in the same pane can still go out. It counts for the old attempt, so the new one can get its own press soon after.
+- **A hook guard can lose a deny.** Workspace's own hooks end themselves after 20 seconds, so that they can't hang a turn (see [`session-event`](README.session-event.md#time-limits)). A deny that a guard decides in the last seconds of those 20 can be lost, and the tool call then goes ahead.
 
 #### Automatic restarts
 
