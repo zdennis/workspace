@@ -36,7 +36,7 @@ The first rule that holds wins.
 | `state` | When | `waiting_on` |
 | --- | --- | --- |
 | `done` | every spine stage `completed` or `skipped`, or the plan is `done` with no active run (a `completed` run does not count as active), **and** the branch's commits are on the default branch | `nothing` |
-| `stuck` | the agent's turn in the pane the run's step waits on [looks hung](README.workflow.md#a-hung-turn-in-status), whatever the turn or the run's reason reads; `next.action` is `focus` on that pane | `person` |
+| `stuck` | the agent's turn in the pane the run's step waits on [looks hung](README.workflow.md#a-hung-turn-in-status), whatever the turn or the run's reason reads (a `turn_ended_incomplete` that shows comes first and reads `waiting`); `next.action` is `focus` on that pane | `person` |
 | `waiting` | run reason `waiting_you`, `failed_check`, `turn_ended_incomplete` (that one only while the turn is not `working` and after its first 10 seconds) or `waiting_agent_input`; plan `waiting`; the turn's pane `waiting` | `person` |
 | `waiting_lock` | run reason `waiting_lock` | `lock` |
 | `working` | the turn is `working`, the plan is `working`, or the run holds a step for background tasks (flag `background_work`) | `agent` |

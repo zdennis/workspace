@@ -60,13 +60,14 @@ module Workspace
         return WorkflowSweepRows.row(run, "nothing", reason: "already_recorded", message: message, cause: WorkflowTurnStuck::CAUSE)
       end
       return WorkflowSweepRows.row(run, "dry_run", message: message, cause: WorkflowTurnStuck::CAUSE, action: "record") if pass[:dry_run]
-      outcome = @engine.note_hung_pane(run.id, actor: "sweep", step: run.current, attempt: WorkflowSweepRows.attempt_of(run), pane: pane,
+      outcome = @engine.note_hung_pane(run.id, actor: "sweep", step: run.current, attempt: WorkflowSweepRows.attempt_of(run), pane: pane, running: turn(run),
         since: shown["turn_stuck_since"], last_event_at: shown["last_event_at"], unstuck_at: shown["unstuck_at"])
       WorkflowSweepRows.engine_row(run, outcome, "recorded", cause: WorkflowTurnStuck::CAUSE, message: message, action: "record")
     end
 
     # Has the daemon press the interrupt keys in the pane of a step whose {#row} says it is hung, when
-    # `workflows.turn_stuck` is `interrupt`. Call it only when no limit of the step, the run or the budget is due to press.
+    # `workflows.turn_stuck` is `interrupt`. Call it only when no limit of the step, the run or the budget is due to press
+    # (none acts on a step held until its agent's next turn ends).
     #
     # Only a hang the daemon marks now is pressed (`:hung`), and only once for the attempt: not when it has an interrupt
     # mark for any cause, however old. A step presses only the pane bound to it. A park is the run's, so every fan_out
@@ -111,7 +112,7 @@ module Workspace
       step_ref = {step: run.current, attempt: WorkflowSweepRows.attempt_of(run)}
       details = {"pane" => pane, "since" => WorkflowTurnStuck.since(record(run), shown), "last_event_at" => shown["last_event_at"]}
       claim, claim_at = @engine.claim_interrupt(run.id, actor: "sweep", **step_ref, cause: WorkflowTurnStuck::CAUSE, pane: pane,
-        running: turn?(run), details: details)
+        running: turn(run), details: details)
       return row unless claim == :claimed
 
       reply, problem = ask(run, pane)
@@ -159,8 +160,13 @@ module Workspace
     # Whether an interrupt of this attempt went out already, or may have, for a hung turn or for a limit.
     def used?(run) = WorkflowTransitions.attempt_interrupt_marked?(run.to_h)
 
-    # Whether the step waits on its own agent's turn, not on a line to be typed or a parked resume.
-    def turn?(run) = run.step(run.current)&.state == "running" && run.reason_for(run.current).nil? && run.parked.nil?
+    # What a change to the step asks of it, read again under the run's lock ({WorkflowTransitions.sweep_target?}'s
+    # `running`): false when it waits on a line to be typed or a parked resume, not on its own agent's turn. A step seen
+    # with no reason must still have none, since a hold that came meanwhile says that turn ended.
+    def turn(run)
+      return false unless WorkflowTurnStuck.own_turn?(run)
+      run.reason_for(run.current) ? :or_held : true
+    end
 
     def record(run) = WorkflowTurnStuck.record(run, WorkflowTurnStuck.waiting_pane(run))
 

@@ -330,12 +330,13 @@ module Workspace
     # @param since [String, nil] when the daemon marked the turn (the row's `turn_stuck_since`)
     # @param last_event_at [String, nil] the row's last hook event
     # @param unstuck_at [String, nil] the row's last proof that the turn was not hung
+    # @param running [Boolean, Symbol] as {#claim_interrupt}'s
     # @param actor [String] who makes the change, one of {WorkflowRunChange::ACTORS}
     # @return [Symbol] :recorded (`step_stalled` was written), :repeat (the hang and this attempt's stall for it were
     #   there already), :moved_on or :busy
-    def note_hung_pane(run_id, actor:, step:, attempt:, pane:, since:, last_event_at: nil, unstuck_at: nil)
+    def note_hung_pane(run_id, actor:, step:, attempt:, pane:, since:, last_event_at: nil, unstuck_at: nil, running: false)
       cause = WorkflowTurnStuck::CAUSE
-      sweep_change(run_id, actor: actor, cause: cause, step: step, attempt: attempt, running: false) do |stored|
+      sweep_change(run_id, actor: actor, cause: cause, step: step, attempt: attempt, running: running) do |stored|
         next :moved_on unless WorkflowTurnStuck.waiting_pane(stored) == pane
         found = WorkflowTurnStuck.record(stored, pane)
         found = nil if found && WorkflowTurnStuck.ended?(found, unstuck_at) && end_hang(stored, pane, found)
@@ -586,8 +587,9 @@ module Workspace
     #   `allowance`, written on the attempt as `budget_interrupt` in the same change as the claim, so a retry that a
     #   hook-driven advance starts before {#interrupt_sent} is still held when the transcript tail cannot give the
     #   attempt's `usage` ({WorkflowBudget.reading}); other causes ignore it
-    # @param running [Boolean] only while the step reads `running` and undecided; false for a hung pane that an
-    #   undelivered line or a parked resume waits on
+    # @param running [Boolean, Symbol] true only while the step reads `running` and undecided; `:or_held` also while it is
+    #   held until its agent's next turn ends ({WorkflowTurnStuck::TURN_HOLDS}); false for a hung pane that an undelivered
+    #   line or a parked resume waits on
     # @param pane [String, nil] only while the step still waits on this pane ({WorkflowTurnStuck.waiting_pane}) and the pane
     #   is bound to the step ({WorkflowPanes#step_on}); nil: not asked
     # @param actor [String] who makes the change, one of {WorkflowRunChange::ACTORS}
@@ -745,8 +747,8 @@ module Workspace
     # One change the sweep makes under the run's lock. The block returns the outcome (a check it registers on its
     # context is run after the lock is given up), and is run only for the step and attempt the sweep saw (and,
     # with +running+, only while that step reads `running` with no park and no line still on its way, and no
-    # reason: +running+ `:or_incomplete` allows a `turn_ended_incomplete` stop). Without +blocking+ a run another
-    # process is changing is :busy.
+    # reason: +running+ `:or_incomplete` allows a `turn_ended_incomplete` stop, `:or_held` a `turn_ended_background` hold
+    # too). Without +blocking+ a run another process is changing is :busy.
     # @param actor [String] who makes the change, one of {WorkflowRunChange::ACTORS}
     def sweep_change(run_id, actor:, cause:, step:, attempt:, running:, blocking: false)
       outcome = :moved_on

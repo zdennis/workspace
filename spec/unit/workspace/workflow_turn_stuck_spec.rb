@@ -97,6 +97,19 @@ RSpec.describe Workspace::WorkflowTurnStuck do
       expect(described_class.waiting_pane(run(state: "running", step: {"state" => "running"}))).to eq("%5")
     end
 
+    %w[turn_ended_background turn_ended_incomplete].each do |code|
+      it "is the bound pane of a running step held on #{code}, whose agent may be in another turn" do
+        expect(described_class.waiting_pane(run(step: {"state" => "running"}, reason: {"code" => code, "details" => {}}))).to eq("%5")
+      end
+
+      it "is nil for a step that no longer runs and a paused run, held on #{code}" do
+        reason = {"code" => code, "details" => {}}
+
+        expect(described_class.waiting_pane(run(step: {"state" => "checking"}, reason: reason))).to be_nil
+        expect(described_class.waiting_pane(run(step: {"state" => "running"}, reason: reason, paused: {"since" => early}))).to be_nil
+      end
+    end
+
     it "is a running fan_out sibling's own pane" do
       stored = run(state: "running", step: {"state" => "running", "pane" => "%7"}, definition: {"steps" => [{"id" => "build", "group" => "g"}]})
 
@@ -136,9 +149,28 @@ RSpec.describe Workspace::WorkflowTurnStuck do
     end
 
     it "is nil for a step held for another reason, or with no step to read" do
-      expect(described_class.waiting_pane(run(step: {"state" => "running"}, reason: {"code" => "turn_ended_incomplete", "details" => {}}))).to be_nil
+      expect(described_class.waiting_pane(run(step: {"state" => "running"}, reason: {"code" => "failed_check", "details" => {}}))).to be_nil
       expect(described_class.waiting_pane(run(reason: {"code" => "waiting_lock"}))).to be_nil
       expect(described_class.waiting_pane({})).to be_nil
+    end
+  end
+
+  describe ".own_turn?" do
+    def run(step: {"state" => "running"}, **rest)
+      {"id" => "wr_1", "state" => "running", "current" => "build", "pane" => "%5", "steps" => {"build" => step}}.merge(rest.transform_keys(&:to_s))
+    end
+
+    it "is true for a running step with no reason, and for one held until its agent's next turn ends" do
+      expect(described_class.own_turn?(run)).to be(true)
+      %w[turn_ended_background turn_ended_incomplete].each { |code| expect(described_class.own_turn?(run(reason: {"code" => code}))).to be(true) }
+    end
+
+    it "is false for any other reason, a parked resume and a step that is not running" do
+      expect(described_class.own_turn?(run(reason: {"code" => "failed_check"}))).to be(false)
+      expect(described_class.own_turn?(run(reason: {"code" => "waiting_you", "details" => {"kind" => "dispatch"}}))).to be(false)
+      expect(described_class.own_turn?(run(parked: {"pane" => "%5"}))).to be(false)
+      expect(described_class.own_turn?(run(step: {"state" => "checking"}))).to be(false)
+      expect(described_class.own_turn?({})).to be(false)
     end
   end
 end

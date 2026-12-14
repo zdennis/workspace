@@ -240,8 +240,8 @@ module Workspace
     # Records a hung agent turn on the run, by pane, with the attempt's `turn_stuck` stall. See {WorkflowRecovery#note_hung_pane}.
     # @param actor [String] who makes the change, one of {WorkflowRunChange::ACTORS}
     # @return [Symbol] :recorded, :repeat, :moved_on or :busy
-    def note_hung_pane(run_id, actor:, step:, attempt:, pane:, since:, last_event_at: nil, unstuck_at: nil)
-      @recovery.note_hung_pane(run_id, actor: actor, step: step, attempt: attempt, pane: pane, since: since, last_event_at: last_event_at, unstuck_at: unstuck_at)
+    def note_hung_pane(run_id, actor:, step:, attempt:, pane:, since:, last_event_at: nil, unstuck_at: nil, running: false)
+      @recovery.note_hung_pane(run_id, actor: actor, step: step, attempt: attempt, pane: pane, since: since, last_event_at: last_event_at, unstuck_at: unstuck_at, running: running)
     end
 
     # Removes a hang the daemon has proof is over. See {WorkflowRecovery#clear_hung_pane}.

@@ -69,7 +69,7 @@ RSpec.describe Workspace::WorkflowSweep, "a hung turn" do
     allow(lock_namespace).to receive(:resolve).and_return(key: "ns", display: "app", dir: lock_dir)
   end
 
-  def flow(timeout: nil, on_timeout: "warn", redeliver: 3, top: nil, gate: false)
+  def flow(timeout: nil, on_timeout: "warn", redeliver: 3, top: nil, gate: false, produces: false)
     Workspace::WorkflowDefinition.parse(<<~YAML, id: "flow", source: "global", path: "/defs/flow.yml")
       redeliver: #{redeliver}
       #{top}
@@ -80,6 +80,7 @@ RSpec.describe Workspace::WorkflowSweep, "a hung turn" do
           #{"timeout: #{timeout}" if timeout}
           on_timeout: #{on_timeout}
           #{"gate: approve" if gate}
+          #{"produces: [out.md]" if produces}
         verify:
           prompt: Verify it.
           context: continue
@@ -410,6 +411,156 @@ RSpec.describe Workspace::WorkflowSweep, "a hung turn" do
       expect(swept).to include("outcome" => "recorded", "cause" => "turn_stuck")
       expect(pressed).to be_empty
     end
+  end
+
+  # A run whose step's turn ended with background tasks, or without its file, so it is held with +code+.
+  def begin_held(code, **options)
+    begin_run(flow(produces: true, **options))
+    advance(60)
+    tasks = (code == "turn_ended_background") ? [{"id" => "t1", "type" => "shell"}] : []
+    engine.turn_ended("wr_1", actor: "agent", pane: "%5", background: tasks)
+    expect(run["reason"]).to include("code" => code)
+    expect(run["steps"]["build"]["state"]).to eq("running")
+  end
+
+  %w[turn_ended_background turn_ended_incomplete].each do |code|
+    describe "a running step held on #{code}" do
+      it "records and alerts once a hang of the turn that came next, keeping the hold, with nothing pressed or typed" do
+        begin_held(code)
+        advance(2000)
+        hung
+        since = at
+        held = run["reason"]
+
+        rows = Array.new(3) {
+          advance(300)
+          swept
+        }
+
+        expect(rows.first).to include("outcome" => "recorded", "cause" => "turn_stuck", "action" => "record", "step" => "build", "attempt" => 1)
+        expect(rows.first["message"]).to include("pane %5 looks hung since #{since}", "step build may never end", "Nothing was pressed")
+        expect(rows.drop(1)).to all(include("outcome" => "nothing", "reason" => "already_recorded", "cause" => "turn_stuck"))
+        expect(run["hung_panes"]["%5"]).to include("since" => since, "step" => "build", "attempt" => 1)
+        expect(run["reason"]).to eq(held)
+        expect(alerted).to eq(["turn_stuck"])
+        expect(pressed).to be_empty
+        expect(panes.kicks.size).to eq(1)
+      end
+
+      it "changes nothing with no hang, whatever the pane reads" do
+        begin_held(code)
+        advance(2000)
+        before = run
+
+        %w[working done idle waiting].each do |state|
+          row(state, idle: 700)
+          expect(swept).to include("outcome" => "nothing", "reason" => "held", "message" => "step build is held (#{code}); a person decides it")
+        end
+        panes.rows.clear
+        expect(swept).to include("reason" => "held")
+
+        expect(run).to eq(before)
+      end
+
+      it "leaves the hang standing with a new daemon, and clears it once there is later proof" do
+        begin_held(code)
+        record_then_replace
+        expect(swept).to include("reason" => "already_recorded", "cause" => "turn_stuck")
+
+        moved
+        expect(swept).to include("outcome" => "nothing", "reason" => "held")
+
+        expect(run).not_to have_key("hung_panes")
+        expect(recoveries).to contain_exactly(include("action" => "unstuck", "pane" => "%5"))
+        expect(run["reason"]).to include("code" => code)
+      end
+
+      it "records no hang while the pane waits on a person, shows a shell or has a failed turn" do
+        begin_held(code)
+        hung("waiting")
+        expect(swept).to include("reason" => "held")
+        hung("idle", "kind" => "shell", "idle_seconds" => 60)
+        expect(swept).to include("reason" => "held")
+        hung("working", "turn_failed" => true)
+        expect(swept).to include("reason" => "held")
+
+        expect(run).not_to have_key("hung_panes")
+        expect(alerted).to be_empty
+      end
+
+      it "writes nothing on a dry run" do
+        begin_held(code)
+        hung
+        before = run
+
+        expect(swept(dry_run: true)).to include("outcome" => "dry_run", "cause" => "turn_stuck", "action" => "record")
+        expect(run).to eq(before)
+      end
+
+      it "says the run stalled in the alert, not that the turn ended" do
+        texts = []
+        alerts = Workspace::WorkflowAlerts.new(alert_config: instance_double(Workspace::AlertConfig, for_workspace: {notify: "notify-me", workflow: %w[stalled]}),
+          spawner: ->(_argv, env, _log) { texts << env["WORKSPACE_ALERT_TEXT"] }, clock: -> { now.first })
+        begin_held(code)
+        before = alerts.marks(run)
+        hung
+        swept
+
+        alerts.fire(before, run)
+
+        expect(texts).to eq(["app.worktree-x: workflow run wr_1 has stalled at build"])
+      end
+    end
+  end
+
+  it "records nothing for a turn that ended as a hold between the read of the pane and the change" do
+    begin_run(flow(produces: true))
+    hung
+    panes.on_row = -> {
+      panes.on_row = nil
+      engine.turn_ended("wr_1", actor: "agent", pane: "%5")
+    }
+
+    expect(swept).to include("outcome" => "nothing", "reason" => "moved_on")
+
+    expect(run["reason"]).to include("code" => "turn_ended_incomplete")
+    expect(run).not_to have_key("hung_panes")
+    expect(alerted).to be_empty
+  end
+
+  it "fails a step held on turn_ended_incomplete past its timeout, ahead of its hang" do
+    begin_held("turn_ended_incomplete", timeout: "1h", on_timeout: "fail")
+    advance(3700)
+    hung
+
+    expect(swept).to include("outcome" => "timed_out", "cause" => "timed_out")
+
+    expect(attempts.first).to include("outcome" => "failed", "code" => "step_timed_out")
+    expect(stalls).to be_empty
+    expect(pressed).to be_empty
+  end
+
+  it "records the hang of a step held on turn_ended_background past its timeout, which that hold is not failed for" do
+    begin_held("turn_ended_background", timeout: "1h", on_timeout: "fail")
+    advance(3700)
+    hung
+
+    expect(swept).to include("outcome" => "recorded", "cause" => "turn_stuck")
+
+    expect(attempts.first).not_to have_key("ended_at")
+    expect(pressed).to be_empty
+  end
+
+  it "goes on naming the hang, with no second alert, once the hold for background tasks ran out" do
+    begin_held("turn_ended_background")
+    hung
+    swept
+    advance(91 * 60)
+    tick
+    expect(run["reason"]).to include("code" => "turn_ended_incomplete")
+
+    expect(swept).to include("reason" => "already_recorded", "cause" => "turn_stuck")
+    expect(alerted).to eq(["turn_stuck"])
   end
 
   describe "a step whose line was not typed" do
@@ -841,6 +992,60 @@ RSpec.describe Workspace::WorkflowSweep, "a hung turn" do
       expect(later.last["message"]).to include("This attempt's one interrupt was used already")
       expect(alerted).to eq(["turn_stuck"])
       expect(pressed).to be_empty
+    end
+
+    %w[turn_ended_background turn_ended_incomplete].each do |code|
+      it "asks the daemon once for a step held on #{code}, and leaves it held once the press worked" do
+        begin_held(code)
+        hung
+
+        expect(swept).to include("outcome" => "interrupted", "cause" => "turn_stuck", "action" => "interrupt", "attempt" => 1)
+        expect(sweep_on).to all(include("reason" => "already_recorded"))
+        expect(asked.map { |each| each[1]["pane_id"] }).to eq(["%5"])
+        expect(mark).to include("state" => "sent")
+
+        moved("idle", idle: 30, ago: 20)
+        expect(swept).to include("reason" => "held")
+        expect(recoveries.size).to eq(1)
+        expect(pressed).to be_empty
+      end
+
+      it "asks nothing for a step held on #{code} with no hang, or while its pane waits on a person, shows a shell or has a failed turn" do
+        begin_held(code)
+        row("working", idle: 5000)
+        swept
+        hung("waiting")
+        swept
+        hung("idle", "kind" => "shell", "idle_seconds" => 60)
+        swept
+        hung("working", "turn_failed" => true)
+        swept
+
+        expect(asked).to be_empty
+        expect(mark).to be_nil
+      end
+
+      it "presses nothing when the hold on #{code} gave way to a stop for a person before the claim" do
+        begin_held(code)
+        hung
+        stopping = ->(_run) {
+          edit_run(store, "wr_1") { |stored| stored["reason"] = {"code" => "failed_check", "details" => {}} }
+          nil
+        }
+
+        expect(swept(allow: stopping)).to include("outcome" => "recorded", "reason" => nil)
+        expect(asked).to be_empty
+        expect(mark).to be_nil
+      end
+    end
+
+    it "asks nothing for a step held on turn_ended_incomplete that its timeout fails" do
+      begin_held("turn_ended_incomplete", timeout: "1h", on_timeout: "fail")
+      advance(3700)
+      hung
+
+      expect(swept).to include("outcome" => "timed_out")
+      expect(asked).to be_empty
     end
 
     it "leaves the hang recorded and the step undecided after a press that changes nothing" do

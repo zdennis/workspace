@@ -14,12 +14,29 @@ module Workspace
     # a hung step must still reach its `timeout:`.
     CAUSE = "turn_stuck"
 
+    # The reasons a running step is held with until its agent's next turn ends. Background work starts that turn by itself,
+    # so the agent may be in one, and it can hang like any other.
+    TURN_HOLDS = %w[turn_ended_background turn_ended_incomplete].freeze
+
+    # Whether the step the run is read on waits for its own agent's turn: it reads `running`, no resume is parked, and it
+    # has no stored reason or one of {TURN_HOLDS}.
+    #
+    # @param run [WorkflowRun, Hash{String=>Object}] a stored run, read on the step asked about
+    # @return [Boolean]
+    def self.own_turn?(run)
+      run = WorkflowRun.from_h(run)
+      return false unless run.parked.nil? && run.step(run.current)&.state == "running"
+      reason = run.reason_for(run.current)
+      reason.nil? || (reason.is_a?(Hash) && TURN_HOLDS.include?(reason["code"]))
+    end
+
     # The one pane the step the run is read on waits for, or nil when it waits for no pane's turn.
     #
     # In this order: a parked resume's pane (a park past its limit too, since the run then reads `parked_timeout` in
     # that pane); nil for a review round, a gate, a check, a backoff, and a budget or timeout hold; the pane of a
-    # `running` step with no stored reason; the pane a line could not be typed into (reason kind `dispatch`, whatever
-    # its error, except `not_started`). Nil for a paused or ended run.
+    # `running` step that waits on its own agent's turn ({.own_turn?}: no stored reason, or one of {TURN_HOLDS}); the pane
+    # a line could not be typed into (reason kind `dispatch`, whatever its error, except `not_started`). Nil for any
+    # other reason, and for a paused or ended run.
     #
     # @param run [WorkflowRun, Hash{String=>Object}] a stored run, read on the step asked about ({WorkflowTransitions.at_step})
     # @return [String, nil]
@@ -31,8 +48,8 @@ module Workspace
       step = run.step(at)
       return nil if step.nil? || step.state == "reviewing" || step.gate_waiting?
       return nil if run.backoff_for(at) || run.budget_hold_for(at) || run.timeout_hold_for(at)
+      return run.pane_for(at) if own_turn?(run)
       reason = run.reason_for(at)
-      return ((step.state == "running") ? run.pane_for(at) : nil) unless reason
       details = reason.is_a?(Hash) ? reason["details"] : nil
       return nil unless details.is_a?(Hash) && details["kind"] == "dispatch" && details["error"] != "not_started"
       details["pane"] || run.pane_for(at)

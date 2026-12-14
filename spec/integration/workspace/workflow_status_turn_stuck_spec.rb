@@ -255,6 +255,83 @@ RSpec.describe Workspace::WorkflowStatus, "a hung turn" do
     end
   end
 
+  describe "a running step held until its agent's next turn ends" do
+    let(:flow) do
+      Workspace::WorkflowDefinition.parse(<<~YAML, id: "flow", source: "global", path: "/defs/flow.yml")
+        steps:
+          build:
+            prompt: Build it.
+            produces: [out.md]
+      YAML
+    end
+
+    # The step's turn ended with background tasks, or without its file; a notification then started another.
+    def begin_held(code)
+      begin_run
+      tasks = (code == "turn_ended_background") ? [{"id" => "t1", "type" => "shell"}] : []
+      engine.turn_ended("wr_1", actor: "agent", pane: "%5", background: tasks)
+      expect(stored_run(store, "wr_1")["reason"]).to include("code" => code)
+      advance(2000)
+    end
+
+    def expect_held_hang(state, since:)
+      expect(shown["current"]["reason"]).to be_nil
+      expect(shown["state"]).to eq("running")
+      expect(shown["current"]["stuck"]).to eq("code" => "stalled", "cause" => "turn_stuck", "since" => since, "pane" => "%5", "turn_stuck_state" => state, "actions" => actions)
+      expect(needs).to contain_exactly(include("code" => "stalled", "detail" => "turn_stuck", "next_action" => focus))
+      expect(goal).to have_attributes(state: "stuck", waiting_on: "person", next_step: {"event" => "workflow_resumed", "action" => focus})
+    end
+
+    %w[turn_ended_background turn_ended_incomplete].each do |code|
+      it "names a hang while #{code} is hidden, marked or only recorded" do
+        begin_held(code)
+        hung
+        expect_held_hang("hung", since: at)
+
+        since = record_then_replace
+
+        expect_held_hang("standing", since: since)
+      end
+
+      it "reads as before with #{code} and no hang, or one that is over, in a waiting pane or with a failed turn" do
+        begin_held(code)
+        row("working")
+        was = shown["current"]
+        expect(was["reason"]).to be_nil
+        expect_no_hang(was)
+        expect(needs).to eq([])
+        expect(goal.state).to eq("working")
+
+        record_then_replace
+        row("working", "unstuck_at" => at)
+        expect(shown["current"]).to eq(was)
+        hung("working", "turn_failed" => true)
+        expect_no_hang
+        hung("waiting")
+        expect_no_hang
+      end
+    end
+
+    it "names the hang of a turn_ended_background hold whatever the pane reads, also with a silent daemon" do
+      begin_held("turn_ended_background")
+      hung("done", "idle_seconds" => 60)
+      expect_held_hang("hung", since: at)
+
+      since = record_then_replace("idle")
+      daemon_answers[0] = false
+      expect_held_hang("standing", since: since)
+    end
+
+    it "shows turn_ended_incomplete first once the pane no longer works" do
+      begin_held("turn_ended_incomplete")
+      hung("done", "idle_seconds" => 60)
+
+      expect_no_hang
+      expect(shown["current"]["reason"]).to include("code" => "turn_ended_incomplete")
+      expect(needs).to contain_exactly(include("code" => "turn_ended_incomplete", "detail" => nil))
+    end
+  end
+
   %w[pane_busy clear_not_confirmed].each do |error|
     describe "a step whose line was refused as #{error}" do
       before do

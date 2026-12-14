@@ -1178,7 +1178,8 @@ module Workspace
     # @param run [Hash{String=>Object}] a stored run
     # @param step [String] the step the sweep saw
     # @param attempt [Integer, nil] that step's last attempt the sweep saw
-    # @param running [Boolean, Symbol, nil] true or :or_incomplete when the step must be running and undecided
+    # @param running [Boolean, Symbol, nil] true when the step must be running and undecided; :or_incomplete allows a
+    #   `turn_ended_incomplete` stop too, :or_held any of {WorkflowTurnStuck::TURN_HOLDS}
     # @param now [Time]
     # @return [Boolean]
     def self.sweep_target?(run, step, attempt, running, now)
@@ -1189,7 +1190,9 @@ module Workspace
       return false unless last&.fetch("n", nil) == attempt
       return true unless running
       return false unless state["state"] == "running" && !run["parked"] && delivery(last, now) != :delivering
-      slot(run, "reason", step).nil? || (running == :or_incomplete && slot_dig(run, "reason", "code", step: step) == "turn_ended_incomplete")
+      return true if slot(run, "reason", step).nil?
+      allowed = {or_incomplete: ["turn_ended_incomplete"], or_held: WorkflowTurnStuck::TURN_HOLDS}.fetch(running, [])
+      allowed.include?(slot_dig(run, "reason", "code", step: step))
     end
 
     # Why a resume does nothing for the step as it stands; nil when it acts.

@@ -376,7 +376,9 @@ module Workspace
       event = episode.event
       words = stop_phrase(run, step) if event == "failed"
       words = "could not be given its next instructions (#{clean(episode.causes.first)})" if episode.undelivered?
-      words ||= reason_phrase(run.reason_for(step)&.dig("code")) || phrase(event)
+      # A hung turn stalls a step that may still hold the reason of the turn before it.
+      words ||= reason_phrase(run.reason_for(step)&.dig("code")) unless episode.causes.include?(WorkflowTurnStuck::CAUSE)
+      words ||= phrase(event)
       "#{clean(run.workspace)}: workflow run #{clean(run.id)} #{words}#{" at #{clean(step)}" unless event == "finished"}"
     end
 

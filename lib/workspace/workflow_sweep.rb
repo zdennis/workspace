@@ -38,7 +38,9 @@ module Workspace
   #   waits on a question for a person: left alone. The one exception is a step past its
   #   `timeout` with `on_timeout: fail` that is held on `turn_ended_incomplete`:
   #   it is failed (`step_timed_out`). A `turn_ended_background` hold has its own
-  #   90-minute limit and is never touched
+  #   90-minute limit and is never touched. A step held on either reason waits for its agent's next turn
+  #   ({WorkflowTurnStuck::TURN_HOLDS}), so a hang of that turn is looked at, behind that timeout: it is recorded, and
+  #   pressed for with `workflows.turn_stuck` `interrupt`, as below, and the hold stays. No limit acts on such a step
   # - the pane waits at something nobody in a workflow answers: a permission dialog (a wait in the row's `waits`
   #   with `permission`) or an agent's waiting screen (the wait keyed `screen`: a sign-in or trust screen). A
   #   question to the person (any other wait) is left alone however long it waits. The age runs from the oldest
@@ -494,16 +496,16 @@ module Workspace
     end
 
     # Looks at the pane the step waits on for a hung turn, before anything is typed or decided. A hang that is over is
-    # taken off the run, which is then read again. For a step that waits on its agent's turn (`running`, not held and
-    # not parked) a hang that stands is left to {#sweep_running}, whose earlier rows (a gone agent, a dialog, a failed
-    # turn) come first; for any other step its row ends the look. Nothing is looked at while the daemon is down, its
+    # taken off the run, which is then read again. For a step that waits on its agent's turn ({WorkflowTurnStuck.own_turn?})
+    # a hang that stands is left to {#sweep_running}, whose earlier rows (a held step's timeout, a gone agent, a dialog, a
+    # failed turn) come first; for any other step its row ends the look. Nothing is looked at while the daemon is down, its
     # pane row can't be read, or the pane of a line to be typed again is gone: the rows for those come next. A pane that
     # waits on a person gets no hang row either, since Escape there would answer the question; nothing is typed into it.
     # @return [Array(WorkflowRun, Hash)] the run to go on with, and the row that ends the look or nil
     def look_for_hang(run, pass, seen)
       pane = @stuck && WorkflowTurnStuck.waiting_pane(run)
       return [run, nil] if pane.nil? || daemon_down?(run.workspace, pass)
-      turn = run.step(run.current).state == "running" && run.reason_for(run.current).nil? && run.parked.nil?
+      turn = WorkflowTurnStuck.own_turn?(run)
       return [run, nil] if turn && WorkflowTurnStuck.record(run, pane).nil?
       return [run, nil] if !turn && WorkflowEngine.redelivery(run.to_h, @clock.call) && !@panes.alive?(run.id, **step_kw(run))
       shown = turn ? shown_row(run, seen) : (seen[:waiting] = @panes.pane_row(run.workspace, pane))
@@ -653,7 +655,7 @@ module Workspace
 
       if run.reason_for(run.current)
         return time_out(run, attempt, pass, elapsed, timeout, nil) if timed_out && on_timeout == "fail" && run.reason_for(run.current)&.dig("code") == "turn_ended_incomplete"
-        return WorkflowSweepRows.row(run, "nothing", reason: "held", message: "step #{run.current} is held (#{run.reason_for(run.current)&.dig("code")}); a person decides it")
+        return held_hang(run, pass, seen) || WorkflowSweepRows.row(run, "nothing", reason: "held", message: "step #{run.current} is held (#{run.reason_for(run.current)&.dig("code")}); a person decides it")
       end
       return WorkflowSweepRows.row(run, "nothing", reason: "delivering", message: "the step's line is still on its way to the pane") if WorkflowEngine.delivery(attempt.to_h, @clock.call) == :delivering
       pane = bound_pane(run)
@@ -708,6 +710,15 @@ module Workspace
       return WorkflowSweepRows.row(run, "nothing", reason: "not_working", message: "step #{run.current} is past its timeout, but pane #{pane} does not show the agent working") unless shown["state"] == "working"
       press_and_confirm(run, attempt, pass, shown, pane, elapsed, timeout, then_fail: on_timeout == "fail",
         message: "step #{run.current} is #{elapsed.round} seconds in, past its #{timeout} second timeout")
+    end
+
+    # The row of a step held until its agent's next turn ends ({WorkflowTurnStuck::TURN_HOLDS}) whose pane has a hung turn;
+    # nil for any other held step, and for a pane with no hang, a shell, a question or a failed turn.
+    def held_hang(run, pass, seen)
+      return nil unless @stuck && WorkflowTurnStuck.own_turn?(run)
+      shown = shown_row(run, seen)
+      return nil if shown.nil? || WorkflowPanes.agent_gone_row?(shown) || shown["state"] == "waiting" || shown["turn_failed"] || !@stuck.hung?(run, shown)
+      @stuck.interrupt(run, shown, pass, @stuck.row(run, shown, pass))
     end
 
     # What clears each stall cause on the step's own pane, and the `step_recovered` action that records it.

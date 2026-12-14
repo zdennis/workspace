@@ -21,10 +21,11 @@ module Workspace
   # out here, so it shows with no daemon to record it.
   #
   # A step whose pane has a hung agent turn ({WorkflowTurnStuck}: the daemon marks the pane now, or the run recorded a hang
-  # there that nothing has proven over) says so: a step with no reason as `current.stuck` with the cause `turn_stuck`, and
-  # one whose line was not typed, or may have been lost, in its reason's details. A hang the daemon has proof against is not
-  # shown, whether or not a sweep has taken it off the run. Neither is one in a pane that waits on a person, where Escape
-  # would answer the question, nor one in a pane tmux no longer has.
+  # there that nothing has proven over) says so: a step that shows no reason as `current.stuck` with the cause `turn_stuck`
+  # (also while a `turn_ended_background` hold or a `turn_ended_incomplete` stop is hidden; once shown, that reason comes
+  # first and the hang is not named), and one whose line was not typed, or may have been lost, in its reason's details. A
+  # hang the daemon has proof against is not shown, whether or not a sweep has taken it off the run. Neither is one in a
+  # pane that waits on a person, where Escape would answer the question, nor one in a pane tmux no longer has.
   #
   # Every reason carries `actions`, the commands that would resolve it, as
   # `{action, args, needs}` entries. With `needs` empty, `workspace <action>
@@ -576,13 +577,14 @@ module Workspace
 
     # The hung turn in the pane the step waits on ({WorkflowTurnStuck.waiting_pane}), read the way {WorkflowSweep} reads it,
     # or nil: `state` (`hung` while the daemon marks the pane, `standing` while only the run's record says so), `pane` and
-    # `since`. Nil too for a pane that waits on a person, one tmux no longer has, and a running step whose line is still on
-    # its way or whose turn failed. +shown+ is the row of +pane+, read already for a running step and a parked resume; the
-    # row of a line that was not typed is read here, and a daemon that does not answer costs no warning.
+    # `since`. Nil too for a pane that waits on a person, one tmux no longer has, and a step that waits on its own agent's
+    # turn ({WorkflowTurnStuck.own_turn?}) whose line is still on its way or whose turn failed. +shown+ is the row of
+    # +pane+, read already for a running step and a parked resume; the row of a line that was not typed is read here, and a
+    # daemon that does not answer costs no warning.
     def hang_of(run, state, pane, shown)
       waited = WorkflowTurnStuck.waiting_pane(run)
       return nil unless waited
-      turn = run.parked.nil? && run.reason_for(run.current).nil?
+      turn = WorkflowTurnStuck.own_turn?(run)
       if turn || run.parked
         return nil if turn && (shown&.dig("turn_failed") || WorkflowEngine.delivery(state.last_attempt&.to_h, @clock.call) == :delivering)
         waited_row = shown
@@ -609,7 +611,7 @@ module Workspace
 
     def hung_details?(reason) = reason&.dig("details", "turn_stuck") == true
 
-    # `current.stuck` of a step with no reason. A hang the daemon marks now comes first, as it is read live, then a stall
+    # `current.stuck` of a step that shows no reason. A hang the daemon marks now comes first, as it is read live, then a stall
     # the sweep noted ({#stalled_row}), so a gone agent is named before an older hang, then a hang only the run's record
     # still holds, whatever the pane reads: a restarted daemon has no proof either way. An idle turn is read only with no
     # hang, since the row of a pane that hung after a turn's end reads idle too.
