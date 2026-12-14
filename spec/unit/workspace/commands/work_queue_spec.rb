@@ -1122,7 +1122,8 @@ RSpec.describe Workspace::Commands::WorkQueue do
       [row_of.call("failed", reason: "failed")] => "aaaa1111 ended failed (run r9).",
       [row_of.call("launch_failed", reason: "agent_missing", run_id: nil)] => "aaaa1111 could not start (agent_missing)",
       [row_of.call("claim_lost", reason: "claim_lost", run_id: nil)] => "aaaa1111 was taken by another pass",
-      [row_of.call("interrupted", reason: "unknown_run", run_id: nil)] => "aaaa1111 was interrupted (unknown_run)"
+      [row_of.call("interrupted", reason: "unknown_run", run_id: nil)] => "aaaa1111 was interrupted (unknown_run)",
+      [row_of.call("requeued", reason: "interrupted", run_id: nil)] => "aaaa1111 is back in the queue: its start was interrupted before it made a run."
     }.each do |rows, sentence|
       it "says #{rows.first["outcome"]}/#{rows.first["reason"]} as a sentence" do
         allow(advance).to receive(:call).and_return(rows)

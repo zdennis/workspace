@@ -198,7 +198,7 @@ RSpec.describe "a work queue from add to history over real runs" do
     look = Workspace::WorkQueueLook.new(run_store: runs, status: status, needs_me: Workspace::WorkflowNeedsMe.new(clock: clock),
       engine: engine, branch_check: Workspace::WorkQueueBranchCheck.new(git: checkout_git, guard: guard),
       daemon_running: ->(_workspace) { true }, default_stall: -> { 600 }, downtime: nil, clock: clock)
-    advance = Workspace::WorkQueueAdvance.new(store_factory: store_for, run_store: runs, starters: starters.to_h, lock_holder: lock_holder, status: status,
+    advance = Workspace::WorkQueueAdvance.new(store_factory: store_for, run_store: runs, starters: starters.to_h, worktrees: instance_double(Workspace::WorkQueueWorktree), lock_holder: lock_holder, status: status,
       look: look, branch_of: ->(path) { checkout_git.head_name(path) }, clock: queue_clock)
     command = Workspace::Commands::WorkQueue.new(store_factory: store_for, history_factory: history_for, advance: advance, decisions: engine, run_store: runs,
       checkout: checkout, go: go, status_scope: instance_double(Workspace::StatusScope), agent_ensurer: ->(name:) { Workspace::Commands::EnsureAgent::Result.new(:running) },

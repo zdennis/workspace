@@ -57,7 +57,7 @@ RSpec.describe "a work queue going on past a failed run" do
   let(:history) { Workspace::WorkQueueHistory.new(path: File.join(state, "history.jsonl"), clock: queue_clock) }
   let(:item_ids) { %w[aaaa1111 bbbb2222] }
   let(:store) { Workspace::WorkQueueStore.new(path: File.join(state, "queue.json"), history: history, clock: queue_clock, id_generator: -> { item_ids.shift }) }
-  let(:shared) { {store_factory: ->(_name) { store }, run_store: runs, starters: {"workflow" => starter}, lock_holder: liveness, status: status, look: look, branch_of: ->(path) { git.head_name(path) }, clock: queue_clock} }
+  let(:shared) { {store_factory: ->(_name) { store }, run_store: runs, starters: {"workflow" => starter}, worktrees: instance_double(Workspace::WorkQueueWorktree), lock_holder: liveness, status: status, look: look, branch_of: ->(path) { git.head_name(path) }, clock: queue_clock} }
   let(:here) { Workspace::Commands::WorkflowStart::Here.new(workspace: workspace, path: repo, caller_pane: nil) }
   let(:member) { Workspace::ProjectCatalog::Member.new(workspace: workspace, path: repo, kind: "main", configured: true, exists: true) }
   let(:project) { Workspace::ProjectCatalog::Project.new(name: "api", id: @dir, path: repo, vcs: "git", members: [member]) }

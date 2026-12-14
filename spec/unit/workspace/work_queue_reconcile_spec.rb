@@ -116,6 +116,64 @@ RSpec.describe Workspace::WorkQueueReconcile do
     end
   end
 
+  describe "#reconcile of a claim whose holder died" do
+    let(:lock_holder) { double("lock_holder", holder_alive?: false) }
+    let(:chosen) { {"branch" => "fix-it-aaaa1111", "path" => "/repo/api.fix-it-aaaa1111"} }
+    let(:store) do
+      Workspace::WorkQueueStore.new(path: File.join(dir, "work-queue.json"), clock: clock, id_generator: -> { "aaaa1111" },
+        history: Workspace::WorkQueueHistory.new(path: File.join(dir, "history.jsonl"), clock: clock))
+    end
+
+    def claim(**options)
+      store.add(kind: "workflow", spec: {"workflow" => "rpiv"}, **options)
+      claim_again
+    end
+
+    def claim_again
+      store.transaction do |queue|
+        token = queue.claim_next(claimed_by: {"pid" => 1, "started" => "t0"})["claim"]
+        queue.record_checkout("aaaa1111", claim: token, checkout: chosen) if queue.current["worktree"]
+      end
+    end
+
+    def rows = [].tap { |rows| store.transaction { |queue| reconcile.reconcile(queue, "api-w", rows) } }
+
+    it "puts a worktree item back in the queue, with no pause and nothing for a person to do" do
+      claim(worktree: true)
+
+      expect(rows).to eq([{"outcome" => "requeued", "id" => "aaaa1111", "kind" => "workflow", "reason" => "interrupted", "run_id" => nil,
+                           "next_actions" => [], "checkout" => chosen}])
+      expect(store.snapshot).to include("paused" => nil, "items" => [include("state" => "queued", "checkout" => chosen)])
+    end
+
+    it "ends it interrupted and pauses at the last start it has" do
+      claim(worktree: true)
+      outcomes = Array.new(Workspace::WorkQueueStore::MAX_STARTS) do |n|
+        claim_again if n > 0
+        rows.first["outcome"]
+      end
+
+      expect(outcomes).to eq(%w[requeued requeued interrupted])
+      expect(store.snapshot).to include("paused" => include("reason" => "interrupted"), "items" => [])
+    end
+
+    it "leaves a worktree item alone while its holder is alive" do
+      allow(lock_holder).to receive(:holder_alive?).and_return(true)
+      claim(worktree: true)
+
+      expect(rows.first).to include("outcome" => "unchanged", "reason" => "starting", "checkout" => chosen)
+      expect(store.snapshot["items"].first["state"]).to eq("starting")
+    end
+
+    it "ends any other item interrupted, as it always did" do
+      claim
+
+      expect(rows.first).to include("outcome" => "interrupted", "reason" => "interrupted")
+      expect(rows).to be_empty
+      expect(store.snapshot["paused"]["reason"]).to eq("interrupted")
+    end
+  end
+
   describe "#check_run" do
     let(:lock_holder) { double("lock_holder") }
     let(:look) { Workspace::WorkQueueLook }

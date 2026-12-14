@@ -31,6 +31,8 @@ RSpec.describe Workspace::WorkQueueProjectAdvance do
     end
   end
   let(:starters) { {"workflow" => starter, "go" => starter} }
+  # An ordinary item that reaches it fails its example.
+  let(:worktrees) { instance_double(Workspace::WorkQueueWorktree) }
   let(:catalog) { double("catalog", member_at: nil) }
   let(:lock_namespace) { double("lock_namespace", resolve: {key: "ns", display: "app", dir: File.join(dir, "locks", "ns")}) }
   let(:workflow_catalog) { double("workflow_catalog") }
@@ -42,7 +44,7 @@ RSpec.describe Workspace::WorkQueueProjectAdvance do
   let(:members) { [main, worktree] }
   let(:project) { Workspace::ProjectCatalog::Project.new(name: "app", id: "/repo/.git", path: "/repo/app", vcs: "git", members: members) }
   let(:advance) do
-    described_class.new(store_factory: ->(_name) { store }, run_store: run_store, starters: starters, lock_holder: lock_holder, status: status, look: look,
+    described_class.new(store_factory: ->(_name) { store }, run_store: run_store, starters: starters, worktrees: worktrees, lock_holder: lock_holder, status: status, look: look,
       catalog: catalog, lock_namespace: lock_namespace, workflow_catalog: workflow_catalog, agent_running: agent_running,
       here: ->(member) { Workspace::Commands::WorkflowStart::Here.new(workspace: member.workspace, path: member.path, caller_pane: nil) },
       lock_names: lock_names, clock: clock)
@@ -262,7 +264,7 @@ RSpec.describe Workspace::WorkQueueProjectAdvance do
       project_store.transaction { |q| q.set_limits(max_runs: 1, max_tokens: nil) }
       project_store.transaction { |q| q.count_run("run-1", started_at: nil) }
       finished_run("run-1", 10)
-      advance_over = described_class.new(store_factory: ->(_name) { project_store }, run_store: run_store, starters: starters, lock_holder: lock_holder,
+      advance_over = described_class.new(store_factory: ->(_name) { project_store }, run_store: run_store, starters: starters, worktrees: worktrees, lock_holder: lock_holder,
         status: status, look: look, catalog: catalog, lock_namespace: lock_namespace, workflow_catalog: workflow_catalog, agent_running: agent_running,
         here: ->(member) { Workspace::Commands::WorkflowStart::Here.new(workspace: member.workspace, path: member.path, caller_pane: nil) },
         lock_names: lock_names, clock: clock)
@@ -328,7 +330,7 @@ RSpec.describe Workspace::WorkQueueProjectAdvance do
             uses: devenv
       YAML
       allow(workflow_catalog).to receive(:find).with("rpiv", project: "app").and_return(definition)
-      collectorless = described_class.new(store_factory: ->(_name) { store }, run_store: run_store, starters: starters, lock_holder: lock_holder,
+      collectorless = described_class.new(store_factory: ->(_name) { store }, run_store: run_store, starters: starters, worktrees: worktrees, lock_holder: lock_holder,
         status: status, look: look, catalog: catalog, lock_namespace: lock_namespace, workflow_catalog: workflow_catalog, agent_running: agent_running,
         here: ->(member) { Workspace::Commands::WorkflowStart::Here.new(workspace: member.workspace, path: member.path, caller_pane: nil) },
         lock_names: nil, clock: clock)
@@ -498,7 +500,7 @@ RSpec.describe Workspace::WorkQueueProjectAdvance do
   describe "the start branch" do
     let(:reads) { [] }
     let(:advance) do
-      described_class.new(store_factory: ->(_name) { store }, run_store: run_store, starters: starters, lock_holder: lock_holder, status: status, look: look,
+      described_class.new(store_factory: ->(_name) { store }, run_store: run_store, starters: starters, worktrees: worktrees, lock_holder: lock_holder, status: status, look: look,
         catalog: catalog, lock_namespace: lock_namespace, workflow_catalog: workflow_catalog, agent_running: agent_running,
         here: ->(member) { Workspace::Commands::WorkflowStart::Here.new(workspace: member.workspace, path: member.path, caller_pane: nil) },
         lock_names: lock_names, branch_of: ->(path) { store.snapshot && reads << path && "topic" }, clock: clock)
@@ -526,7 +528,7 @@ RSpec.describe Workspace::WorkQueueProjectAdvance do
 
     it "gives no start_branch when no reader is injected" do
       first = enabled_queue.first
-      advance_without = described_class.new(store_factory: ->(_name) { store }, run_store: run_store, starters: starters, lock_holder: lock_holder,
+      advance_without = described_class.new(store_factory: ->(_name) { store }, run_store: run_store, starters: starters, worktrees: worktrees, lock_holder: lock_holder,
         status: status, look: look, catalog: catalog, lock_namespace: lock_namespace, workflow_catalog: workflow_catalog, agent_running: agent_running,
         here: ->(member) { Workspace::Commands::WorkflowStart::Here.new(workspace: member.workspace, path: member.path, caller_pane: nil) },
         lock_names: lock_names, clock: clock)
@@ -535,12 +537,134 @@ RSpec.describe Workspace::WorkQueueProjectAdvance do
     end
   end
 
+  describe "an item with its own worktree" do
+    let(:chosen) { {"branch" => "fix-it-aaaa1111", "workspace" => "app.fix-it-aaaa1111", "path" => "/repo/app.fix-it-aaaa1111", "base" => "origin/main", "workflow" => "rpiv", "ref" => nil} }
+    let(:made) { [] }
+
+    # Stores the checkout under the claim, as the real one does, then makes the run in its workspace unless the block raises first.
+    def worktrees_start
+      allow(worktrees).to receive(:call) do |queue, item, checkout:, note:|
+        made << {item: item, checkout: checkout, note: note}
+        queue.transaction { |q| q.record_checkout(item["id"], claim: item["claim"], checkout: chosen) } unless item["checkout"]
+        item["checkout"] ||= chosen
+        yield item, note if block_given?
+        run_store.add("id" => "wt-#{made.size}", "state" => "running", "workspace" => chosen["workspace"], "note" => note)
+        "wt-#{made.size}"
+      end
+    end
+
+    # A worktree item whose start was killed +times+ times, the last claim still on it.
+    def left_by_dead_holder(times = 1)
+      times.times do |n|
+        store.transaction do |q|
+          q.requeue("aaaa1111") if n > 0
+          claim = q.claim_next(claimed_by: {"pid" => 999_999, "started" => "then"})["claim"]
+          q.record_checkout("aaaa1111", claim: claim, checkout: chosen)
+        end
+      end
+    end
+
+    %w[workflow go].each do |kind|
+      it "starts a #{kind} item from the picked member through the worktree start, with no start branch" do
+        worktrees_start
+        store.set_enabled(true)
+        first = add(kind, worktree: true, target: "app.wt")
+        branches = []
+        rows = described_class.new(store_factory: ->(_name) { store }, run_store: run_store, starters: starters, worktrees: worktrees, lock_holder: lock_holder, status: status, look: look,
+          catalog: catalog, lock_namespace: lock_namespace, workflow_catalog: workflow_catalog, agent_running: agent_running,
+          here: ->(member) { Workspace::Commands::WorkflowStart::Here.new(workspace: member.workspace, path: member.path, caller_pane: nil) },
+          lock_names: lock_names, branch_of: ->(path) { branches << path && "topic" }, clock: clock).call(project: project, members: members)
+
+        expect(rows).to eq([{"outcome" => "started", "id" => first, "kind" => kind, "workspace" => "app.wt", "reason" => nil, "run_id" => "wt-1",
+                             "next_actions" => [{"action" => "workflow status", "args" => ["wt-1"], "needs" => []}], "checkout" => chosen}])
+        expect(made.first).to include(checkout: have_attributes(workspace: "app.wt", path: "/repo/app.wt"),
+          note: "Started by work-queue item #{first} (claim #{made.first[:item]["claim"]}) in app.wt")
+        expect(item(first)).to include("state" => "active", "checkout" => chosen)
+        expect(item(first)).not_to have_key("start_branch")
+        expect(branches).to be_empty
+        expect(started).to be_empty
+      end
+    end
+
+    it "finishes a refused start launch_failed, with the checkout it had chosen, and pauses" do
+      worktrees_start { raise Workspace::Error.new("the worktree could not be made", code: "start_refused") }
+      first = enabled_queue(1, worktree: true).first
+
+      expect(pass.first).to include("outcome" => "launch_failed", "id" => first, "reason" => "start_refused", "workspace" => "app", "checkout" => chosen)
+      expect(history.entries.first).to include("outcome" => "launch_failed", "checkout" => chosen)
+      expect(store.snapshot["paused"]["reason"]).to eq("launch_failed")
+    end
+
+    it "ends as claim_lost when the start found its claim gone" do
+      allow(worktrees).to receive(:call) do
+        store.transaction { |q| q.items.first["claim"] = "someone-else" }
+        raise Workspace::Error.new("no longer claimed", code: "claim_lost")
+      end
+      first = enabled_queue(1, worktree: true).first
+
+      expect(pass.first).to include("outcome" => "claim_lost", "id" => first, "run_id" => nil)
+      expect(item(first)).to include("state" => "starting", "claim" => "someone-else")
+    end
+
+    it "takes a run the start made before it raised" do
+      worktrees_start do |_item, note|
+        run_store.add("id" => "landed", "state" => "running", "workspace" => "app.fix-it-aaaa1111", "note" => note)
+        raise Workspace::Error.new("typing failed", code: "dispatch_failed")
+      end
+      first = enabled_queue(1, worktree: true).first
+
+      expect(pass.first).to include("outcome" => "active", "id" => first, "run_id" => "landed", "checkout" => chosen)
+      expect(store.snapshot["paused"]).to be_nil
+    end
+
+    it "waits for its run in the other workspace by id, and starts the next item when that ends" do
+      worktrees_start
+      first, second = enabled_queue(2, worktree: true)
+      pass
+      expect(pass).to contain_exactly(include("outcome" => "active", "id" => first, "run_id" => "wt-1"))
+
+      run_store.add("id" => "wt-1", "state" => "completed", "workspace" => "app.fix-it-aaaa1111")
+      expect(pass.map { |r| r.values_at("outcome", "id") }).to eq([["succeeded", first], ["started", second]])
+    end
+
+    it "requeues a start whose process died and starts it again in the same pass" do
+      allow(lock_holder).to receive(:holder_alive?).and_return(false)
+      worktrees_start
+      enabled_queue(2, worktree: true)
+      left_by_dead_holder
+
+      rows = pass
+      expect(rows.map { |r| r.values_at("outcome", "id", "reason", "workspace") }).to eq([["requeued", "aaaa1111", "interrupted", nil], ["started", "aaaa1111", nil, "app"]])
+      expect(rows).to all(include("checkout" => chosen))
+      expect(made.first[:item]).to include("checkout" => chosen)
+      expect(store.snapshot["paused"]).to be_nil
+    end
+
+    it "requeues but starts nothing on a paused queue" do
+      allow(lock_holder).to receive(:holder_alive?).and_return(false)
+      enabled_queue(1, worktree: true)
+      left_by_dead_holder
+      store.pause("failed_check")
+
+      expect(pass.map { |r| r.values_at("outcome", "reason") }).to eq([["requeued", "interrupted"], ["unchanged", "paused"]])
+      expect(item("aaaa1111")).to include("state" => "queued", "checkout" => chosen)
+    end
+
+    it "ends the item interrupted and pauses once its starts are used up" do
+      allow(lock_holder).to receive(:holder_alive?).and_return(false)
+      enabled_queue(1, worktree: true)
+      left_by_dead_holder(Workspace::WorkQueueStore::MAX_STARTS)
+
+      expect(pass.map { |r| r.values_at("outcome", "reason") }).to eq([["interrupted", "interrupted"], ["unchanged", "paused"]])
+    end
+  end
+
   it "leaves the per-workspace pass's rows without a workspace key" do
     ws_store = Workspace::WorkQueueStore.new(path: File.join(dir, "ws-queue.json"), history: history, clock: clock, id_generator: -> { ids.next })
     ws_store.set_enabled(true)
     ws_store.add(kind: "workflow", spec: {"workflow" => "rpiv"})
     checkout = Workspace::Commands::WorkflowStart::Here.new(workspace: "app", path: "/repo/app", caller_pane: nil)
-    ws_advance = Workspace::WorkQueueAdvance.new(store_factory: ->(_name) { ws_store }, run_store: run_store, starters: starters,
+    ws_advance = Workspace::WorkQueueAdvance.new(store_factory: ->(_name) { ws_store }, run_store: run_store, starters: starters, worktrees: worktrees,
       lock_holder: lock_holder, status: status, look: look, clock: clock)
     rows = ws_advance.call(workspace: "app", checkout: checkout)
     expect(rows.first).to include("outcome" => "started")

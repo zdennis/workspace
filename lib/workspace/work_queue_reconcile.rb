@@ -43,7 +43,9 @@ module Workspace
     end
 
     # Reconciles the queue's current item, appending its row (or, for a `starting` item, one of
-    # two) to +rows+. A `starting` item whose holder died is adopted when its run is found.
+    # two) to +rows+. A `starting` item whose holder died is adopted when its run is found. With no run, one with
+    # `worktree` goes back to `queued` (row `requeued`), for the pass to start again in the same checkout if nothing
+    # else stops it; any other item, and one out of starts, ends `interrupted` and pauses the queue.
     #
     # @param queue [WorkQueueStore::Transaction]
     # @param name [String] the queue's name, for the rows' next actions
@@ -55,7 +57,10 @@ module Workspace
       if item["state"] == "starting"
         return rows << starting_row(item, name) if holder_alive?(item["claimed_by"])
         run = claimed_run(item)
-        return rows << interrupted(queue, item, name, "interrupted") unless run
+        unless run
+          again = queue.requeue(item["id"])
+          return rows << (again ? row("requeued", again, reason: "interrupted") : interrupted(queue, item, name, "interrupted"))
+        end
         item = queue.adopt(item["id"], run_id: run.id)
       end
       rows << check_run(queue, item, name, seen: seen)
@@ -220,6 +225,7 @@ module Workspace
 
     def row(outcome, item, reason: nil, run_id: nil, next_actions: [])
       {"outcome" => outcome, "id" => item&.dig("id"), "kind" => item&.dig("kind"), "reason" => reason, "run_id" => run_id, "next_actions" => next_actions}
+        .merge(item&.slice("checkout") || {})
     end
   end
 end

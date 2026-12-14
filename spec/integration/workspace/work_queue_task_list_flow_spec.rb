@@ -116,7 +116,7 @@ RSpec.describe "a work queue filled from a task list" do
   let(:command) do
     look = Workspace::WorkQueueLook.new(run_store: store, status: status, needs_me: Workspace::WorkflowNeedsMe.new(clock: clock), engine: engine,
       branch_check: Workspace::WorkQueueBranchCheck.new(git: checkout_git, guard: guard), daemon_running: ->(_workspace) { true }, default_stall: -> { 600 }, downtime: nil, clock: clock)
-    advance = Workspace::WorkQueueAdvance.new(store_factory: store_for, run_store: store, starters: starters.to_h, status: status, look: look,
+    advance = Workspace::WorkQueueAdvance.new(store_factory: store_for, run_store: store, starters: starters.to_h, worktrees: instance_double(Workspace::WorkQueueWorktree), status: status, look: look,
       lock_holder: instance_double(Workspace::LockHolder, holder_alive?: false, start_time: "start-1"), branch_of: ->(path) { checkout_git.head_name(path) }, clock: queue_clock)
     Workspace::Commands::WorkQueue.new(store_factory: store_for, history_factory: history_for, advance: advance, decisions: engine, run_store: store,
       task_lists: Workspace::WorkQueueTaskListSource.new(catalog: catalog, workflow_project: workflow_project, run_store: store, evidence: evidence),

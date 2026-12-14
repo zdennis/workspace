@@ -504,6 +504,7 @@ module Workspace
         when "launch_failed" then "#{id} could not start (#{r["reason"]}); see `workspace work-queue history show #{id}`."
         when "claim_lost" then "#{id} was taken by another pass#{run}; check `workspace work-queue status`."
         when "interrupted" then "#{id} was interrupted (#{r["reason"]}); see `workspace work-queue history show #{id}`."
+        when "requeued" then "#{id} is back in the queue: its start was interrupted before it made a run."
         when "unchanged" then unchanged_sentence(r, workspace)
         else "#{r["outcome"]}#{" #{id}" if id}#{" (#{r["reason"]})" if r["reason"]}"
         end

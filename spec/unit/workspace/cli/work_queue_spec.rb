@@ -494,6 +494,13 @@ RSpec.describe Workspace::CLI::WorkQueue do
       expect(doc["status"]).to eq("partial")
     end
 
+    it "is ok, with no failing exit, when an interrupted start was requeued and started again" do
+      allow(command).to receive(:advance).and_return(rows_of("requeued", "started"))
+
+      expect(run("advance", "--json")).to be_nil
+      expect(doc["status"]).to eq("ok")
+    end
+
     %w[claim_lost interrupted].each do |outcome|
       it "counts #{outcome} as a failure without --json too" do
         allow(command).to receive(:advance).and_return(rows_of(outcome))
