@@ -928,7 +928,7 @@ module Workspace
       when "programs"
         "must be a bare program name (no slash, space, or leading ~ or -)" if item.match?(%r{[/\s]|\A[~-]}) || item.match?(/[[:cntrl:]]/)
       when "remotes"
-        "must be a remote name (no leading -, space or control character)" if item.start_with?("-") || item.match?(/[\s[:cntrl:]]/)
+        "must be a remote name (no leading -, space or control character)" if item.start_with?("-") || item.match?(/\s/) || item.match?(/[[:cntrl:]]/)
       when "packs"
         "must be a library name (lowercase letters, digits and single hyphens)" unless IdPatterns::LIBRARY_NAME.match?(item)
       end
