@@ -27,7 +27,8 @@ RSpec.describe "workspace library install through build_cli" do
   let(:runner) do
     names = -> { held }
     lambda do |argv, chdir:, timeout:|
-      key = argv.last
+      next ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n", "", true] if argv.last.include?("/commits/")
+      key = argv.last.sub(/\?ref=\h{40}\z/, "")
       next ["# #{key.split("/").last}\n", "", true] if argv.include?("-H")
       next [JSON.generate([{"type" => "dir", "name" => "play", "path" => "root/play"}]), "", true] if key == "repos/acme/lib/contents/root"
       if key == "repos/acme/lib/contents/root/play"

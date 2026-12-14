@@ -18,8 +18,12 @@ module Workspace
 
     RAW_ACCEPT = "Accept: application/vnd.github.raw".freeze
 
+    SHA_ACCEPT = "Accept: application/vnd.github.sha".freeze
+
+    COMMIT_ID = /\A(\h{40}|\h{64})\z/
+
     # GitHub's answer when a ref names no branch, tag or commit.
-    UNKNOWN_REF = /No commit found for the ref/
+    UNKNOWN_REF = /No commit found for (the ref|SHA:)/
 
     # Runs a command without a prompt, stopped when +timeout+ passes.
     #
@@ -43,12 +47,13 @@ module Workspace
     end
 
     # Tries each `[ref, path]` split of a `/tree/` URL in turn (shortest ref first) while GitHub
-    # says the ref does not exist. Git can't hold both `a` and `a/b` as refs, so at most one split
-    # names a real one; any other failure stops at once.
+    # says the ref does not exist. For each split it first asks which commit the ref names (`HEAD`
+    # for no ref), so every later read of the source is at that one commit. Git can't hold both `a`
+    # and `a/b` as refs, so at most one split names a real one; any other failure stops at once.
     #
     # @param entry [String] the source entry, for errors
     # @param parsed [WorkflowSource::Parsed]
-    # @yieldparam candidate [WorkflowSource::Parsed] +parsed+ with one split's ref and path
+    # @yieldparam candidate [WorkflowSource::Parsed] +parsed+ with one split's ref and path, and its +commit+
     # @yieldreturn [Object] what the caller reads at that split (it raises a `*_source_failed` error
     #   when GitHub does not know the ref)
     # @return [Array(WorkflowSource::Parsed, Object)] the split that worked and the block's answer
@@ -57,6 +62,7 @@ module Workspace
       splits.each_with_index do |(ref, path), i|
         candidate = WorkflowSource::Parsed.new(**parsed.to_h.merge(ref: ref, path: path)).freeze
         begin
+          candidate = WorkflowSource::Parsed.new(**candidate.to_h.merge(commit: commit_of(entry, candidate))).freeze
           return [candidate, yield(candidate)]
         rescue Workspace::Error => e
           raise unless i < splits.size - 1 && e.details.to_h["stderr"].to_s.match?(UNKNOWN_REF)
@@ -81,9 +87,9 @@ module Workspace
       gh(entry, ["gh", "api", "-H", RAW_ACCEPT, endpoint(parsed, path)])
     end
 
-    # @return [Hash] `{source, ref, files, installed_at}`
+    # @return [Hash] `{source, ref, commit, files, installed_at}`; `ref` is as typed, `commit` is what was read
     def manifest(entry, parsed, files)
-      {"source" => entry, "ref" => parsed.ref, "files" => files, "installed_at" => @clock.call.utc.iso8601}
+      {"source" => entry, "ref" => parsed.ref, "commit" => parsed.commit, "files" => files, "installed_at" => @clock.call.utc.iso8601}
     end
 
     # @return [Workspace::Error] `<kind>_source_failed`, with gh's +stderr+ in its details when given
@@ -95,10 +101,19 @@ module Workspace
 
     private
 
+    def commit_of(entry, parsed)
+      ref = ERB::Util.url_encode(parsed.ref || "HEAD")
+      reply = gh(entry, ["gh", "api", "-H", SHA_ACCEPT, "repos/#{parsed.owner}/#{parsed.repo}/commits/#{ref}"]).strip
+      raise failed(entry, "gh returned no commit id for #{parsed.ref || "HEAD"}", nil) unless reply.match?(COMMIT_ID)
+
+      reply
+    end
+
     def endpoint(parsed, path)
       segments = path.split("/").map { |s| ERB::Util.url_encode(s) }.join("/")
       url = "repos/#{parsed.owner}/#{parsed.repo}/contents/#{segments}"
-      parsed.ref ? "#{url}?ref=#{ERB::Util.url_encode(parsed.ref)}" : url
+      ref = parsed.commit || parsed.ref
+      ref ? "#{url}?ref=#{ERB::Util.url_encode(ref)}" : url
     end
 
     def gh(entry, argv)

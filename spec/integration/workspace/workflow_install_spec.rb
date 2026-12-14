@@ -22,6 +22,7 @@ RSpec.describe "workflow install over a real cache directory" do
   let(:runner) do
     ->(argv, chdir:, timeout:) do
       calls << argv
+      next ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n", "", true] if argv.last.include?("/commits/")
       next [JSON.generate(responses.fetch(:listing)), "", true] unless argv.include?("-H")
       [responses.fetch(:files).fetch(argv.last.split("/").last.sub(/\?.*/, "")), "", true]
     end

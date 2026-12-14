@@ -8,6 +8,7 @@ RSpec.describe Workspace::LibrarySourceFetcher do
   let(:calls) { [] }
   let(:now) { Time.utc(2026, 11, 9, 12, 0, 0) }
   let(:entry) { "acme/lib/root" }
+  let(:commit) { "c" * 40 }
 
   def dir(name, path) = {"type" => "dir", "name" => name, "path" => path}
 
@@ -33,7 +34,8 @@ RSpec.describe Workspace::LibrarySourceFetcher do
   let(:runner) do
     ->(argv, chdir:, timeout:) do
       calls << argv
-      key = argv.last
+      next ["#{commit}\n", "", true] if argv.last.include?("/commits/")
+      key = argv.last.sub(/\?ref=\h{40}\z/, "")
       next ["body of #{key}\n", "", true] if argv.include?("-H")
       next [JSON.generate(listings.fetch(key)), "", true] if listings.key?(key)
       ["", "gh: Not Found", false]
@@ -56,7 +58,7 @@ RSpec.describe Workspace::LibrarySourceFetcher do
     it "records the source, ref, per-file shas and install time" do
       result = fetcher.fetch(entry, into: stage)
 
-      expected = {"source" => entry, "ref" => nil,
+      expected = {"source" => entry, "ref" => nil, "commit" => commit,
                   "files" => {"play/a.md" => "sha-a", "play/b.md" => "sha-b", "skill/tdd/SKILL.md" => "sha-t",
                               "spine/basic/README.md" => "sha-r"},
                   "installed_at" => "2026-11-09T12:00:00Z"}
@@ -67,8 +69,8 @@ RSpec.describe Workspace::LibrarySourceFetcher do
     it "lists no directory of a kind the source lacks" do
       fetcher.fetch(entry, into: stage)
 
-      expect(calls.map(&:last)).not_to include("repos/acme/lib/contents/root/prompt")
-      expect(calls.map(&:last)).not_to include("repos/acme/lib/contents/root/extras")
+      expect(calls.map(&:last)).not_to include("repos/acme/lib/contents/root/prompt?ref=#{commit}")
+      expect(calls.map(&:last)).not_to include("repos/acme/lib/contents/root/extras?ref=#{commit}")
     end
 
     it "tries a /tree/ URL's shorter ref first and moves on when GitHub does not know it" do
@@ -76,18 +78,18 @@ RSpec.describe Workspace::LibrarySourceFetcher do
       tried = []
       split_runner = ->(argv, chdir:, timeout:) do
         tried << argv.last
-        if argv.last.start_with?("repos/acme/lib/contents/one/root?ref=topic")
-          next ["", "gh: No commit found for the ref topic", false]
-        end
-        next [JSON.generate([dir("play", "root/play")]), "", true] if argv.last == "repos/acme/lib/contents/root?ref=topic%2Fone"
+        next ["", "gh: No commit found for SHA: topic (HTTP 422)", false] if argv.last == "repos/acme/lib/commits/topic"
+        next ["#{commit}\n", "", true] if argv.last == "repos/acme/lib/commits/topic%2Fone"
+        next [JSON.generate([dir("play", "root/play")]), "", true] if argv.last == "repos/acme/lib/contents/root?ref=#{commit}"
         next [JSON.generate([file("a.md", "root/play/a.md", "sha-a")]), "", true] if argv.last.include?("/root/play?")
         ["text", "", true]
       end
 
       result = described_class.new(runner: split_runner, clock: -> { now }).fetch(url, into: stage)
 
-      expect(tried.first).to eq("repos/acme/lib/contents/one/root?ref=topic")
+      expect(tried.first).to eq("repos/acme/lib/commits/topic")
       expect(result.manifest["ref"]).to eq("topic/one")
+      expect(result.manifest["commit"]).to eq(commit)
       expect(result.manifest["files"]).to eq("play/a.md" => "sha-a")
     end
 
