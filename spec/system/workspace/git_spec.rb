@@ -1366,6 +1366,18 @@ RSpec.describe Workspace::Git, "checkout layout" do
 
       expect(git.list_worktrees(repo: bare).map { |path| File.realpath(path) }).to eq([File.realpath(File.join(@root, "feature"))])
     end
+
+    it "lists nothing outside a repository, and raises when strict" do
+      expect(git.list_worktrees(repo: @root)).to eq([])
+      expect { git.list_worktrees(repo: @root, strict: true) }.to raise_error(Workspace::Error, /git worktree list failed in #{Regexp.escape(@root)}.*not a git repository/i)
+    end
+
+    it "lists the same worktrees strict or not inside a repository" do
+      sh("git", "init", "-q", "-b", "main", chdir: @root)
+
+      expect(git.list_worktrees(repo: @root, strict: true)).to eq(git.list_worktrees(repo: @root))
+      expect(git.list_worktrees(repo: @root, strict: true).map { |path| File.realpath(path) }).to eq([File.realpath(@root)])
+    end
   end
 
   describe "stopping a timed-out read" do

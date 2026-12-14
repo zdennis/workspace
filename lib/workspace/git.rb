@@ -487,10 +487,16 @@ module Workspace
     # main one.
     #
     # @param repo [String] path to any directory inside the repo (defaults to Dir.pwd)
+    # @param strict [Boolean] raise when git fails instead of listing nothing
     # @return [Array<String>] absolute worktree paths; a bare repository's own
     #   entry is not a worktree and is left out
-    def list_worktrees(repo: Dir.pwd)
-      stdout, _ = capture_git("-C", repo, "worktree", "list", "--porcelain")
+    # @raise [Workspace::Error] when +strict+ and git exits non-zero
+    def list_worktrees(repo: Dir.pwd, strict: false)
+      stdout, stderr, status = capture_git("-C", repo, "worktree", "list", "--porcelain")
+      if strict && !status.success?
+        detail = stderr.to_s.strip
+        raise Workspace::Error, "git worktree list failed in #{repo}#{": #{detail}" unless detail.empty?}"
+      end
       stdout.split(/\n\n+/).filter_map do |block|
         lines = block.lines.map(&:strip)
         next if lines.include?("bare")

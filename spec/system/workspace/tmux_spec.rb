@@ -100,6 +100,47 @@ RSpec.describe Workspace::Tmux do
       expect { tmux.sessions(strict: true) }.to raise_error(Workspace::Error, /protocol version mismatch/)
     end
 
+    describe "#session_workspaces" do
+      it "splits each session at the first colon and gives nil for one that records no workspace" do
+        fake_tmux("printf 'app:app.worktree-x\\nplain:\\nodd:a:b\\n'")
+        expect(tmux.session_workspaces).to eq([["app", "app.worktree-x"], ["plain", nil], ["odd", "a:b"]])
+      end
+
+      it "asks one list-sessions call for the session name and the @workspace option" do
+        args_file = File.join(tmpdir, "args")
+        fake_tmux("echo \"$@\" > '#{args_file}'")
+        tmux.session_workspaces
+        expect(File.read(args_file).strip).to eq("list-sessions -F \#{session_name}:\#{@workspace}")
+      end
+
+      [
+        "no server running on /tmp/tmux-501/default",
+        "no sessions",
+        "error connecting to /tmp/tmux-501/default (No such file or directory)",
+        "error connecting to /tmp/tmux-501/default (Connection refused)"
+      ].each do |message|
+        it "answers [] for '#{message}'" do
+          fake_tmux("echo '#{message}' >&2; exit 1")
+          expect(tmux.session_workspaces).to eq([])
+        end
+      end
+
+      it "raises for any other failure" do
+        fake_tmux("echo 'protocol version mismatch' >&2; exit 1")
+        expect { tmux.session_workspaces }.to raise_error(Workspace::Error, /protocol version mismatch/)
+      end
+
+      it "raises for a failure with an empty message" do
+        fake_tmux("exit 1")
+        expect { tmux.session_workspaces }.to raise_error(Workspace::Error, /list-sessions failed/)
+      end
+
+      it "raises for an error connecting that is neither a missing socket nor a refusal" do
+        fake_tmux("echo 'error connecting to /s (Permission denied)' >&2; exit 1")
+        expect { tmux.session_workspaces }.to raise_error(Workspace::Error, /Permission denied/)
+      end
+    end
+
     it "stops a tmux that doesn't answer and raises naming the command" do
       pid_file = File.join(tmpdir, "tmux.pid")
       fake_tmux("echo $$ > '#{pid_file}'\nexec sleep 30")

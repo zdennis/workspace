@@ -34,7 +34,8 @@ class FakeTmux
     :on_details, :statuses
 
   # @param sessions [Array<String>] what `sessions` lists
-  # @param sessions_error [Exception, nil] raised by `sessions`
+  # @param session_workspaces [Array<Array(String, String)>, nil] what `session_workspaces` lists (default: `sessions`, each with no workspace)
+  # @param sessions_error [Exception, nil] raised by `sessions` and `session_workspaces`
   # @param session_name [String, nil] the one name `session_name_for` gives every config (default: the config)
   # @param session_names [Hash{String=>String}] a name per config, before `session_name`
   # @param sockets [Hash{String=>String}] `custom_socket_option` per config, before `socket_args`
@@ -52,7 +53,7 @@ class FakeTmux
   # @param captures [Array<String>, nil] the answers of `capture_pane` in turn, the last repeating (default: `captured_output`)
   # @param pane_sessions [Hash{String=>String}] the session `session_name_for_pane` names for a pane id (nil for one not listed)
   # @param client_sessions [Hash{String=>String}] the session `client_session_name` names for a `$TMUX` value (nil for one not listed)
-  def initialize(sessions: [], sessions_error: nil, session_name: nil, session_names: {}, sockets: {}, socket_args: {}, details: nil,
+  def initialize(sessions: [], session_workspaces: nil, sessions_error: nil, session_name: nil, session_names: {}, sockets: {}, socket_args: {}, details: nil,
     strict_windows: false, screens: [""], captures: nil, styled_screens: nil, server_pid: "4242", start_commands: [], session_gone: false, typing: false,
     pane_sessions: {}, client_sessions: {})
     @pane_sessions = pane_sessions
@@ -60,6 +61,7 @@ class FakeTmux
     @typing = typing
     @blank = screens.first
     @sessions = sessions
+    @session_workspaces = session_workspaces
     @sessions_error = sessions_error
     @session_name = session_name
     @session_names = session_names
@@ -94,6 +96,11 @@ class FakeTmux
     @sessions_calls += 1
     raise @sessions_error if @sessions_error
     @sessions
+  end
+
+  def session_workspaces
+    raise @sessions_error if @sessions_error
+    @session_workspaces || @sessions.map { |session| [session, nil] }
   end
 
   def start_server = nil

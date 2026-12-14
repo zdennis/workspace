@@ -46,6 +46,40 @@ RSpec.describe Workspace::RenameJournal do
     end
   end
 
+  describe "#names" do
+    it "is empty when the directory is absent" do
+      expect(journal.names).to eq([])
+    end
+
+    it "gives the old and new workspace names of every journal" do
+      journal.write(plan)
+      File.write(config.rename_journal_path("other"), JSON.generate("workspace" => "other", "new_workspace" => "other-2"))
+
+      expect(journal.names).to contain_exactly(old, new, "other", "other-2")
+    end
+
+    it "raises when one journal among good ones can't be read" do
+      journal.write(plan)
+      File.write(config.rename_journal_path("other"), "{")
+
+      expect { journal.names }.to raise_error(Workspace::Error) { |e| expect(e.code).to eq("rename_in_progress") }
+    end
+
+    it "raises when a journal is not an object" do
+      FileUtils.mkdir_p(config.rename_journal_dir)
+      File.write(config.rename_journal_path("other"), "[]")
+
+      expect { journal.names }.to raise_error(Workspace::Error)
+    end
+
+    it "raises when the directory can't be listed" do
+      FileUtils.mkdir_p(config.rename_journal_dir)
+      allow(Dir).to receive(:children).with(config.rename_journal_dir).and_raise(Errno::EACCES)
+
+      expect { journal.names }.to raise_error(Errno::EACCES)
+    end
+  end
+
   describe "#read" do
     it "finds a journal by its new name, and leaves out one it can't read" do
       FileUtils.mkdir_p(config.rename_journal_dir)

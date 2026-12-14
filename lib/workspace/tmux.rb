@@ -28,6 +28,8 @@ module Workspace
     # @!attribute [r] history_rows
     #   @return [Integer] how many leading rows of +raw+ come from scrollback
     StyledCapture = Struct.new(:raw, :history_rows)
+    # What tmux says on stderr when no server is running, so there are no sessions.
+    NO_SERVER = /no server running|no sessions|error connecting to .*\((No such file or directory|Connection refused)\)/i
     # What tmux says on stderr when a session, or the whole server, isn't there.
     SESSION_GONE = /can't find session|no server running|error connecting to .* \(No such file or directory\)/
 
@@ -67,6 +69,26 @@ module Workspace
       result = ok ? stdout.strip.lines.map(&:strip) : []
       @logger.debug { "tmux: found #{result.size} session(s): #{result.join(", ")}" }
       result
+    end
+
+    # Each session with the workspace its `@workspace` option records. It only reads.
+    #
+    # @return [Array<Array(String, String)>] `[session, workspace]` pairs, the workspace nil for a session that records none;
+    #   [] when tmux has no server
+    # @raise [Workspace::Error] if tmux doesn't answer within +command_timeout+, or fails for any reason other than having no server
+    def session_workspaces
+      err = []
+      stdout, ok = run_bounded("list-sessions", "-F", "\#{session_name}:\#{#{SessionWorkspace::OPTION}}", stderr_sink: err)
+      unless ok
+        detail = err.join.strip
+        raise Workspace::Error, (detail.empty? ? "tmux list-sessions failed" : detail) unless NO_SERVER.match?(detail)
+        return []
+      end
+      stdout.each_line.filter_map do |line|
+        session, workspace = line.chomp.split(":", 2)
+        next if session.nil? || session.empty?
+        [session, workspace.to_s.empty? ? nil : workspace]
+      end
     end
 
     # @return [Boolean, nil] whether tmux started (or already had) a server;
