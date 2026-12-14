@@ -649,12 +649,64 @@ module Workspace
     end
 
     # @param path [String] worktree directory path
+    # @return [Array<String>, nil] the names of the repository's remotes, or nil if git could not answer
+    def remote_names(path)
+      stdout, _, status = capture_git("-C", path, "remote")
+      return nil unless status.success?
+      stdout.scrub.lines(chomp: true).map(&:strip).reject(&:empty?)
+    end
+
+    # @param path [String] worktree directory path
     # @return [Boolean, nil] true if the repository has any remotes, or nil if
     #   git could not answer
     def remotes?(path)
-      stdout, _, status = capture_git("-C", path, "remote")
-      return nil unless status.success?
-      !stdout.strip.empty?
+      names = remote_names(path)
+      names && !names.empty?
+    end
+
+    # Whether +file+ is in +commit+, following symlinks inside the repository (a committed symlinked
+    # directory included) as `git cat-file --batch-check --follow-symlinks` does. `cat-file -e` is not
+    # used: it does not follow a symlinked directory.
+    #
+    # @param path [String] any checkout of the repository
+    # @param commit [String] a commit id or full ref
+    # @param file [String] a path relative to the commit's root
+    # @return [Boolean, nil] nil when git could not answer or ran past {QUICK_TIMEOUT}
+    def path_in_commit?(path, commit, file)
+      request = "#{commit}:#{file}"
+      # The request goes in one per line, so a name with a line break is sent NUL-ended with `-z`.
+      split = request.match?(/[\r\n]/)
+      return nil if split && request.include?("\0")
+      argv = ["git", "-C", path, "cat-file", "--batch-check", "--follow-symlinks"]
+      argv << "-z" if split
+      answer = batch_check(argv, split ? "#{request}\0" : "#{request}\n")
+      return nil unless answer
+      answer = answer.chomp
+      return nil if answer.empty?
+      return false if answer.start_with?("dangling", "loop", "notdir")
+      !answer.end_with?(" missing")
+    end
+
+    # Brings +ref+ of +remote+ in and gives its commit id, asked of the remote first so the answer does
+    # not depend on `FETCH_HEAD`, which another process may overwrite.
+    #
+    # @param path [String] the checkout
+    # @param remote [String]
+    # @param ref [String] a full ref, such as `refs/pull/12/head`
+    # @return [String, nil] the commit id once it is in the repository, or nil when the remote has no
+    #   such ref, could not be asked, or the commit did not arrive
+    def fetch_commit(path, remote, ref)
+      stdout, _, success = run_git(path, "ls-remote", remote, ref, timeout: FETCH_TIMEOUT)
+      return nil unless success
+      rows = stdout.scrub.lines.map { |line| line.strip.split(/\s+/, 2) }
+      row = rows.find { |_, name| name == ref } || rows.first
+      id = row&.first
+      return nil unless id&.match?(/\A\h{40,64}\z/)
+      fetch(path, ref, remote: remote)
+      fetch(path, id, remote: remote) unless ref_exists?(path, id)
+      ref_exists?(path, id) ? id : nil
+    rescue Workspace::Error
+      nil
     end
 
     # Counts commits reachable from the worktree's HEAD that are not pushed
@@ -1334,6 +1386,32 @@ module Workspace
       raise Workspace::Error, "git is not installed."
     rescue Timeout::Error
       raise Workspace::Error, "git #{args.first} did not finish within #{timeout} seconds."
+    end
+
+    # Runs a git call that reads +input+ on standard input, in a process group stopped at {QUICK_TIMEOUT}.
+    #
+    # @return [String, nil] stdout, or nil when git failed, is missing or ran out of time
+    def batch_check(argv, input)
+      Open3.popen3(*argv, pgroup: true) do |stdin, stdout, stderr, waiter|
+        reader = Thread.new { stdout.read }
+        errors = Thread.new { stderr.read }
+        [reader, errors].each { |thread| thread.report_on_exception = false }
+        begin
+          stdin.write(input)
+        rescue Errno::EPIPE
+          nil
+        ensure
+          stdin.close
+        end
+        unless waiter.join(QUICK_TIMEOUT)
+          stop_group(waiter)
+          return nil
+        end
+        errors.join
+        waiter.value.success? ? reader.value.scrub : nil
+      end
+    rescue SystemCallError
+      nil
     end
 
     def origin_head_ref(path)

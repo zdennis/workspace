@@ -186,4 +186,32 @@ RSpec.describe Workspace::StartFileCopies do
     expect(call["copied"]).to eq([".env"])
     expect(project_settings).not_to have_received(:load).with("app.worktree-x")
   end
+  describe "#available" do
+    def available
+      copies.available(project_name: "app", source_root: main)
+    end
+
+    it "lists the listed paths that are regular files in the main checkout, copying nothing" do
+      File.write(File.join(main, ".env"), "SECRET=1")
+      FileUtils.mkdir_p(File.join(main, "config"))
+      File.symlink(".env", File.join(main, "link.env"))
+      set_key([".env", "config", "link.env", "gone.yml"])
+
+      expect(available).to eq([".env"])
+      expect(Dir.children(worktree)).to eq([])
+    end
+
+    it "is empty when the key is unset or no resolver was wired" do
+      project({})
+
+      expect(available).to eq([])
+      expect(described_class.new.available(project_name: "app", source_root: main)).to eq([])
+    end
+
+    it "is empty, raising nothing, when the key is not valid" do
+      set_key({"bad" => "value"})
+
+      expect(available).to eq([])
+    end
+  end
 end

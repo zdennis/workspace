@@ -29,6 +29,20 @@ module Workspace
       result
     end
 
+    # The listed paths that {#call} would take from +source_root+: each is a regular file there, by
+    # the same config read and `lstat` rule. Copies nothing and raises nothing.
+    #
+    # @param project_name [String] as for {#call}
+    # @param source_root [String] the main checkout
+    # @return [Array<String>] checkout-relative paths, in list order
+    def available(project_name:, source_root:)
+      read_paths(project_name, []).select do |rel|
+        File.lstat(File.join(source_root, rel)).file?
+      rescue SystemCallError
+        false
+      end
+    end
+
     private
 
     # The parsed key, or [] with a warning: a hand-edited value goes through the
