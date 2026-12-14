@@ -663,10 +663,16 @@ module Workspace
       # must not stop the config, settings and session from being cleaned up.
       # WorkflowEngine#workspace_killed never raises.
       def end_workflow_runs(project, out)
-        ended = @workflow_runs&.workspace_killed(project, actor: "person")
+        ended = @workflow_runs&.workspace_killed(project, **acting)
         return unless ended
         ended["cancelled"].each { |run| out.puts "Cancelled workflow run #{run}." }
         tell_failed_runs(ended["failed"], out) if ended["failed"].any?
+      end
+
+      # The resolved caller, as the engine records it on the runs it ends.
+      def acting
+        caller = @caller_identity.current
+        {actor: caller.actor, via: caller.via}
       end
 
       # The item of such a run was recorded as cancelled just before, since the run was about to be.

@@ -1228,8 +1228,8 @@ RSpec.describe Workspace::Commands::Kill, "task archiving" do
     order = []
     out = StringIO.new
     runs = double("workflow_runs")
-    allow(runs).to receive(:workspace_killed) do |workspace, actor:|
-      order << [:runs, workspace, actor]
+    allow(runs).to receive(:workspace_killed) do |workspace, actor:, via:|
+      order << [:runs, workspace, actor, via]
       {"cancelled" => %w[wr_1 wr_2], "failed" => ["wr_3"]}
     end
     allow(git).to receive(:remove_worktree) { order << :remove }
@@ -1239,9 +1239,19 @@ RSpec.describe Workspace::Commands::Kill, "task archiving" do
 
     with_runs.call(name, confirm: false)
 
-    expect(order).to eq([:remove, [:runs, name, "person"], :stop])
+    expect(order).to eq([:remove, [:runs, name, "person", nil], :stop])
     expect(out.string).to include("Cancelled workflow run wr_1.\nCancelled workflow run wr_2.\n" \
       "Warning: workflow run wr_3 could not be ended (its run file may be malformed). If it holds a lock, free it with `workspace lock clear NAME`.\n")
+  end
+
+  it "hands the resolved agent caller to the runs it ends" do
+    runs = double("workflow_runs", workspace_killed: {"cancelled" => [], "failed" => []})
+    with_runs = described_class.new(git: git, project_config: project_config, project_settings: double("settings", remove: nil),
+      stop_command: stop_command, project_detector: double("detector"), workflow_runs: runs, caller_identity: FixedCaller.agent(pane: "%7"), output: StringIO.new, input: StringIO.new)
+
+    with_runs.call(name, confirm: false)
+
+    expect(runs).to have_received(:workspace_killed).with(name, actor: "agent", via: {"kind" => "claude", "pane" => "%7", "session" => nil})
   end
 
   it "ends no run when the kill is refused for unsaved work" do
@@ -1626,7 +1636,7 @@ RSpec.describe Workspace::Commands::Kill, "work queue items" do
 
     expect(refusal(force: true, delete_branch: true).message).to eq("git hung")
     expect(leftovers).to have_received(:cancel_queued)
-    expect(runs).to have_received(:workspace_killed).with(name, actor: "person")
+    expect(runs).to have_received(:workspace_killed).with(name, actor: "person", via: nil)
   end
 
   it "ends the items of a checkout already gone too" do

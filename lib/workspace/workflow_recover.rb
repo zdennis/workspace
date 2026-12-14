@@ -23,7 +23,7 @@ module Workspace
   # failed), makes each of its runs `failed/restore_failed`, and the pass goes on. A failed row of some other pane slot
   # does not: each run is judged on its own pane. Each restart run then has its pane read again (it must be bound and
   # alive), waits for the agent there to be ready, and is restarted through {WorkflowEngine#resume} (`restart_step`,
-  # `bound: "idle"`, actor `person`, with `reboot_recovery` naming the attempt seen, which the engine checks under the
+  # `bound: "idle"`, by the resolved caller, with `reboot_recovery` naming the attempt seen, which the engine checks under the
   # run's lock), which raises the run's count and records `reboot_recovered` in the same change. Each wake run, once
   # its session is up, gets one {WorkflowEngine#tick} (actor `sweep`) and raises no count. A failed or skipped row
   # changes no run.
@@ -268,7 +268,8 @@ module Workspace
         moved = moved_row(entry)
         return moved if moved
         begin
-          after = @engine.resume(run.id, actor: "person", restart_step: true, bound: "idle", reboot_recovery: {"workspace" => workspace, "attempt" => entry[:n]}, **step_kw(run))
+          caller = @caller_identity.current
+          after = @engine.resume(run.id, actor: caller.actor, via: caller.via, restart_step: true, bound: "idle", reboot_recovery: {"workspace" => workspace, "attempt" => entry[:n]}, **step_kw(run))
           return restarted_row(run, after, pane, max)
         rescue Workspace::Error => e
           case e.code

@@ -193,6 +193,19 @@ RSpec.describe Workspace::WorkflowRecover do
     end
   end
 
+  describe "the caller of a restart" do
+    it "records the resolved agent caller on the resume, not a person" do
+      add_run("wr_1", "app", 100, pane: "%1")
+      agent_recover = described_class.new(store: store, engine: engine, restore: restore, readiness: readiness, panes: panes,
+        liveness: ->(names) { names.to_h { |name| [name, live[name]] } }, project_config: project_config, config: config,
+        session_name: ->(workspace) { "s-#{workspace}" }, sleeper: sleeper, clock: -> { now.first },
+        caller_identity: FixedCaller.agent(pane: "%4"))
+      agent_recover.call { {} }
+
+      expect(engine.changes.first[2]).to include(actor: "agent", via: {"kind" => "claude", "pane" => "%4", "session" => nil})
+    end
+  end
+
   describe "a mid-turn step in a stopped workspace" do
     it "re-reads the pane after the restore, waits for it, and restarts the step counting a reboot recovery" do
       add_run("wr_1", "app", 100, pane: "%1")
@@ -200,7 +213,7 @@ RSpec.describe Workspace::WorkflowRecover do
       result = recover.call { {} }
 
       expect(readiness.waits).to eq([["s-app", "%9"]])
-      expect(engine.changes.first).to eq([:resume, "wr_1", {actor: "person", restart_step: true, bound: "idle", reboot_recovery: {"workspace" => "app", "attempt" => 1}}])
+      expect(engine.changes.first).to eq([:resume, "wr_1", {actor: "person", via: nil, restart_step: true, bound: "idle", reboot_recovery: {"workspace" => "app", "attempt" => 1}}])
       expect(row_of(result, "wr_1")).to include("outcome" => "restarted", "attempt" => 2, "step" => "build", "workspace" => "app")
       expect(row_of(result, "wr_1")["message"]).to include("pane %9", "reboot recovery 1 of 2")
       expect(stored("wr_1")["reboot_recoveries"]).to eq(1)
