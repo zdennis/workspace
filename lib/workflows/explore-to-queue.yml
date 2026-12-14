@@ -1,16 +1,18 @@
 schema_version: 0.1
 id: explore-to-queue
-title: Explore, report and write a task list
-description: Read-only research as in explore, then its recommendations as a task list for the work queue, checked
-  with a dry run. Changes no code, queues nothing and turns no queue on. A person approves the survey and the
-  list, adds the approved list with `work-queue add --from-run`, and turns the queue on.
+title: Explore, report and queue the tasks
+description: Read-only research as in explore, then its recommendations as a task list, put on the work queue that
+  `queue` names. Changes no code itself. A person still gives three approvals (the survey, the list, and
+  turning the queue on), and the run never turns a queue on. With no `queue` it ends once the list is
+  approved, and the person adds the list to a queue with one command.
 extends: explore
 
-use_when: A question whose answer should become a list of tasks for the work queue, with no code change in this run.
+use_when: A question whose answer should become tasks on a work queue, run by other agents once a person approves
+  the list.
 
 inputs:
   queue:
-    description: The workspace whose work queue the task list is for, as `workspace work-queue list --name` takes it; when left out the list is checked against this run's own workspace.
+    description: The workspace whose work queue the approved list goes on, as `workspace work-queue list --name` takes it; when left out nothing is queued, and the list is checked against this run's own workspace.
     required: false
     # What a worktree or repository name can hold (`/` is already `-` in one), less spaces and every
     # character a shell reads as its own, since the name also goes into commands a person or agent
@@ -88,12 +90,15 @@ steps:
          prints them. End the note with "What approving means", which says:
 
          - Approving this list is the decision to spend the tokens and let agents change the code.
+         - Only when a queue was named: approving also puts the list on that queue. Give its name.
          - To change the list, reject it with a note that says what to change:
            `workspace workflow reject {{run}} --note "..."`. Never edit tasks.json: an edited file
            is refused.
          - The queue is not turned on. This one command turns it on:
            `workspace work-queue enable --name QUEUE --max-runs N --max-tokens N`. Suggest numbers
-           that fit this list. When a queue was named, write its name in place of QUEUE.
+           that fit this list. When a queue was named, write its name in place of QUEUE. When
+           `work-queue list` says `"enabled": true` for it, say instead that the queue is on
+           already, so approving starts the tasks.
          - Only when no queue was named: the list is not queued. After approving, run
            `workspace work-queue add --from-run {{run}} --name QUEUE`. Here and in the enable
            command, leave the word QUEUE for the person to fill in.
@@ -125,3 +130,46 @@ steps:
     guard: unchanged
     gate: approve
     timeout: 60m
+
+  enqueue:
+    title: Queue the list
+    prompt: |
+      A person approved the task list of this run. Put it on the work queue of {{inputs.queue}}.
+
+      1. Run exactly `workspace work-queue add --from-run {{run}} --name {{inputs.queue}} --json`
+         and save what it prints on stdout, unchanged, as {{artifacts}}/enqueue.json. Leave out
+         stderr, which repeats the warnings as text.
+         - A `run_not_completed` warning is normal: this step is part of the run and still going.
+         - Every row must say `added`, or `unchanged` for a task that is on the queue already.
+         - When the command refuses, or a row says `not_queued`, run `workspace step done --status
+           fail --summary "<what it said>"` and end your turn. That holds the run for a person.
+      2. Run `workspace inbox done --dedupe-key explore-tasks:{{run}} --name {{workspace}}`.
+      3. End with the command that turns the queue on, for the person to run, with the numbers
+         {{artifacts}}/tasks.md suggests: `workspace work-queue enable --name {{inputs.queue}}
+         --max-runs N --max-tokens N`. Never run `work-queue enable` yourself. When tasks.md says
+         the queue is on already, say that instead.
+
+      Don't edit tasks.json: the command refuses a list that changed after the run checked it.
+      Don't use `--from` or `--retry-failed` to get past a refusal. Do none of the tasks.
+    # Not tasks.json: `--from-run` refuses a run in which two steps produce one.
+    produces: [enqueue.json]
+    # A second, dry add passes only when every task, at least one, is `unchanged`: on the queue, or
+    # done from it. `would_add` is a task that is missing, and `not_queued` one that ended badly. The
+    # add itself exits 0 for those too.
+    require:
+      - exec: >-
+          ruby -rjson -ropen3 -e '
+          run, queue = ARGV;
+          out, = Open3.capture2("workspace", "work-queue", "add", "--from-run", run, "--name", queue, "--dry-run", "--json");
+          puts out;
+          rows = JSON.parse(out)["results"].to_a;
+          exit(rows.any? && rows.all? { |row| row["outcome"] == "unchanged" });
+          ' {{run}} {{inputs.queue}}
+        timeout: 2m
+    guard: unchanged
+    # The default would go back to `tasks`, which writes a second list and asks for a second approval.
+    on_fail: stop
+    timeout: 15m
+    skip_when: {queue: ""}
+    skip_reason: No queue was named, so nothing was queued. To queue the approved list, run
+      `workspace work-queue add --from-run RUN --name QUEUE` with this run's id.

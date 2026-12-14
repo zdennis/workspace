@@ -282,12 +282,13 @@ RSpec.describe "the shipped workflow presets" do
     let(:data) { definition.to_h }
     let(:tasks) { data["steps"].find { |step| step["id"] == "tasks" } }
     let(:prompt) { tasks["prompt"].gsub(/\s+/, " ") }
+    let(:enqueue) { data["steps"].find { |step| step["id"] == "enqueue" } }
 
-    it "keeps explore's steps and instructions, adds the task list after them and allows more attempts" do
+    it "keeps explore's steps and instructions, adds the list and the queueing after them and allows more attempts" do
       explore = catalog.find("explore").to_h
 
       expect(data["steps"].first(2)).to eq(explore["steps"])
-      expect(data["steps"].map { |step| step["id"] }).to eq(%w[survey report tasks])
+      expect(data["steps"].map { |step| step["id"] }).to eq(%w[survey report tasks enqueue])
       expect(data["instructions"]).to eq(explore["instructions"])
       expect(data["max_attempts"]).to eq(12)
       expect(definition.warnings).to eq([])
@@ -313,6 +314,23 @@ RSpec.describe "the shipped workflow presets" do
       expect(prompt).to include('`workspace workflow reject {{run}} --note "..."`').and include("Never edit tasks.json")
       expect(prompt).to include("The queue is not turned on.").and include("`workspace work-queue enable --name QUEUE --max-runs N --max-tokens N`")
       expect(prompt).to include("`workspace work-queue add --from-run {{run}} --name QUEUE`")
+    end
+
+    it "says that approving also queues the list, which holds only when a queue was named" do
+      expect(prompt).to include("Only when a queue was named: approving also puts the list on that queue.")
+    end
+
+    it "stops for a person when the queueing fails, and skips it when no queue was named" do
+      expect(enqueue).to include("guard" => "unchanged", "on_fail" => "stop", "timeout" => 900.0, "produces" => ["enqueue.json"], "skip_when" => {"queue" => [""]})
+      expect(enqueue["gate"]).to be_nil
+      expect(enqueue["skip_reason"]).to include("`workspace work-queue add --from-run RUN --name QUEUE`")
+    end
+
+    it "tells the enqueue agent to add the approved list only, to close the list's inbox item and never to turn the queue on" do
+      text = enqueue["prompt"].gsub(/\s+/, " ")
+      expect(text).to include("`workspace work-queue add --from-run {{run}} --name {{inputs.queue}} --json`")
+      expect(text).to include("`workspace inbox done --dedupe-key explore-tasks:{{run}} --name {{workspace}}`")
+      expect(text).to include("Never run `work-queue enable` yourself.").and include("Don't edit tasks.json").and include("`--from` or `--retry-failed`")
     end
 
     it "takes the names workspaces have as the queue, or none, and refuses an option, a space and what a shell reads" do
