@@ -61,6 +61,14 @@ module Workspace
       }
     end
 
+    # The nearest ancestor of this process that is an agent, with no fallback to the pane.
+    #
+    # @return [Hash, nil] the process (:pid, :lstart, :command, :args), or nil when no ancestor is an agent
+    # @raise [Workspace::Error] if the process table cannot be read
+    def ancestor_agent
+      ancestor_process(@process_tree.snapshot)
+    end
+
     # @param pid [Integer] process to look up
     # @return [String, nil] that process's `ps` start time, or nil if it is not running
     def start_time(pid = Process.pid)

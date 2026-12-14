@@ -165,6 +165,33 @@ RSpec.describe Workspace::LockHolder do
     end
   end
 
+  describe "#ancestor_agent" do
+    let(:env) { {"TMUX_PANE" => "%12"} }
+
+    it "returns the nearest agent ancestor" do
+      process = {pid: 4411, ppid: 4200, lstart: "Sat Sep 26 09:12:03 2026", command: "claude", args: "claude"}
+      allow(snapshot).to receive(:find_ancestor)
+        .with(Process.pid, ["claude"], exclude: {"claude" => provider.background_markers}, exact_only: [])
+        .and_return(process)
+
+      expect(holder.ancestor_agent).to eq(process)
+    end
+
+    it "does not fall back to the pane's process when no ancestor is an agent" do
+      allow(snapshot).to receive(:find_ancestor).and_return(nil)
+      allow(tmux).to receive(:pane_pid)
+
+      expect(holder.ancestor_agent).to be_nil
+      expect(tmux).not_to have_received(:pane_pid)
+    end
+
+    it "lets a process table error reach the caller" do
+      allow(process_tree).to receive(:snapshot).and_raise(Workspace::Error, "ps timed out")
+
+      expect { holder.ancestor_agent }.to raise_error(Workspace::Error, /ps timed out/)
+    end
+  end
+
   describe "#start_time" do
     it "returns the process's lstart" do
       allow(snapshot).to receive(:find).with(123).and_return({pid: 123, lstart: "start-123"})

@@ -33,7 +33,8 @@ module Workspace
       #   queue items stand in the way, ends them once the worktree is removed, and closes the project's open inbox
       #   items and questions once its runs are ended; nil leaves all three stores alone
       # @param input [IO] input stream for interactive prompts
-      def initialize(git:, project_config:, project_settings:, stop_command:, project_detector:, pr_status: nil, window_positions: nil, task_store: nil, event_log: nil, workflow_runs: nil, notes: nil, dev: nil, tmux: nil, locks: nil, leftovers: nil, output: $stdout, input: $stdin)
+      def initialize(git:, project_config:, project_settings:, stop_command:, project_detector:, pr_status: nil, window_positions: nil, task_store: nil, event_log: nil, workflow_runs: nil, notes: nil, dev: nil, tmux: nil, locks: nil, leftovers: nil, caller_identity: CallerIdentity::Person.new, output: $stdout, input: $stdin)
+        @caller_identity = caller_identity
         @tmux = tmux
         @locks = locks
         @leftovers = leftovers

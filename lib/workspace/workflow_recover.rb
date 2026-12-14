@@ -57,7 +57,8 @@ module Workspace
     # @param sleeper [#call] waits the given seconds between tries
     # @param clock [#call] returns the current Time
     def initialize(store:, engine:, restore:, readiness:, panes:, liveness:, project_config:, config:, session_name:,
-      sleeper: ->(seconds) { sleep(seconds) }, clock: -> { Time.now })
+      sleeper: ->(seconds) { sleep(seconds) }, clock: -> { Time.now }, caller_identity: CallerIdentity::Person.new)
+      @caller_identity = caller_identity
       @store = store
       @engine = engine
       @restore = restore

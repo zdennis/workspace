@@ -65,10 +65,11 @@ module Workspace
       # @param input [IO] read for `validate -` and `add ID -`
       # @param error_output [IO] gets the problems `show --source` finds in a file's text
       # @param env [Hash] the environment; a non-empty `NO_COLOR` turns graph color off
-      def initialize(lint:, catalog:, engine:, status:, store:, panes:, files:, run_files:, process_tree:, lock_holder:, workspace_facts: nil, attempts: nil, trace: nil, downtime: nil, audit: nil, sweep: nil, recover: nil, sweep_actions: nil, schedule: nil, needs_me: nil, branch_inputs: nil, stats: nil, compare: nil, insights: nil, step_check: nil, simulator: nil, expect_fail: nil, check_ids: nil, source_installer: nil, workflow_config: nil, infra_retry: nil, archive_keeper: nil, graph_renderers: DEFAULT_GRAPH_RENDERERS, pid: Process.pid,
+      def initialize(lint:, catalog:, engine:, status:, store:, panes:, files:, run_files:, process_tree:, lock_holder:, workspace_facts: nil, caller_identity: CallerIdentity::Person.new, attempts: nil, trace: nil, downtime: nil, audit: nil, sweep: nil, recover: nil, sweep_actions: nil, schedule: nil, needs_me: nil, branch_inputs: nil, stats: nil, compare: nil, insights: nil, step_check: nil, simulator: nil, expect_fail: nil, check_ids: nil, source_installer: nil, workflow_config: nil, infra_retry: nil, archive_keeper: nil, graph_renderers: DEFAULT_GRAPH_RENDERERS, pid: Process.pid,
         clock: -> { Time.now }, columns: -> { ENV.fetch("COLUMNS", "100").to_i }, sleeper: ->(seconds) { sleep(seconds) }, watch_loop: nil, output: $stdout, input: $stdin, error_output: $stderr, env: ENV)
         @process_tree = process_tree
         @lock_holder = lock_holder
+        @caller_identity = caller_identity
         @pid = pid
         @catalog = catalog
         @files = files

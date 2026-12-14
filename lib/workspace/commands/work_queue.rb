@@ -77,7 +77,8 @@ module Workspace
       # @param watch_loop [Workspace::WatchLoop, nil] redraws the frames of `watch_list` and `watch_active`; nil builds one over +output+ and `sleep`
       def initialize(store_factory:, history_factory:, advance:, decisions:, run_store:, checkout:, go:, status_scope:,
         agent_ensurer:, agent_running:, clock: Time, working_dir: Dir.pwd, output: $stdout, error_output: $stderr, input: $stdin,
-        project_advance: nil, project_store_factory: nil, member_rule: nil, watch_loop: nil, task_lists: nil)
+        project_advance: nil, project_store_factory: nil, member_rule: nil, watch_loop: nil, task_lists: nil, caller_identity: CallerIdentity::Person.new)
+        @caller_identity = caller_identity
         @store_factory = store_factory
         @history_factory = history_factory
         @advance = advance

@@ -167,6 +167,7 @@ require_relative "workspace/bound_run"
 require_relative "workspace/held_locks"
 require_relative "workspace/run_liveness"
 require_relative "workspace/lock_holder"
+require_relative "workspace/caller_identity"
 require_relative "workspace/lock_audit_log"
 require_relative "workspace/lock_store"
 require_relative "workspace/lock_config"
@@ -960,9 +961,10 @@ module Workspace
   # @param workflow_source_runner [#call, nil] runs the `gh` calls of `workflow install`: `(argv, chdir:, timeout:)` answering `[stdout, stderr, success]`; nil runs the real one
   # @param osascript [#call, nil] runs the AppleScript `ITerm` and `WindowManager` send: `(script)` answering an `OsascriptRunner::Result`; nil runs the real `osascript`
   # @param ui_osascript [#call, nil] runs the JXA script of `ui status`, the same way; nil runs the real `osascript -l JavaScript`
+  # @param caller_identity [#current, nil] answers who runs the command (a `CallerIdentity::Caller`); nil builds the real one, resolved on first use
   # @param detacher [Workspace::DetachedSpawn, nil] starts the background run of a `relaunch` that includes the caller's own workspace; nil builds the real one
   # @return [Workspace::CLI] a fully-wired CLI instance
-  def self.build_cli(output: $stdout, error_output: $stderr, input: $stdin, env: ENV, logger: nil, launchctl: nil, exit_handler: nil, editor_launcher: nil, tmux: nil, task_store: nil, skill_source: nil, workflow_source_runner: nil, library_source_runner: nil, bundle_source_runner: nil, osascript: nil, ui_osascript: nil, sleeper: nil, detacher: nil)
+  def self.build_cli(output: $stdout, error_output: $stderr, input: $stdin, env: ENV, logger: nil, launchctl: nil, exit_handler: nil, editor_launcher: nil, tmux: nil, task_store: nil, skill_source: nil, workflow_source_runner: nil, library_source_runner: nil, bundle_source_runner: nil, osascript: nil, ui_osascript: nil, sleeper: nil, detacher: nil, caller_identity: nil)
     # The cockpit's raw-mode key reads need the stream itself, not the prompt wrapper.
     terminal_input = input
     input = PromptInput.new(input, no_input: PromptInput.env_truthy?(env))
@@ -1092,7 +1094,6 @@ module Workspace
     workspace_leftovers = WorkspaceLeftovers.new(inbox_for: workflow_inbox_for, ask_store_for: ask_store_for, queue_store_for: work_queue_store_for,
       project_queues: -> { config.project_work_queue_names.to_h { |project| [project, project_work_queue_store_for.call(project)] } },
       reconcile: Deferred.new { leftovers_reconcile }, run_store: workflow_store, event_log: event_log, error_output: error_output)
-    prune_command = Commands::Prune.new(state: state, project_config: project_config, project_settings: project_settings, git: git, stop_command: stop_command, daemon_stopper: agent_daemon_stopper, event_log: event_log, tmux: tmux, pull_requests: GhPullRequests.new(git: git), locks: name_migration, leftovers: workspace_leftovers, output: output, error_output: error_output, input: input)
     remove_command = Commands::Remove.new(project_config: project_config, project_settings: project_settings, state: state, tmux: tmux, git: git, file_backup: file_backup, locks: name_migration, output: output, input: input)
     claude_command = Commands::Claude.new(state: state, tmux: tmux, agent_labels: agent_labels, agent_commands: agent_commands, output: output, error_output: error_output)
     lookup_command = Commands::Lookup.new(project_config: project_config, output: output)
@@ -1146,11 +1147,13 @@ module Workspace
     gone_workspaces = GoneWorkspaces.new(config: config, project_config: project_config, worktree_names: worktree_names_factory, tmux: tmux, state: state,
       run_store: workflow_store, rename_journal: rename_journal, lock_holder: lock_holder,
       inbox_for: workflow_inbox_for, ask_store_for: ask_store_for, queue_store_for: work_queue_store_for)
-    cleanup_leftovers_command = Commands::CleanupLeftovers.new(judge: gone_workspaces, leftovers: workspace_leftovers, locks: name_migration, output: output, input: input)
     sessions_command = Commands::Sessions.new(config: config, lock_namespace: lock_namespace, lock_holder: lock_holder,
       project_config: project_config, snapshot_client: agent_snapshot_client, output: output, error_output: error_output, tmux_socket_block: TmuxSocketBlock.new(tmux: tmux))
     bound_run = BoundRun.new(pane_bindings: pane_bindings, tmux: tmux)
     session_ledger = SessionLedger.new(path: File.join(config.state_dir, "ledger.jsonl"), logger: logger)
+    caller_identity ||= Deferred.new { CallerIdentity.new(lock_holder: lock_holder, session_ledger: session_ledger, tmux: tmux, env: env) }
+    prune_command = Commands::Prune.new(state: state, project_config: project_config, project_settings: project_settings, git: git, stop_command: stop_command, daemon_stopper: agent_daemon_stopper, event_log: event_log, tmux: tmux, pull_requests: GhPullRequests.new(git: git), locks: name_migration, leftovers: workspace_leftovers, output: output, error_output: error_output, input: input, caller_identity: caller_identity)
+    cleanup_leftovers_command = Commands::CleanupLeftovers.new(judge: gone_workspaces, leftovers: workspace_leftovers, locks: name_migration, output: output, input: input, caller_identity: caller_identity)
     recovery_stop_marker = RecoveryStopMarker.new(state_dir: config.state_dir)
     delivery_log = DeliveryLog.new(path: File.join(config.state_dir, "session-event.log"))
     permission_policy_config = PermissionPolicyConfig.new(config_resolver: config_resolver, bound_run: bound_run, run_store: workflow_store, logger: logger)
@@ -1323,7 +1326,7 @@ module Workspace
     branch_inputs = WorkflowBranchInputs.new(git: git, start_ref: start_ref, protected_branch: protected_branch, pull_request_status: PullRequestStatus.new)
     tmuxinator_report = TmuxinatorReport.new(config: config, tmux: tmux, agent_commands: agent_commands)
     agent_resume_command = AgentResumeCommand.new(tmuxinator_report: tmuxinator_report, agent_commands: agent_commands)
-    workflow_recover = WorkflowRecover.new(store: workflow_store, engine: workflow_engine,
+    workflow_recover = WorkflowRecover.new(caller_identity: caller_identity, store: workflow_store, engine: workflow_engine,
       restore: Commands::Restore.new(ledger: session_ledger, tmux: tmux, pane_bindings: pane_bindings, tmuxinator_report: tmuxinator_report,
         process_tree: process_tree, agent_ensurer: ensure_agent_command, agent_commands: agent_commands,
         resume_command: agent_resume_command, output: StringIO.new, error_output: error_output),
@@ -1336,6 +1339,7 @@ module Workspace
     watch_loop = WatchLoop.new(output: output, sleeper: Kernel.method(:sleep))
     build_workflow_command = lambda do |output:, error_output:|
       Commands::Workflow.new(
+        caller_identity: caller_identity,
         watch_loop: watch_loop,
         infra_retry: workflow_infra_retry,
         archive_keeper: workflow_archive_keeper,
@@ -1380,7 +1384,7 @@ module Workspace
     workflow_command = build_workflow_command.call(output: output, error_output: error_output)
     workflow_nudger = WorkflowNudger.new(store: workflow_store, panes: workflow_panes, executable: File.expand_path("../bin/workspace", __dir__),
       log_path: ->(workspace) { config.agent_log_path(workspace) }, holder_alive: round_holder.method(:alive?), downtime: workflow_downtime, logger: logger, error_output: error_output)
-    kill_command = Commands::Kill.new(git: git, pr_status: PullRequestStatus.new, project_config: project_config, project_settings: project_settings, stop_command: stop_command, window_positions: window_positions, notes: notes_command, project_detector: project_detector, task_store: task_store, event_log: event_log, workflow_runs: workflow_engine, dev: dev_command, tmux: tmux, locks: name_migration, leftovers: workspace_leftovers, output: output, input: input)
+    kill_command = Commands::Kill.new(caller_identity: caller_identity, git: git, pr_status: PullRequestStatus.new, project_config: project_config, project_settings: project_settings, stop_command: stop_command, window_positions: window_positions, notes: notes_command, project_detector: project_detector, task_store: task_store, event_log: event_log, workflow_runs: workflow_engine, dev: dev_command, tmux: tmux, locks: name_migration, leftovers: workspace_leftovers, output: output, input: input)
     pull_request_command = Commands::PullRequest.new(git: git, project_config: project_config, project_detector: project_detector, output: output)
     rebase_command = Commands::Rebase.new(git: git, checkout: workspace_checkout, output: output)
     push_command = Commands::Push.new(git: git, checkout: workspace_checkout, pr_status: PullRequestStatus.new, output: output)
@@ -1498,7 +1502,7 @@ module Workspace
     agent_recovery_config = AgentRecoveryConfig.new(config_resolver: config_resolver, project_config: project_config,
       lineage: lineage, error_output: error_output)
     build_ask_command = lambda do |output:, error_output:|
-      Commands::Ask.new(config: config, project_detector: project_detector, alert_config: alert_config,
+      Commands::Ask.new(caller_identity: caller_identity, config: config, project_detector: project_detector, alert_config: alert_config,
         pane_sender: send_command, event_log: event_log, output: output, error_output: error_output)
     end
     ask_command = build_ask_command.call(output: output, error_output: error_output)
@@ -1725,7 +1729,7 @@ module Workspace
       member_rule: work_queue_member_rule, lock_namespace: lock_namespace, workflow_catalog: workflow_catalog, agent_running: config.method(:agent_running?),
       here: ->(member) { Commands::WorkflowStart::Here.new(workspace: member.workspace, path: member.path, caller_pane: nil) },
       branch_of: git.method(:head_name), merged_check: work_queue_merged_check)
-    work_queue_command = Commands::WorkQueue.new(store_factory: work_queue_store_for, history_factory: work_queue_history_for, advance: work_queue_advance,
+    work_queue_command = Commands::WorkQueue.new(caller_identity: caller_identity, store_factory: work_queue_store_for, history_factory: work_queue_history_for, advance: work_queue_advance,
       project_advance: work_queue_project_advance, project_store_factory: project_work_queue_store_for, member_rule: work_queue_member_rule,
       task_lists: WorkQueueTaskListSource.new(catalog: workflow_catalog, workflow_project: workflow_project, run_store: workflow_store, evidence: workflow_evidence),
       decisions: workflow_engine, run_store: workflow_store, checkout: workspace_checkout, go: go_command, status_scope: status_scope,

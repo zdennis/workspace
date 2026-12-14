@@ -28,7 +28,8 @@ module Workspace
       # @param locks [Workspace::NameMigration] holds a workspace's startup lock
       # @param output [IO] output stream for user-facing messages
       # @param input [IO] input stream for the prompt
-      def initialize(judge:, leftovers:, locks:, output: $stdout, input: $stdin)
+      def initialize(judge:, leftovers:, locks:, caller_identity: CallerIdentity::Person.new, output: $stdout, input: $stdin)
+        @caller_identity = caller_identity
         @judge = judge
         @leftovers = leftovers
         @locks = locks

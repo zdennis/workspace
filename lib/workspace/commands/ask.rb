@@ -27,7 +27,8 @@ module Workspace
       # @param output [IO] stream for the recorded/listed/answered question
       # @param error_output [IO]
       def initialize(config:, project_detector:, alert_config: nil, notifier_factory: nil,
-        pane_sender: nil, event_log: nil, env: ENV, output: $stdout, error_output: $stderr)
+        pane_sender: nil, event_log: nil, env: ENV, caller_identity: CallerIdentity::Person.new, output: $stdout, error_output: $stderr)
+        @caller_identity = caller_identity
         @config = config
         @project_detector = project_detector
         @alert_config = alert_config

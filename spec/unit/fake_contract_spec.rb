@@ -45,6 +45,12 @@ RSpec.describe "fake contracts" do
     end
   end
 
+  describe FakeLockIdentity do
+    it "accepts every call the real LockHolder takes" do
+      expect(FakeContract.problems(described_class, Workspace::LockHolder, control: [:kill, :end_run])).to be_empty
+    end
+  end
+
   describe FakeTmux do
     it "accepts every call Workspace::Tmux accepts" do
       expect(FakeContract.problems(described_class, Workspace::Tmux, control: described_class::CONTROL_METHODS)).to be_empty

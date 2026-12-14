@@ -14,6 +14,10 @@ class FakeLockIdentity
     {kind: "agent", pid: @pid, started: "start-#{@pid}", pane: @pane, worktree: @worktree}
   end
 
+  def ancestor_agent
+    {pid: @pid, lstart: "start-#{@pid}", command: "claude", args: "claude"}
+  end
+
   def start_time(pid = Process.pid)
     "start-#{pid}"
   end

@@ -25,7 +25,8 @@ module Workspace
       # @param output [IO] output stream for user-facing messages
       # @param error_output [IO] where a daemon that could not be stopped is warned about
       # @param input [IO] input stream for interactive prompts
-      def initialize(state:, project_config:, project_settings:, git:, stop_command:, event_log: nil, tmux: nil, pull_requests: GhPullRequests.new(git: git), locks: nil, daemon_stopper: nil, leftovers: nil, output: $stdout, error_output: $stderr, input: $stdin)
+      def initialize(state:, project_config:, project_settings:, git:, stop_command:, event_log: nil, tmux: nil, pull_requests: GhPullRequests.new(git: git), locks: nil, daemon_stopper: nil, leftovers: nil, caller_identity: CallerIdentity::Person.new, output: $stdout, error_output: $stderr, input: $stdin)
+        @caller_identity = caller_identity
         @pull_requests = pull_requests
         @tmux = tmux
         @locks = locks
