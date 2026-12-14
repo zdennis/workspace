@@ -3,8 +3,9 @@ require "spec_helper"
 RSpec.describe Workspace::WorkflowDecisions do
   let(:now) { Time.utc(2026, 11, 10, 12, 0, 0) }
   let(:store) { RecordingRunStore.new }
-  let(:change) { RecordingRunChange.new(store.runs, finished: finished) }
+  let(:change) { RecordingRunChange.new(store.runs, finished: finished, raises: raises) }
   let(:finished) { [] }
+  let(:raises) { {} }
   let(:progress) { RecordingProgress.new(dispatch: dispatch) }
   let(:dispatch) { RecordingDispatch.new(busy: ["%9"]) }
   let(:evaluation) { RecordingEvaluation.new(store.runs) }
@@ -1617,8 +1618,19 @@ RSpec.describe Workspace::WorkflowDecisions do
       expect(store.runs["wr_2"]["state"]).to eq("running")
     end
 
-    context "when a run can't be ended" do
+    context "when a run ended by itself after the runs were listed" do
       let(:finished) { ["wr_1"] }
+
+      it "names it neither as cancelled nor as failed, and ends the others" do
+        stored(run_hash(id: "wr_1", extra: {"workspace" => "app.worktree-a"}))
+        stored(run_hash(id: "wr_2", extra: {"workspace" => "app.worktree-a"}))
+
+        expect(decisions.workspace_killed("app.worktree-a", actor: "person")).to eq("cancelled" => ["wr_2"], "failed" => [])
+      end
+    end
+
+    context "when a run can't be ended" do
+      let(:raises) { {1 => Workspace::Error.new("can't be read", code: "unknown_run")} }
 
       it "names it and ends the others" do
         stored(run_hash(id: "wr_1", extra: {"workspace" => "app.worktree-a"}))
