@@ -64,7 +64,7 @@ Subcommands:
 Run `workspace work-queue VERB --help` for a verb's options.
 
         --name NAME                  Workspace whose queue to use (default: detected from the current directory)
-        --project [NAME]             list, status and history list: every workspace of a project (read only); show, active, add, rm, move, edit, hold, release, skip, cancel, advance, enable, disable and resume: the project's own queue
+        --project [NAME]             list, status and history list: every workspace of a project (read only); show, active, graph, add, rm, move, edit, hold, release, skip, cancel, advance, enable, disable, resume and history show: the project's own queue
         --target WS                  add --project: the member workspace to run the item in, or any (the default)
         --top                        add: put the item first among the queued ones; move: move it there
         --bottom                     move: move the item to the end

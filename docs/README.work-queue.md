@@ -200,7 +200,7 @@ An open `workspace ask` neither holds the item nor hides a stop. Some holds wait
 
 `work-queue cancel` cancels the workflow run of the item given, or with no ITEM the one that is `starting`, `active` or `held`, records it as `cancelled` and pauses the queue. A run that has already ended is left alone and only the item is recorded. With `--and-continue` it does not pause and clears any pause already set, and one pass starts the next item (this needs a checkout on a branch, as `advance` does, and refuses without one before it cancels anything; `cancel` alone also works when the checkout is gone or its HEAD is detached). A queued item, or no current item, is `item_not_active`: remove a queued item with `work-queue rm`. A `starting` item is `item_starting`; retry once its start has landed.
 
-`rm` takes several items at once and removes all of them or none; a name that matches no item, or two, removes nothing. `rm` and `move` refuse a `starting` item with `item_starting` and an active or held one with `item_active`.
+`rm` takes several items at once and removes all of them or none; a name that matches no item, or two, removes nothing. `rm`, `move`, `edit`, `hold` and `release` refuse a `starting` item with `item_starting` and an active or held one with `item_active`.
 
 ### When the workspace is gone
 

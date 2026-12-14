@@ -2325,7 +2325,7 @@ module Workspace
           "--json gives `nodes` (id, title, state, mark) and `edges` (from, to, until, state, met, commit): `from` is the",
           "item that waits. A history that can't be read makes the needs that depend on it `unknown`."
         ],
-        options: [NAME_OPT, WQ_PROJECT_OPT, JSON_OPT],
+        options: [NAME_OPT, WQ_PROJECT_OPT_ACTION, JSON_OPT],
         examples: [
           ["workspace work-queue graph", "the items of this workspace's queue and their needs"],
           ["workspace work-queue graph --project", "the project's own queue"],

@@ -143,7 +143,7 @@ module Workspace
           opts.separator "Run `workspace work-queue VERB --help` for a verb's options."
           opts.separator ""
           opts.on("--name NAME", "Workspace whose queue to use (default: detected from the current directory)") { |v| take(options, :name, v) }
-          opts.on("--project [NAME]", "list, status and history list: every workspace of a project (read only); show, active, add, rm, move, edit, hold, release, skip, cancel, advance, enable, disable and resume: the project's own queue") { |v| take(options, :project, v || true) }
+          opts.on("--project [NAME]", "list, status and history list: every workspace of a project (read only); show, active, graph, add, rm, move, edit, hold, release, skip, cancel, advance, enable, disable, resume and history show: the project's own queue") { |v| take(options, :project, v || true) }
           opts.on("--target WS", "add --project: the member workspace to run the item in, or any (the default)") { |v| take(options, :target, v) }
           opts.on("--top", "add: put the item first among the queued ones; move: move it there") { take(options, :top, true) }
           opts.on("--bottom", "move: move the item to the end") { take(options, :bottom, true) }

@@ -91,7 +91,7 @@ workspace prune --force
 
 ## JSON output
 
-`prune --json` prints one action document on stdout (see [JSON output](README.json.md#actions)); the scan text goes to stderr. It removes every selected worktree without asking (narrow with `--name`, or preview with `--dry-run`), but the unsaved-work and work queue checks still run: only `--force` skips them. `--name=WS` (repeatable) limits the run to those workspaces; the other candidates come back as `not_selected` and are untouched. Capability `prune_safe` revision 2.
+`prune --json` prints one action document on stdout (see [JSON output](README.json.md#actions)); the scan text goes to stderr. It removes every selected worktree without asking (narrow with `--name`, or preview with `--dry-run`), but the unsaved-work and work queue checks still run: only `--force` skips them. `--name=WS` (repeatable) limits the run to those workspaces; the other candidates come back as `not_selected` and are untouched. Capability `prune_safe` revision 3 (revision 2 without the `skipped_queued` outcome).
 
 ```json
 {"schema_version":1,"ok":true,"action":"prune","status":"partial",

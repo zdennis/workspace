@@ -75,7 +75,7 @@ States come from the rules that already exist ([`workflow status`](README.workfl
 | `queue` | `queue:<workspace>:<item id>` | A work queue item. One whose run is already shown as an item is not listed twice |
 | `task` | | Reserved for a future backlog. No item has this kind yet |
 
-`project` is the project's name, or null when it can't be found. `run` is null for an item with no run; a queue item with a run carries only `run.id`. `holds` is reserved and always empty. `blocked_by` lists what an item waits for, each entry with a `kind`: `lock` (`resource`, `holder`) for a run waiting on a lock, and `queue_item` (`id`, `title`, `until`, `state`, and `commit` when it waits for that commit to reach the default branch) for a queued item that needs another item. See [Queue items with needs](#queue-items-with-needs).
+`project` is the project's name, or null when it can't be found. `run` is null for an item with no run; a queue item with a run carries only `run.id`. `holds` is reserved and always empty. `blocked_by` lists what an item waits for, each entry with a `kind`: `lock` (`resource`, `holder`) for a run waiting on a lock, and `queue_item` (`id`, `title`, `until`, `state`, and `commit` when it waits for that commit to reach the default branch) for a queued item that needs another item; `state` is as in the `blocked_by` of [`work-queue list --json`](README.json.md#work-queue), `on_hold` for a needed item that is on hold. See [Queue items with needs](#queue-items-with-needs).
 
 ### Queue items with needs
 
