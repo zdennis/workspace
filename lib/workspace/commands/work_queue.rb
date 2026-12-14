@@ -226,7 +226,7 @@ module Workspace
 
       # Runs one pass in the workspace's own checkout, or with `project`, one pass of the project's
       # own queue ({Workspace::WorkQueueProjectAdvance}), where a claimed item starts in the first
-      # member workspace that can take it. In this version only this verb moves a queue.
+      # member workspace that can take it. The agent daemon starts this same pass when one is due.
       #
       # @param project [nil, true, String] as {Workspace::StatusScope#resolve}
       # @return [Array<Hash>] the pass's rows; the project pass's name their member in `workspace`

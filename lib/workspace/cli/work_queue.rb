@@ -124,8 +124,8 @@ module Workspace
           opts.banner = HelpPages.overview_usage(HelpPages::WORK_QUEUE)
           opts.separator ""
           opts.separator "Each workspace has its own queue of items that run one at a time (`wq` is another name for"
-          opts.separator "`work-queue`). A queue is off until `work-queue enable`. Only `work-queue advance` moves it, one"
-          opts.separator "pass by hand, so run it again after each item ends."
+          opts.separator "`work-queue`). A queue is off until `work-queue enable`; then the workspace's agent daemon runs a pass"
+          opts.separator "whenever one is due. `work-queue advance` runs one pass by hand, for when the daemon is down."
           opts.separator ""
           opts.separator "Subcommands:"
           HelpPages.overview_verbs(HelpPages::WORK_QUEUE).each { |line| opts.separator line }
@@ -141,7 +141,7 @@ module Workspace
           opts.on("--after ID", "add and move: place the item after this item id") { |v| take(options, :after, v) }
           opts.on("--if-revision N", "move: refuse with stale_revision unless the queue's revision is N") { |v| take(options, :if_revision, v) }
           opts.on("--headless", "add: run the item without a pane") { take(options, :headless, true) }
-          opts.on("--on-fail MODE", "add: stop (pause the queue when it fails, the default) or continue") { |v| take(options, :on_fail, v) }
+          opts.on("--on-fail MODE", "add: stop (pause the queue when it fails, the default) or continue (go on to the next item once the run has run out of attempts, if the checkout is as the item found it)") { |v| take(options, :on_fail, v) }
           opts.on("--dedupe-key KEY", "add: adding the same key again changes nothing") { |v| take(options, :dedupe_key, v) }
           opts.on("--ref REF", "add workflow: the ticket, pull request or branch to start from") { |v| take(options, :ref, v) }
           opts.on("--prompt TEXT", "add workflow: the task text") { |v| take(options, :prompt, v) }
