@@ -40,7 +40,7 @@ module Workspace
       EVENT_LOG_FILES = %w[warn project_settings core/config_layering core/config_resolver events_config event_log].freeze
 
       # Loaded on a Bash call in a bound pane, for the run {WorkflowDeny} reads.
-      RUN_STORE_FILES = %w[workflow_log_tail workflow_definition workflow_run workflow_run_store].freeze
+      RUN_STORE_FILES = %w[workflow_log_tail workflow_needs_parser workflow_definition workflow_run workflow_run_store].freeze
 
       # Loaded on a lock check's first process table read, for the project's `locks.ps_timeout`.
       PS_TIMEOUT_FILES = %w[core/config_layering core/config_resolver project_settings lock_config].freeze

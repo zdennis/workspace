@@ -713,6 +713,7 @@ Do not run the whole suite while working or before a commit. GitHub Actions runs
    - `lib/workspace/cli.rb`, `help_pages.rb`, `json_envelope.rb`, `output_gate.rb`, `error_codes.rb`, or `build_cli` in `lib/workspace.rb`: add `spec/system/workspace/cli_spec.rb`, `spec/system/workspace_spec.rb`, and the specs that build the CLI (`grep -rlE 'build_cli|CLI\.new' spec/integration spec/system`).
    - A new, renamed or removed verb (a `SUBCOMMANDS` list in `cli.rb` or `cli/*.rb`): also `lib/workspace/shell_init.rb`'s completion word lists and `spec/system/workspace/shell_init_spec.rb`.
    - A verb's changed exit code, output or flags: the specs that run it by name, not by class (`grep -rl 'expect-fail' spec` for `step expect-fail`).
+   - A file the fast hook path loads (the lists in `lib/workspace/cli/session_event_entry.rb`), or a constant moved out of one into a new file: `spec/system/workspace/session_event_parity_spec.rb`, since that path loads only the files it lists.
    - A file in `spec/support/`: every spec that uses the helper (grep its name).
    - A changed public method signature: `spec/unit/fake_contract_spec.rb`, which holds the spec fakes to the real classes' parameters.
    - A new or changed spec file: add `spec/unit/no_peeking_spec.rb`, which reads every spec as text.
