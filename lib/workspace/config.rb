@@ -297,6 +297,13 @@ module Workspace
       File.join(state_dir, ".workflows", "evidence")
     end
 
+    # One summary line per finished run, appended and never rewritten (see {WorkflowRunSummaryLog}).
+    #
+    # @return [String] path to `runs-summary.jsonl`
+    def workflow_runs_summary_path
+      File.join(state_dir, ".workflows", "runs-summary.jsonl")
+    end
+
     # The record of the last sweep pass and the last unfiltered one.
     #
     # @return [String] path to `sweep-last.json`
