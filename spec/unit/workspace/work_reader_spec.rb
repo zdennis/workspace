@@ -127,6 +127,29 @@ RSpec.describe Workspace::WorkReader do
     expect(run_store).to have_received(:going).once
   end
 
+  describe "a queue item whose run is in a worktree workspace of its own" do
+    let(:stores) { {"alpha" => [{"id" => "q1", "state" => "active", "kind" => "workflow", "spec" => {"workflow" => "wf"}, "result" => {"run_id" => "wr_2"}}]} }
+
+    def reader
+      described_class.new(status: status, goal_reader_for: ->(_) { goal_reader }, run_store: run_store, socket_block: socket_block, project_of: project_of,
+        queue_store_for: ->(name) { instance_double(Workspace::WorkQueueStore, snapshot: {"items" => stores.fetch(name, [])}) })
+    end
+
+    before { run_rows << run_row("wr_2", workspace: "beta") }
+
+    it "is shown once, as the run, when both workspaces are read" do
+      shown = reader.items_for(%w[alpha beta]).values.flat_map(&:items)
+
+      expect(shown.filter_map { |item| [item["id"], item["run"]["id"]] if item["run"] }).to eq([["goal:beta", "wr_2"]])
+      expect(shown.map { |item| item["id"] }).not_to include("queue:alpha:q1")
+    end
+
+    it "is kept when the run's workspace is not read" do
+      expect(ids(reader.items_for(%w[alpha])["alpha"])).to include("queue:alpha:q1")
+      expect(ids(reader.items("alpha"))).to include("queue:alpha:q1")
+    end
+  end
+
   describe "a source that cannot be read" do
     let(:healthy) { %w[goal:alpha queue:alpha:q1] }
 

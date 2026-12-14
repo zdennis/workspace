@@ -50,15 +50,17 @@ module Workspace
     # @param queue_items [Array<Hash>] {WorkQueueStore} items
     # @param dots [Hash{String=>String}] one-line run marks by run id
     # @param loops [Hash{String=>Hash}] loop counts by run id, `loop_key` to count, as the `fail` edges of {WorkflowGraphStates.mark} give them
+    # @param listed_runs [Array<String>] ids of runs of other workspaces that the same list shows, so that an item
+    #   whose run is in a worktree of its own is not shown twice
     # @return [Array<Hash>] the goal's item, the further runs' items, then the queue items
-    def items(workspace:, project:, tmux:, runs: [], goal: nil, queue_items: [], dots: {}, loops: {})
+    def items(workspace:, project:, tmux:, runs: [], goal: nil, queue_items: [], dots: {}, loops: {}, listed_runs: [])
       needing = @needs_me.rows(runs).group_by { |row| row["run"] }
       ordered = runs.sort_by { |run| run["created_at"].to_s }.reverse
       lead = goal && ordered.shift
       found = []
       found << (lead ? goal_run_item(lead, goal, needing, dots, loops, workspace, project, tmux) : goal_item(goal, workspace, project, tmux)) if goal
       ordered.each { |run| found << run_item(run, "run", "run:#{run["id"]}", needing, dots, loops, workspace, project, tmux) }
-      covered = runs.map { |run| run["id"] }
+      covered = runs.map { |run| run["id"] } + listed_runs
       queue_items.each do |item|
         run_id = item.dig("result", "run_id")
         next if %w[starting active].include?(item["state"]) && run_id && covered.include?(run_id)

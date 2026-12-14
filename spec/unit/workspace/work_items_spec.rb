@@ -231,6 +231,10 @@ RSpec.describe Workspace::WorkItems do
       expect(items.map { |i| i["id"] }).to eq(["goal:alpha"])
     end
 
+    it "gives no queue item of its own when the same list shows its run in another workspace" do
+      expect(build(queue_items: [active], listed_runs: ["wr_1"])).to eq([])
+    end
+
     it "keeps the queue item when its run is not among the runs" do
       items = build(runs: [run("wr_2")], queue_items: [active])
       expect(items.map { |i| i["id"] }).to eq(["run:wr_2", "queue:alpha:ab12"])
