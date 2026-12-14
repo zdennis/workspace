@@ -79,14 +79,14 @@ class RecordingRunChange
     @closes = []
   end
 
-  def call(run_id, actor:, cause:, nonblocking: false)
+  def call(run_id, actor:, cause:, via: Workspace::WorkflowRunChange::UNSET, nonblocking: false)
     raise ArgumentError, "unknown actor #{actor.inspect}" unless Workspace::WorkflowRunChange::ACTORS.include?(actor)
-    @calls << [:call, run_id, {nonblocking: nonblocking, actor: actor, cause: cause}]
+    @calls << [:call, run_id, {nonblocking: nonblocking, actor: actor, cause: cause}.merge(via.equal?(Workspace::WorkflowRunChange::UNSET) ? {} : {via: via})]
     raise @raises[@calls.size] if @raises.key?(@calls.size)
     raise Workspace::Error.new("run #{run_id} has ended", code: "run_not_active") if @finished.include?(run_id)
     return nil if nonblocking && @busy.include?(run_id)
     stored = @runs.fetch(run_id)
-    ctx = Workspace::WorkflowRunChange::Context.new(actor, cause)
+    ctx = Workspace::WorkflowRunChange::Context.new(actor, cause, via)
     read = Workspace::WorkflowRun.from_h(stored)
     changed = yield(read, ctx) || read
     raise TypeError, "a run change's block returned #{changed.class}, not a WorkflowRun" unless changed.is_a?(Workspace::WorkflowRun)

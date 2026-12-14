@@ -1456,6 +1456,14 @@ RSpec.describe Workspace::WorkflowDecisions do
   end
 
   describe "#cancel" do
+    it "hands the via it was given to the change, and none when it was not given" do
+      stored
+
+      decisions.cancel("wr_1", actor: "agent", via: "claude")
+
+      expect(change.calls.map(&:last)).to eq([{nonblocking: false, actor: "agent", cause: "cancel", via: "claude"}])
+    end
+
     it "hands the actor it was given to the change, and kills as that actor too" do
       stored
 

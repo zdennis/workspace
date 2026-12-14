@@ -79,8 +79,8 @@ module Workspace
     # @param actor [String] who makes the change, one of {WorkflowRunChange::ACTORS}
     # @return [WorkflowRun] the run afterwards
     # @raise [Workspace::Error] code `gate_not_waiting`, `stale_revision`, `gate_note_unreadable`, and what +guard+ raises
-    def approve(run_id, actor:, note: nil, step: nil, attempt: nil, note_sha256: nil, guard: nil)
-      @change.call(run_id, actor: actor, cause: "approve") do |read, ctx|
+    def approve(run_id, actor:, via: WorkflowRunChange::UNSET, note: nil, step: nil, attempt: nil, note_sha256: nil, guard: nil)
+      @change.call(run_id, actor: actor, cause: "approve", via: via) do |read, ctx|
         stored = WorkflowTransitions.at_step(read.thawed, step)
         gate = waiting_gate(stored, step: step, attempt: attempt)
         guard&.call(stored)
@@ -109,8 +109,8 @@ module Workspace
     # @return [WorkflowRun] the run afterwards
     # @raise [Workspace::Error] code `gate_not_waiting`, `attempts_spent`, `budget_spent`, `run_timed_out`, and what +guard+ raises
     # @raise [Workspace::UsageError] when +to+ is not the gated step or one before it
-    def reject(run_id, actor:, note:, to: nil, step: nil, attempt: nil, guard: nil, extra_attempts: nil, extra_tokens: nil, extra_seconds: nil)
-      @change.call(run_id, actor: actor, cause: "reject") do |read, ctx|
+    def reject(run_id, actor:, note:, via: WorkflowRunChange::UNSET, to: nil, step: nil, attempt: nil, guard: nil, extra_attempts: nil, extra_tokens: nil, extra_seconds: nil)
+      @change.call(run_id, actor: actor, cause: "reject", via: via) do |read, ctx|
         stored = WorkflowTransitions.at_step(read.thawed, step)
         gate = waiting_gate(stored, step: step, attempt: attempt)
         guard&.call(stored)
@@ -193,7 +193,7 @@ module Workspace
     #   `operation_in_progress` again; `review_rounds_spent` when it would start a review round past the step's
     #   `max_rounds`, or start again a step a review rejected with every round spent; with +restart_step+, also
     #   `no_open_attempt`, `step_still_working`, `pane_has_run` and `restart_not_closed`; with +infra_retry+, `infra_retry_not_claimed`
-    def resume(run_id, actor:, from: nil, note: nil, pane: nil, turn_over: nil, extra_attempts: nil, extra_tokens: nil, extra_seconds: nil,
+    def resume(run_id, actor:, via: WorkflowRunChange::UNSET, from: nil, note: nil, pane: nil, turn_over: nil, extra_attempts: nil, extra_tokens: nil, extra_seconds: nil,
       extra_rounds: nil, accept_guard: false, guard_retry: false, caller_pane: nil, restart_step: false, bound: nil, infra_retry: nil, reboot_recovery: nil, step: nil)
       refuse_guard_flags(from: from, note: note, accept_guard: accept_guard, guard_retry: guard_retry, extra_rounds: extra_rounds, restart_step: restart_step, turn_over: turn_over)
       raise UsageError, "step names the fan_out sibling a restart starts again; it needs restart_step." if step && !restart_step
@@ -202,7 +202,7 @@ module Workspace
       infra_retry &&= WorkflowRecovery.infra_retry_claimant(infra_retry)
       follow = nil
       unchanged = nil
-      run = @change.call(run_id, actor: actor, cause: "resume") do |read, ctx|
+      run = @change.call(run_id, actor: actor, cause: "resume", via: via) do |read, ctx|
         follow = ctx
         read = WorkflowRun.from_h(named_step(read.thawed, step)) if step
         step = read.current
@@ -240,9 +240,9 @@ module Workspace
     # @raise [Workspace::Error] see {#refuse_resume}; code `pane_has_run` for a +pane+ another run has;
     #   `attempts_spent`, `budget_spent` or `review_rounds_spent` as {#resume}; `step_reviewing` for a step being reviewed (a park
     #   would hold back the review pane's turn end, which decides the round)
-    def park(run_id, actor:, from: nil, note: nil, pane: nil, turn_over: nil, extra_attempts: nil, extra_tokens: nil, extra_seconds: nil, extra_rounds: nil)
+    def park(run_id, actor:, via: WorkflowRunChange::UNSET, from: nil, note: nil, pane: nil, turn_over: nil, extra_attempts: nil, extra_tokens: nil, extra_seconds: nil, extra_rounds: nil)
       unchanged = nil
-      run = @change.call(run_id, actor: actor, cause: "park") do |read|
+      run = @change.call(run_id, actor: actor, cause: "park", via: via) do |read|
         stored = read.thawed
         refuse_resume(stored, from: from)
         refuse_reviewing_park(stored, from)
@@ -271,10 +271,10 @@ module Workspace
     # @param actor [String] who makes the change, one of {WorkflowRunChange::ACTORS}
     # @return [Resumed] the run afterwards, and why the resume did nothing (its note kept for the next attempt), or nil
     # @raise [Workspace::Error] see {#resume}; the run stays parked
-    def release_park(run_id, id, actor:)
+    def release_park(run_id, id, actor:, via: WorkflowRunChange::UNSET)
       follow = nil
       unchanged = nil
-      run = @change.call(run_id, actor: actor, cause: "release_park") do |read, ctx|
+      run = @change.call(run_id, actor: actor, cause: "release_park", via: via) do |read, ctx|
         parked = read.parked
         next unless parked && parked["id"] == id
         refuse_unrecoverable_guard(read.to_h)
@@ -307,8 +307,8 @@ module Workspace
     # @param gone [Boolean] whether the pane is confirmed gone; by default whether +code+ is one of {WorkflowDispatch::PANE_GONE_CODES}
     # @return [WorkflowRun] the run afterwards
     # @raise [Workspace::Error] code `unknown_run` or `run_not_active`
-    def park_failed(run_id, id, code:, message:, actor:, gone: WorkflowDispatch::PANE_GONE_CODES.include?(code))
-      @change.call(run_id, actor: actor, cause: "park_failed") do |read|
+    def park_failed(run_id, id, code:, message:, actor:, via: WorkflowRunChange::UNSET, gone: WorkflowDispatch::PANE_GONE_CODES.include?(code))
+      @change.call(run_id, actor: actor, cause: "park_failed", via: via) do |read|
         stored = read.thawed
         next unless stored.dig("parked", "id") == id
         if step_state(stored).dig("gate", "state") == "waiting"
@@ -390,9 +390,9 @@ module Workspace
     # @param actor [String] who makes the change, one of {WorkflowRunChange::ACTORS}
     # @return [WorkflowRun] the run afterwards
     # @raise [Workspace::Error] code `unknown_run` or `run_not_active`
-    def cancel(run_id, actor:, cause: "cancel")
+    def cancel(run_id, actor:, via: WorkflowRunChange::UNSET, cause: "cancel")
       follow = nil
-      run = @change.call(run_id, actor: actor, cause: cause) do |read, ctx|
+      run = @change.call(run_id, actor: actor, cause: cause, via: via) do |read, ctx|
         follow = ctx
         read = @progress.end_round(read, how: "cancelled", ctx: ctx) if read.current_step&.state == "reviewing"
         ended = @progress.finish(@attempt_record.abandon(read), "cancelled", ctx: ctx).thawed
@@ -441,10 +441,10 @@ module Workspace
     # @param actor [String] who makes the change, one of {WorkflowRunChange::ACTORS}
     # @return [Hash{String=>Array<String>}] "cancelled", the ids of the runs ended, and "failed", the ones that could not
     #   be; a run that ended by itself meanwhile is in neither
-    def workspace_killed(workspace, actor:)
+    def workspace_killed(workspace, actor:, via: WorkflowRunChange::UNSET)
       result = {"cancelled" => [], "failed" => []}
       @store.going.select { |run| run.workspace == workspace }.each do |run|
-        cancel(run.id, actor: actor, cause: "kill")
+        cancel(run.id, actor: actor, cause: "kill", via: via)
         result["cancelled"] << run.id
       rescue => e
         result["failed"] << run.id unless e.is_a?(Workspace::Error) && e.code == "run_not_active"
@@ -473,10 +473,10 @@ module Workspace
     # @param actor [String] who makes the change, one of {WorkflowRunChange::ACTORS}
     # @return [Paused] the run afterwards and whether the keys were pressed
     # @raise [Workspace::Error] code `already_paused`, `unknown_run` or `run_not_active`
-    def pause(run_id, actor:, text: nil, interrupt: false)
+    def pause(run_id, actor:, via: WorkflowRunChange::UNSET, text: nil, interrupt: false)
       press = nil
       presses = []
-      run = @change.call(run_id, actor: actor, cause: "pause") do |read|
+      run = @change.call(run_id, actor: actor, cause: "pause", via: via) do |read|
         refuse_already_paused(read.to_h)
         stored = read.thawed
         drop_park(stored, "paused")
@@ -491,7 +491,7 @@ module Workspace
       return Paused.new(run: run, interrupted: false) unless press
       failures = presses.map { |each| press_keys(run, each) }
       return Paused.new(run: run, interrupted: true) if failures.none?
-      presses.zip(failures).each { |each, failure| run = interrupt_failed(run_id, each, failure, actor) if failure }
+      presses.zip(failures).each { |each, failure| run = interrupt_failed(run_id, each, failure, actor, via) if failure }
       Paused.new(run: run, interrupted: failures.any?(&:nil?), warning: failures.compact.first)
     end
 
@@ -520,12 +520,12 @@ module Workspace
     # @param actor [String] who makes the change, one of {WorkflowRunChange::ACTORS}
     # @return [Unpaused] the run afterwards, the branch taken, the kind of dispatch held and the continue line's outcome
     # @raise [Workspace::Error] code `not_paused`, `unknown_run` or `run_not_active`; what a held attempt's start raises
-    def unpause(run_id, actor:)
+    def unpause(run_id, actor:, via: WorkflowRunChange::UNSET)
       follow = nil
       action = nil
       held = nil
       mark = nil
-      run = @change.call(run_id, actor: actor, cause: "unpause") do |read, ctx|
+      run = @change.call(run_id, actor: actor, cause: "unpause", via: via) do |read, ctx|
         follow = ctx
         refuse_not_paused(read.to_h)
         marks = [read.to_h.dig("paused", "interrupt"), *Array(read.to_h.dig("paused", "interrupts"))].grep(Hash)
@@ -709,8 +709,8 @@ module Workspace
     end
 
     # The press failed: the mark goes, so {#unpause} does not type a continue line into a turn nothing stopped.
-    def interrupt_failed(run_id, press, failure, actor)
-      @change.call(run_id, actor: actor, cause: "pause") do |read|
+    def interrupt_failed(run_id, press, failure, actor, via)
+      @change.call(run_id, actor: actor, cause: "pause", via: via) do |read|
         stored = read.thawed
         stored["paused"].delete("interrupt") if stored["paused"].is_a?(Hash) && stored.dig("paused", "interrupt", "pid") == press["pid"]
         stored["paused"]["interrupts"].reject! { |each| each.is_a?(Hash) && each["pid"] == press["pid"] } if stored.dig("paused", "interrupts").is_a?(Array)

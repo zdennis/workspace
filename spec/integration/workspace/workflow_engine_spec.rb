@@ -5925,6 +5925,17 @@ steps:
   end
 
   describe "#workspace_killed" do
+    it "writes the via it was given on the run_cancelled line, and none when it was not given" do
+      start(workspace: "app.worktree-a", pane: "%5")
+      start(workspace: "app.worktree-b", pane: "%6")
+
+      engine.workspace_killed("app.worktree-a", actor: "agent", via: "claude")
+      engine.workspace_killed("app.worktree-b", actor: "agent")
+
+      expect(history_lines("wr_1").find { |line| line["type"] == "run_cancelled" }).to include("actor" => "agent", "via" => "claude")
+      expect(history_lines("wr_2").find { |line| line["type"] == "run_cancelled" }).not_to have_key("via")
+    end
+
     it "writes the actor it was given on the run_cancelled line" do
       start(workspace: "app.worktree-a", pane: "%5")
 

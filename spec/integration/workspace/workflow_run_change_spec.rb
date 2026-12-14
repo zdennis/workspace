@@ -354,6 +354,26 @@ RSpec.describe Workspace::WorkflowRunChange do
       expect(lines.map { |line| line["actor"] }).to eq(%w[sweep own])
     end
 
+    it "writes the change's via on every queued line when given, nil included, and keeps a via the event has of its own" do
+      change.call(run_id, actor: "person", cause: "test", via: "cockpit") do |run, _ctx|
+        change.event(run, "noted")
+        change.event(run, "own", "via" => "own")
+        nil
+      end
+      change.call(run_id, actor: "person", cause: "test", via: nil) { |run, _ctx| change.event(run, "empty") && nil }
+
+      expect(lines.map { |line| line.fetch("via", :absent) }).to eq(["cockpit", "own", nil])
+    end
+
+    it "writes no via when none is passed" do
+      change.call(run_id, actor: "person", cause: "test") do |run, _ctx|
+        change.event(run, "noted")
+        nil
+      end
+
+      expect(lines.first).not_to have_key("via")
+    end
+
     it "accepts each of engine, agent, person, sweep and daemon, and refuses any other actor before it changes anything" do
       %w[engine agent person sweep daemon].each { |actor| expect { change.call(run_id, actor: actor, cause: "test") { nil } }.not_to raise_error }
       ran = false
