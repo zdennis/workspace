@@ -19,15 +19,12 @@ module Workspace
     # @param status [WorkflowStatus] a parked run's actions
     # @param clock [#now]
     # @param queue_flags [#call] the queue's name to the flags that address it in a next action
-    # @param give_up [#call] a held item and the queue's name to the next action that gives up on the item
-    def initialize(run_store:, lock_holder:, status:, clock: Time, queue_flags: ->(name) { ["--name", name] },
-      give_up: ->(item, name) { NextAction.build("work-queue skip", item["id"], "--name", name) })
+    def initialize(run_store:, lock_holder:, status:, clock: Time, queue_flags: ->(name) { ["--name", name] })
       @run_store = run_store
       @lock_holder = lock_holder
       @status = status
       @clock = clock
       @queue_flags = queue_flags
-      @give_up = give_up
     end
 
     # The row a pass ends a held/parked run with: the run's own next actions from {WorkflowStatus},
@@ -80,15 +77,10 @@ module Workspace
       run = read_run(item.dig("result", "run_id"))
       return interrupted(queue, item, name, "unknown_run") unless run
       id = run.id
-      case run.state
-      when "completed"
-        queue.finish(item["id"], outcome: "succeeded", commit: final_commit(run))
-        return row("succeeded", item, run_id: id)
-      when "failed", "cancelled"
-        queue.finish(item["id"], outcome: run.state, reason: run.state, error: failure_text(run))
-        return row(run.state, item, reason: run.state, run_id: id) if item["on_fail"] == "continue"
-        queue.pause(run.state)
-        return row(run.state, item, reason: run.state, run_id: id, next_actions: [resume(name)])
+      if WorkflowRunStore::TERMINAL_STATES.include?(run.state)
+        entry = finish_ended(queue, item, run)
+        paused = pause_after(queue, entry)
+        return row(entry["outcome"], item, reason: entry["reason"], run_id: id, next_actions: paused ? [resume(name)] : [])
       end
       if WorkflowEngine.parked(run.to_h, @clock.now) == :waiting
         hold(queue, item, "parked")
@@ -103,6 +95,34 @@ module Workspace
       return held_by(queue, item, id, decision, name) if decision.hold?
       queue.unhold(item["id"])
       active_row(item, id)
+    end
+
+    # Finishes an item as its ended run says: `succeeded` with the run's final commit, or `failed` or `cancelled` with
+    # what the engine recorded as the failure. It does not pause the queue; {#pause_after} does.
+    #
+    # @param queue [WorkQueueStore::Transaction]
+    # @param item [Hash] the item whose run ended
+    # @param run [WorkflowRun] a run in one of {WorkflowRunStore::TERMINAL_STATES}
+    # @return [Hash] the history entry
+    def finish_ended(queue, item, run)
+      return queue.finish(item["id"], outcome: "succeeded", commit: final_commit(run)) if run.state == "completed"
+      queue.finish(item["id"], outcome: run.state, reason: run.state, error: failure_text(run))
+    end
+
+    # Pauses the queue, with the entry's reason, when an item that ended so stops it: `interrupted` always, `failed` and
+    # `cancelled` unless the item's `on_fail` is `continue`. A queue that is paused already keeps its reason.
+    #
+    # @param queue [WorkQueueStore::Transaction]
+    # @param entry [Hash] the history entry of an item that ended as its run did, or `interrupted`
+    # @return [Boolean] whether such an end stops the queue
+    def pause_after(queue, entry)
+      stops = case entry["outcome"]
+      when "interrupted" then true
+      when "failed", "cancelled" then entry["on_fail"] != "continue"
+      else false
+      end
+      queue.pause(entry["reason"]) if stops
+      stops
     end
 
     # The row for an item another pass made current while this one had the queue's lock free. It changes nothing: the
@@ -184,8 +204,7 @@ module Workspace
     end
 
     def interrupted(queue, item, name, reason)
-      queue.finish(item["id"], outcome: "interrupted", reason: reason)
-      queue.pause(reason)
+      pause_after(queue, queue.finish(item["id"], outcome: "interrupted", reason: reason))
       row("interrupted", item, reason: reason, run_id: item.dig("result", "run_id"), next_actions: [history_show(item, name), resume(name)])
     end
 
@@ -228,7 +247,7 @@ module Workspace
     # and first the queue's resume once nothing is in the way any more.
     def stop_actions(actions, item, name)
       actions = [resume(name), *actions] if WorkQueueItem.cleared?(item)
-      give_up = @give_up.call(item, name)
+      give_up = NextAction.build("work-queue skip", item["id"], *@queue_flags.call(name))
       actions.include?(give_up) ? actions : actions + [give_up]
     end
 

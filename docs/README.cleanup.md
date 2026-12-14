@@ -37,7 +37,7 @@ If iTerm's windows cannot be listed (`window-tool` missing, failing, or printing
 
 ## Leftovers of gone workspaces
 
-A workspace whose worktree and config were deleted by hand leaves its records behind: open [questions](README.ask.md), [inbox](README.inbox.md) items and [work queue](README.work-queue.md) items. Nothing can answer or run them, and they keep counting as waiting for you. `workspace cleanup --leftovers` closes them:
+A workspace whose worktree and config were deleted by hand leaves its records behind: open [questions](README.ask.md), [inbox](README.inbox.md) items and [work queue](README.work-queue.md) items. Nothing can answer or run them, and they keep counting as waiting for you. [`kill`](README.kill.md#work-queue-items), [`finish`](README.finish.md#work-queue-items) and [`prune`](README.prune.md#work-queue-items) close these records themselves; for a workspace that went another way, `workspace cleanup --leftovers` closes them:
 
 1. **Judges** each workspace that has something open, and lists the gone ones with what they left
 2. **Asks for confirmation**, unless `--force` is used. No command undoes the closing, so look at `--dry-run` first

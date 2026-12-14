@@ -1352,7 +1352,10 @@ RSpec.describe Workspace::Commands::Kill, "clearing leftovers" do
   let(:stop_command) { double("stop_command", call: []) }
   let(:name) { "myproject.worktree-PROJ-123" }
   let(:config_path) { File.join(tmpdir, "workspace.#{name}.yml") }
-  let(:leftovers) { double("leftovers", clear: {inbox: 0, asks: 0, warnings: []}) }
+  let(:no_queue) { {items: [], runs_going: [], warnings: []} }
+  let(:leftovers) do
+    double("leftovers", clear: {inbox: 0, asks: 0, warnings: []}, queued_work: {items: [], starting: [], unreadable: []}, cancel_queued: no_queue)
+  end
   let(:runs) { double("workflow_runs", workspace_killed: {"cancelled" => [], "failed" => []}) }
   let(:out) { StringIO.new }
 
@@ -1384,7 +1387,7 @@ RSpec.describe Workspace::Commands::Kill, "clearing leftovers" do
     command.call(name, confirm: false)
 
     expect(order).to eq([:runs, [:clear, [name], {reason: "workspace_killed"}]])
-    expect(command.leftovers_result).to eq(inbox: 0, asks: 0, warnings: [])
+    expect(command.leftovers_result).to eq(inbox: 0, asks: 0, warnings: [], queue: no_queue)
   end
 
   it "says what it closed only when something was closed" do
@@ -1431,5 +1434,369 @@ RSpec.describe Workspace::Commands::Kill, "clearing leftovers" do
     expect(command.call(name, confirm: false)).to eq(name)
     expect(command.leftovers_result).to be_nil
     expect(out.string).not_to include("Closed")
+  end
+end
+
+RSpec.describe Workspace::Commands::Kill, "work queue items" do
+  let(:tmpdir) { Dir.mktmpdir }
+  let(:name) { "app.worktree-x" }
+  let(:config_path) { File.join(tmpdir, "workspace.#{name}.yml") }
+  let(:project_config) { double("project_config", remove: nil, config_path_for: config_path) }
+  let(:git) { double("git", worktree_exists?: true, unsaved_work: nil, remove_worktree: nil, worktree_branch: "fix") }
+  let(:dev) { double("dev", down_when_held: {stopped: false, exit_code: 0}) }
+  let(:stop_command) { double("stop_command", call: []) }
+  let(:runs) { double("workflow_runs", workspace_killed: {"cancelled" => [], "failed" => []}) }
+  let(:own) { {"workspace" => name} }
+  let(:app) { {"project" => "app"} }
+  let(:found) { {items: [], starting: [], unreadable: []} }
+  let(:ended) { {items: [], runs_going: [], warnings: []} }
+  let(:leftovers) { double("leftovers", clear: {inbox: 0, asks: 0, warnings: []}, queued_work: found, cancel_queued: ended) }
+  let(:out) { StringIO.new }
+  let(:input) { StringIO.new }
+
+  subject(:command) do
+    described_class.new(git: git, project_config: project_config, project_settings: double("settings", remove: nil), stop_command: stop_command,
+      project_detector: double("detector"), workflow_runs: runs, dev: dev, leftovers: leftovers, output: out, input: input)
+  end
+
+  before { File.write(config_path, YAML.dump("root" => "/path/to/worktree")) }
+
+  after { FileUtils.remove_entry(tmpdir) }
+
+  def queued(id, queue: own, what: "rpiv fix login", **extra)
+    {"id" => id, "state" => "queued", "what" => what, "queue" => queue}.merge(extra.transform_keys(&:to_s))
+  end
+
+  def refusal(**options)
+    command.call(name, **options)
+    nil
+  rescue Workspace::Error => e
+    e
+  end
+
+  # The lines of a text that name a `work-queue` command, each of which must address its queue.
+  def queue_commands(text) = text.lines.grep(/work-queue (?:rm|cancel|advance|status)/)
+
+  it "refuses over queued items before anything changes, naming each and how to clear the way" do
+    found[:items] = [queued("aaaa1111"), queued("bbbb2222", what: "bugfix \e[31m"), queued("cccc3333", queue: app)]
+    error = refusal(confirm: false)
+
+    expect(error.code).to eq("queued_work")
+    expect(error.message.lines.first).to eq("'#{name}' still has 3 work queue items: aaaa1111, bbbb2222, cccc3333.\n")
+    expect(error.message).to include("  aaaa1111 (rpiv fix login) is queued\n", "  bbbb2222 (bugfix \\e[31m) is queued\n", "  cccc3333 (rpiv fix login) is queued in the queue of project app\n",
+      "  workspace work-queue rm aaaa1111 bbbb2222 --name #{name}\n", "  workspace work-queue rm cccc3333 --project app\n", "--force also skips the unsaved-work check.")
+    expect(queue_commands(error.message)).to all(match(/--name #{Regexp.escape(name)}$|--project app$/))
+    expect(error.retry).to eq("flags" => ["--force"], "destructive" => true)
+    expect(error.details).to eq("workspace" => name, "items" => found[:items], "unreadable" => [], "next_actions" => [
+      Workspace::NextAction.build("work-queue rm", "aaaa1111", "bbbb2222", "--name", name), Workspace::NextAction.build("work-queue rm", "cccc3333", "--project", "app")
+    ])
+    expect(leftovers).to have_received(:queued_work).with(name, ends_runs: true)
+    expect(leftovers).not_to have_received(:cancel_queued)
+    expect(git).not_to have_received(:remove_worktree)
+    expect(dev).not_to have_received(:down_when_held)
+    expect(out.string).to eq("")
+  end
+
+  it "checks for unsaved work first" do
+    found[:items] = [queued("aaaa1111")]
+    allow(git).to receive(:unsaved_work).and_return(changed_files: 1, unpushed_commits: 0, branch: "x")
+
+    expect(refusal(confirm: false)).to be_a(Workspace::UnsavedWorkError)
+      .and have_attributes(message: end_with("Commit/push, or rerun with --force. That also ends its work queue item: aaaa1111."))
+
+    found[:items] = []
+    expect(refusal(confirm: false).message).to end_with("Commit/push, or rerun with --force.")
+  end
+
+  it "names the run and workspace of a current item whose run would go on, and offers to cancel it in its own queue" do
+    found[:items] = [queued("aaaa1111", state: "active", run_id: "wr_1", run_workspace: "app.worktree-y"),
+      queued("bbbb2222", queue: app, state: "held", run_id: "wr_2", run_workspace: nil)]
+    error = refusal(confirm: false)
+
+    expect(error.message).to include("aaaa1111 (rpiv fix login) is active; its run wr_1 is going in 'app.worktree-y' and would go on (cancel ends it)\n",
+      "bbbb2222 (rpiv fix login) is held in the queue of project app; its run wr_2 can't be read, so it may still be going (cancel would only record the item as cancelled, not end the run)\n")
+    expect(error.details["next_actions"]).to eq([Workspace::NextAction.build("work-queue cancel", "aaaa1111", "--name", name),
+      Workspace::NextAction.build("work-queue cancel", "bbbb2222", "--project", "app")])
+  end
+
+  it "offers a pass for an item whose start died, as rm and cancel both refuse it" do
+    found[:items] = [queued("aaaa1111", state: "starting")]
+
+    error = refusal(confirm: false)
+
+    why = "It settles the item whose start died, and may start the next item of the queue."
+    expect(error.details["next_actions"]).to eq([Workspace::NextAction.build("work-queue advance", "--name", name, why: why)])
+    expect(error.message).to include("aaaa1111 (rpiv fix login) is marked as starting, but the process that was starting it is gone (advance settles it, and may start the next item of the queue)\n")
+  end
+
+  it "offers no pass of its own queue when its checkout is on no branch, where a pass refuses, but one of a project's" do
+    allow(git).to receive(:worktree_branch).with("/path/to/worktree").and_return(nil)
+    found[:items] = [queued("aaaa1111", state: "starting"), queued("bbbb2222", state: "starting", queue: app)]
+
+    error = refusal(confirm: false)
+
+    expect(error.details["next_actions"].map { |action| action["args"] }).to eq([["--project", "app"]])
+    expect(error.message).to include("aaaa1111 (rpiv fix login) is marked as starting, but the process that was starting it is gone (only --force takes it out of the queue, as no pass can run in this checkout)\n",
+      "bbbb2222 (rpiv fix login) is marked as starting, but the process that was starting it is gone in the queue of project app (advance settles it, and may start the next item of the queue)\n")
+  end
+
+  [false, true].each do |force|
+    it "refuses over a start that is under way #{force ? "with" : "without"} force" do
+      found[:starting] = [queued("aaaa1111", queue: app, state: "starting")]
+      found[:items] = [queued("bbbb2222")]
+      error = refusal(confirm: false, force: force)
+
+      expect(error.code).to eq("item_starting")
+      expect(error.message.lines.first).to include("aaaa1111", name)
+      expect(error.message).to include("--force does not skip this")
+      expect(error.details).to eq("workspace" => name, "id" => "aaaa1111", "items" => found[:starting],
+        "next_actions" => [Workspace::NextAction.build("work-queue status", "--project", "app")])
+      expect(error.retry).to eq("flags" => [], "destructive" => false)
+      expect(git).not_to have_received(:remove_worktree)
+    end
+  end
+
+  describe "a queue that can't be read" do
+    def unreadable(queue) = {"queue" => queue, "path" => "/state/q.json", "message" => "boom"}
+
+    it "refuses when it is the workspace's own" do
+      found[:unreadable] = [unreadable(own)]
+      error = refusal(confirm: false)
+
+      expect(error.code).to eq("queued_work")
+      expect(error.message.lines.first).to eq("The work queue of '#{name}' can't be read, so what it holds is unknown: /state/q.json: boom\n")
+      expect(error.details).to include("items" => [], "unreadable" => found[:unreadable], "next_actions" => [])
+      expect(error.retry["flags"]).to eq(["--force"])
+    end
+
+    it "goes on with force, leaving the one warning to the step that could not end its items" do
+      found[:unreadable] = [unreadable(own)]
+      ended[:warnings] = ["Could not end the items of #{name} in the queue of #{name}: /state/q.json: boom"]
+
+      expect(refusal(force: true)).to be_nil
+      expect(out.string.lines.grep(/q\.json/)).to eq(["Warning: #{ended[:warnings].first}\n"])
+      expect(git).to have_received(:remove_worktree)
+    end
+
+    it "only warns when it is a project's, before the prompt" do
+      found[:unreadable] = [unreadable(app)]
+      input.string = "n\n"
+
+      expect(refusal).to be_nil
+      expect(out.string.index("Warning: The work queue of project app can't be read")).to be < out.string.index("[y/N]")
+      expect(out.string).to include("/state/q.json: boom")
+    end
+  end
+
+  it "ends the items under force straight after the removal, before the runs end and the stores are cleared" do
+    found[:items] = [queued("aaaa1111")]
+    order = []
+    allow(git).to receive(:remove_worktree) { order << :remove }
+    allow(leftovers).to receive(:cancel_queued) do |*args, **options|
+      order << [:cancel_queued, args, options]
+      ended
+    end
+    allow(runs).to receive(:workspace_killed) do
+      order << :runs
+      {"cancelled" => [], "failed" => []}
+    end
+    allow(leftovers).to receive(:clear) do
+      order << :clear
+      {inbox: 0, asks: 0, warnings: []}
+    end
+    allow(stop_command).to receive(:call) { order << :stop }
+    start_made_branch
+    allow(git).to receive(:delete_branch) { (order << :branch) && [true, ""] }
+    allow(git).to receive(:delete_remote_branch) { (order << :remote_branch) && [:deleted, nil] }
+
+    command.call(name, force: true, delete_branch: true, delete_remote: true)
+
+    expect(order).to eq([:remove, [:cancel_queued, [name], {ends_runs: true}], :runs, :branch, :remote_branch, :clear, :stop])
+  end
+
+  # A pushed branch that `start` made, so that both branch deletions are due.
+  def start_made_branch
+    allow(git).to receive_messages(worktree_branch: "x", common_dir_from_files: "/repo/.git", workspace_created_branch?: true, remotes?: true,
+      upstream_config: ["origin", "refs/heads/x"], default_branch_name: "main")
+  end
+
+  it "has ended the runs of the items it recorded when the branch deletion raises" do
+    start_made_branch
+    allow(git).to receive(:delete_branch).and_raise(Workspace::Error, "git hung")
+
+    expect(refusal(force: true, delete_branch: true).message).to eq("git hung")
+    expect(leftovers).to have_received(:cancel_queued)
+    expect(runs).to have_received(:workspace_killed).with(name, actor: "person")
+  end
+
+  it "ends the items of a checkout already gone too" do
+    allow(git).to receive(:worktree_exists?).and_return(false)
+
+    command.call(name, force: true, missing_ok: true)
+
+    expect(git).not_to have_received(:remove_worktree)
+    expect(leftovers).to have_received(:cancel_queued).with(name, ends_runs: true)
+  end
+
+  it "leaves the queue as it was when the worktree can't be removed" do
+    found[:items] = [queued("aaaa1111")]
+    allow(git).to receive(:remove_worktree).and_raise(Workspace::Error, "locked")
+
+    expect(refusal(force: true).message).to eq("locked")
+    expect(leftovers).not_to have_received(:cancel_queued)
+  end
+
+  it "ends the current item of a run that ends here without force too, and says so" do
+    ended[:items] = [{"id" => "aaaa1111", "what" => "rpiv \e[31m", "outcome" => "cancelled", "reason" => "workspace_gone", "run_id" => "wr_1", "queue" => own}]
+
+    command.call(name, confirm: false)
+
+    expect(out.string).to include("Ended work queue item aaaa1111 (rpiv \\e[31m) as cancelled.\n")
+    expect(command.leftovers_result[:queue]).to eq(ended)
+  end
+
+  it "still says what it did with the queue when a later step fails" do
+    ended[:items] = [{"id" => "aaaa1111", "what" => "rpiv", "outcome" => "cancelled", "reason" => "workspace_gone", "run_id" => nil, "queue" => own}]
+    allow(leftovers).to receive(:clear).and_raise(Errno::EACCES)
+
+    expect { command.call(name, confirm: false) }.to raise_error(Errno::EACCES)
+
+    expect(command.leftovers_result).to be_nil
+    expect(command.queue_result).to eq(ended)
+  end
+
+  it "names a run left going, and prints every warning" do
+    ended[:items] = [{"id" => "aaaa1111", "what" => "rpiv", "outcome" => "skipped", "reason" => "workspace_gone", "run_id" => "wr_1", "queue" => own}]
+    ended[:runs_going] = [{"run_id" => "wr_1", "workspace" => "app.worktree-y", "id" => "aaaa1111", "queue" => own}]
+    ended[:warnings] = ["Item bbbb2222 is still being started by another process, so it was left in the queue of #{name}.", "second"]
+
+    command.call(name, force: true)
+
+    expect(out.string).to include("Ended work queue item aaaa1111 (rpiv) as skipped.\n",
+      "Warning: Run wr_1 of work queue item aaaa1111 is still going in 'app.worktree-y'; it was left alone. End it with: workspace workflow cancel wr_1\n",
+      "Warning: Item bbbb2222 is still being started by another process, so it was left in the queue of #{name}.\n", "Warning: second\n")
+  end
+
+  it "does not call a run left going whose workspace the caller removes next" do
+    ended[:runs_going] = [{"run_id" => "wr_1", "workspace" => "app.worktree-y", "id" => "aaaa1111", "queue" => own}]
+
+    command.call(name, force: true, also_removed: ["app.worktree-y"])
+
+    expect(out.string).to include("Run wr_1 of work queue item aaaa1111 ends with 'app.worktree-y', which is removed next.\n")
+    expect(out.string).not_to include("left alone")
+  end
+
+  it "names the item, recorded as cancelled, of a run that could not be ended" do
+    ended[:items] = [{"id" => "aaaa1111", "what" => "rpiv", "outcome" => "cancelled", "reason" => "workspace_gone", "run_id" => "wr_1", "queue" => own}]
+    allow(runs).to receive(:workspace_killed).and_return("cancelled" => [], "failed" => %w[wr_1 wr_2])
+
+    command.call(name, force: true)
+
+    expect(out.string).to match(/workflow run wr_1 could not be ended.* Its work queue item aaaa1111 is recorded as cancelled, though the run may still be going\.$/)
+    expect(out.string).to match(/workflow run wr_2 could not be ended.*`workspace lock clear NAME`\.$/)
+    queue = command.leftovers_result[:queue]
+    expect(described_class.queue_row(queue)).to include(
+      warnings: [{"code" => "run_still_going", "message" => "Run wr_1 could not be ended and may still be going, though its work queue item aaaa1111 is recorded as cancelled."}],
+      next_actions: [Workspace::NextAction.build("workflow cancel", "wr_1")]
+    )
+    expect(queue[:warnings]).to match([/\Aworkflow run wr_2 could not be ended/])
+  end
+
+  describe "a change while the prompt waits" do
+    def after_prompt(late)
+      answers = [found, late]
+      allow(leftovers).to receive(:queued_work) { answers.shift }
+    end
+
+    it "refuses over an item added then, after the dev environment stopped and before the removal" do
+      input.string = "y\n"
+      after_prompt({items: [queued("aaaa1111")], starting: [], unreadable: []})
+
+      expect(refusal.code).to eq("queued_work")
+      expect(dev).to have_received(:down_when_held)
+      expect(git).not_to have_received(:remove_worktree)
+      expect(leftovers).not_to have_received(:cancel_queued)
+    end
+
+    it "refuses over a start made since the first check, with force too" do
+      after_prompt({items: [], starting: [queued("aaaa1111", state: "starting")], unreadable: []})
+
+      expect(refusal(force: true).code).to eq("item_starting")
+      expect(git).not_to have_received(:remove_worktree)
+    end
+  end
+
+  it "keeps cancel_queued apart from force when the caller does" do
+    found[:items] = [queued("aaaa1111")]
+
+    expect(refusal(force: true, cancel_queued: false).code).to eq("queued_work")
+    expect(refusal(confirm: false, cancel_queued: true)).to be_nil
+    expect(git).to have_received(:unsaved_work).once
+    expect(git).to have_received(:remove_worktree).with("/path/to/worktree", force: false)
+  end
+
+  describe "#refuse_queued_work!" do
+    it "gives the warnings to the caller and prints nothing" do
+      found[:unreadable] = [{"queue" => app, "path" => "/state/q.json", "message" => "/state/q.json is\nbad"}]
+
+      expect(command.refuse_queued_work!(name)).to eq(["The work queue of project app can't be read, so any item it holds for '#{name}' is not looked at: /state/q.json is\\nbad"])
+      expect(out.string).to eq("")
+    end
+
+    it "has nothing to say without a leftovers collaborator" do
+      bare = described_class.new(git: git, project_config: project_config, project_settings: double, stop_command: stop_command, project_detector: double, output: out, input: input)
+
+      expect(bare.refuse_queued_work!(name)).to eq([])
+    end
+  end
+
+  describe ".queue_plan_lines" do
+    it "says what would become of each item, and of its run" do
+      items = [queued("aaaa1111", what: "rpiv \e[31m"), queued("bbbb2222", state: "starting"), queued("cccc3333", state: "active", run_id: "wr_1", run_workspace: "app.worktree-y"),
+        queued("dddd4444", state: "active", run_id: "wr_2", run_workspace: "app.worktree-z"), queued("eeee5555", state: "held", run_id: "wr_3", run_workspace: nil)]
+
+      expect(described_class.queue_plan_lines(items, removed: ["app.worktree-z"])).to eq([
+        "cancels work queue item aaaa1111 (rpiv \\e[31m)", "ends work queue item bbbb2222 (rpiv fix login), whose start died",
+        "skips work queue item cccc3333 (rpiv fix login); its run wr_1 goes on in 'app.worktree-y'",
+        "ends work queue item dddd4444 (rpiv fix login); its run wr_2 ends with 'app.worktree-z', which is removed too",
+        "skips work queue item eeee5555 (rpiv fix login); its run wr_3 can't be read, so it may still be going"
+      ])
+    end
+  end
+
+  it "does not say that a run in the removed workspace ends, or still goes there, for a command that ends no run" do
+    items = [queued("aaaa1111", state: "active", run_id: "wr_1", run_workspace: name)]
+    expect(described_class.queue_plan_lines(items, removed: [name], ends_runs: false)).to eq(["skips work queue item aaaa1111 (rpiv fix login); its run wr_1 is not ended, though '#{name}' is removed"])
+
+    ended[:items] = [{"id" => "aaaa1111", "what" => "rpiv", "outcome" => "skipped", "reason" => "workspace_gone", "run_id" => "wr_1", "queue" => own}]
+    ended[:runs_going] = [{"run_id" => "wr_1", "workspace" => name, "id" => "aaaa1111", "queue" => own}]
+    sentence = "Run wr_1 of work queue item aaaa1111 was going in '#{name}', which is now removed; the run was not ended."
+    expect(described_class.queue_lines(ended, gone: [name])).to include("Warning: #{sentence} End it with: workspace workflow cancel wr_1")
+    expect(described_class.queue_row(ended, gone: [name])[:warnings]).to eq([{"code" => "run_still_going", "message" => sentence}])
+  end
+
+  it "names in .queue_lines a run that could not be ended, for a caller whose kill was quiet" do
+    ended[:runs_failed] = [{"run_id" => "wr_1", "id" => "aaaa1111"}]
+
+    expect(described_class.queue_lines(ended)).to eq(["Warning: Run wr_1 could not be ended and may still be going, though its work queue item aaaa1111 is recorded as cancelled. " \
+      "End it with: workspace workflow cancel wr_1"])
+  end
+
+  describe ".queue_row" do
+    it "adds nothing when no item was ended" do
+      expect(described_class.queue_row(nil)).to eq({})
+      expect(described_class.queue_row(ended)).to eq({})
+    end
+
+    it "lists the items, and for a run left going the warning and the action that ends it" do
+      ended[:items] = [{"id" => "aaaa1111", "what" => "rpiv", "outcome" => "skipped", "reason" => "workspace_gone", "run_id" => "wr_1", "queue" => app}]
+      listed = [{"id" => "aaaa1111", "outcome" => "skipped", "reason" => "workspace_gone", "run_id" => "wr_1", "queue" => app}]
+      expect(described_class.queue_row(ended)).to eq(queue_cancelled: listed)
+
+      ended[:runs_going] = [{"run_id" => "wr_1", "workspace" => "app.worktree-y", "id" => "aaaa1111", "queue" => app}]
+      expect(described_class.queue_row(ended)).to eq(queue_cancelled: listed,
+        warnings: [{"code" => "run_still_going", "message" => "Run wr_1 of work queue item aaaa1111 is still going in 'app.worktree-y'; it was left alone."}],
+        next_actions: [Workspace::NextAction.build("workflow cancel", "wr_1")])
+    end
   end
 end

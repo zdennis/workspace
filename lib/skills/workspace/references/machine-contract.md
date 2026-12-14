@@ -24,10 +24,10 @@ Written against workspace 0.75.0. Source: `docs/README.json.md`, `lib/workspace/
 
 | Command | What happens |
 |---|---|
-| `prune --json` | Removes every selected worktree, across all projects, with no prompt. The unsaved-work check still skips dirty ones. `prune --force` also skips that check. |
-| `finish` | No prompt. Refuses dirty or unpushed work, otherwise removes the worktree. |
+| `prune --json` | Removes every selected worktree, across all projects, with no prompt. It still skips those with unsaved work or stranded work queue items. `prune --force` skips both checks and ends the items. |
+| `finish` | No prompt. Refuses dirty or unpushed work and stranded work queue items, otherwise removes the worktree. |
 | `stop` | No prompt. Ends the tmux session and every agent in it. `--all` ends every workspace. |
-| `kill --force` | Skips the unsaved-work check and deletes an unmerged branch. |
+| `kill --force` | Skips the unsaved-work check, deletes an unmerged branch and ends the workspace's queued work items. |
 
 Do this instead: `workspace prune --dry-run --json`, read the rows, then `prune --json --name WS` for the ones the person approved. The `prune` text path does prompt, and answers `--force`.
 
@@ -36,7 +36,7 @@ Do this instead: `workspace prune --dry-run --json`, read the rows, then `prune 
 Failure: `{"schema_version":1,"ok":false,"error":"text","code":"unknown_workspace","details":{...},"retry":{...}}`
 - `code` is stable. `error` is for people. `details` appears when it has content.
 - `retry` appears only when a flag forces the run: `{"flags":["--force"],"destructive":true}`. Run those flags only after the person approves, and always when `destructive` is true.
-- `{"flags":[],"destructive":false}` means run the identical command again.
+- `{"flags":[],"destructive":false}` means run the identical command again. For `item_starting` (`kill`, `finish`, a row of `prune`), wait until the item's start has landed; no flag skips it.
 - No `retry` means retrying is unsafe or useless.
 
 Action document: `{"schema_version":1,"ok":true,"action":"stop","status":"ok","results":[{"workspace","outcome","reason","message"}],"warnings":[],"summary":{}}`
@@ -79,7 +79,7 @@ Under `--json`, stdout holds exactly one JSON value and failures are the envelop
 |---|---|---|
 | Usage | `error`, `usage` | Fix the command. Do not retry it unchanged. |
 | Scope | `unknown_workspace`, `not_in_workspace`, `workspace_name_case_conflict`, `checkout_missing`, `not_a_repository`, `not_a_directory` | Run `list --json` or `parent --json`, pass the right `--name`, or change directory. A status command (`workflow status`, `plan status`) with no flag reports this workspace; `not_in_workspace` from one is answered with `--name WS`, `--project NAME` or `--all`. |
-| Needs a person | `confirmation_required`, `unsaved_work`, `unsaved_unknown`, `open_pull_request`, `pull_request_status_unknown`, `dev_held_by`, `agent_working`, `library_*_exists`, `library_uninstall_modified` | Show `details` to the person. Use `retry.flags` only after they approve. |
+| Needs a person | `confirmation_required`, `unsaved_work`, `unsaved_unknown`, `queued_work`, `open_pull_request`, `pull_request_status_unknown`, `dev_held_by`, `agent_working`, `library_*_exists`, `library_uninstall_modified` | Show `details` to the person. Use `retry.flags` only after they approve. `queued_work` (`kill`, `finish`): `details.next_actions` (on a `prune` row, its own next actions) takes the items out one by one, which needs their word too. |
 | Not running | `no_daemon`, `no_session`, `session_running`, `not_removable`, `no_agent_pane`, `no_window`, `window_gone` | Launch or start the workspace, or stop it first for `session_running`. `not_removable` is a worktree workspace: it ends with `kill`, `finish` or `prune`, which need the person. Do not loop. |
 | Pane delivery | `not_delivered`, `not_submitted`, `connection_failed`, `unreadable_reply`, `pane_busy`, `pane_waiting`, `pane_not_ready`, `queue_full`, `clear_unconfirmed`, `not_ready`, `restart_in_progress`, `stale_pane`, `wrong_session`, `no_such_pane`, `bad_pane` | `not_delivered`: safe to resend, except with `details.clear_typed: true` (the conversation was already cleared; look at the pane first). `not_submitted`, `clear_unconfirmed`, `details.maybe_delivered: true`: read the pane or `prompt_queued` events before any resend. `pane_busy`: wait, or use `--when-idle`; with `details.reason: input_not_empty` a person has a draft in the box, so leave it. `pane_waiting`: someone must answer the prompt first. |
 | Push, pull request, rebase | `push_rejected`, `push_failed`, `push_auth_failed`, `protected_branch`, `no_remote`, `no_upstream`, `upstream_gone`, `fetch_failed`, `push_network`, `push_timeout`, `nothing_to_push`, `gh_unavailable`, `no_pull_request`, `dirty_worktree`, `rebase_in_progress` | In order: `retry` present (its `flags` are empty for push errors), rerun it. `details.permanent: true`, stop and report. `details.state_unknown: true` (`push_timeout`), run `git ls-remote origin BRANCH` first. `permanent: false` alone does not make it retryable. A rebase `conflict` is an outcome, not an error. |

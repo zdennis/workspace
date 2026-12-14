@@ -13,11 +13,70 @@ RSpec.describe Workspace::WorkQueueItem do
     end
   end
 
-  describe ".item_actions" do
-    def argv(item) = described_class.item_actions(item, "alpha").map { |each| [each["action"], *each["args"]] }
+  describe ".text?" do
+    it "is true for a go item with text, or whose argument is a sentence, and false for one word" do
+      expect(described_class.text?("spec" => {"argument" => "Fix the login page"})).to be(true)
+      expect(described_class.text?("spec" => {"argument" => "login", "text" => true})).to be(true)
+      expect(described_class.text?("spec" => {"argument" => "PROJ-1"})).to be(false)
+    end
+  end
 
-    it "offers rm for a queued item" do
-      expect(argv("id" => "ab", "state" => "queued")).to eq([["work-queue rm", "ab", "--name", "alpha"]])
+  describe ".edited" do
+    let(:workflow_item) { {"id" => "ab", "kind" => "workflow", "on_fail" => "stop", "spec" => {"workflow" => "rpiv", "inputs" => {"a" => "1"}}} }
+
+    it "sets a workflow item's prompt, merges inputs by key and takes the new on_fail, leaving the item alone" do
+      spec, on_fail = described_class.edited(workflow_item, prompt: "p", inputs: {"a" => "2", "b" => "3"}, on_fail: "continue")
+      expect(spec).to eq("workflow" => "rpiv", "prompt" => "p", "inputs" => {"a" => "2", "b" => "3"})
+      expect(on_fail).to eq("continue")
+      expect(workflow_item["spec"]).to eq("workflow" => "rpiv", "inputs" => {"a" => "1"})
+    end
+
+    it "keeps on_fail and the spec when nothing is given" do
+      expect(described_class.edited(workflow_item)).to eq([workflow_item["spec"], "stop"])
+    end
+
+    it "sets a go sentence's argument, with or without --text" do
+      plain = {"id" => "g", "kind" => "go", "on_fail" => "stop", "spec" => {"argument" => "Fix the login page"}}
+      expect(described_class.edited(plain, prompt: "Fix the signup page").first).to eq("argument" => "Fix the signup page")
+      with_text = {"id" => "g", "kind" => "go", "on_fail" => "stop", "spec" => {"argument" => "Fix the login page", "text" => true}}
+      expect(described_class.edited(with_text, prompt: "Fix the signup page").first).to eq("argument" => "Fix the signup page", "text" => true)
+    end
+
+    it "refuses a single-word go argument with reason ref" do
+      item = {"id" => "g", "kind" => "go", "spec" => {"argument" => "PROJ-1"}}
+      expect { described_class.edited(item, prompt: "Some other text") }.to raise_error(Workspace::Error) { |e| expect([e.code, e.details[:reason]]).to eq(["item_not_editable", "ref"]) }
+    end
+
+    it "refuses a new one-word or empty text for a go sentence, with or without --text, as a usage error" do
+      item = {"id" => "g", "kind" => "go", "spec" => {"argument" => "Fix the login page"}}
+      with_text = item.merge("spec" => item["spec"].merge("text" => true))
+      [item, with_text].product(["login", ""]).each do |each, prompt|
+        expect { described_class.edited(each, prompt: prompt) }.to raise_error(Workspace::UsageError, /must be a sentence/)
+      end
+    end
+
+    it "refuses the prompt of a go item that has a checkout, but takes its inputs and on_fail" do
+      item = {"id" => "g", "kind" => "go", "on_fail" => "stop", "checkout" => {"path" => "/x"}, "spec" => {"argument" => "Fix the login page"}}
+      expect { described_class.edited(item, prompt: "Another sentence here") }.to raise_error(Workspace::Error) { |e| expect(e.details[:reason]).to eq("checkout") }
+      expect(described_class.edited(item, inputs: {"a" => "1"}, on_fail: "continue")).to eq([{"argument" => "Fix the login page", "inputs" => {"a" => "1"}}, "continue"])
+    end
+
+    it "takes the prompt of a workflow item that has a checkout" do
+      item = workflow_item.merge("checkout" => {"path" => "/x"})
+      expect(described_class.edited(item, prompt: "p").first).to include("prompt" => "p")
+    end
+  end
+
+  describe ".item_actions" do
+    def argv(item) = described_class.item_actions(item, ["--name", "alpha"]).map { |each| [each["action"], *each["args"]] }
+
+    it "offers rm and then hold for a queued item" do
+      expect(argv("id" => "ab", "state" => "queued")).to eq([["work-queue rm", "ab", "--name", "alpha"], ["work-queue hold", "ab", "--name", "alpha"]])
+    end
+
+    it "offers release and then rm for a queued item on hold" do
+      item = {"id" => "ab", "state" => "queued", "on_hold" => {"at" => "2026-12-14T00:00:00Z"}}
+      expect(argv(item)).to eq([["work-queue release", "ab", "--name", "alpha"], ["work-queue rm", "ab", "--name", "alpha"]])
     end
 
     it "offers approve, skip and cancel for a held item at a gate" do
@@ -39,7 +98,7 @@ RSpec.describe Workspace::WorkQueueItem do
   it "offers work-queue resume only once nothing is in the way of a failed run" do
     offers = lambda do |reason, problem|
       item = {"id" => "ab", "state" => "held", "reason" => reason, "detail" => {"problem" => problem}, "result" => {"run_id" => "wr_1"}}
-      described_class.item_actions(item, "alpha").map { |each| [each["action"], *each["args"]] }
+      described_class.item_actions(item, ["--name", "alpha"]).map { |each| [each["action"], *each["args"]] }
     end
 
     expect(offers.call("failed_work_on_branch", "cleared").first).to eq(["work-queue resume", "--name", "alpha"])
@@ -113,6 +172,14 @@ RSpec.describe Workspace::WorkQueueItem do
       expect(described_class.detail_text({"reason" => "gate", "detail" => {"step" => "b\e"}})).not_to include("\e")
       expect(text("dirty")).to eq("The checkout has uncommitted changes.")
       expect(text("switched", "branch" => "x", "start_branch" => "y", "paths" => ["a\e.rb"], "paths_total" => 1)).not_to include("\e")
+    end
+  end
+
+  describe ".startable?" do
+    it "is true for a queued item and false for one on hold or in another state" do
+      expect(described_class.startable?({"state" => "queued"})).to be(true)
+      expect(described_class.startable?({"state" => "queued", "on_hold" => {"at" => "2026-12-14T00:00:00Z"}})).to be(false)
+      %w[starting active held].each { |state| expect(described_class.startable?({"state" => state})).to be(false) }
     end
   end
 end

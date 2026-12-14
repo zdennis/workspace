@@ -147,6 +147,16 @@ RSpec.describe Workspace::WorkItems do
     end
   end
 
+  describe "a queued item on hold" do
+    it "keeps the state queued, with the reason code on_hold, its text and release as the first action" do
+      held = {"id" => "aa11", "state" => "queued", "kind" => "workflow", "spec" => {"workflow" => "rpiv"}, "added_at" => "2026-12-06T10:00:00Z", "on_hold" => {"at" => "2026-12-06T11:00:00Z"}}
+      item = build(queue_items: [held]).first
+      expect(item).to include("state" => "queued")
+      expect(item["reason"]).to include("code" => "on_hold", "text" => "The item is on hold; it waits until a person releases it.", "since" => "2026-12-06T11:00:00Z")
+      expect(item["actions"].first["argv"]).to eq(%w[workspace work-queue release aa11 --name alpha])
+    end
+  end
+
   describe "a queued item with needs" do
     def need_item(id, state, needs)
       {"id" => id, "kind" => "workflow", "spec" => {"workflow" => "rpiv"}, "state" => state, "added_at" => "2026-12-06T08:00:00Z", "needs" => needs}

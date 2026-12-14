@@ -18,7 +18,8 @@ RSpec.describe Workspace::WorkQueueProjectAdvance do
   let(:state_dir) { File.join(@dir, "state") }
   let(:runs_dir) { File.join(state_dir, ".workflows", "runs") }
   let(:archive_dir) { File.join(state_dir, ".workflows", "archive") }
-  let(:main_path) { File.join(@dir, "app") }
+  let(:main_path) { File.join(@dir, "main") }
+  let(:app_path) { File.join(@dir, "app") }
   let(:worktree_path) { File.join(@dir, "app.wt") }
   let(:now) { [Time.utc(2026, 11, 20, 12, 0, 0)] }
   let(:clock) { -> { now.first } }
@@ -33,7 +34,8 @@ RSpec.describe Workspace::WorkQueueProjectAdvance do
   end
   let(:members) do
     [
-      Workspace::ProjectCatalog::Member.new(workspace: "app", path: main_path, kind: "main", configured: true, exists: true),
+      Workspace::ProjectCatalog::Member.new(workspace: "app.main", path: main_path, kind: "main", configured: true, exists: true),
+      Workspace::ProjectCatalog::Member.new(workspace: "app", path: app_path, kind: "worktree", configured: true, exists: true),
       Workspace::ProjectCatalog::Member.new(workspace: "app.wt", path: worktree_path, kind: "worktree", configured: true, exists: true)
     ]
   end
@@ -47,7 +49,7 @@ RSpec.describe Workspace::WorkQueueProjectAdvance do
   let(:notes) { instance_double(Workspace::Commands::Notes, info: {"dir" => File.join(@dir, "notes")}) }
   let(:engine) { instance_double(Workspace::WorkflowEngine) }
   # The checkout each run's worktree is in, untouched since its run began unless a spec changes it.
-  let(:checkout_git) { instance_double(Workspace::Git, rev_parse: "a" * 40, head_name: "feature/x", status_entries: {}, commits_since: []) }
+  let(:checkout_git) { instance_double(Workspace::Git, rev_parse: "a" * 40, head_name: "feature/x", worktree_branch: "feature/x", status_entries: {}, commits_since: []) }
   let(:look) do
     real = Workspace::WorkflowStatus.new(store: run_store, panes: panes, snapshot_client: snapshot_client, ask_store_for: ->(_) { raise "the look reads no questions" },
       gate_note: Workspace::WorkflowGateNote.new(notes: notes), clock: clock)
@@ -55,7 +57,7 @@ RSpec.describe Workspace::WorkQueueProjectAdvance do
       engine: engine, branch_check: Workspace::WorkQueueBranchCheck.new(git: checkout_git, guard: instance_double(Workspace::WorkflowGuard, operation_state: :none)),
       daemon_running: ->(name) { daemons_up.include?(name) }, default_stall: -> { 600 }, downtime: nil, clock: clock)
   end
-  let(:daemons_up) { %w[app app.wt] }
+  let(:daemons_up) { %w[app.main app app.wt] }
   let(:started) { [] }
   let(:starter) do
     runs = run_store
@@ -67,15 +69,16 @@ RSpec.describe Workspace::WorkQueueProjectAdvance do
   end
   let(:starters) { {"workflow" => starter, "go" => starter} }
   let(:worktrees) { instance_double(Workspace::WorkQueueWorktree) }
+  let(:member_rule) { Workspace::WorkQueueMemberRule.new(git: checkout_git, protected_branch: instance_double(Workspace::ProtectedBranch, call: nil)) }
   let(:lock_names) { ->(_item, _project) { [] } }
   let(:advance) do
     described_class.new(store_factory: ->(_name) { store }, run_store: run_store, starters: starters, worktrees: worktrees, lock_holder: lock_holder, status: status, look: look,
-      catalog: catalog, lock_namespace: lock_namespace, workflow_catalog: nil, agent_running: ->(name) { daemons_up.include?(name) },
+      catalog: catalog, member_rule: member_rule, lock_namespace: lock_namespace, workflow_catalog: nil, agent_running: ->(name) { daemons_up.include?(name) },
       here: ->(member) { Workspace::Commands::WorkflowStart::Here.new(workspace: member.workspace, path: member.path, caller_pane: nil) },
       lock_names: lock_names, branch_of: ->(path) { checkout_git.head_name(path) }, clock: queue_clock)
   end
 
-  before { FileUtils.mkdir_p([main_path, worktree_path, state_dir]) }
+  before { FileUtils.mkdir_p([main_path, app_path, worktree_path, state_dir]) }
 
   # A run hash `WorkflowRunStore` reads back as whole: every definition step has a state with attempts.
   def run_hash(workspace:, worktree:, note:, state: "running", current: "build")
@@ -97,7 +100,7 @@ RSpec.describe Workspace::WorkQueueProjectAdvance do
     store.snapshot["items"].find { |i| i["id"] == id }
   end
 
-  it "claims an any-target item, starts it in the main member and records the run" do
+  it "claims an any-target item, starts it in the first linked member, past the free main checkout, and records the run" do
     first = add
     store.set_enabled(true)
     rows = pass
@@ -105,7 +108,7 @@ RSpec.describe Workspace::WorkQueueProjectAdvance do
                          "next_actions" => [{"action" => "workflow status", "args" => ["wr_1"], "needs" => []}]}])
     call = started.first
     expect(call[:workspace]).to eq("app")
-    expect(call[:checkout]).to eq(Workspace::Commands::WorkflowStart::Here.new(workspace: "app", path: main_path, caller_pane: nil))
+    expect(call[:checkout]).to eq(Workspace::Commands::WorkflowStart::Here.new(workspace: "app", path: app_path, caller_pane: nil))
     expect(call[:note]).to eq("Started by work-queue item #{first} (claim #{call[:item]["claim"]}) in app")
     expect(item(first)).to include("state" => "active", "result" => include("run_id" => "wr_1"))
     expect(item(first).keys).not_to include("claim", "claimed_at", "claimed_by")
@@ -185,7 +188,7 @@ RSpec.describe Workspace::WorkQueueProjectAdvance do
     end
 
     it "reads the run's own worktree, ends the run and starts the next item in the same pass" do
-      allow(checkout_git).to receive(:head_name).with(main_path).and_return("main")
+      allow(checkout_git).to receive(:head_name).with(app_path).and_return("main")
 
       expect(pass.map { |row| row.values_at("outcome", "id", "reason") }).to eq([%w[failed aaaa1111 failed], ["started", "bbbb2222", nil]])
       expect(checkout_git).to have_received(:rev_parse).with(worktree_path, "HEAD").once
@@ -200,7 +203,7 @@ RSpec.describe Workspace::WorkQueueProjectAdvance do
 
       rows = pass
       expect(rows.map { |row| row.values_at("outcome", "id", "reason", "run_id") }).to eq([%w[held aaaa1111 failed_work_on_branch wr_1]])
-      expect(rows.first["next_actions"].map { |each| [each["action"], *each["args"]] }).to eq([["workflow status", "wr_1"], ["workflow cancel", "wr_1"]])
+      expect(rows.first["next_actions"].map { |each| [each["action"], *each["args"]] }).to eq([["workflow status", "wr_1"], ["work-queue skip", "aaaa1111", "--project", "app"]])
       expect(item("aaaa1111")["detail"]).to include("problem" => "dirty", "paths" => ["a.rb"], "branch" => "feature/x")
       expect(store.snapshot["paused"]).to include("reason" => "failed_work_on_branch")
       expect(engine).not_to have_received(:fail_run)
@@ -208,7 +211,7 @@ RSpec.describe Workspace::WorkQueueProjectAdvance do
 
       allow(checkout_git).to receive(:status_entries).with(worktree_path).and_return({})
       expect(pass.first["next_actions"].map { |each| [each["action"], *each["args"]] })
-        .to eq([["work-queue resume", "--project", "app"], ["workflow status", "wr_1"], ["workflow cancel", "wr_1"]])
+        .to eq([["work-queue resume", "--project", "app"], ["workflow status", "wr_1"], ["work-queue skip", "aaaa1111", "--project", "app"]])
     end
   end
 
@@ -244,7 +247,7 @@ RSpec.describe Workspace::WorkQueueProjectAdvance do
 
       rows = pass
       expect(rows.map { |row| row.values_at("outcome", "reason", "run_id", "workspace") }).to eq([["held", "waiting_agent_input", "wr_1", nil]])
-      expect(argv(rows.first).last).to eq(["workflow cancel", "wr_1"])
+      expect(argv(rows.first).last).to eq(["work-queue skip", "aaaa1111", "--project", "app"])
       expect(item("aaaa1111")).to include("state" => "held", "reason" => "waiting_agent_input")
       expect(store.snapshot["paused"]).to include("reason" => "waiting_agent_input")
       expect(started.size).to eq(1)
@@ -283,7 +286,7 @@ RSpec.describe Workspace::WorkQueueProjectAdvance do
     end
 
     describe "the actions a held row offers" do
-      let(:command) { instance_double(Workspace::Commands::WorkQueue) }
+      let(:command) { instance_double(Workspace::Commands::WorkQueue, skip: [{"outcome" => "skipped"}]) }
       let(:workflow) { instance_double(Workspace::Commands::Workflow, resume: {"outcome" => "resumed"}, cancel: {"outcome" => "cancelled"}, status: {}) }
       let(:focus) { instance_double(Workspace::Commands::Focus).as_null_object }
       # Only the commands a held row can name are wired; every other collaborator the CLI requires is nil.
@@ -324,7 +327,7 @@ RSpec.describe Workspace::WorkQueueProjectAdvance do
           row = pass.first
           expect(row).to include("outcome" => "held", "reason" => (name == "unread") ? "waiting_you" : name)
           row["next_actions"].each { |action| expect_accepted(action) }
-          expect(argv(row).count(["workflow cancel", "wr_1"])).to eq(1), "#{name}: #{argv(row)}"
+          expect(argv(row).count(["work-queue skip", "aaaa1111", "--project", "app"])).to eq(1), "#{name}: #{argv(row)}"
         end
       end
 
@@ -359,7 +362,7 @@ RSpec.describe Workspace::WorkQueueProjectAdvance do
     let(:gate) { Workspace::OutputGate.new(out) }
     let(:cli) do
       command = Workspace::Commands::WorkQueue.new(store_factory: member_store, history_factory: ->(name) { member_store.call(name).history },
-        advance: instance_double(Workspace::WorkQueueAdvance), project_advance: advance, project_store_factory: ->(_name) { store }, decisions: engine, run_store: run_store,
+        advance: instance_double(Workspace::WorkQueueAdvance), project_advance: advance, project_store_factory: ->(_name) { store }, member_rule: member_rule, decisions: engine, run_store: run_store,
         checkout: instance_double(Workspace::WorkspaceCheckout), go: instance_double(Workspace::Commands::Go),
         status_scope: Workspace::StatusScope.new(project_detector: instance_double(Workspace::ProjectDetector), catalog: catalog),
         agent_ensurer: instance_double(Workspace::Commands::EnsureAgent), agent_running: ->(name) { daemons_up.include?(name) },
@@ -393,6 +396,27 @@ RSpec.describe Workspace::WorkQueueProjectAdvance do
     def project_row = wq_json("status")["queues"].find { |row| row["scope"] == "project" }
 
     def enables(actions) = actions.select { |action| action["action"] == "work-queue enable" }
+
+    it "skips a held item with the action its pass printed, and the next item starts" do
+      wq_json("enable")
+      expect(outcomes(advance_rows)).to eq([["started", "aaaa1111", nil]])
+      edit_run(run_store, "wr_1") do |run|
+        run["state"] = "waiting"
+        run["reason"] = {"code" => "waiting_agent_input", "since" => now.first.iso8601, "details" => {"step" => "build"}}
+      end
+      held = advance_rows.first
+      expect(held).to include("outcome" => "held", "id" => "aaaa1111")
+      action = held["next_actions"].find { |each| each["action"] == "work-queue skip" }
+      expect(action["args"]).to eq(["aaaa1111", "--project", "app"])
+
+      out.truncate(0)
+      out.rewind
+      invocation = Workspace::CLI::Invocation.new(output: gate, error_output: err, exit_handler: FakeExitHandler, help_asked: false, quiet: true, env: {})
+      cli.call("wq", [*action["action"].split.drop(1), *action["args"], "--json"], invocation)
+      expect(JSON.parse(out.string)["results"].first).to include("outcome" => "skipped", "id" => "aaaa1111", "project" => "app")
+
+      expect(outcomes(advance_rows)).to eq([["started", "bbbb2222", nil]])
+    end
 
     it "pauses after one run with --max-runs 1, with the second item still queued" do
       wq_json("enable", "--max-runs", "1")

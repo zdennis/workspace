@@ -59,19 +59,33 @@ RSpec.describe "a work queue going on past a failed run" do
   let(:store) { Workspace::WorkQueueStore.new(path: File.join(state, "queue.json"), history: history, clock: queue_clock, id_generator: -> { item_ids.shift }) }
   let(:shared) { {store_factory: ->(_name) { store }, run_store: runs, starters: {"workflow" => starter}, worktrees: instance_double(Workspace::WorkQueueWorktree), lock_holder: liveness, status: status, look: look, branch_of: ->(path) { git.head_name(path) }, clock: queue_clock} }
   let(:here) { Workspace::Commands::WorkflowStart::Here.new(workspace: workspace, path: repo, caller_pane: nil) }
-  let(:member) { Workspace::ProjectCatalog::Member.new(workspace: workspace, path: repo, kind: "main", configured: true, exists: true) }
-  let(:project) { Workspace::ProjectCatalog::Project.new(name: "api", id: @dir, path: repo, vcs: "git", members: [member]) }
+  # A project's item runs only in a linked worktree off the default branch, so there the main checkout holds the default
+  # branch `trunk`, and `repo` is a worktree on `main`.
+  let(:kind) { "workspace" }
+  let(:main_path) { File.join(@dir, "api") }
+  let(:repo) { (kind == "project") ? File.join(@dir, "linked") : main_path }
+  let(:member) { Workspace::ProjectCatalog::Member.new(workspace: workspace, path: repo, kind: "worktree", configured: true, exists: true) }
+  let(:project) { Workspace::ProjectCatalog::Project.new(name: "api", id: @dir, path: main_path, vcs: "git", members: [member]) }
   let(:passes) do
     workspace_pass = Workspace::WorkQueueAdvance.new(**shared)
     project_pass = Workspace::WorkQueueProjectAdvance.new(**shared, catalog: instance_double(Workspace::ProjectCatalog, member_at: nil), lock_namespace: lock_namespace,
+      member_rule: Workspace::WorkQueueMemberRule.new(git: git, protected_branch: Workspace::ProtectedBranch.new(git: git)),
       workflow_catalog: nil, agent_running: ->(_) { true }, here: ->(_member) { here }, lock_names: ->(*) { [] })
     {"workspace" => -> { workspace_pass.call(workspace: workspace, checkout: here) }, "project" => -> { project_pass.call(project: project, members: [member]) }}
   end
 
   before do
     FileUtils.mkdir_p(state)
+    link_repo if kind == "project"
     2.times { store.add(kind: "workflow", spec: {"workflow" => "flow"}, on_fail: "continue") }
     store.set_enabled(true)
+  end
+
+  def link_repo
+    sh("switch", "-q", "-c", "trunk", dir: main_path)
+    sh("push", "-q", "origin", "trunk", dir: main_path)
+    sh("remote", "set-head", "origin", "trunk", dir: main_path)
+    sh("worktree", "add", "-q", repo, "main", dir: main_path)
   end
 
   def turn_ends
@@ -90,6 +104,7 @@ RSpec.describe "a work queue going on past a failed run" do
 
   %w[workspace project].each do |kind|
     context "in a #{kind} pass" do
+      let(:kind) { kind }
       let(:pass) { passes.fetch(kind) }
 
       before { expect(pass.call.first).to include("outcome" => "started", "run_id" => "wr_1") }

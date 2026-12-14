@@ -30,6 +30,10 @@ module Workspace
       FORCED_OUTCOMES = %w[removed failed would_remove].freeze
       private_constant :FORCED_OUTCOMES
 
+      # The codes of {Kill}'s refusals over work queue items, also the reasons of their blockers and failed rows.
+      QUEUE_REASONS = %w[queued_work item_starting].freeze
+      private_constant :QUEUE_REASONS
+
       # Seconds all of `kill`'s preflight git reads may take together.
       DEFAULT_GIT_TIMEOUT = ProjectFacts::DEFAULT_GIT_TIMEOUT
 
@@ -161,14 +165,18 @@ module Workspace
       # Every worktree is checked before anything is removed: its unsaved
       # work (`yes`, `no`, `missing` when the checkout is gone, `unknown` when
       # git errors or runs out of time), whether it holds the running dev
-      # environment (the `devenv` lock), and other locks it holds (warnings
+      # environment (the `devenv` lock), the work queue items that stand in
+      # the way ({Kill#queued_work}), and other locks it holds (warnings
       # only). If any check is not overridden, nothing is removed: the
       # blocked members are `refused`, the rest `not_attempted`, and the
       # status is `refused`.
       #
-      # Overrides: +force+ covers `missing` and `unknown` only;
-      # +discard_unsaved+ covers unsaved work. A running dev env and an
-      # unreadable lock store are never overridden. Only members covered by
+      # Overrides: +force+ covers `missing`, `unknown` and `queued_work`
+      # only, and ends the work queue items; +discard_unsaved+ covers unsaved
+      # work. A running dev env, an unreadable lock store and a work queue item
+      # whose start is under way (`item_starting`) are never overridden. An item
+      # refuses also when its run is in a worktree the same call removes: what
+      # its history says would hang on the order. Only members covered by
       # +discard_unsaved+ are killed with `force: true`, which skips the
       # kill command's last-moment unsaved-work re-check; every other member
       # keeps it, and a member the re-check refuses is `failed` while the run
@@ -189,7 +197,7 @@ module Workspace
       # @param name [String] a project name, a member workspace name or a path
       # @param dry_run [Boolean] run the checks and report the plan without removing anything
       # @param yes [Boolean] don't prompt for confirmation
-      # @param force [Boolean] override `missing` and `unknown` refusals
+      # @param force [Boolean] override `missing`, `unknown` and `queued_work` refusals
       # @param discard_unsaved [Boolean] override the refusal for unsaved work, and remove it
       # @param json [Boolean] print the schema-versioned JSON result instead of text
       # @param git_timeout [Numeric] seconds all the preflight git reads may take together
@@ -218,9 +226,11 @@ module Workspace
           overrides = {force: force, discard_unsaved: discard_unsaved}
           open = targets.to_h { |m| [m, checks[m][:blockers].reject { |b| overridden?(b, overrides) }] }
           warnings = lock_warnings(targets, checks)
+          # For what is printed before anything is removed: each kill names again the queues it could not read.
+          plan_warnings = warnings + queue_warnings(targets, checks, open)
 
           if open.values.any?(&:any?)
-            next report_kill_refused(project, members, checks, open, overrides, warnings, dry_run: dry_run, json: json)
+            next report_kill_refused(project, members, checks, open, overrides, plan_warnings, dry_run: dry_run, json: json)
           end
           if targets.empty?
             next emit_kill(project, members.map { |m| result_row(m, "kept") }, status: dry_run ? "dry_run" : "ok", dry_run: dry_run, json: json, warnings: warnings) do
@@ -229,12 +239,12 @@ module Workspace
           end
           rows = ->(outcome) { members.map { |m| kill_row(m, (m.kind == "worktree") ? outcome : "kept", checks[m], overrides) } }
           if dry_run
-            next emit_kill(project, rows.call("would_remove"), status: "dry_run", dry_run: true, json: json, warnings: warnings) do
-              print_kill_plan(project, members, checks, overrides, warnings, heading: "Would remove #{targets.size} worktree(s) of project '#{project.name}':")
+            next emit_kill(project, rows.call("would_remove"), status: "dry_run", dry_run: true, json: json, warnings: plan_warnings) do
+              print_kill_plan(project, members, checks, overrides, plan_warnings, heading: "Would remove #{targets.size} worktree(s) of project '#{project.name}':")
             end
           end
           unless yes
-            print_kill_plan(project, members, checks, overrides, warnings, heading: "Project '#{project.name}' (#{project.path}):")
+            print_kill_plan(project, members, checks, overrides, plan_warnings, heading: "Project '#{project.name}' (#{project.path}):")
             unless Prompt.ask(@input, @output, "Remove #{targets.size} worktree(s) of '#{project.name}' and kill their sessions? [y/N] ", retry_flags: ["--yes"], destructive: true)&.strip&.match?(/\Ay(es)?\z/i)
               @output.puts "Cancelled."
               next {exit_code: 0}
@@ -250,12 +260,20 @@ module Workspace
       def execute_kill(project, members, targets, own, checks, overrides, warnings, json:)
         outcomes = {}
         others = targets - [own].compact
-        others.each { |m| outcomes[m] = kill_member(m, checks[m], overrides, json: json, own: false) }
+        # The workspaces still to be removed after each, whose runs end then.
+        order = others + [own].compact
+        later = order.each_with_index.to_h { |m, index| [m, order.drop(index + 1).map(&:workspace)] }
+        others.each { |m| outcomes[m] = kill_member(m, checks[m], overrides, json: json, own: false, also_removed: later[m]) }
         finish = lambda do
+          # Our own kill has not returned yet, so what it did with the queue is read from it.
+          done = targets.to_h { |m| [m, outcomes.fetch(m) { {outcome: "removed", worktree_gone: true, queue: ended_queue} }] }
+          gone = done.select { |_, result| result[:worktree_gone] }.keys.map(&:workspace)
+          queues = done.transform_values { |result| result[:queue]&.merge(runs_going: result[:queue][:runs_going].reject { |run| gone.include?(run["workspace"]) }) }
           rows = members.map do |m|
             next kill_row(m, "kept", checks[m], overrides) unless m.kind == "worktree"
-            outcome, reason, message, worktree_removed = outcomes.fetch(m, ["removed"])
-            kill_row(m, outcome, checks[m], overrides, reason: reason, message: message, worktree_removed: worktree_removed)
+            result = done[m]
+            kill_row(m, result[:outcome], checks[m], overrides, reason: result[:reason], message: result[:message],
+              worktree_removed: result[:worktree_gone] && result[:outcome] == "failed", queue: queues[m], next_actions: result[:next_actions])
           end
           removed = rows.count { |r| r["outcome"] == "removed" }
           failed = rows.count { |r| r["outcome"] == "failed" }
@@ -264,8 +282,14 @@ module Workspace
           else
             "failed"
           end
-          emit_kill(project, rows, status: status, dry_run: false, json: json, warnings: warnings) do
+          emit_kill(project, rows, status: status, dry_run: false, json: json, warnings: warnings + queues.values.compact.flat_map { |queue| queue[:warnings] }) do
             print_kill_text(project, rows)
+            queues.compact.each do |m, queue|
+              # Our own kill is quiet, so its lines are printed here. The others have printed theirs, but for a run they
+              # said would end with a workspace that then could not be removed.
+              told = m.equal?(own) ? queue : {items: [], warnings: [], runs_going: queue[:runs_going].select { |run| later[m].include?(run["workspace"]) }}
+              Kill.queue_lines(told).each { |line| @output.puts line }
+            end
           end
           @emitted = true
           flush_outputs
@@ -279,7 +303,7 @@ module Workspace
         result = nil
         outcome = kill_member(own, checks[own], overrides, json: json, own: true) { result = finish.call }
         if @emitted
-          @error_output.puts "error after the result was written: #{outcome[2]}" if outcome[0] == "failed"
+          @error_output.puts "error after the result was written: #{outcome[:message]}" if outcome[:outcome] == "failed"
           return result
         end
         outcomes[own] = outcome
@@ -289,31 +313,42 @@ module Workspace
       # Kill yields once the worktree is gone, so reaching the block marks a
       # later failure as one that left the worktree removed.
       #
-      # @return [Array] `[outcome, reason, message, worktree_removed]`
-      def kill_member(member, check, overrides, json:, own:)
+      # @param also_removed [Array<String>] the workspaces removed after this one
+      # @return [Hash] `:outcome`, and where they apply `:reason`, `:message`, `:worktree_gone`, `:queue`
+      #   ({#ended_queue}) and the `:next_actions` of a refusal over work queue items
+      def kill_member(member, check, overrides, json:, own:, also_removed: [])
         overridden = overridden_reason(check, overrides)
         runner = json ? @json_hook_runner : @hook_runner
         worktree_gone = false
         @kill_command.call(member.workspace, force: overridden == "unsaved", confirm: false, quiet: json || own,
-          missing_ok: overridden == "missing", warn_inactive: false) do |workspace|
+          missing_ok: overridden == "missing", warn_inactive: false, cancel_queued: overrides[:force], also_removed: also_removed) do |workspace|
           worktree_gone = true
           runner.run(workspace, "post_kill")
           yield if block_given?
         end
-        ["removed", nil, nil, nil]
+        {outcome: "removed", worktree_gone: true, queue: ended_queue}
       rescue Workspace::UnsavedWorkError => e
-        ["failed", (e.unsaved == :unknown) ? "unknown" : "unsaved", first_line(e.message), nil]
+        {outcome: "failed", reason: (e.unsaved == :unknown) ? "unknown" : "unsaved", message: first_line(e.message)}
       rescue Workspace::Error, SystemCallError, IOError => e
         message = first_line(e.message)
-        return ["failed", "error", message, nil] unless worktree_gone
-        ["failed", "error", "#{message} (its worktree is already removed)", true]
+        return {outcome: "failed", reason: "error", message: "#{message} (its worktree is already removed)", worktree_gone: true, queue: ended_queue} if worktree_gone || ended_queue
+        # An item added, or a start made, since the preflight.
+        if e.is_a?(Workspace::Error) && QUEUE_REASONS.include?(e.code)
+          return {outcome: "failed", reason: e.code, message: message, next_actions: e.details["next_actions"]}
+        end
+        {outcome: "failed", reason: "error", message: message}
       end
+
+      # What the last kill did with the work queue items of its workspace; nil when it did not get that far.
+      # It gets there only once the worktree is removed.
+      def ended_queue = @kill_command.queue_result
 
       def first_line(message)
         message.lines.first.to_s.strip
       end
 
-      # One entry per worktree member: `{unsaved:, detail:, branch:, dev_env:, locks:, blockers:}`.
+      # One entry per worktree member: `{unsaved:, detail:, branch:, dev_env:, locks:, queue:, blockers:}`, `queue`
+      # being a {Kill#queued_work} answer.
       def preflight(project, targets, git_timeout)
         return {} if targets.empty?
         unsaved = unsaved_checks(targets, git_timeout)
@@ -333,7 +368,21 @@ module Workspace
               check[:locks] << lock
             end
           end
-          [m, check.merge(blockers: blockers_for(m, check, lock_error))]
+          found = @kill_command.queued_work(m.workspace)
+          # After the others: what `overridden_reason` answers decides how the member is killed.
+          blockers = blockers_for(m, check, lock_error) + queue_blockers(m, check, found)
+          [m, check.merge(queue: found, blockers: blockers)]
+        end
+      end
+
+      # A start under way hides the other items from {Kill.queued_work_error}, so it is asked again without.
+      def queue_blockers(member, check, found)
+        pass = check[:unsaved] == "unknown" || !check[:branch].nil?
+        [found, found.merge(starting: [])].uniq.filter_map do |each|
+          next unless (error = Kill.queued_work_error(member.workspace, each, pass: pass))
+          first, *lines = Kill.queued_work_lines(member.workspace, each, pass: pass)
+          {reason: error.code, override: (error.code == "queued_work") ? :force : nil, message: first.chomp("."), lines: lines,
+           details: error.details.slice("items", "unreadable", "next_actions")}
         end
       end
 
@@ -362,8 +411,8 @@ module Workspace
         !!blocker[:override] && overrides[blocker[:override]]
       end
 
-      # The reason this member's refusal was overridden ("missing",
-      # "unknown" or "unsaved"), or nil when nothing about it was blocked.
+      # The reason this member's refusal was overridden ("missing", "unknown",
+      # "unsaved", else "queued_work"), or nil when nothing about it was blocked.
       def overridden_reason(check, overrides)
         return nil unless check
         blocker = check[:blockers].find { |b| overridden?(b, overrides) }
@@ -420,7 +469,16 @@ module Workspace
         end
       end
 
-      def kill_row(member, outcome, check, overrides, reason: nil, message: nil, blockers: nil, worktree_removed: nil)
+      # The queues that can't be read. A workspace's own is left out where the refusal in +open+ names it.
+      def queue_warnings(targets, checks, open)
+        targets.flat_map do |m|
+          found = checks[m][:queue]
+          named = open[m].find { |b| b[:reason] == "queued_work" }&.dig(:details, "unreadable").to_a
+          Kill.queue_warnings(m.workspace, found.merge(unreadable: found[:unreadable] - named))
+        end
+      end
+
+      def kill_row(member, outcome, check, overrides, reason: nil, message: nil, blockers: nil, worktree_removed: nil, queue: nil, next_actions: nil)
         return result_row(member, outcome, reason: reason, message: message) unless check
         extra = {unsaved: check[:unsaved], branch: check[:branch], dev_env: check[:dev_env]}
         if check[:detail]
@@ -433,7 +491,10 @@ module Workspace
           extra[:overridden_reason] = overridden
         end
         extra[:worktree_removed] = true if worktree_removed
-        extra[:blockers] = blockers.map { |b| {"reason" => b[:reason], "message" => b[:message]} } if blockers
+        extra[:queue_items] = check[:queue][:items] if outcome == "would_remove" && check[:queue][:items].any?
+        extra.merge!(Kill.queue_row(queue))
+        extra[:next_actions] = next_actions if next_actions&.any?
+        extra[:blockers] = blockers.map { |b| {"reason" => b[:reason], "message" => b[:message]}.merge(b[:details] || {}) } if blockers
         result_row(member, outcome, reason: reason, message: message, **extra)
       end
 
@@ -448,7 +509,13 @@ module Workspace
         emit_kill(project, rows, status: "refused", dry_run: dry_run, json: json, warnings: warnings) do
           @output.puts(dry_run ? "Would refuse to kill project '#{project.name}' (dry run):" : "Not killing project '#{project.name}'; nothing was removed:")
           open.each do |m, blocked|
-            blocked.each { |b| @output.puts "  #{m.workspace}: #{b[:message]}#{override_hint(b)}" }
+            blocked.each do |b|
+              @output.puts "  #{m.workspace}: #{b[:message]}#{override_hint(b)}"
+              b[:lines].to_a.each { |line| @output.puts "  #{line}" }
+              next unless b[:reason] == "queued_work" && b[:details]["next_actions"].any?
+              @output.puts "    To take them out first, run:"
+              Kill.command_lines(b[:details]["next_actions"]).each { |line| @output.puts "    #{line}" }
+            end
           end
           warnings.each { |w| @output.puts "Warning: #{w}" }
         end
@@ -456,6 +523,10 @@ module Workspace
       end
 
       def override_hint(blocker)
+        case blocker[:reason]
+        when "queued_work" then return " (--force #{queue_override(blocker[:details])}; it never discards unsaved work)"
+        when "item_starting" then return " (retry once the start has landed; --force does not override this)"
+        end
         case blocker[:override]
         when :force
           (blocker[:reason] == "unknown") ? " (--force overrides this, or retry with a longer --timeout)" : " (--force overrides this)"
@@ -464,9 +535,17 @@ module Workspace
         end
       end
 
+      def queue_override(details)
+        unread = "goes on without looking at that queue"
+        return unread if details["items"].empty?
+        ends = "ends its items, leaving a run that is going in another workspace"
+        details["unreadable"].any? ? "#{ends}, and goes on without looking at the queue that can't be read" : ends
+      end
+
       def print_kill_plan(project, members, checks, overrides, warnings, heading:)
         @output.puts heading
         width = members.map { |m| m.workspace.to_s.size }.max
+        removed = members.select { |m| m.kind == "worktree" }.map(&:workspace)
         members.each do |m|
           if m.kind != "worktree"
             @output.puts "  keep    #{m.workspace.to_s.ljust(width)}  #{m.path}  (main checkout)"
@@ -480,6 +559,7 @@ module Workspace
           else check[:branch] && "branch #{check[:branch]}"
           end
           @output.puts "  remove  #{m.workspace.to_s.ljust(width)}  #{m.path}#{"  (#{note})" if note}"
+          Kill.queue_plan_lines(check[:queue][:items], removed: removed).each { |line| @output.puts "          #{line}" }
         end
         warnings.each { |w| @output.puts "Warning: #{w}" }
       end

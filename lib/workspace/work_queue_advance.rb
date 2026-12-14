@@ -63,7 +63,7 @@ module Workspace
           rows << refusal
           next nil
         end
-        pick = round.pick(queue, queue.items.select { |item| item["state"] == "queued" })
+        pick = round.pick(queue, queue.items.select { |item| WorkQueueItem.startable?(item) })
         rows << row("unchanged", pick.waiting).merge(round.waiting_fields(pick)) if pick.waiting
         claim(queue, pick.item) if pick.item
       end
@@ -90,6 +90,10 @@ module Workspace
         return limit_row(queue, flags)
       end
       return row("unchanged", nil, reason: "empty") if queue.items.empty?
+      if queue.items.all? { |item| item["on_hold"] }
+        first = queue.items.first
+        return row("unchanged", first, reason: "on_hold", next_actions: [NextAction.build("work-queue release", first["id"], *flags)])
+      end
       going = @run_store.going.find { |run| run.workspace == workspace }
       return row("unchanged", nil, reason: "run_going", run_id: going.id, next_actions: [NextAction.build("workflow status", going.id)]) if going
       limit_row(queue, flags)

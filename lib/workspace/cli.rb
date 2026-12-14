@@ -1096,6 +1096,13 @@ module Workspace
         opts.separator "or commits that haven't been pushed anywhere (untracked files don't"
         opts.separator "count). --force skips this check along with the confirmation prompt."
         opts.separator ""
+        opts.separator "Refuses too while its work queue holds items that would never start, while a"
+        opts.separator "project's queue holds one pinned to it, or while the run of a current item is"
+        opts.separator "going in another workspace (queued_work). --force ends the items instead: queued"
+        opts.separator "ones go to the history as cancelled, and a run going elsewhere goes on, its item"
+        opts.separator "recorded as skipped. An item being started right now refuses even with --force"
+        opts.separator "(item_starting); retry once its start has landed."
+        opts.separator ""
         opts.separator "Deletes the local branch too when 'workspace start' created it (git branch -d,"
         opts.separator "which keeps a branch not merged into its upstream, or into HEAD without one)."
         opts.separator "A branch that existed before start is kept. With --force the branch is deleted"
@@ -1106,7 +1113,8 @@ module Workspace
         opts.separator "Options:"
         opts.on("--name NAME", "The worktree workspace to kill (default: the one detected from the current directory)") { |v| name = v }
         opts.on("-f", "--force", "Skip confirmation, skip the uncommitted/unpushed-work check and the open",
-          "pull request check, and delete an unmerged start-created branch (-D)") do
+          "pull request check, end its work queue items, and delete an unmerged",
+          "start-created branch (-D)") do
           force = true
         end
         opts.on("--delete-remote", "Also delete the branch on its upstream remote when start created it (any branch",
@@ -1119,8 +1127,8 @@ module Workspace
         opts.separator "  workspace kill    # after a confirmation, end the worktree workspace you are in: its session and git worktree, and the branch start made if it is merged"
         opts.separator "  workspace kill myproject.worktree-PROJ-123    # the same for a named worktree workspace, from anywhere"
         opts.separator "  workspace kill --name myproject.worktree-PROJ-123 --json    # the same, naming it with a flag; one action document (it still asks first)"
-        opts.separator "  workspace kill -f myproject.worktree-PROJ-123    # skip confirmation and the unsaved-work check, and force-delete the branch start made"
-        opts.separator "  workspace kill -f --json myproject.worktree-PROJ-123    # scripted: no prompt, and the unsaved-work check is skipped too"
+        opts.separator "  workspace kill -f myproject.worktree-PROJ-123    # skip confirmation and the unsaved-work check, end its queue items, and force-delete the branch start made"
+        opts.separator "  workspace kill -f --json myproject.worktree-PROJ-123    # scripted: no prompt; the unsaved-work check is skipped and queue items are ended too"
         opts.separator "  workspace kill --delete-remote    # also delete the branch on its remote"
       end
       parser.parse!(args)
@@ -1142,12 +1150,14 @@ module Workspace
           extra[:asks_withdrawn] = cleared[:asks] if cleared[:asks].to_i > 0
           remote_branch = @kill_command.remote_branch_result
           extra[:remote_branch] = remote_branch if remote_branch
+          extra.merge!(Workspace::Commands::Kill.queue_row(cleared[:queue]))
+          warnings = cleared.dig(:queue, :warnings).to_a
           held = @kill_command.notes_inside_worktree
           if held
-            {results: [action_row(killed, "killed", notes_inside_worktree: held, **extra)], warnings: [Workspace::Commands::Kill.notes_sentence(held)]}
-          else
-            {results: [action_row(killed, "killed", **extra)]}
+            extra[:notes_inside_worktree] = held
+            warnings = [Workspace::Commands::Kill.notes_sentence(held), *warnings]
           end
+          {results: [action_row(killed, "killed", **extra)], warnings: warnings}
         else
           {results: [action_row(target, "cancelled", reason: "declined", message: "Not confirmed; nothing was removed.")], status: "cancelled"}
         end
@@ -1247,6 +1257,12 @@ module Workspace
         opts.separator "upstream. --force skips these checks and finishes anyway; the changed"
         opts.separator "or unpushed work is removed with the worktree."
         opts.separator ""
+        opts.separator "Refuses too, before it opens a PR, while its work queue holds items that would"
+        opts.separator "never start, while a project's queue holds one pinned to it, or while the run of"
+        opts.separator "a current item is going in another workspace (queued_work). --force ends the"
+        opts.separator "items instead, as 'workspace kill --force' does. An item being started right now"
+        opts.separator "refuses even with --force (item_starting); retry once its start has landed."
+        opts.separator ""
         opts.separator "Options:"
         opts.on("--name NAME", "The worktree workspace to finish (default: the one detected from the current directory)") { |v| name = v }
         opts.on("--pr", "Open a PR with `gh pr create --fill` (or reuse an existing one) first;",
@@ -1254,7 +1270,8 @@ module Workspace
           pr = true
         end
         opts.on("-f", "--force", "Skip the clean-and-pushed checks and finish even with changed or",
-          "unpushed work; it is removed with the worktree") do
+          "unpushed work; it is removed with the worktree. Also ends its",
+          "work queue items") do
           force = true
         end
         opts.on("--json", "Emit the documented JSON schema instead of plain text (see docs/README.finish.md)") do
@@ -1264,7 +1281,7 @@ module Workspace
         opts.separator "Examples:"
         opts.separator "  workspace finish    # remove the worktree workspace you are in (session, worktree, config), once it is clean and pushed; the branch is kept"
         opts.separator "  workspace finish --pr    # open (or reuse) a PR for the branch first, then remove the workspace"
-        opts.separator "  workspace finish -f    # finish despite changed or unpushed work; it is removed with the worktree"
+        opts.separator "  workspace finish -f    # finish despite changed or unpushed work, which is removed with the worktree, and end its queue items"
         opts.separator "  workspace finish --name myproject.worktree-PROJ-123    # finish a named worktree workspace, from anywhere"
         opts.separator "  workspace finish myproject.worktree-PROJ-123 --json    # the same, scripted; JSON on stdout"
       end
@@ -4857,10 +4874,16 @@ module Workspace
         opts.separator "(and reported) rather than removed; the rest are still pruned. --force"
         opts.separator "removes those anyway, along with skipping the confirmation prompt."
         opts.separator ""
+        opts.separator "A candidate with work queue items that would never start, or whose run is"
+        opts.separator "going, is skipped too, and the items are named. --force ends the items, and"
+        opts.separator "queued ones are cancelled. prune ends no workflow run, so a run that is"
+        opts.separator "going is not ended, and the output names it. A candidate with an item that"
+        opts.separator "is being started right now is skipped with --force too."
+        opts.separator ""
         opts.separator "--json removes every selected worktree without asking; narrow it with"
-        opts.separator "--name or preview it with --dry-run (which runs the same unsaved-work check)."
-        opts.separator "With --json the confirmation is skipped but the unsaved-work check still"
-        opts.separator "runs. Output is one action document (see docs/README.prune.md); the scan"
+        opts.separator "--name or preview it with --dry-run (which runs the same checks). With"
+        opts.separator "--json the confirmation is skipped but the unsaved-work and work queue checks"
+        opts.separator "still run. Output is one action document (see docs/README.prune.md); the scan"
         opts.separator "text goes to stderr. Exit 0 when every selected candidate was removed (or"
         opts.separator "on a dry run), 3 when some were skipped or failed, 1 when none were removed."
         opts.separator ""
@@ -4870,7 +4893,7 @@ module Workspace
         opts.on("--dry-run", "Show what would be removed without making changes") do
           dry_run = true
         end
-        opts.on("-f", "--force", "Skip confirmation, and skip the uncommitted/unpushed-work check") do
+        opts.on("-f", "--force", "Skip confirmation and the uncommitted/unpushed-work check, and end work queue items") do
           force = true
         end
         opts.on("--name NAME", "Prune only this workspace (repeatable; others are not_selected)") { |v| names << v }
@@ -4880,8 +4903,8 @@ module Workspace
         opts.separator "  workspace prune    # remove the worktree workspaces whose pull request is closed or merged, or whose directory is gone, after a confirmation"
         opts.separator "  workspace prune --dry-run    # see what would be pruned without changing anything"
         opts.separator "  workspace prune --dry-run --json    # the candidates as rows, outcome would_remove"
-        opts.separator "  workspace prune --json --name=feat-a --name=feat-b    # prune two without asking; one with unsaved work is skipped"
-        opts.separator "  workspace prune --force    # prune without asking, removing candidates with unsaved work too"
+        opts.separator "  workspace prune --json --name=feat-a --name=feat-b    # prune two without asking; one with unsaved work or work queue items is skipped"
+        opts.separator "  workspace prune --force    # prune without asking, removing candidates with unsaved work too and ending their work queue items"
       end
       parser.parse!(args)
 
@@ -4891,7 +4914,8 @@ module Workspace
       end
 
       run_action("prune", json: true) do
-        rows = @prune_command.call_structured(dry_run: dry_run, force: force, names: names)
+        warnings = []
+        rows = @prune_command.call_structured(dry_run: dry_run, force: force, names: names) { |warning| warnings << warning }
         chosen = rows.reject { |r| r["outcome"] == "not_selected" }
         removed = chosen.count { |r| %w[removed would_remove].include?(r["outcome"]) }
         status = if dry_run && chosen.none? { |r| r["outcome"] == "failed" }
@@ -4901,7 +4925,7 @@ module Workspace
         else
           removed.zero? ? "failed" : "partial"
         end
-        {results: rows, status: status}
+        {results: rows, status: status, warnings: warnings}
       end
     end
 
@@ -5566,8 +5590,9 @@ module Workspace
                             run it from is stopped last. Same NAME rules as show.
           kill NAME|PATH    Remove every worktree workspace of the project (session, worktree, config,
                             state), never the main checkout. Checks every worktree first and removes
-                            nothing if any has unsaved work, can't be checked, is gone, or runs the dev
-                            env. Asks first; NAME is required. See 'workspace projects kill --help'.
+                            nothing if any has unsaved work, can't be checked, is gone, runs the dev
+                            env, or has work queue items that would be stranded. Asks first; NAME is
+                            required. See 'workspace projects kill --help'.
 
           group create|add|list|show
                             Named groups of repositories (ids like group:billing), kept in
@@ -5578,7 +5603,8 @@ module Workspace
           --dry-run   stop, kill: show what would happen and change nothing
           --yes       kill only: don't ask for confirmation (required with --json or without a terminal)
           --force     kill only: let worktrees whose checkout is gone or that git can't check through
-                      preflight (the last-moment unsaved-work re-check still applies)
+                      preflight (the last-moment unsaved-work re-check still applies), and end
+                      their work queue items
           --discard-unsaved
                       kill only: remove worktrees that have unsaved work, losing it
           --running   list only: projects with at least one running workspace

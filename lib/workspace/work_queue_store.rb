@@ -188,10 +188,7 @@ module Workspace
       #   `item_starting`, `item_active`, or `ArgumentError` unless exactly one target is given
       def move(id, before: nil, after: nil, top: false, bottom: false, if_revision: nil)
         raise ArgumentError, "give exactly one of before:, after:, top: and bottom:" unless [before, after, top || nil, bottom || nil].compact.size == 1
-        if if_revision && if_revision != revision
-          raise Workspace::Error.new("The work queue is at revision #{revision}, not #{if_revision}.",
-            code: "stale_revision", details: {revision: revision, path: @store.path})
-        end
+        check_revision(if_revision)
         item = find(id)
         refuse_unless_queued(item, "move")
         return [:unchanged, item, items.index(item) + 1] if (before || after) && find(before || after).equal?(item)
@@ -206,6 +203,56 @@ module Workspace
         items.delete(item)
         items.insert(index, item)
         [:moved, item, index + 1]
+      end
+
+      # Changes the prompt, inputs or `on_fail` of a queued item, also one on hold. Its id, place, needs, source,
+      # target and hold stay. Recorded as no event.
+      #
+      # @param id [String] an id or a unique prefix
+      # @param prompt [String, nil] see {WorkQueueItem.edited}
+      # @param inputs [Hash{String=>String}] inputs to set; the others stay
+      # @param on_fail [String, nil] `stop` or `continue`
+      # @param if_revision [Integer, nil] refuse unless the queue is at this revision
+      # @return [Array(Symbol, Hash)] `:edited` or `:unchanged` (the same values), and the item
+      # @raise [Workspace::Error] `stale_revision`, `unknown_queue_item`, `ambiguous_queue_item`, `item_starting`,
+      #   `item_active` or `item_not_editable`
+      # @raise [Workspace::UsageError] when the new text of a `go` item is one word
+      def edit(id, prompt: nil, inputs: {}, on_fail: nil, if_revision: nil)
+        check_revision(if_revision)
+        item = find(id)
+        refuse_unless_queued(item, "edit")
+        spec, new_on_fail = WorkQueueItem.edited(item, prompt: prompt, inputs: inputs, on_fail: on_fail)
+        return [:unchanged, item] if spec == item["spec"] && new_on_fail == item["on_fail"]
+        item["spec"] = spec
+        item["on_fail"] = new_on_fail
+        [:edited, item]
+      end
+
+      # Puts a queued item on hold: a pass passes it over and it keeps its place. The item's `state` stays `queued`.
+      # Recorded as no event, as for {#remove} and {#move}.
+      #
+      # @param id [String] an id or a unique prefix
+      # @return [Array(Symbol, Hash)] `:on_hold` or `:unchanged` (already on hold), and the item
+      # @raise [Workspace::Error] `unknown_queue_item`, `ambiguous_queue_item`, `item_starting` or `item_active`
+      def put_on_hold(id)
+        item = find(id)
+        refuse_unless_queued(item, "hold")
+        return [:unchanged, item] if item["on_hold"]
+        item["on_hold"] = {"at" => @store.now}
+        [:on_hold, item]
+      end
+
+      # Takes a queued item off hold; it runs in the place it kept.
+      #
+      # @param id [String] an id or a unique prefix
+      # @return [Array(Symbol, Hash)] `:released` or `:unchanged` (not on hold), and the item
+      # @raise [Workspace::Error] `unknown_queue_item`, `ambiguous_queue_item`, `item_starting` or `item_active`
+      def release(id)
+        item = find(id)
+        refuse_unless_queued(item, "release")
+        return [:unchanged, item] unless item["on_hold"]
+        item.delete("on_hold")
+        [:released, item]
       end
 
       # @return [Hash, nil] `{"max_runs", "max_tokens", "set_at", "runs"}` while limits are set; nil otherwise
@@ -297,7 +344,7 @@ module Workspace
       # @return [Hash, nil] the item with its claim, or nil when none is queued or a current item exists
       def claim_next(claimed_by:, where: nil)
         return nil if current
-        item = items.find { |i| i["state"] == "queued" && (where.nil? || where.call(i)) }
+        item = items.find { |i| WorkQueueItem.startable?(i) && (where.nil? || where.call(i)) }
         return nil unless item
         now = @store.now
         item.merge!("state" => "starting", "claim" => @store.claim_token, "claimed_at" => now,
@@ -425,7 +472,7 @@ module Workspace
         items.delete(item)
         result = (item["result"] || {}).merge("error" => error || item.dig("result", "error"))
         entry = {"finished_at" => @store.now}
-          .merge(item.reject { |k, _| CLAIM_KEYS.include?(k) || k == "state" })
+          .merge(item.reject { |k, _| CLAIM_KEYS.include?(k) || k == "state" || k == "on_hold" })
           .merge("result" => result, "outcome" => outcome, "reason" => reason)
         entry["commit"] = commit if commit
         @pending << entry
@@ -498,12 +545,21 @@ module Workspace
         @store.index_in(items, position, current: current)
       end
 
+      def check_revision(if_revision)
+        return unless if_revision && if_revision != revision
+        raise Workspace::Error.new("The work queue is at revision #{revision}, not #{if_revision}.",
+          code: "stale_revision", details: {revision: revision, path: @store.path})
+      end
+
       def refuse_unless_queued(item, verb)
         case item["state"]
         when "queued" then nil
         when "starting"
           raise Workspace::Error.new("Item #{item["id"]} is starting; retry #{verb} once its start has landed.",
             code: "item_starting", details: {id: item["id"]})
+        when "held"
+          raise Workspace::Error.new("Item #{item["id"]} is held: its run waits for a person, which is not the same as on hold. Use work-queue cancel to stop it.",
+            code: "item_active", details: {id: item["id"], state: item["state"]})
         else
           raise Workspace::Error.new("Item #{item["id"]} is #{item["state"]}; use work-queue cancel to stop it.",
             code: "item_active", details: {id: item["id"], state: item["state"]})
@@ -609,6 +665,21 @@ module Workspace
     # @see Transaction#move
     def move(id, **options)
       transaction { |queue| queue.move(id, **options) }
+    end
+
+    # @see Transaction#edit
+    def edit(id, **options)
+      transaction { |queue| queue.edit(id, **options) }
+    end
+
+    # @see Transaction#put_on_hold
+    def put_on_hold(id)
+      transaction { |queue| queue.put_on_hold(id) }
+    end
+
+    # @see Transaction#release
+    def release(id)
+      transaction { |queue| queue.release(id) }
     end
 
     # @see Transaction#set_enabled

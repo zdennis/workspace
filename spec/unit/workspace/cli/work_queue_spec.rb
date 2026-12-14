@@ -8,7 +8,7 @@ RSpec.describe Workspace::CLI::WorkQueue do
   let(:row) { {"outcome" => "added", "id" => "3fa9", "position" => 1, "kind" => "workflow"} }
   let(:command) do
     instance_double(Workspace::Commands::WorkQueue,
-      add: [row], add_list: [row], rm: [row], move: [row], enable: [row], disable: [row], resume: [row], skip: [row], cancel: [row], advance: [row],
+      add: [row], add_list: [row], rm: [row], move: [row], edit: [row], hold: [row], release: [row], enable: [row], disable: [row], resume: [row], skip: [row], cancel: [row], advance: [row],
       history_clear: [row], action_extra: {"queue" => "app", "revision" => 4},
       watch_list: {exit_code: 0}, watch_active: {exit_code: 0},
       list: {"queues" => [{"workspace" => "app"}], "warnings" => []}, status: {"queues" => [], "warnings" => []},
@@ -321,6 +321,56 @@ RSpec.describe Workspace::CLI::WorkQueue do
     end
   end
 
+  describe "hold and release" do
+    it "passes the item id with --name or --project to each verb" do
+      run("hold", "3fa9")
+      run("release", "3fa9", "--project", "api")
+
+      expect(command).to have_received(:hold).with(id: "3fa9", name: nil, project: nil)
+      expect(command).to have_received(:release).with(id: "3fa9", name: nil, project: "api")
+    end
+
+    it "gives a document with the queue and its revision under --json" do
+      run("hold", "3fa9", "--json")
+
+      doc = JSON.parse(out.string)
+      expect(doc["queue"]).to eq("app")
+      expect(doc["results"].first).to include("id" => "3fa9", "workspace" => "app")
+    end
+
+    it "needs one item id and takes no other flag" do
+      expect(usage_error("hold")).to include("work-queue hold needs an item ID")
+      expect(usage_error("release", "a", "b")).to include("Unexpected argument: b")
+      expect(usage_error("hold", "3fa9", "--top")).to include("--top does not apply to 'work-queue hold'")
+    end
+  end
+
+  describe "edit" do
+    it "passes the prompt, inputs, on-fail and revision" do
+      run("edit", "3fa9", "--prompt", "Hi there", "--input", "a=1", "--input", "b=x=y", "--on-fail", "continue", "--if-revision", "7", "--project", "api")
+
+      expect(command).to have_received(:edit).with(id: "3fa9", name: nil, project: "api", prompt: "Hi there", inputs: {"a" => "1", "b" => "x=y"}, on_fail: "continue", if_revision: 7)
+    end
+
+    it "takes one change alone, and gives a document under --json" do
+      run("edit", "3fa9", "--on-fail", "stop", "--json")
+
+      expect(command).to have_received(:edit).with(hash_including(prompt: nil, inputs: {}, on_fail: "stop", if_revision: nil))
+      expect(JSON.parse(out.string)["results"].first).to include("id" => "3fa9")
+    end
+
+    it "needs an id and at least one change, and refuses bad values and other flags" do
+      expect(usage_error("edit")).to include("needs an item ID")
+      expect(usage_error("edit", "3fa9")).to include("needs a change: give --prompt, --input or --on-fail")
+      expect(usage_error("edit", "3fa9", "--input", "nokey")).to include("--input needs KEY=VALUE")
+      expect(usage_error("edit", "3fa9", "--prompt", "")).to include("--prompt needs text")
+      expect(usage_error("edit", "3fa9", "--prompt", "  \n ", "--on-fail", "continue")).to include("--prompt needs text")
+      expect(usage_error("edit", "3fa9", "--on-fail", "maybe")).to include("Unknown --on-fail")
+      expect(usage_error("edit", "3fa9", "--prompt", "x", "--if-revision", "x")).to include("whole number")
+      expect(usage_error("edit", "3fa9", "--prompt", "x", "--top")).to include("--top does not apply to 'work-queue edit'")
+    end
+  end
+
   describe "move" do
     {
       ["--before", "b1"] => {before: "b1", after: nil, top: false, bottom: false},
@@ -331,7 +381,7 @@ RSpec.describe Workspace::CLI::WorkQueue do
       it "moves for #{flags.join(" ")}" do
         run("move", "3fa9", *flags)
 
-        expect(command).to have_received(:move).with(id: "3fa9", name: nil, if_revision: nil, **expected)
+        expect(command).to have_received(:move).with(id: "3fa9", name: nil, project: nil, if_revision: nil, **expected)
       end
     end
 
@@ -339,6 +389,13 @@ RSpec.describe Workspace::CLI::WorkQueue do
       run("move", "3fa9", "--top", "--if-revision", "7")
 
       expect(command).to have_received(:move).with(hash_including(if_revision: 7))
+    end
+
+    it "moves in a project's own queue with --project" do
+      run("move", "3fa9", "--top", "--project", "api")
+
+      expect(command).to have_received(:move).with(hash_including(id: "3fa9", name: nil, project: "api", top: true))
+      expect(usage_error("move", "3fa9", "--top", "--name", "a", "--project", "api")).to include("Give only one of --name and --project")
     end
 
     it "refuses no position, two positions, no id and a bad revision" do
@@ -354,16 +411,24 @@ RSpec.describe Workspace::CLI::WorkQueue do
       run("cancel")
       run("cancel", "3fa9", "--and-continue")
 
-      expect(command).to have_received(:cancel).with(id: nil, name: nil, and_continue: false)
-      expect(command).to have_received(:cancel).with(id: "3fa9", name: nil, and_continue: true)
+      expect(command).to have_received(:cancel).with(id: nil, name: nil, project: nil, and_continue: false)
+      expect(command).to have_received(:cancel).with(id: "3fa9", name: nil, project: nil, and_continue: true)
     end
 
     it "skips the held item or one by id" do
       run("skip")
       run("skip", "3fa9")
 
-      expect(command).to have_received(:skip).with(id: nil, name: nil)
-      expect(command).to have_received(:skip).with(id: "3fa9", name: nil)
+      expect(command).to have_received(:skip).with(id: nil, name: nil, project: nil)
+      expect(command).to have_received(:skip).with(id: "3fa9", name: nil, project: nil)
+    end
+
+    it "skips and cancels in a project's own queue with --project" do
+      run("skip", "3fa9", "--project", "api")
+      run("cancel", "--project", "api", "--and-continue")
+
+      expect(command).to have_received(:skip).with(id: "3fa9", name: nil, project: "api")
+      expect(command).to have_received(:cancel).with(id: nil, name: nil, project: "api", and_continue: true)
     end
 
     it "removes every id given" do
@@ -432,7 +497,7 @@ RSpec.describe Workspace::CLI::WorkQueue do
 
     it "refuses a flag that does not belong to the verb" do
       expect(usage_error("enable", "--top")).to include("--top does not apply to 'work-queue enable'")
-      expect(usage_error("cancel", "--and-continue", "--project")).to include("does not apply")
+      expect(usage_error("history", "clear", "--all", "--project")).to include("does not apply")
       expect(usage_error("bogus")).to include("Unknown work-queue subcommand")
     end
   end
@@ -451,9 +516,19 @@ RSpec.describe Workspace::CLI::WorkQueue do
       run("show", "3fa9", "--name", "other")
       run("active")
 
-      expect(command).to have_received(:show).with(id: "3fa9", name: "other")
-      expect(command).to have_received(:active).with(name: nil)
+      expect(command).to have_received(:show).with(id: "3fa9", name: "other", project: nil)
+      expect(command).to have_received(:active).with(name: nil, project: nil)
       expect(usage_error("show")).to include("needs an item ID")
+    end
+
+    it "passes --project to show and active, and still refuses it with --name" do
+      run("show", "3fa9", "--project", "api")
+      run("active", "--project")
+
+      expect(command).to have_received(:show).with(id: "3fa9", name: nil, project: "api")
+      expect(command).to have_received(:active).with(name: nil, project: true)
+      expect(usage_error("show", "3fa9", "--name", "a", "--project")).to include("Give only one of --name and --project")
+      expect(usage_error("active", "--name", "a", "--project")).to include("Give only one of --name and --project")
     end
 
     it "wraps the command's Hash in a JSON document under --json" do
@@ -476,7 +551,7 @@ RSpec.describe Workspace::CLI::WorkQueue do
       run("active", "--watch", "--name", "other")
 
       expect(command).to have_received(:watch_list).with(name: nil, project: true, interval: 2.0)
-      expect(command).to have_received(:watch_active).with(name: "other", interval: 2.0)
+      expect(command).to have_received(:watch_active).with(name: "other", project: nil, interval: 2.0)
       expect(command).not_to have_received(:list)
       expect(command).not_to have_received(:active)
     end
@@ -486,7 +561,10 @@ RSpec.describe Workspace::CLI::WorkQueue do
       run("active", "--interval", "3", "--watch")
 
       expect(command).to have_received(:watch_list).with(name: nil, project: nil, interval: 0.5)
-      expect(command).to have_received(:watch_active).with(name: nil, interval: 3.0)
+      expect(command).to have_received(:watch_active).with(name: nil, project: nil, interval: 3.0)
+
+      run("active", "--watch", "--project", "api")
+      expect(command).to have_received(:watch_active).with(name: nil, project: "api", interval: 2.0)
     end
 
     it "exits with a non-zero exit code of the watch" do

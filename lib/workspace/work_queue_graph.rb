@@ -13,7 +13,7 @@ module Workspace
     TITLE_LENGTH = 50
 
     # A pending item's state to a {WorkflowGraphText} node state.
-    ITEM_STATES = {"starting" => "current", "active" => "current", "held" => "waiting", "queued" => "pending"}.freeze
+    ITEM_STATES = {"starting" => "current", "active" => "current", "held" => "waiting", "queued" => "pending", "on_hold" => "waiting"}.freeze
 
     # @param items [Array<Hash>] the pending items in queue order
     # @param finished [#call] gives the finished entries, oldest first; raises {Unreadable} when they can't be read
@@ -24,7 +24,7 @@ module Workspace
 
     # @return [Array<Hash>] `id`, `title`, `state` and `mark` for each node: the finished and removed items that are
     #   needed first, then the pending items. A pending item's `state` is its queue state, or for a queued item that
-    #   has needs `need_waiting`, `need_failed` or, when nothing else is known of one, `unknown`; a finished item's is
+    #   has needs `need_waiting`, `need_failed` or, when nothing else is known of one, `unknown`, and `on_hold` when it is on hold, whatever its needs say; a finished item's is
     #   its outcome; a removed one's is `removed`
     def nodes
       model[:nodes]
@@ -89,6 +89,7 @@ module Workspace
         state = WorkQueueNeeds::FAILED if verdicts.include?(WorkQueueNeeds::FAILED)
         state = WorkQueueNeeds::WAITING if state == "queued" && verdicts.include?(WorkQueueNeeds::WAITING)
         state = "unknown" if state == "queued" && needs.any? { |need| need[:state] == "unknown" }
+        state = "on_hold" if item["on_hold"]
       end
       mark = case state
       when WorkQueueNeeds::FAILED, WorkQueueNeeds::WAITING then "waiting"

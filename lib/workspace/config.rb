@@ -410,6 +410,11 @@ module Workspace
       File.join(project_queue_dir(name), "work-queue-history.jsonl")
     end
 
+    # @return [Array<String>] the projects that have a work queue file, sorted; read from the state directory alone
+    def project_work_queue_names
+      Dir.glob("*/work-queue.json", File::FNM_DOTMATCH, base: projects_state_dir).map { |path| File.dirname(path) }.reject { |name| name == "." }.sort
+    end
+
     # @param name [String] the workspace name
     # @return [String] path to the workspace's record of panes waiting for an agent recovery
     def agent_recovery_path(name)
@@ -471,7 +476,11 @@ module Workspace
     # @param name [String] the project name
     # @return [String] path to the project's queue state directory
     def project_queue_dir(name)
-      File.join(state_dir, "projects", name)
+      File.join(projects_state_dir, name)
+    end
+
+    def projects_state_dir
+      File.join(state_dir, "projects")
     end
 
     # Builds the agent's per-name runtime file path ("workspace-<name><ext>")

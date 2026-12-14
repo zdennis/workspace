@@ -56,6 +56,17 @@ RSpec.describe "build_cli's workspace leftovers wiring" do
     expect(given[:judge][:queue_store_for].call("p.worktree-x")).to have_attributes(class: Workspace::WorkQueueStore, path: path)
   end
 
+  it "gives it each project's queue that has a file, read afresh, the run store and the queue's reconcile" do
+    expect(given[:leftovers][:project_queues].call).to eq({})
+    path = Workspace::Config.new.project_work_queue_path("app")
+    FileUtils.mkdir_p(File.dirname(path))
+    File.write(path, "{}")
+
+    expect(given[:leftovers][:project_queues].call).to match("app" => have_attributes(class: Workspace::WorkQueueStore, path: path))
+    expect(given[:leftovers][:run_store]).to be_a(Workspace::WorkflowRunStore)
+    expect(given[:leftovers][:reconcile].claimed_run({"claim" => "none"})).to be_nil
+  end
+
   it "gives CleanupLeftovers the judge, the same WorkspaceLeftovers and the startup locks" do
     expect(given[:cleanup]).to include(judge: be(given[:judge_built]), leftovers: be(given[:kill][:leftovers]),
       locks: an_instance_of(Workspace::NameMigration))

@@ -1,4 +1,5 @@
 require "shellwords"
+require_relative "../work_queue_member_rule"
 
 module Workspace
   module Commands
@@ -28,6 +29,23 @@ module Workspace
       PROJECT_DAEMON_HINT = "No agent daemon of the members of '%s' is answering, so its queue moves only on " \
         "`workspace work-queue advance --project %s`; `workspace agentd --ensure` in a member starts one."
 
+      # Why a member that may run an item can't take it: its agent daemon does not answer.
+      NO_DAEMON = "no_daemon"
+
+      # Why no member can take a `go` item in place: the project is not a git repository.
+      NO_REPOSITORY = "no_repository"
+
+      # What a person reads for each reason a member can't take an item.
+      MEMBER_REASONS = {
+        WorkQueueMemberRule::GONE => "its directory is gone",
+        WorkQueueMemberRule::MAIN_CHECKOUT => "the main checkout",
+        WorkQueueMemberRule::ITEM_WORKTREE => "a worktree made for another item",
+        WorkQueueMemberRule::DEFAULT_BRANCH => "on the default branch or the main checkout's",
+        WorkQueueMemberRule::NO_BRANCH => "on no branch, or one with no commit yet",
+        NO_DAEMON => "its agent daemon does not answer",
+        NO_REPOSITORY => "not in a git repository"
+      }.freeze
+
       # The outcomes of a pass's row that take the item out of the queue.
       ENDED_OUTCOMES = %w[succeeded failed cancelled interrupted launch_failed].freeze
 
@@ -40,6 +58,8 @@ module Workspace
       # @param project_advance [Workspace::WorkQueueProjectAdvance, nil] the pass `advance --project` runs; nil refuses it
       # @param project_store_factory [#call, nil] project name to its {Workspace::WorkQueueStore} (over
       #   `Config#project_work_queue_path`), for `advance --project`'s `extra`
+      # @param member_rule [Workspace::WorkQueueMemberRule, nil] which members of a project an item may run in, the rule
+      #   +project_advance+ picks by; needed with +project_store_factory+
       # @param task_lists [Workspace::WorkQueueTaskListSource, nil] finds the task list `add_list` queues; nil refuses it
       # @param decisions [Workspace::WorkflowDecisions] cancels a run
       # @param run_store [Workspace::WorkflowRunStore] reads a run's state
@@ -57,12 +77,13 @@ module Workspace
       # @param watch_loop [Workspace::WatchLoop, nil] redraws the frames of `watch_list` and `watch_active`; nil builds one over +output+ and `sleep`
       def initialize(store_factory:, history_factory:, advance:, decisions:, run_store:, checkout:, go:, status_scope:,
         agent_ensurer:, agent_running:, clock: Time, working_dir: Dir.pwd, output: $stdout, error_output: $stderr, input: $stdin,
-        project_advance: nil, project_store_factory: nil, watch_loop: nil, task_lists: nil)
+        project_advance: nil, project_store_factory: nil, member_rule: nil, watch_loop: nil, task_lists: nil)
         @store_factory = store_factory
         @history_factory = history_factory
         @advance = advance
         @project_advance = project_advance
         @project_store_factory = project_store_factory
+        @member_rule = member_rule
         @task_lists = task_lists
         @decisions = decisions
         @run_store = run_store
@@ -109,9 +130,12 @@ module Workspace
       #   queued or finished; the new item starts only once they are met (see {Workspace::WorkQueueNeeds})
       # @return [Array<Hash>] one row: `added`, or `unchanged` for a repeated `dedupe_key`; with `needs` (the stored
       #   ones) when the item has any, and `warnings` when the daemon could not be started (or, for a project add, none
-      #   of the member daemons answers) or a need has already failed (`need_failed`, with `id` of the new item and `need`)
-      # @raise [Workspace::Error] `go_here_unavailable` for a `go` item on a checkout that can't run in place,
-      #   and the store's `queue_full`, `unknown_queue_item` and `ambiguous_queue_item` (for a need's id too),
+      #   of the member daemons answers), a need has already failed (`need_failed`, with `id` of the new item and `need`)
+      #   or no member of the project can take the item now (`no_queue_member`, as {#list} gives it)
+      # @raise [Workspace::Error] `go_here_unavailable` for a `go` item on a checkout that can't run in place; for a
+      #   project's queue that code, or `branch_not_allowed` for a `workflow` item, when no member may ever run the item
+      #   ({Workspace::WorkQueueMemberRule}) and it has no `worktree`, with each member and its reason in
+      #   `details.members`; and the store's `queue_full`, `unknown_queue_item` and `ambiguous_queue_item` (for a need's id too),
       #   `queue_needs_cycle` and `item_active`
       def add(kind:, spec:, name: nil, position: :bottom, headless: false, on_fail: "stop", dedupe_key: nil, added_by: "person",
         project: nil, target: nil, worktree: false, base: nil, needs: [])
@@ -156,8 +180,8 @@ module Workspace
       #   again. The first row has the `warnings` of the whole call.
       # @raise [Workspace::UsageError] unless exactly one of `from` and `from_run` is given, for a path that can't be
       #   read and for a `target` that is no member
-      # @raise [Workspace::Error] `invalid_task_list`, `unknown_run`, `task_list_unavailable`, `queue_full` or
-      #   `queue_needs_cycle`; nothing is queued then
+      # @raise [Workspace::Error] `invalid_task_list`, `unknown_run`, `task_list_unavailable`, `queue_full`,
+      #   `queue_needs_cycle` or, for a task to add that gets no worktree, {#add}'s `branch_not_allowed`; nothing is queued then
       def add_list(from: nil, from_run: nil, name: nil, project: nil, target: nil, headless: false, on_fail: "stop",
         retry_failed: false, dry_run: false, added_by: "person", worktree: false, base: nil)
         raise UsageError, "Give exactly one of --from PATH and --from-run RUN." unless [from, from_run].compact.size == 1
@@ -177,6 +201,7 @@ module Workspace
         list, warnings = from ? @task_lists.from_file(from, checkout: dir) : @task_lists.from_run(from_run, checkout: dir)
         adds = WorkQueueTaskAdds.new(store: store, list: list, headless: headless, on_fail: on_fail, added_by: added_by, target: target,
           worktree: worktree, base: base)
+        refuse_tasks(proj, store, target, adds, retry_failed) if proj && !worktree
         entries = dry_run ? adds.preview(retry_failed: retry_failed) : adds.call(retry_failed: retry_failed)
         again = retry_action(from, from_run, queue_flags(queue, !!project), target: target, headless: headless, on_fail: on_fail, worktree: worktree, base: base)
         print_tasks(entries, label, again)
@@ -186,6 +211,7 @@ module Workspace
           @output.puts "This was a dry run: nothing was queued."
         else
           print_off_hint(store.snapshot, queue_flags(queue, !!project), project: proj&.name)
+          warnings += member_warnings(proj, store, entries.filter_map { |entry| entry.item if entry.outcome == :added }) if proj
           first = proj ? with_project_daemons(first, proj) : with_daemon(first, queue)
         end
         warnings += first["warnings"] || []
@@ -221,11 +247,52 @@ module Workspace
       # @param if_revision [Integer, nil] refuse unless the queue is at this revision
       # @return [Array<Hash>] one row: `moved` or `unchanged`
       # @raise [Workspace::Error] `stale_revision`, `item_starting`, `item_active`, `unknown_queue_item` or `ambiguous_queue_item`
-      def move(id:, name: nil, before: nil, after: nil, top: false, bottom: false, if_revision: nil)
-        workspace = workspace_of(name)
-        outcome, item, place = @store_factory.call(workspace).move(id, before: before, after: after, top: top, bottom: bottom, if_revision: if_revision)
-        @output.puts((outcome == :moved) ? "Moved #{item["id"]} to position #{place} in '#{workspace}'." : "Item #{item["id"]} is already there.")
-        [row(outcome.to_s, item, place)]
+      def move(id:, name: nil, project: nil, before: nil, after: nil, top: false, bottom: false, if_revision: nil)
+        owner, label, store, = queue_of(name, project, "move")
+        outcome, item, place = store.move(id, before: before, after: after, top: top, bottom: bottom, if_revision: if_revision)
+        @output.puts((outcome == :moved) ? "Moved #{item["id"]} to position #{place} in #{label}." : "Item #{item["id"]} is already there.")
+        [row(outcome.to_s, item, place).merge(owner.slice("project"))]
+      end
+
+      # Changes what a queued item will run: its prompt (a `workflow` item's prompt, a `go` item's text), inputs
+      # (merged by key) and `on_fail`. An item on hold stays on hold.
+      #
+      # @param id [String] an id or unique prefix
+      # @param prompt [String, nil] the new text
+      # @param inputs [Hash{String=>String}] inputs to set; the others stay
+      # @param on_fail [String, nil] `stop` or `continue`
+      # @param if_revision [Integer, nil] refuse unless the queue is at this revision
+      # @return [Array<Hash>] one row: `edited` or `unchanged`; with a `task_input_kept` warning when a new prompt leaves
+      #   an older `task` input, which the run takes as its task instead
+      # @raise [Workspace::Error] `stale_revision`, `item_starting`, `item_active`, `item_not_editable`,
+      #   `unknown_queue_item` or `ambiguous_queue_item`
+      # @raise [Workspace::UsageError] when the new text of a `go` item is one word
+      def edit(id:, name: nil, project: nil, prompt: nil, inputs: {}, on_fail: nil, if_revision: nil)
+        owner, label, store, _, flags = queue_of(name, project, "edit")
+        outcome, item = store.edit(id, prompt: prompt, inputs: inputs, on_fail: on_fail, if_revision: if_revision)
+        place = store.snapshot["items"].index { |i| i["id"] == item["id"] }&.+(1)
+        warnings = (outcome == :edited && prompt && !inputs.key?("task")) ? task_input_warnings(item, flags) : []
+        edited = "Edited #{item["id"]} in #{label}#{"; it runs with its new values" if warnings.empty?}."
+        @output.puts((outcome == :edited) ? edited : "Item #{item["id"]} already has these values.")
+        [with_warnings(row(outcome.to_s, item, place).merge(owner.slice("project")), warnings)]
+      end
+
+      # Puts a queued item on hold: a pass passes it over, and it keeps its place.
+      #
+      # @param id [String] an id or unique prefix
+      # @return [Array<Hash>] one row: `on_hold` or `unchanged` (already on hold)
+      # @raise [Workspace::Error] `item_starting`, `item_active`, `unknown_queue_item` or `ambiguous_queue_item`
+      def hold(id:, name: nil, project: nil)
+        change_hold(:put_on_hold, id, name, project, "hold")
+      end
+
+      # Takes a queued item off hold; it runs in the place it kept.
+      #
+      # @param id [String] an id or unique prefix
+      # @return [Array<Hash>] one row: `released` or `unchanged` (not on hold)
+      # @raise [Workspace::Error] `item_starting`, `item_active`, `unknown_queue_item` or `ambiguous_queue_item`
+      def release(id:, name: nil, project: nil)
+        change_hold(:release, id, name, project, "release")
       end
 
       # Turns the queue on for a workspace and makes sure its agent daemon runs, which then advances the queue;
@@ -280,19 +347,21 @@ module Workspace
       #   `checkout` and `worktree_kept` as {#advance} gives them
       # @raise [Workspace::Error] `item_not_held` for none held (or a given item that is not held), `item_starting`,
       #   `unknown_queue_item` or `ambiguous_queue_item`
-      def skip(id: nil, name: nil)
-        workspace = workspace_of(name)
-        item = @store_factory.call(workspace).transaction do |queue|
-          held = skippable(queue, id, workspace)
+      def skip(id: nil, name: nil, project: nil)
+        owner, label, store, _history, flags = queue_of(name, project, "skip")
+        item = store.transaction do |queue|
+          held = skippable(queue, id, label, flags)
           queue.finish(held["id"], outcome: "skipped", reason: held["reason"])
           queue.resume
           JSON.parse(JSON.generate(held))
         end
         run_id = item.dig("result", "run_id")
-        @output.puts "Skipped #{item["id"]} in '#{workspace}'; the queue is resumed."
-        result = with_kept_worktree(row("skipped", item, nil).merge("run_id" => run_id), item)
+        @output.puts "Skipped #{item["id"]} in #{label}; the queue is resumed."
+        result = with_kept_worktree(row("skipped", item, nil).merge("run_id" => run_id).merge(owner.slice("project")), item)
         if (run = going_run(run_id))
-          message = if run.workspace == workspace
+          message = if project
+            "Run #{run_id} is still going in '#{run.workspace}'; it keeps that workspace busy until it ends."
+          elsif run.workspace == owner["workspace"]
             "Run #{run_id} is still going and blocks the next start until it ends."
           else
             "Run #{run_id} is still going in '#{run.workspace}'; it does not block the next start."
@@ -304,7 +373,8 @@ module Workspace
         [result]
       end
 
-      # Cancels the current item: cancels its run, records it `cancelled` and pauses the queue.
+      # Cancels the current item: cancels its run, records it `cancelled` and pauses the queue. Only `and_continue`
+      # needs the checkout to be there and on a branch, for its pass.
       #
       # @param id [String, nil] the item; nil means the starting, active or held one
       # @param and_continue [Boolean] clear any pause instead of pausing and run a pass, which starts the next item
@@ -312,20 +382,19 @@ module Workspace
       #   pass's rows with `and_continue`
       # @raise [Workspace::Error] `item_not_active` for a queued item or none current, `item_starting`,
       #   `unknown_queue_item` or `ambiguous_queue_item`
-      def cancel(id: nil, name: nil, and_continue: false)
-        found = checkout_of(name, allow_detached: and_continue)
-        workspace = found["workspace"]
-        store = @store_factory.call(workspace)
-        item = store.transaction { |queue| JSON.parse(JSON.generate(cancellable(queue, id, workspace))) }
+      def cancel(id: nil, name: nil, project: nil, and_continue: false)
+        found = project ? nil : checkout_of(name, allow_detached: !and_continue)
+        owner, label, store, _history, flags = queue_of(found&.dig("workspace"), project, "cancel")
+        item = store.transaction { |queue| JSON.parse(JSON.generate(cancellable(queue, id, label, flags))) }
         run_id = item.dig("result", "run_id")
         @decisions.cancel(run_id, actor: "person") if going_run(run_id)
         store.transaction do |queue|
           queue.finish(item["id"], outcome: "cancelled", reason: "cancelled") if queue.items.any? { |i| i["id"] == item["id"] }
           and_continue ? queue.resume : queue.pause("cancelled")
         end
-        @output.puts "Cancelled #{item["id"]} in '#{workspace}'#{and_continue ? "." : "; the queue is paused."}"
-        rows = [with_kept_worktree(row("cancelled", item, nil).merge("run_id" => run_id), item)]
-        rows.concat(run_pass(found)) if and_continue
+        @output.puts "Cancelled #{item["id"]} in #{label}#{and_continue ? "." : "; the queue is paused."}"
+        rows = [with_kept_worktree(row("cancelled", item, nil).merge("run_id" => run_id).merge(owner.slice("project")), item)]
+        rows.concat(project ? project_pass(project) : run_pass(found)) if and_continue
         rows
       end
 
@@ -349,8 +418,11 @@ module Workspace
       #   `paused_reason`, `daemon_running`, `revision`, `items`, `next_actions`) and, when a project queue was
       #   wired, the project's own (`project`, `scope` of `"project"`, the rest the same shape, its item rows
       #   carrying `target`); and `"warnings"`: one `daemon_not_running` for each enabled queue whose daemon does
-      #   not answer (a workspace row by `workspace`, the project row when no member daemon answers, by `project`),
-      #   also printed to the error stream
+      #   not answer (a workspace row by `workspace`, the project row when no member daemon answers, by `project`), and
+      #   one `no_queue_member` when the project's own queue is enabled and has queued items, not on hold, that no member
+      #   can take until a person acts: `project` and `items`, each with `id`, `target` and `members` (`workspace`, `path`
+      #   and `reason`: a refusal of {Workspace::WorkQueueMemberRule}, or `no_daemon` for a member that may run the item but
+      #   whose daemon does not answer). All are also printed to the error stream
       def list(name: nil, project: nil)
         queues, warnings = read_queues(name, project)
         queues.each { |queue| print_list(queue, @output) }
@@ -358,7 +430,8 @@ module Workspace
       end
 
       # {#list} redrawn every `interval` seconds until Ctrl-C. A `daemon_not_running` warning is a `Warning:` line
-      # in the frame, not on the error stream, so it does not repeat there on every tick.
+      # in the frame, not on the error stream, so it does not repeat there on every tick. There is no `no_queue_member`
+      # warning, which would run git for every frame.
       #
       # @param interval [Numeric] seconds between frames
       # @return [Hash] `{exit_code: 0}`
@@ -373,18 +446,20 @@ module Workspace
       # One pending item in full.
       #
       # @param id [String] an id or unique prefix
-      # @return [Hash] `"workspace"`, `"item"` (`result.log_path` is nil for workflow and go items) and `"next_actions"`
+      # @param project [nil, true, String] as {Workspace::StatusScope#resolve}: the project's own queue
+      # @return [Hash] `"workspace"` or, for a project's queue, `"project"`; `"item"` (`result.log_path` is nil for
+      #   workflow and go items) and `"next_actions"`
       # @raise [Workspace::Error] `unknown_queue_item` or `ambiguous_queue_item`
-      def show(id:, name: nil)
-        workspace = workspace_of(name)
-        store = @store_factory.call(workspace)
+      def show(id:, name: nil, project: nil)
+        owner, label, store, history, flags = queue_of(name, project, "show")
         snapshot = store.snapshot
-        item = find_pending(workspace, id)
+        item = find_pending(store, history, flags, id)
         position = snapshot["items"].index { |i| i["id"] == item["id"] } + 1
         doc = item.merge("position" => position, "what" => what(item), "run_id" => item.dig("result", "run_id"))
         doc = doc.merge(needs_fields(item, need_verdicts(store, snapshot["items"])[snapshot["items"].find { |i| i["id"] == item["id"] }]))
-        print_item(workspace, doc)
-        {"workspace" => workspace, "item" => doc, "next_actions" => item_actions(item, workspace), "warnings" => []}
+        doc = doc.merge("reason" => "on_hold") if item["on_hold"]
+        print_item(label, doc, flags)
+        owner.merge("item" => doc, "next_actions" => item_actions(item, flags), "warnings" => [])
       end
 
       # The queue's items with the needs each has and how each need stands, read only. Prints the drawing. A history
@@ -416,16 +491,16 @@ module Workspace
       #
       # @return [Hash] `"workspace"`, `"item"` (nil when none), `"waiting_on"` (`on`, `reason`, `run_id`, `run_state`, `step`)
       #   and `"next_actions"`
-      def active(name: nil)
-        render_active(name, @output)
+      def active(name: nil, project: nil)
+        render_active(name, project, @output)
       end
 
       # {#active} redrawn every `interval` seconds until Ctrl-C.
       #
       # @param interval [Numeric] seconds between frames
       # @return [Hash] `{exit_code: 0}`
-      def watch_active(name: nil, interval: 2)
-        watch(interval) { |io| render_active(name, io) }
+      def watch_active(name: nil, project: nil, interval: 2)
+        watch(interval) { |io| render_active(name, project, io) }
       end
 
       # One line per queue: on, off or paused, the active item and the queued count.
@@ -440,7 +515,7 @@ module Workspace
         rows = queues.map do |queue|
           current = queue["items"].find { |i| WorkQueueStore::CURRENT_STATES.include?(i["state"]) }
           line = queue.slice("workspace", "state", "paused_reason", "daemon_running", "revision", "next_actions", "project", "scope")
-          line = line.merge("active" => current, "queued" => queue["items"].count { |i| i["state"] == "queued" })
+          line = line.merge("active" => current, "queued" => queue["items"].count { |i| i["state"] == "queued" }, "on_hold" => queue["items"].count { |i| i["on_hold"] })
           reading = limits_reading(queue)
           reading ? line.merge("limits" => reading) : line
         end
@@ -470,23 +545,27 @@ module Workspace
         entries.each { |e| @output.puts "#{e["id"]} #{e["outcome"]} #{e["kind"]} #{e["finished_at"]} #{what(e)}" }
         @output.puts "No finished items." if entries.empty?
         # A project entry's id is findable through `history show --project`, so both kinds get a show action.
-        actions = entries.filter_map { |e| e["workspace"] }.uniq.map { |w| NextAction.build("work-queue history show", "ID", "--name", w, needs: [NextAction.need("id", nil)]) }
+        actions = entries.filter_map { |e| e["workspace"] }.uniq.map { |w| NextAction.build("work-queue history show", "--name", w, needs: [NextAction.need("id", nil)]) }
         projects = entries.filter_map { |e| e["project"] }.uniq
-        actions += projects.map { |p| NextAction.build("work-queue history show", "ID", "--project", p, needs: [NextAction.need("id", nil)]) }
+        actions += projects.map { |p| NextAction.build("work-queue history show", "--project", p, needs: [NextAction.need("id", nil)]) }
         {"entries" => entries, "next_actions" => actions, "warnings" => []}
       end
 
       # One finished item with its spec, so it can be added again, from a workspace's or a project's own history.
       #
       # @param id [String] an id or unique prefix
-      # @return [Hash] `"workspace"` or `"project"`, `"entry"` and `"next_actions"` (the command that adds it again)
+      # @return [Hash] `"workspace"` or `"project"`, `"entry"` and `"next_actions"` (the command that adds it again, with a
+      #   `why` when it had to differ from the entry; none when `add` would refuse the item, or with an
+      #   `add_again_unavailable` warning when the queue can't be read to tell)
       # @raise [Workspace::Error] `unknown_queue_item` or `ambiguous_queue_item`
       def history_show(id:, name: nil, project: nil)
         return project_history_show(id, project) if project
-        workspace = workspace_of(name)
+        found = checkout_of(name, allow_detached: true)
+        workspace = found["workspace"]
         entry = @history_factory.call(workspace).find(id)
         @output.puts JSON.pretty_generate(entry)
-        {"workspace" => workspace, "entry" => entry, "next_actions" => [add_again(entry, workspace)], "warnings" => []}
+        owner = {"workspace" => workspace}
+        owner.merge("entry" => entry).merge(again_or_warning(entry, owner) { add_again(entry, workspace, @store_factory.call(workspace), path: found["path"]) })
       end
 
       # Removes history.
@@ -516,6 +595,21 @@ module Workspace
 
       private
 
+      def change_hold(method, id, name, project, word)
+        owner, label, store, _history, flags = queue_of(name, project, word)
+        outcome, item = store.public_send(method, id)
+        place = store.snapshot["items"].index { |i| i["id"] == item["id"] }&.+(1)
+        @output.puts case outcome
+        when :on_hold then "Put #{item["id"]} on hold in #{label}; a pass passes it over. `#{queue_command("release #{item["id"]}", flags[1], project)}` lets it run."
+        when :released then "Took #{item["id"]} off hold in #{label}; it runs in its place."
+        else (method == :put_on_hold) ? "Item #{item["id"]} is already on hold." : "Item #{item["id"]} is not on hold."
+        end
+        [row(outcome.to_s, item, place).merge(owner.slice("project"))]
+      end
+
+      # The state a table, a line or `show` prints for an item: `on_hold` for a queued item on hold.
+      def state_text(item) = item["on_hold"] ? "on_hold" : item["state"]
+
       def workspace_of(name)
         @checkout.resolve(name, working_dir: @working_dir, allow_detached: true)["workspace"]
       end
@@ -525,18 +619,18 @@ module Workspace
       end
 
       # The queued item, or the error with a pointer to history when the id is a finished item's.
-      def find_pending(workspace, id)
-        @store_factory.call(workspace).find(id)
+      def find_pending(store, history, flags, id)
+        store.find(id)
       rescue Workspace::Error => e
         raise unless e.code == "unknown_queue_item"
         finished = begin
-          @history_factory.call(workspace).find(id)
+          history.find(id)
         rescue Workspace::Error
           nil
         end
         raise unless finished
-        again = NextAction.build("work-queue history show", finished["id"], "--name", workspace)
-        raise Workspace::Error.new("#{e.message} #{finished["id"]} is a finished item; run `workspace work-queue history show #{finished["id"]}`.",
+        again = NextAction.build("work-queue history show", finished["id"], *flags)
+        raise Workspace::Error.new("#{e.message} #{finished["id"]} is a finished item; run `workspace work-queue history show #{finished["id"]} #{flags.join(" ")}`.",
           code: e.code, details: (e.details || {}).merge("next_actions" => [again]))
       end
 
@@ -549,17 +643,34 @@ module Workspace
         when "succeeded" then "#{id} finished#{run}."
         when "held"
           note = WorkQueueItem.detail_text(r.merge("detail" => r["detail"] || held_detail(r, workspace, project)), flags: queue_flags(workspace, project))
-          look = project ? "`workspace work-queue status --project #{workspace}`" : "`workspace work-queue active`"
+          look = "`#{queue_command(project ? "status" : "active", workspace, project)}`"
           approve = (r["reason"] == "gate" && r["run_id"] && !note) ? " Approve it with `workspace workflow approve #{r["run_id"]}`." : ""
           "#{id} is held (#{r["reason"]})#{run}; see #{look}.#{approve}#{" #{note}" if note}"
         when "failed", "cancelled" then "#{id} ended #{r["outcome"]}#{run}."
-        when "launch_failed" then "#{id} could not start (#{r["reason"]}); see `workspace work-queue history show #{id}`."
-        when "claim_lost" then "#{id} was taken by another pass#{run}; check `workspace work-queue status`."
-        when "interrupted" then "#{id} was interrupted (#{r["reason"]}); see `workspace work-queue history show #{id}`."
+        when "launch_failed" then "#{id} could not start (#{r["reason"]}); see `#{queue_command("history show #{id}", workspace, project)}`."
+        when "claim_lost" then "#{id} was taken by another pass#{run}; check `#{queue_command("status", workspace, project)}`."
+        when "interrupted" then "#{id} was interrupted (#{r["reason"]}); see `#{queue_command("history show #{id}", workspace, project)}`."
         when "requeued" then "#{id} is back in the queue: its start was interrupted before it made a run."
-        when "unchanged" then unchanged_sentence(r, workspace)
+        when "unchanged" then unchanged_sentence(r, workspace, project: project)
         else "#{r["outcome"]}#{" #{id}" if id}#{" (#{r["reason"]})" if r["reason"]}"
         end
+      end
+
+      # What a verb on one queue works with: the document's owner key, the label for a line, the store, its history,
+      # and the flags that address the queue in a command.
+      def queue_of(name, project, word)
+        if project
+          proj, store = project_queue(project, word)
+          [{"project" => proj.name}, "project '#{proj.name}'", store, store.history, queue_flags(proj.name, true)]
+        else
+          workspace = workspace_of(name)
+          [{"workspace" => workspace}, "'#{workspace}'", @store_factory.call(workspace), @history_factory.call(workspace), queue_flags(workspace, false)]
+        end
+      end
+
+      # A `workspace work-queue VERB` line that addresses the queue by its flags.
+      def queue_command(verb, name, project)
+        ["workspace work-queue", verb, *queue_flags(name, project)].join(" ")
       end
 
       # The flags that address a queue in a command: its project, or its workspace.
@@ -579,15 +690,16 @@ module Workspace
         factory.call(workspace).snapshot["items"].find { |i| i["id"] == r["id"] }&.dig("detail")
       end
 
-      def unchanged_sentence(r, workspace)
+      def unchanged_sentence(r, workspace, project: false)
         case r["reason"]
-        when "disabled" then "Queue is off; nothing started. #{run_enable(r, "workspace work-queue enable")}"
+        when "disabled" then "Queue is off; nothing started. #{run_enable(r, queue_command("enable", workspace, project))}"
         when "paused"
-          why = @store_factory.call(workspace).snapshot.dig("paused", "reason")
-          "Queue is paused#{" (#{why})" if why}; run `workspace work-queue resume`."
+          why = (project ? @project_store_factory : @store_factory).call(workspace).snapshot.dig("paused", "reason")
+          "Queue is paused#{" (#{why})" if why}; run `#{queue_command("resume", workspace, project)}`."
         when WorkQueueStore::LIMIT_REASON then "Queue is #{limit_sentence(r)}"
         when "empty" then "Queue is empty."
         when WorkQueueNeeds::WAITING, WorkQueueNeeds::FAILED then needs_sentence(r)
+        when "on_hold" then "Nothing started: every queued item is on hold; `#{queue_command("release #{TerminalText.escape(r["id"])}", workspace, project)}` lets #{TerminalText.escape(r["id"])} run."
         when "run_going" then "A run is going in this workspace (run #{r["run_id"]}); nothing started."
         when "starting" then "#{r["id"]} is being started by another pass; run advance again once it has landed."
         else "Nothing changed#{" (#{r["reason"]})" if r["reason"]}."
@@ -683,25 +795,27 @@ module Workspace
         when "paused" then "The project queue is paused; run `workspace work-queue resume --project #{project}`."
         when WorkQueueStore::LIMIT_REASON then "The project queue is #{limit_sentence(r)}"
         when "empty" then "The project queue is empty."
-        when "no_destination" then "#{r["id"]} is queued, but no member of '#{project}' can take it yet; " \
-          "`workspace work-queue status --project #{project}` shows where each member stands."
+        when "no_destination" then "#{r["id"]} is queued, but no member of '#{project}' can take it yet. " \
+          "`workspace work-queue status --project #{project}` warns when that needs a person, with the reason for each member; " \
+          "without a warning, a member is busy with a run or a lock, and the item waits for that to end."
         else pass_sentence(r, project, project: true)
         end
       end
 
-      # One item into a project's own queue, the one {WorkQueueProjectAdvance} delivers: a `go` item is
-      # checked against the checkout it would run in (its pinned member, else the main one) unless it gets its own,
-      # and no daemon is started.
+      # One item into a project's own queue, the one {WorkQueueProjectAdvance} delivers. An item without a worktree of
+      # its own that no member may ever run is refused, unless its dedupe key is queued already. No daemon is started.
       def project_add(kind:, spec:, position:, headless:, on_fail:, dedupe_key:, added_by:, project:, target:, worktree:, base:, needs:)
         raise Workspace::Error, "work-queue add --project is not available: no project queue was wired" unless @project_store_factory
         proj = resolve_project(project)
         target = project_target(proj, target)
-        check_project_go(proj, target) if kind == "go" && !worktree
         store = @project_store_factory.call(proj.name)
+        queued = dedupe_key && store.snapshot["items"].any? { |item| item["dedupe_key"] == dedupe_key }
+        refusal = member_refusal(proj, store, kind, target) unless worktree || queued
+        raise refusal if refusal
         outcome, item, place = store.add(kind: kind, spec: spec, position: position, headless: headless, on_fail: on_fail,
           dedupe_key: dedupe_key, added_by: added_by, target: target, worktree: worktree, base: base, needs: needs)
         @output.puts((outcome == :added) ? "Queued #{item["id"]} (#{kind}) at position #{place} in project '#{proj.name}'." : "Item #{item["id"]} is already queued for that key.")
-        warnings = (outcome == :added) ? report_needs(store, item) : []
+        warnings = (outcome == :added) ? report_needs(store, item) + member_warnings(proj, store, [item]) : []
         print_off_hint(store.snapshot, queue_flags(proj.name, true), project: proj.name)
         [with_warnings(with_project_daemons(with_needs(row(outcome.to_s, item, place).merge("target" => item["target"]), item), proj), warnings)]
       end
@@ -716,21 +830,98 @@ module Workspace
         raise UsageError, "--target names a member workspace of '#{proj.name}' (#{list}), or any, not '#{target}'."
       end
 
-      # The member whose checkout an item is checked against: its pinned one, else the main checkout, where an
-      # unpinned item lands first (the pass picks members in order).
+      # The member whose checkout a task list's workflows are looked up from: the pinned one, else the project's first.
+      # It does not say where an item will run; {WorkQueueMemberRule} and the pass do.
       def landing_member(proj, target)
         (target == "any") ? proj.members.first : proj.members.find { |each| each.workspace == target }
       end
 
-      # Refuses a `go` item that can't run in the checkout it would land in.
-      def check_project_go(proj, target)
-        member = landing_member(proj, target)
-        return unless member&.workspace
-        if @go.in_place_checkout(member.path, workspace: member.workspace).nil?
-          raise Workspace::Error.new("go can't run in place in '#{member.workspace}' (#{member.path}): it works only in a linked " \
-            "worktree workspace off the default branch, so this item could only fail. Nothing was queued.",
-            code: "go_here_unavailable", details: {"path" => member.path})
+      # The error for an item without a worktree of its own that no member may ever run, or nil. A member with no branch
+      # may have one later, and one that is busy or whose daemon is down may take the item later, so neither counts. Nil
+      # too when the history, which says whose worktree a member is, can't be read.
+      def member_refusal(proj, store, kind, target)
+        members = @member_rule.for(proj, proj.members).refusals({"target" => target}, made: made_workspaces(store))
+        no_repository = kind == "go" && proj.vcs != "git"
+        members = members.map { |member, reason| [member, reason || NO_REPOSITORY] } if no_repository
+        return unless members.all? { |_, reason| reason && reason != WorkQueueMemberRule::NO_BRANCH }
+        pinned = target != "any"
+        ways_out = " Make a worktree workspace with `workspace start BRANCH`#{" and name it with --target" if pinned}, or add the item #{with_worktree(target, members)}." if proj.vcs == "git"
+        details = {"project" => proj.name, "members" => member_rows(members)}
+        details["path"] = members.first&.first&.path if kind == "go"
+        Workspace::Error.new("#{pinned ? "The target" : "No member"} of project '#{TerminalText.escape(proj.name)}' can#{"'t" if pinned} run a `#{kind}` item in its own checkout: " \
+          "#{members_text(members)}.#{ways_out} Nothing was queued.",
+          code: (kind == "go") ? "go_here_unavailable" : "branch_not_allowed", details: details)
+      rescue UnreadableHistory
+        nil
+      end
+
+      # Refuses a task list when a task it would add runs in a member's checkout and no member may ever run it. The
+      # outcomes are worked out only then, so that a list whose tasks are all queued or done can still be added again.
+      def refuse_tasks(proj, store, target, adds, retry_failed)
+        refusal = member_refusal(proj, store, "workflow", target) or return
+        raise refusal if adds.preview(retry_failed: retry_failed).any? { |entry| entry.outcome == :would_add && !entry.task.worktree }
+      end
+
+      # One `no_queue_member` warning, also printed, for those of the items that no member can take until a person acts:
+      # each member it may use is refused by the rule, or has no daemon that answers. A member that is only busy with a
+      # run or a lock takes the item later, so such an item is not named. Nor is one whose answer needs a history that
+      # can't be read.
+      #
+      # @param items [Array<Hash>] startable items, or item rows
+      # @param running [#call] workspace to whether its daemon answers
+      def member_warnings(proj, store, items, running: method(:daemon_running?))
+        return [] if items.empty?
+        reading = @member_rule.for(proj, proj.members)
+        made = made_workspaces(store)
+        stuck = items.filter_map do |item|
+          members = reading.refusals(item, made: made).map { |member, reason| [member, reason || (NO_DAEMON unless running.call(member.workspace))] }
+          [item, members] if members.all?(&:last)
+        rescue UnreadableHistory
+          next
         end
+        return [] if stuck.empty?
+        message = stuck.group_by { |item, members| [item["worktree"], item["target"], members] }
+          .map { |(worktree, target, members), each| stuck_sentence(proj, each.map { |item, _| item["id"] }, worktree, target, members) }.join(" ")
+        @error_output.puts "Warning: #{message}"
+        [{"code" => "no_queue_member", "project" => proj.name,
+          "items" => stuck.map { |item, members| {"id" => item["id"], "target" => item["target"], "members" => member_rows(members)} }, "message" => message}]
+      end
+
+      def stuck_sentence(proj, ids, worktree, target, members)
+        ids = ids.map { |id| TerminalText.escape(id) }
+        name = TerminalText.escape(proj.name)
+        them = ids.one? ? "it" : "them"
+        why = members.empty? ? "'#{TerminalText.escape(target.to_s)}' is not a member any more" : members_text(members)
+        down = members.find { |_, reason| reason == NO_DAEMON }&.first
+        help = if down
+          " `workspace agentd --ensure --name #{down.workspace}` starts a daemon that can take #{them}."
+        else
+          again = (worktree || proj.vcs != "git") ? "add #{them} again for another member" : "add #{them} again #{with_worktree(target, members)}"
+          anywhere = !worktree && proj.vcs == "git" && target.to_s == "any"
+          " #{anywhere ? "Make a worktree workspace with `workspace start BRANCH`" : "Change that"}, or remove #{them} (`workspace work-queue rm #{ids.join(" ")} --project #{name}`) and #{again}."
+        end
+        "No member of '#{name}' can take #{ids.join(", ")} now: #{why}.#{help}"
+      end
+
+      # How to add an item no checkout can run. A target that is no member, or whose directory is gone, can't start a
+      # worktree either, so then the item needs another one.
+      def with_worktree(target, members)
+        gone = target.to_s != "any" && members.all? { |_, reason| reason == WorkQueueMemberRule::GONE }
+        "with --worktree#{" and another --target or none" if gone}"
+      end
+
+      # What {WorkQueueMemberRule} takes as `made`. The queue, then its history, is read when it is first asked, once.
+      def made_workspaces(store)
+        names = nil
+        -> { names ||= WorkQueueItem.made_workspaces(store.snapshot["items"] + read_history(store)) }
+      end
+
+      def member_rows(members)
+        members.map { |member, reason| {"workspace" => member.workspace, "path" => member.path, "reason" => reason} }
+      end
+
+      def members_text(members)
+        members.map { |member, reason| "#{TerminalText.escape(member.workspace)} (#{MEMBER_REASONS.fetch(reason)})" }.join(", ")
       end
 
       # The same add with `--retry-failed`, for a task that was left out.
@@ -997,6 +1188,15 @@ module Workspace
         item["needs"] ? row.merge("needs" => item["needs"]) : row
       end
 
+      # One `task_input_kept` warning, also printed, for an item given a new prompt while it has a `task` input.
+      def task_input_warnings(item, flags)
+        return [] unless item.dig("spec", "inputs")&.key?("task")
+        message = "#{item["id"]} has a `task` input, which its run takes as the task instead of the new prompt. " \
+          "Change it with `workspace work-queue edit #{item["id"]} --input task=TEXT #{flags.join(" ")}`."
+        @error_output.puts "Warning: #{message}"
+        [{"code" => "task_input_kept", "id" => item["id"], "message" => message}]
+      end
+
       # The row with these warnings before its own.
       def with_warnings(row, warnings)
         return row if warnings.empty?
@@ -1022,8 +1222,7 @@ module Workspace
         {"outcome" => outcome, "id" => item&.dig("id"), "position" => position, "kind" => item&.dig("kind")}
       end
 
-      def skippable(queue, id, workspace)
-        flags = queue_flags(workspace, false)
+      def skippable(queue, id, label, flags)
         at_limit = WorkQueueLimits.at_limit?(queue.paused)
         action = at_limit ? enable_action_of(queue, flags) : NextAction.build("work-queue resume", *flags)
         item = id ? queue.find(id) : queue.items.find { |i| i["state"] == "held" }
@@ -1031,20 +1230,21 @@ module Workspace
         raise starting(item) if item&.dig("state") == "starting"
         return item if item&.dig("state") == "held"
         message = if item
-          "Item #{item["id"]} is #{item["state"]}, not held; skip takes the held item. Use rm for a queued one."
+          instead = (item["state"] == "queued") ? "rm" : "cancel"
+          "Item #{item["id"]} is #{item["state"]}, not held; skip takes the held item. Use `work-queue #{instead} #{item["id"]} #{flags.join(" ")}`."
         elsif at_limit
-          "No item is held in '#{workspace}'; its queue is paused at its limit#{limit_figures(@limits.paused_reading(queue.paused, queue.limits))}. #{go_on(action)}"
+          "No item is held in #{label}; its queue is paused at its limit#{limit_figures(@limits.paused_reading(queue.paused, queue.limits))}. #{go_on(action)}"
         else
-          "No item is held in '#{workspace}'; a failed run that ended has already gone to history. Use work-queue resume to clear a pause."
+          "No item is held in #{label}; a failed run that ended has already gone to history. Use `work-queue resume #{flags.join(" ")}` to clear a pause."
         end
         raise Workspace::Error.new(message, code: "item_not_held", details: {"id" => item&.dig("id"), "state" => item&.dig("state"), "next_actions" => [action]})
       end
 
-      def cancellable(queue, id, workspace)
+      def cancellable(queue, id, label, flags)
         item = id ? queue.find(id) : queue.current
         raise starting(item) if item&.dig("state") == "starting"
         return item if item && item["state"] != "queued"
-        message = item ? "Item #{item["id"]} is only queued; use rm to remove it." : "Nothing is active in '#{workspace}' to cancel."
+        message = item ? "Item #{item["id"]} is only queued; use `work-queue rm #{item["id"]} #{flags.join(" ")}` to remove it." : "Nothing is active in #{label} to cancel."
         raise Workspace::Error.new(message, code: "item_not_active", details: {"id" => item&.dig("id"), "state" => item&.dig("state")})
       end
 
@@ -1076,7 +1276,7 @@ module Workspace
         nil
       end
 
-      def item_actions(item, workspace) = WorkQueueItem.item_actions(item, workspace)
+      def item_actions(item, flags) = WorkQueueItem.item_actions(item, flags)
 
       def workspaces_for(name, project)
         return [workspace_of(name)] if project.nil?
@@ -1097,15 +1297,36 @@ module Workspace
       def project_history_show(id, project)
         raise Workspace::Error, "work-queue history show --project is not available: no project queue was wired" unless @project_store_factory
         proj = resolve_project(project)
-        entry = @project_store_factory.call(proj.name).history.find(id)
+        store = @project_store_factory.call(proj.name)
+        entry = store.history.find(id)
         @output.puts JSON.pretty_generate(entry)
-        {"project" => proj.name, "entry" => entry, "next_actions" => [add_again(entry, nil, project: proj.name)], "warnings" => []}
+        owner = {"project" => proj.name}
+        owner.merge("entry" => entry).merge(again_or_warning(entry, owner) { add_again(entry, proj.name, store, project: proj) })
+      end
+
+      # The `next_actions` and `warnings` of a shown entry. The entry was read from the history, so a queue that can't be
+      # read costs only the command that adds it again: an `add_again_unavailable` warning, also printed.
+      def again_or_warning(entry, owner)
+        {"next_actions" => [yield].compact, "warnings" => []}
+      rescue Workspace::Error => e
+        message = "The command that adds item #{entry["id"]} again can't be worked out: #{e.message}"
+        @error_output.puts "Warning: #{message}"
+        {"next_actions" => [], "warnings" => [{"code" => "add_again_unavailable", **owner, "message" => message}]}
       end
 
       def read_queues(name, project)
         queues, warnings = gather_queues(name, project)
         warnings.each { |w| @error_output.puts "Warning: #{w["message"]}" }
-        [queues, warnings]
+        own = queues.find { |queue| queue["scope"] == "project" }
+        [queues, own ? warnings + stuck_warnings(own, queues, project) : warnings]
+      end
+
+      # {#member_warnings} for the items an enabled project queue would start, by the daemon answers the read already has.
+      def stuck_warnings(own, queues, project)
+        items = own["enabled"] ? own["items"].select { |item| WorkQueueItem.startable?(item) } : []
+        return [] if items.empty?
+        up = queues.to_h { |queue| [queue["workspace"], queue["daemon_running"]] }
+        member_warnings(resolve_project(project), @project_store_factory.call(own["project"]), items, running: ->(workspace) { up.fetch(workspace) { daemon_running?(workspace) } })
       end
 
       def gather_queues(name, project)
@@ -1137,7 +1358,7 @@ module Workspace
         actions = queue_actions(data, name)
         running = members.any? { |workspace| daemon_running?(workspace) }
         if data["enabled"] == true && !running
-          actions << NextAction.build("work-queue advance", *name) if !data["paused"] && data["items"].any?
+          actions << NextAction.build("work-queue advance", *name) if passable?(data)
         end
         {"project" => proj.name, "scope" => "project", "state" => queue_state(data), "enabled" => data["enabled"] == true,
          "paused_reason" => data["paused"]&.dig("reason"), "daemon_running" => running, "revision" => data["revision"],
@@ -1155,7 +1376,7 @@ module Workspace
         # A running daemon advances an enabled queue itself; without one, a person does.
         if data["enabled"] == true && !running
           actions << NextAction.build("agentd --ensure", *name)
-          actions << NextAction.build("work-queue advance", *name) if !data["paused"] && data["items"].any?
+          actions << NextAction.build("work-queue advance", *name) if passable?(data)
         end
         {"workspace" => workspace, "state" => state, "enabled" => data["enabled"] == true, "paused_reason" => data["paused"]&.dig("reason"),
          "daemon_running" => running, "revision" => data["revision"],
@@ -1167,6 +1388,9 @@ module Workspace
         verdicts = need_verdicts(store, data["items"])
         data["items"].each_with_index.map { |item, i| [item_row(item, i + 1, verdicts[item]), item] }
       end
+
+      # Whether a pass of an enabled queue has an item to start or to read: one that is not on hold.
+      def passable?(data) = !data["paused"] && data["items"].any? { |item| !item["on_hold"] }
 
       # The one reading of a queue's state: paused beats the toggle, and an unset toggle is off.
       def queue_state(data)
@@ -1187,7 +1411,8 @@ module Workspace
                "reason" => item["reason"], "run_id" => item.dig("result", "run_id"), "dedupe_key" => item["dedupe_key"]}
         row["detail"] = item["detail"] if item["detail"]
         row["source"] = item["source"] if item["source"]
-        row.merge(item.slice("worktree", "base", "checkout")).merge(needs_fields(item, verdict))
+        row = row.merge(item.slice("worktree", "base", "checkout", "target")).merge(needs_fields(item, verdict))
+        item["on_hold"] ? row.merge("on_hold" => item["on_hold"], "reason" => "on_hold") : row
       end
 
       # `needs` and `blocked_by` of an item with needs; `reason` is the verdict too while the item waits. Nothing for an
@@ -1215,20 +1440,20 @@ module Workspace
         end
       end
 
-      def render_active(name, io)
-        workspace = workspace_of(name)
-        items = @store_factory.call(workspace).snapshot["items"]
+      def render_active(name, project, io)
+        owner, label, store, _history, flags = queue_of(name, project, "active")
+        items = store.snapshot["items"]
         item = items.find { |i| WorkQueueStore::CURRENT_STATES.include?(i["state"]) }
         unless item
-          io.puts "Nothing is active in '#{workspace}'."
-          return {"workspace" => workspace, "item" => nil, "waiting_on" => nil, "next_actions" => [], "warnings" => []}
+          io.puts "Nothing is active in #{label}."
+          return owner.merge("item" => nil, "waiting_on" => nil, "next_actions" => [], "warnings" => [])
         end
         waiting = waiting_on(item)
         io.puts "#{item["id"]} #{item["state"]} #{item["kind"]} #{what(item)}"
         io.puts "  waiting on #{waiting["on"]}#{": #{waiting["reason"]}" if waiting["reason"]}"
-        note = WorkQueueItem.detail_text(item, flags: ["--name", workspace])
+        note = WorkQueueItem.detail_text(item, flags: flags)
         io.puts "  #{note}" if note
-        {"workspace" => workspace, "item" => item_row(item, items.index(item) + 1), "waiting_on" => waiting, "next_actions" => item_actions(item, workspace), "warnings" => []}
+        owner.merge("item" => item_row(item, items.index(item) + 1), "waiting_on" => waiting, "next_actions" => item_actions(item, flags), "warnings" => [])
       end
 
       def print_list(queue, io)
@@ -1258,7 +1483,7 @@ module Workspace
         task_width = ["TASK", *tasks.compact].map(&:length).max if tasks.any?
         widths = [3, 8, 9, 9, (8 if project), task_width, WHAT_LENGTH, 8, 0].compact
         lines = queue["items"].zip(tasks).map do |i, task|
-          [i["position"], i["id"], i["state"], i["kind"], *(i["target"].to_s if project), *(task || "-" if task_width),
+          [i["position"], i["id"], state_text(i), i["kind"], *(i["target"].to_s if project), *(task || "-" if task_width),
             i["what"], i["headless"] ? "yes" : "no", age(i["added_at"])]
         end
         lines.unshift(["#", "ID", "STATE", "KIND", *("TARGET" if project), *("TASK" if task_width), "WHAT", "HEADLESS", "AGE"])
@@ -1305,8 +1530,8 @@ module Workspace
         "'#{queue["workspace"]}'"
       end
 
-      def print_item(workspace, item)
-        @output.puts "#{item["id"]} in '#{workspace}': #{item["state"]} #{item["kind"]} #{item["what"]}"
+      def print_item(label, item, flags)
+        @output.puts "#{item["id"]} in #{label}: #{state_text(item)} #{item["kind"]} #{item["what"]}"
         @output.puts "  position #{item["position"]}, headless #{item["headless"] ? "yes" : "no"}, on_fail #{item["on_fail"]}, added #{item["added_at"]}"
         task = task_line(item["source"])
         @output.puts "  #{task}" if task
@@ -1315,7 +1540,7 @@ module Workspace
         @output.puts "  run #{item["run_id"]}" if item["run_id"]
         @output.puts "  reason #{item["reason"]}" if item["reason"]
         @output.puts "  it #{needs_line(item["blocked_by"])}" if waiting?(item)
-        note = WorkQueueItem.detail_text(item, flags: ["--name", workspace])
+        note = WorkQueueItem.detail_text(item, flags: flags)
         @output.puts "  #{note}" if note
         @output.puts "  log #{item.dig("result", "log_path")}" if item.dig("result", "log_path")
         @output.puts "  error #{TerminalText.escape(item.dig("result", "error"))}" if item.dig("result", "error")
@@ -1339,7 +1564,8 @@ module Workspace
         active = line["active"]
         text = "#{queue_name(line)}: #{line["state"]}#{" (#{line["paused_reason"]})" if line["paused_reason"]}"
         text += active ? ", active #{active["id"]} (#{active["state"]})" : ", nothing active"
-        "#{text}, #{line["queued"]} queued, daemon #{line["daemon_running"] ? "up" : "down"}"
+        held = line["on_hold"].to_i.positive? ? " (#{line["on_hold"]} on hold)" : ""
+        "#{text}, #{line["queued"]} queued#{held}, daemon #{line["daemon_running"] ? "up" : "down"}"
       end
 
       def age(time)
@@ -1360,28 +1586,69 @@ module Workspace
           retry_with: {"flags" => ["--yes"], "destructive" => true})
       end
 
-      def add_again(entry, workspace, project: nil)
+      # The `work-queue add` that queues a finished item again, as `add` takes it now, or nil when it would take it
+      # nowhere. `why` says what had to differ from the entry. An argument that starts with a dash comes last, after `--`.
+      #
+      # @param workspace [String] the workspace or, with `project`, the project's name
+      # @param path [String, nil] the workspace's checkout
+      def add_again(entry, workspace, store, path: nil, project: nil)
+        target, worktree, why = project ? again_in_project(entry, store, project) : again_in_workspace(entry, workspace, path)
+        return if worktree.nil?
         spec = entry["spec"] || {}
         flags = []
-        words = case entry["kind"]
+        word = case entry["kind"]
         when "workflow"
           flags += ["--ref", spec["ref"]] if spec["ref"]
           flags += ["--prompt", spec["prompt"]] if spec["prompt"]
-          [spec["workflow"]]
+          spec["workflow"]
         else
           flags += ["--text"] if spec["text"]
           flags += ["--workflow", spec["workflow"]] if spec["workflow"]
-          [spec["argument"] || spec["text"]]
+          spec["argument"] || spec["text"]
         end
         (spec["inputs"] || {}).each { |k, v| flags += ["--input", "#{k}=#{v}"] }
         flags << "--headless" if entry["headless"]
         flags += ["--on-fail", entry["on_fail"]] if entry["on_fail"]
-        flags += worktree_flags(entry["worktree"], entry["base"])
-        # An item that started had its needs met; one that ended before it ever started (as `cleanup --leftovers` does) did not.
-        (entry["needs"] || []).each { |need| flags += ["--needs", "#{need["item"]}:#{need["until"]}"] } unless entry["started_at"]
-        flags += ["--target", entry["target"]] if project && entry["target"].to_s.strip != "" && entry["target"] != "any"
-        tail = project ? ["--project", project] : ["--name", workspace]
-        NextAction.build("work-queue add", entry["kind"], *words.compact, *flags, *tail)
+        flags += worktree_flags(worktree, entry["base"])
+        needs, lost = needs_again(entry, store)
+        needs.each { |need| flags += ["--needs", "#{need["item"]}:#{need["until"]}"] }
+        why << "without --needs #{lost.map { |need| need["item"] }.join(", ")}: no longer in the queue or its history" if lost.any?
+        flags += ["--target", target] if target
+        flags += queue_flags(workspace, !!project)
+        args = word.to_s.start_with?("-") ? [*flags, "--", word] : [*word, *flags]
+        NextAction.build("work-queue add", entry["kind"], *args, why: (why.join("; ") if why.any?))
+      end
+
+      # The needs of a finished item, each with the id it is found under now (a task's retry has another), and those that
+      # match nothing any more, as when `rm` took the item out. An item that started had its needs met; one that ended
+      # before it ever started (as `cleanup --leftovers` does) did not.
+      def needs_again(entry, store)
+        needs = entry["started_at"] ? [] : entry["needs"].to_a
+        return [[], []] if needs.empty?
+        resolver = WorkQueueNeeds.new(items: store.snapshot["items"], finished: -> { store.history.entries(prune: false) })
+        found, lost = needs.map { |need| [need, resolver.find(need)] }.partition(&:last)
+        [found.map { |need, item| need.merge("item" => item["id"]) }, lost.map(&:first)]
+      end
+
+      # The target, whether the item gets a worktree, and why either differs from the entry: a `go` item that can't run
+      # in place any more gets one.
+      def again_in_workspace(entry, workspace, path)
+        in_place = entry["kind"] != "go" || entry["worktree"] || @go.in_place_checkout(path, workspace: workspace)
+        in_place ? [nil, !!entry["worktree"], []] : [nil, true, ["with --worktree: go can't run in place in '#{workspace}'"]]
+      end
+
+      # The same for a project's queue. A target that is no member any more, or whose directory is gone, is dropped, and
+      # an item that {#member_refusal} refuses gets a worktree. Nil when no worktree could be made for it.
+      def again_in_project(entry, store, project)
+        there = project.members.select(&:exists)
+        pinned = entry["target"] unless [nil, "", "any"].include?(entry["target"])
+        target = pinned if there.any? { |member| member.workspace == pinned }
+        why = (pinned == target) ? [] : ["without --target #{TerminalText.escape(pinned)}: not a member any more, or its directory is gone"]
+        return [target, true, why] if entry["worktree"]
+        refusal = member_refusal(project, store, entry["kind"], target || "any") or return [target, false, why]
+        return if project.vcs != "git" || there.empty?
+        reasons = refusal.details["members"].map { |row| "#{TerminalText.escape(row["workspace"])} (#{MEMBER_REASONS.fetch(row["reason"])})" }
+        [target, true, [*why, "with --worktree: it can't run in the checkout of #{reasons.join(", ")}"]]
       end
 
       def tty?

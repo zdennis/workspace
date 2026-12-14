@@ -843,6 +843,10 @@ RSpec.describe Workspace::Commands::Prune do
           calls << [name, reason]
           answer.call
         end
+
+        def queued_work(_name, ends_runs:) = {items: [], starting: [], unreadable: []}
+
+        def cancel_queued(_name, ends_runs:) = {items: [], runs_going: [], warnings: []}
       end
     end
     let(:leftovers) { fake_leftovers_class.new(calls, -> { result }) }
@@ -914,6 +918,298 @@ RSpec.describe Workspace::Commands::Prune do
         expect(command.call(force: true, names: ["wt-clean"])).to eq(["wt-clean"])
         expect(output.string).not_to include("Closed ")
       end
+    end
+  end
+
+  describe "work queue items of a candidate" do
+    let(:root_a) { File.join(tmpdir, "wt-a") }
+    let(:root_b) { File.join(tmpdir, "wt-b") }
+    let(:found) { {"wt-a" => {items: [], starting: [], unreadable: []}, "wt-b" => {items: [], starting: [], unreadable: []}} }
+    let(:ended) { {items: [], runs_going: [], warnings: []} }
+    let(:leftovers) { instance_double(Workspace::WorkspaceLeftovers, clear: {inbox: 0, asks: 0, warnings: []}) }
+    let(:own) { {"workspace" => "wt-a"} }
+    let(:going) { queued("aaaa1111", state: "active", run_id: "wr_1", run_workspace: "wt-a") }
+
+    before do
+      [root_a, root_b].each { |root| make_worktree_dir(root) }
+      allow(project_config).to receive_messages(available_projects: %w[wt-a wt-b], remove: nil)
+      allow(project_config).to receive(:project_root_for) { |name| File.join(tmpdir, name) }
+      allow(project_settings).to receive(:remove)
+      allow(git).to receive_messages(linked_worktree?: true, worktree_exists?: true, unsaved_work: nil, remove_worktree: nil)
+      allow(git).to receive(:worktree_branch) { |root| File.basename(root) }
+      pr_table[["wt-a", root_a]] = {number: 1, url: "u1", state: "MERGED"}
+      pr_table[["wt-b", root_b]] = {number: 2, url: "u2", state: "CLOSED"}
+      allow(leftovers).to receive(:queued_work) { |name, **| found.fetch(name) }
+      allow(leftovers).to receive(:cancel_queued) { |name, **| (name == "wt-a") ? ended : {items: [], runs_going: [], warnings: []} }
+    end
+
+    def queued(id, state: "queued", **run)
+      {"id" => id, "state" => state, "what" => "rpiv", "queue" => own}.merge(run.transform_keys(&:to_s))
+    end
+
+    def row(rows, name = "wt-a") = rows.find { |r| r["name"] == name }
+
+    def text_error(**options)
+      input.string = "y\n"
+      command.call(**options)
+      nil
+    rescue Workspace::Error => e
+      e
+    end
+
+    it "asks as a command that ends no run" do
+      command.call_structured
+
+      expect(leftovers).to have_received(:queued_work).with("wt-a", ends_runs: false)
+      expect(leftovers).to have_received(:cancel_queued).with("wt-a", ends_runs: false)
+    end
+
+    it "skips the candidate, names the items and the ways out, and removes the others" do
+      found["wt-a"][:items] = [queued("aaaa1111"), queued("bbbb2222")]
+
+      rows = command.call_structured
+
+      expect(rows.map { |r| r["outcome"] }).to eq(%w[skipped_queued removed])
+      expect(row(rows)).to include("error" => "queued_work", "queue_items" => found["wt-a"][:items],
+        "next_actions" => [Workspace::NextAction.build("work-queue rm", "aaaa1111", "bbbb2222", "--name", "wt-a")])
+      expect(row(rows)["message"]).to eq(<<~TEXT.chomp)
+        Skipped wt-a: 'wt-a' still has 2 work queue items: aaaa1111, bbbb2222.
+          aaaa1111 (rpiv) is queued
+          bbbb2222 (rpiv) is queued
+        To clear the way, run:
+          workspace work-queue rm aaaa1111 bbbb2222 --name wt-a
+        Or rerun with --force --name wt-a: queued items are cancelled, and a run that is going is not ended, not even one in 'wt-a' itself. --force also skips the prompt and the unsaved-work check.
+      TEXT
+      expect(git).not_to have_received(:remove_worktree).with(root_a, anything)
+      expect(leftovers).not_to have_received(:cancel_queued).with("wt-a", anything)
+      expect(leftovers).not_to have_received(:clear).with("wt-a", anything)
+      expect(project_config).not_to have_received(:remove).with("wt-a")
+    end
+
+    it "says so in text too, and words the closing error by the queue" do
+      found["wt-a"][:items] = [queued("aaaa1111")]
+
+      error = text_error
+
+      expect(output.string).to include("  Skipped wt-a: 'wt-a' still has 1 work queue item: aaaa1111.\n    aaaa1111 (rpiv) is queued\n  To clear the way, run:\n")
+      expect(output.string).to include("Pruned 1 project(s). Skipped 1: wt-a.")
+      expect(error.message).to eq("1 project(s) were skipped: wt-a.\nClear the work queue of wt-a as said above, or rerun with --force --name wt-a, which ends its items and also skips the unsaved-work check.")
+    end
+
+    it "words the closing error by each reason a candidate was skipped" do
+      found["wt-a"][:starting] = [queued("aaaa1111", state: "starting")]
+      allow(git).to receive(:remove_worktree).with(root_b, force: false).and_raise(Workspace::UnsavedWorkError.new("u", unsaved: :unknown))
+      expect(text_error.message.lines(chomp: true)).to eq(["2 project(s) were skipped: wt-a, wt-b.", "Commit/push the unsaved work of wt-b, or rerun with --force --name wt-b.",
+        "Retry wt-a once the start of its work queue item has landed; --force does not skip this."])
+
+      allow(git).to receive(:remove_worktree).with(root_b, force: true).and_raise(Workspace::Error, "locked")
+      expect(text_error(force: true).message.lines(chomp: true).last).to eq("The worktree of wt-b could not be removed, for the reason given above.")
+    end
+
+    it "skips over a run that is going in the workspace itself, which a prune would not end" do
+      found["wt-a"][:items] = [going]
+
+      expect(row(command.call_structured)).to include("outcome" => "skipped_queued", "message" => include("its run wr_1 is going in 'wt-a' and would go on (cancel ends it)"),
+        "next_actions" => [Workspace::NextAction.build("work-queue cancel", "aaaa1111", "--name", "wt-a")])
+    end
+
+    [false, true].each do |force|
+      it "skips a candidate whose item is being started#{", with force too" if force}, and the dry run agrees" do
+        found["wt-a"][:starting] = [queued("aaaa1111", state: "starting")]
+        dry = row(command.call_structured(dry_run: true, force: force))
+
+        real = row(command.call_structured(force: force))
+
+        expect(real).to include("outcome" => "skipped_queued", "error" => "item_starting", "queue_items" => found["wt-a"][:starting],
+          "message" => end_with("Retry once the start has landed. --force does not skip this."))
+        expect(dry).to eq(real)
+        expect(git).not_to have_received(:remove_worktree).with(root_a, anything)
+      end
+    end
+
+    it "skips a candidate whose directory is gone" do
+      FileUtils.remove_entry(root_a)
+      allow(git).to receive(:worktree_exists?).with(root_a).and_return(false)
+      found["wt-a"][:items] = [queued("aaaa1111")]
+
+      expect(row(command.call_structured)).to include("reason" => "directory_gone", "outcome" => "skipped_queued")
+      expect(row(command.call_structured(dry_run: true))).to include("outcome" => "skipped_queued")
+      expect(project_config).not_to have_received(:remove).with("wt-a")
+    end
+
+    it "names unsaved work first when a candidate has both, with the items --force ends too, and the dry run agrees" do
+      found["wt-a"][:items] = [queued("aaaa1111")]
+      allow(git).to receive(:unsaved_work).with(root_a).and_return({changed_files: 1, unpushed_commits: 0, branch: "wt-a"})
+      dry = row(command.call_structured(dry_run: true))
+
+      real = row(command.call_structured)
+
+      expect(real).to include("outcome" => "skipped_unsaved", "error" => "unsaved_work",
+        "message" => end_with("Commit/push, or rerun with --force --name wt-a. That also ends its work queue item: aaaa1111."))
+      expect(dry).to eq(real)
+      expect(git).not_to have_received(:remove_worktree).with(root_a, anything)
+
+      allow(git).to receive(:unsaved_work).with(root_a).and_return(:unknown)
+      expect(row(command.call_structured)).to include("error" => "unsaved_unknown", "message" => end_with("Rerun with --force --name wt-a to remove it anyway. That also ends its work queue item: aaaa1111."))
+    end
+
+    it "ends the items straight after the worktree is removed, and names the run it left" do
+      found["wt-a"][:items] = [going]
+      ended[:items] = [{"id" => "aaaa1111", "what" => "rpiv", "outcome" => "skipped", "reason" => "workspace_gone", "run_id" => "wr_1", "queue" => own}]
+      ended[:runs_going] = [{"run_id" => "wr_1", "workspace" => "wt-a", "id" => "aaaa1111", "queue" => own}]
+
+      rows = command.call_structured(force: true)
+
+      sentence = "Run wr_1 of work queue item aaaa1111 was going in 'wt-a', which is now removed; the run was not ended."
+      expect(row(rows)).to include("outcome" => "removed", "queue_cancelled" => [include("id" => "aaaa1111", "outcome" => "skipped", "run_id" => "wr_1")],
+        "warnings" => [{"code" => "run_still_going", "message" => sentence}], "next_actions" => [Workspace::NextAction.build("workflow cancel", "wr_1")])
+      expect(output.string).to include("  wt-a: Ended work queue item aaaa1111 (rpiv) as skipped.\n", "  wt-a: Warning: #{sentence} End it with: workspace workflow cancel wr_1\n")
+      expect(git).to have_received(:remove_worktree).with(root_a, force: true).ordered
+      expect(leftovers).to have_received(:cancel_queued).with("wt-a", ends_runs: false).ordered
+      expect(project_config).to have_received(:remove).with("wt-a").ordered
+    end
+
+    {"after" => %w[wt-a wt-b], "before" => %w[wt-b wt-a]}.each do |order, names|
+      context "with an item of wt-a whose run is in wt-b, pruned #{order} it" do
+        let(:going) { queued("aaaa1111", state: "active", run_id: "wr_1", run_workspace: "wt-b") }
+        let(:gone_sentence) { "Run wr_1 of work queue item aaaa1111 was going in 'wt-b', which is now removed; the run was not ended." }
+        let(:stays_sentence) { "Run wr_1 of work queue item aaaa1111 is still going in 'wt-b'; it was left alone." }
+
+        before do
+          allow(project_config).to receive(:available_projects).and_return(names)
+          found["wt-a"][:items] = [going]
+          ended[:items] = [{"id" => "aaaa1111", "what" => "rpiv", "outcome" => "skipped", "reason" => "workspace_gone", "run_id" => "wr_1", "queue" => own}]
+          ended[:runs_going] = [{"run_id" => "wr_1", "workspace" => "wt-b", "id" => "aaaa1111", "queue" => own}]
+        end
+
+        it "says that the run's workspace is removed too" do
+          command.call(dry_run: true, force: true)
+          expect(output.string).to include("its run wr_1 is not ended, though 'wt-b' is removed")
+
+          rows = command.call_structured(force: true)
+          expect(row(rows)["warnings"]).to eq([{"code" => "run_still_going", "message" => gone_sentence}])
+          expect(output.string).to include("  wt-a: Warning: #{gone_sentence}")
+
+          output.truncate(0)
+          command.call(force: true)
+          expect(output.string).to include("  wt-a: Warning: #{gone_sentence}")
+          expect(output.string).not_to include(stays_sentence)
+        end
+
+        it "says that the run is left alone when wt-b is skipped, or not selected" do
+          found["wt-b"][:starting] = [queued("bbbb2222", state: "starting")]
+          command.call(dry_run: true, force: true)
+          expect(output.string).to include("its run wr_1 goes on in 'wt-b'")
+
+          text_error(force: true)
+          expect(output.string).to include("  wt-a: Warning: #{stays_sentence}")
+          expect(output.string).not_to include(gone_sentence)
+          [{}, {names: ["wt-a"]}].each do |options|
+            expect(row(command.call_structured(force: true, **options))["warnings"]).to eq([{"code" => "run_still_going", "message" => stays_sentence}])
+          end
+        end
+      end
+    end
+
+    it "still names a run left going when a later candidate raises" do
+      ended[:items] = [{"id" => "aaaa1111", "what" => "rpiv", "outcome" => "skipped", "reason" => "workspace_gone", "run_id" => "wr_1", "queue" => own}]
+      ended[:runs_going] = [{"run_id" => "wr_1", "workspace" => "wt-a", "id" => "aaaa1111", "queue" => own}]
+      allow(project_settings).to receive(:remove).with("wt-b").and_raise(Errno::EACCES)
+
+      expect { command.call_structured(force: true) }.to raise_error(Errno::EACCES)
+      expect(output.string).to include("End it with: workspace workflow cancel wr_1")
+    end
+
+    it "names the run left going by the candidate whose own later step raises, in a workspace that is gone" do
+      ended[:items] = [{"id" => "aaaa1111", "what" => "rpiv", "outcome" => "skipped", "reason" => "workspace_gone", "run_id" => "wr_1", "queue" => own}]
+      ended[:runs_going] = [{"run_id" => "wr_1", "workspace" => "wt-a", "id" => "aaaa1111", "queue" => own}]
+      allow(project_settings).to receive(:remove).with("wt-a").and_raise(Errno::EACCES)
+
+      expect { command.call_structured(force: true) }.to raise_error(Errno::EACCES)
+      expect(output.string).to include("  wt-a: Warning: Run wr_1 of work queue item aaaa1111 was going in 'wt-a', which is now removed; the run was not ended. " \
+        "End it with: workspace workflow cancel wr_1\n")
+    end
+
+    it "leaves the queue alone when git refuses to remove the worktree" do
+      found["wt-a"][:items] = [queued("aaaa1111")]
+      allow(git).to receive(:remove_worktree).with(root_a, force: true).and_raise(Workspace::Error, "locked")
+
+      expect(row(command.call_structured(force: true))["outcome"]).to eq("failed")
+      expect(leftovers).not_to have_received(:cancel_queued).with("wt-a", anything)
+    end
+
+    it "says on a forced dry run what would become of each item, and changes nothing" do
+      found["wt-a"][:items] = [queued("bbbb2222"), going]
+
+      expect(command.call(dry_run: true, force: true)).to eq(%w[wt-a wt-b])
+      expect(output.string).to include("  wt-a: cancels work queue item bbbb2222 (rpiv)\n  wt-a: skips work queue item aaaa1111 (rpiv); its run wr_1 is not ended, though 'wt-a' is removed\n")
+
+      rows = command.call_structured(dry_run: true, force: true)
+      expect(row(rows)).to include("outcome" => "would_remove", "queue_items" => found["wt-a"][:items])
+      expect(row(rows, "wt-b")).not_to have_key("queue_items")
+      expect(leftovers).not_to have_received(:cancel_queued)
+    end
+
+    it "leaves a skipped candidate out of a dry run's result" do
+      found["wt-a"][:items] = [queued("aaaa1111")]
+
+      expect(command.call(dry_run: true)).to eq(["wt-b"])
+      expect(output.string).to include("  Skipped wt-a: 'wt-a' still has 1 work queue item: aaaa1111.\n")
+    end
+
+    it "skips over the workspace's own queue that can't be read, without force" do
+      found["wt-a"][:unreadable] = [{"queue" => own, "path" => "/state/q.json", "message" => "bad"}]
+
+      expect(row(command.call_structured)).to include("outcome" => "skipped_queued", "error" => "queued_work", "queue_items" => [], "next_actions" => [],
+        "message" => include("/state/q.json: bad\nRerun with --force --name wt-a: it is removed without looking at that queue."))
+      expect(row(command.call_structured(force: true))["outcome"]).to eq("removed")
+    end
+
+    it "warns over a project's queue that can't be read for a candidate it does not remove too, whatever the reason" do
+      found["wt-a"][:unreadable] = [{"queue" => {"project" => "app"}, "path" => "/state/q.json", "message" => "bad"}]
+      sentence = /\AThe work queue of project app can't be read/
+      collect = lambda do |**options|
+        warnings = []
+        rows = command.call_structured(**options) { |warning| warnings << warning }
+        [row(rows)["outcome"], warnings]
+      end
+
+      found["wt-a"][:items] = [queued("aaaa1111")]
+      expect(collect.call).to match(["skipped_queued", [sentence]])
+      expect(collect.call(dry_run: true)).to match(["skipped_queued", [sentence]])
+      text_error
+      expect(output.string).to match(/^  wt-a: Warning: The work queue of project app can't be read/)
+
+      found["wt-a"][:items] = []
+      allow(git).to receive(:remove_worktree).with(root_a, force: false).and_raise(Workspace::Error, "locked")
+      expect(collect.call).to match(["failed", [sentence]])
+      allow(git).to receive(:remove_worktree).with(root_a, force: false).and_raise(Workspace::UnsavedWorkError.new("u", unsaved: :unknown))
+      expect(collect.call).to match(["skipped_unsaved", [sentence]])
+    end
+
+    it "does not warn as well over the workspace's own queue that the skip names" do
+      found["wt-a"][:unreadable] = [{"queue" => own, "path" => "/state/q.json", "message" => "bad"}]
+      warnings = []
+
+      command.call_structured { |warning| warnings << warning }
+
+      expect(warnings).to eq([])
+    end
+
+    it "only warns over a project's queue that can't be read" do
+      found["wt-a"][:unreadable] = [{"queue" => {"project" => "app"}, "path" => "/state/q.json", "message" => "bad"}]
+      ended[:warnings] = ["Could not end the items of wt-a in the queue of project app: bad"]
+      warnings = []
+
+      expect(row(command.call_structured(dry_run: true) { |warning| warnings << warning })["outcome"]).to eq("would_remove")
+      expect(warnings).to match([/\AThe work queue of project app can't be read, so any item it holds for 'wt-a' is not looked at/])
+      command.call(dry_run: true)
+      expect(output.string).to include("  wt-a: Warning: #{warnings.first}\n")
+
+      warnings.clear
+      expect(row(command.call_structured { |warning| warnings << warning })["outcome"]).to eq("removed")
+      expect(warnings).to eq(ended[:warnings])
+      expect(output.string).to include("  wt-a: Warning: #{warnings.first}\n")
     end
   end
 end

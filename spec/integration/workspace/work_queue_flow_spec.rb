@@ -77,6 +77,7 @@ RSpec.describe "a work queue from add to history over real runs" do
       "gated" => <<~YAML,
         inputs:
           task: {description: What the run is about., required: true}
+          extra: {description: An optional extra.}
         steps:
           plan:
             prompt: Plan {{inputs.task}}.
@@ -303,6 +304,63 @@ RSpec.describe "a work queue from add to history over real runs" do
     expect(entries.map { |entry| entry.values_at("id", "outcome") }).to eq([%w[bbbb2222 succeeded], %w[aaaa1111 succeeded]])
     expect(entries.map { |entry| entry.dig("result", "run_id") }).to eq(%w[wr_1 wr_2])
     expect(queue["items"]).to be_empty
+  end
+
+  it "passes over a held item and runs it in its old place once it is released" do
+    %w[First Second Third].each { |name| wq_json("add", "workflow", "gated", "--prompt", "#{name} task") }
+    held = wq_json("hold", "aaaa1111")
+    expect(held["results"]).to eq([{"workspace" => workspace, "outcome" => "on_hold", "id" => "aaaa1111", "position" => 1, "kind" => "workflow"}])
+    expect(wq_json("hold", "aaaa1111").dig("results", 0, "outcome")).to eq("unchanged")
+    first = queue["items"].first
+    expect(first).to include("id" => "aaaa1111", "state" => "queued", "reason" => "on_hold", "on_hold" => include("at"))
+    expect(wq("list").first).to include("on_hold")
+    expect(wq_json("show", "aaaa1111").dig("next_actions", 0)).to include("action" => "work-queue release")
+    expect(wq_json("status")["queues"].first).to include("queued" => 3, "on_hold" => 1)
+    expect(wq("status").first).to include("3 queued (1 on hold)")
+
+    wq_json("enable")
+    expect(wq_json("advance").dig("results", 0)).to include("outcome" => "started", "id" => "bbbb2222", "run_id" => "wr_1")
+
+    released = wq_json("release", "aaaa1111")
+    expect(released.dig("results", 0)).to include("outcome" => "released", "id" => "aaaa1111", "position" => 1)
+    expect(wq_json("release", "aaaa1111").dig("results", 0, "outcome")).to eq("unchanged")
+    expect { wq("hold", "bbbb2222") }.to raise_error(Workspace::Error) { |e| expect(e.code).to eq("item_active") }
+
+    turn_ended("wr_1")
+    engine.approve("wr_1", actor: "person")
+    turn_ended("wr_1")
+    passed = wq_json("advance")
+    expect(passed["results"].map { |row| row.values_at("outcome", "id") }).to eq([%w[succeeded bbbb2222], %w[started aaaa1111]])
+  end
+
+  it "starts an edited workflow item with its new text and inputs, and refuses to edit a started one" do
+    wq_json("add", "workflow", "gated", "--prompt", "Old task", "--input", "extra=1")
+    edited = wq_json("edit", "aaaa1111", "--prompt", "New task", "--input", "extra=2", "--on-fail", "continue")
+    expect(edited.dig("results", 0)).to include("outcome" => "edited", "id" => "aaaa1111", "position" => 1)
+    expect(wq_json("edit", "aaaa1111", "--prompt", "New task").dig("results", 0, "outcome")).to eq("unchanged")
+    expect(wq_json("show", "aaaa1111")["item"]).to include("on_fail" => "continue", "spec" => {"workflow" => "gated", "prompt" => "New task", "inputs" => {"extra" => "2"}})
+
+    wq_json("enable")
+    wq_json("advance")
+    expect(run("wr_1")["inputs"]).to include("task" => "New task", "extra" => "2")
+
+    expect(wq_json("show", "aaaa1111")["item"]["spec"]).to include("prompt" => "New task")
+    expect { cli.call("wq", ["edit", "aaaa1111", "--prompt", "Too late", "--name", workspace], Workspace::CLI::Invocation.new(output: gate, error_output: err, exit_handler: FakeExitHandler, help_asked: false, quiet: false, env: {})) }
+      .to raise_error(Workspace::Error) { |e| expect(e.code).to eq("item_active") }
+  end
+
+  it "starts an edited go sentence added without --text with the new text, and refuses a single word" do
+    allow(go).to receive(:in_place_checkout).and_return(true)
+    allow(go).to receive(:call).and_return({"run" => {"id" => "wr_9"}, "decision" => {"route" => "workflow"}})
+    wq_json("add", "go", "Fix the login page")
+    wq_json("add", "go", "PROJ-7")
+    expect(wq_json("edit", "aaaa1111", "--prompt", "Fix the signup page", "--input", "a=1").dig("results", 0, "outcome")).to eq("edited")
+    expect { cli.call("wq", ["edit", "bbbb2222", "--prompt", "Another sentence", "--name", workspace], Workspace::CLI::Invocation.new(output: gate, error_output: err, exit_handler: FakeExitHandler, help_asked: false, quiet: false, env: {})) }
+      .to raise_error(Workspace::Error) { |e| expect([e.code, e.details[:reason]]).to eq(["item_not_editable", "ref"]) }
+
+    wq_json("enable")
+    expect(wq_json("advance").dig("results", 0)).to include("outcome" => "started", "id" => "aaaa1111", "run_id" => "wr_9")
+    expect(go).to have_received(:call).with(hash_including(argument: "Fix the signup page", text: false, inputs: {"a" => "1"}))
   end
 
   it "pauses the queue when its running item is cancelled, and starts the next one after resume" do

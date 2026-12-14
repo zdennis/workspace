@@ -9,16 +9,19 @@ workspace work-queue add workflow ID [--ref REF] [--prompt TEXT] [--input K=V]..
 workspace work-queue add go ARG [--text] [--workflow ID] [--input K=V]... [--needs ID[:completed|:merged]]... [OPTIONS]
 workspace work-queue add (--from PATH | --from-run RUN) [--retry-failed] [--dry-run] [--headless] [--on-fail MODE] [--worktree [--base REF]] [--name WORKSPACE | --project [NAME] [--target WS]] [--json]
 workspace work-queue list [--name WORKSPACE | --project [NAME]] [--watch [--interval SECONDS]] [--json]
-workspace work-queue show ITEM [--name WORKSPACE] [--json]
-workspace work-queue active [--name WORKSPACE] [--watch [--interval SECONDS]] [--json]
+workspace work-queue show ITEM [--name WORKSPACE | --project [NAME]] [--json]
+workspace work-queue active [--name WORKSPACE | --project [NAME]] [--watch [--interval SECONDS]] [--json]
 workspace work-queue graph [--name WORKSPACE | --project [NAME]] [--json]
 workspace work-queue rm ITEM... [--name WORKSPACE | --project [NAME]] [--json]
-workspace work-queue move ITEM (--before ID | --after ID | --top | --bottom) [--if-revision N] [--name WORKSPACE] [--json]
-workspace work-queue cancel [ITEM] [--and-continue] [--name WORKSPACE] [--json]
+workspace work-queue move ITEM (--before ID | --after ID | --top | --bottom) [--if-revision N] [--name WORKSPACE | --project [NAME]] [--json]
+workspace work-queue edit ITEM [--prompt TEXT] [--input K=V]... [--on-fail MODE] [--if-revision N] [--name WORKSPACE | --project [NAME]] [--json]
+workspace work-queue hold ITEM [--name WORKSPACE | --project [NAME]] [--json]
+workspace work-queue release ITEM [--name WORKSPACE | --project [NAME]] [--json]
+workspace work-queue cancel [ITEM] [--and-continue] [--name WORKSPACE | --project [NAME]] [--json]
 workspace work-queue enable [--max-runs N] [--max-tokens N] [--name WORKSPACE | --project [NAME]] [--json]
 workspace work-queue disable [--name WORKSPACE | --project [NAME]] [--json]
 workspace work-queue resume [--name WORKSPACE | --project [NAME]] [--json]
-workspace work-queue skip [ITEM] [--name WORKSPACE] [--json]
+workspace work-queue skip [ITEM] [--name WORKSPACE | --project [NAME]] [--json]
 workspace work-queue advance [--name WORKSPACE | --project [NAME]] [--json]
 workspace work-queue status [--name WORKSPACE | --project [NAME]] [--json]
 workspace work-queue history list [--since DATE] [--before DATE] [--state STATE] [--name WORKSPACE | --project [NAME]] [--json]
@@ -35,22 +38,22 @@ A verb takes only the flags its own usage line and the table name; a flag it doe
 | Option | Description |
 |--------|-------------|
 | `--name NAME` | Workspace whose queue to use (default: detected from the current directory) |
-| `--project [NAME]` | `list`, `status` and `history list`: every workspace of a project (NAME, or the project of the current workspace), read only. `add`, `rm`, `enable`, `disable`, `resume`, `advance` and `history show`: the project's own queue. Excludes `--name` |
+| `--project [NAME]` | `list`, `status` and `history list`: every workspace of a project (NAME, or the project of the current workspace), read only. `show`, `active`, `graph`, `add`, `rm`, `move`, `edit`, `hold`, `release`, `skip`, `cancel`, `enable`, `disable`, `resume`, `advance` and `history show`: the project's own queue. Excludes `--name` |
 | `--target WS` | `add --project`: the member workspace the item runs in, or `any` (the default) to let the pass pick one |
 | `--top` | `add`: put the item first among the queued ones. `move`: move it there |
 | `--bottom` | `move`: move the item to the end |
 | `--after-current` | `add`: put the item right after the one that is running |
 | `--before ID` or `--before DATE` | `add` and `move`: place the item before this item id. `history list` and `history clear`: finished before this date (`2026-01-31` or `2026-01-31T09:00:00Z`) |
 | `--after ID` | `add` and `move`: place the item after this item id |
-| `--if-revision N` | `move`: refuse with `stale_revision` unless the queue's revision is N |
+| `--if-revision N` | `move` and `edit`: refuse with `stale_revision` unless the queue's revision is N |
 | `--headless` | `add`: run the item without a pane |
-| `--on-fail MODE` | `add`: `stop` (pause the queue when the item fails, the default) or `continue` (go on to the next item once the run has failed with no retry left, if the checkout is as the item found it or the item has `--worktree`, which is how a workflow that commits can go on; see [below](#failure-pauses-the-queue-and-outlives-the-run)) |
+| `--on-fail MODE` | `add` and `edit`: `stop` (pause the queue when the item fails, the default) or `continue` (go on to the next item once the run has failed with no retry left, if the checkout is as the item found it or the item has `--worktree`, which is how a workflow that commits can go on; see [below](#failure-pauses-the-queue-and-outlives-the-run)) |
 | `--worktree` | `add`: run the item in a new worktree workspace, made when the item starts and kept afterwards; see [below](#an-item-with-its-own-worktree) |
 | `--base REF` | `add --worktree`: the branch, tag or commit a new branch starts from (default: origin's default branch) |
 | `--dedupe-key KEY` | `add`: adding the same key again changes nothing and says `unchanged` |
 | `--ref REF` | `add workflow`: the ticket, pull request or branch to start from |
-| `--prompt TEXT` | `add workflow`: the task text |
-| `--input K=V` | `add`: a workflow input (repeatable) |
+| `--prompt TEXT` | `add workflow`: the task text. `edit`: the new task text, which must not be blank |
+| `--input K=V` | `add` and `edit`: a workflow input (repeatable) |
 | `--needs SPEC` | `add workflow` and `add go`: SPEC is `ID`, `ID:completed` or `ID:merged`; start the item only after that queued or finished item has succeeded (`completed`, the default) or its commit is also on the default branch (`merged`); repeatable; not with `--from` or `--from-run`, whose list gives each task's needs |
 | `--text` | `add go`: ARG is free text, not a ticket, pull request or branch |
 | `--workflow ID` | `add go`: the workflow to run instead of the one config picks |
@@ -108,11 +111,38 @@ Giving either flag replaces both limits: `enable --max-runs 5` on a queue that a
 
 ### A project's own queue dispatches work across its workspaces
 
-`--project NAME` (or `--project` alone, for the project of the current workspace) reaches a queue that belongs to the whole project instead of one workspace: one document per project, kept next to the per-workspace ones in the state directory. `add --project` queues into it, `--target WS` pins the item to one member, and the default `target` is `any` — the pass picks. `rm`, `enable`, `disable`, `resume` and `history show` take the project queue the same way; the action verbs still carry `--name WS` for the workspace whose queue they act on.
+`--project NAME` (or `--project` alone, for the project of the current workspace) reaches a queue that belongs to the whole project instead of one workspace: one document per project, kept next to the per-workspace ones in the state directory. `add --project` queues into it, `--target WS` pins the item to one member, and the default `target` is `any` — the pass picks. Every other verb but `history clear` takes the project queue the same way (`--project` excludes `--name`).
 
-`work-queue advance --project` reconciles its current item through the same rules a workspace pass uses, then claims the first queued item whose target is `any` (or a named member) and whose [needs](#items-that-need-others) are met, and starts it in the first member, in project order, that exists, has no workflow run going, holds no lock the item's workflow needs, and whose agent daemon answers; none qualifies and the item stays queued, with the reason on the pass's row. A project row names the member an item landed in. Without `--project` nothing changes: a workspace's queue still runs its own items in its own checkout. An item added with `--worktree` is different in both: the member or workspace is only where its start is made from, and it runs in [a worktree of its own](#an-item-with-its-own-worktree). Every member's daemon starts the project's pass the way it starts its own — after a turn ends, and on its scan when what a pass reads changed — and the queue file's lock lets exactly one pass claim at a time; a person's `advance --project` is one more runner over the same pass.
+`work-queue advance --project` reconciles its current item through the same rules a workspace pass uses, then claims the first queued item whose target is `any` (or a named member) and whose [needs](#items-that-need-others) are met, and starts it in the first member, in project order, that it [may run in](#which-members-an-item-may-run-in) and that has no workflow run going, holds no lock the item's workflow needs, and whose agent daemon answers; none qualifies and the item stays queued, with the reason on the pass's row. A project row names the member an item landed in. Without `--project` nothing changes: a workspace's queue still runs its own items in its own checkout. An item added with `--worktree` is different in both: the member or workspace is only where its start is made from, and it runs in [a worktree of its own](#an-item-with-its-own-worktree). Every member's daemon starts the project's pass the way it starts its own — after a turn ends, and on its scan when what a pass reads changed — and the queue file's lock lets exactly one pass claim at a time; a person's `advance --project` is one more runner over the same pass.
 
-A pass that cannot start anything says why: the queue is `disabled`, `paused`, `empty` or at its limit (`queue_limit_reached`), a workflow run is going (`run_going`), or every queued item it could start [waits for another](#items-that-need-others) (`need_waiting` or `need_failed`).
+#### Which members an item may run in
+
+An item without `--worktree` runs in the member's own checkout, so a project's queue starts it only in a linked worktree that is on a branch of its own. It never starts in:
+
+- the main checkout, whatever branch that is on;
+- a member on the default branch, or on the branch the main checkout has;
+- a member with no branch to work on: a detached HEAD, or a branch with no commit yet;
+- a worktree this queue made for another item, unless `--target` names it;
+- a member whose directory is gone.
+
+`--target` does not change this, except for the worktree of another item. An item with `--worktree` only needs the directory to exist, and is started from the main checkout when that is free. In a project that is not a git repository only the last two points apply.
+
+A pass looks past an item that no member may run, and starts the next one that can start. The item stays queued. Switching a member's branch or making a worktree workspace can make it startable, but neither starts a pass by itself: it waits for the next pass, which the end of a turn, a change to the queue or `work-queue advance --project NAME` starts.
+
+`add --project` refuses an item without `--worktree` that no member may ever run, and queues nothing: every member (or the one `--target` names) is the main checkout, on the default branch, another item's worktree or gone. The code is `branch_not_allowed`, or `go_here_unavailable` for a `go` item, and the message names each member's reason. There are two ways out:
+
+- make a worktree workspace with `workspace start BRANCH`, and name it with `--target` if you pinned the item;
+- add the item with `--worktree`, which gives it a checkout of its own. When the directory of the `--target` is gone, no worktree can start from it either, so also name another target or none.
+
+A member with no branch now may have one later, so it does not count as never. Neither does a member that is busy, locked or without a daemon. A `go` item without `--worktree` is always refused in a project that is not a git repository. A [task list](#task-lists) is refused the same way, also under `--dry-run`, when it would add a task that gets no worktree. Adding an item again with a `--dedupe-key` that is queued still answers `unchanged`.
+
+An item can lose its members after it was added: a branch is switched, or a workspace is finished or killed. `work-queue list --project NAME` and `work-queue status --project NAME` then warn (`no_queue_member`) when the queue is enabled. The warning names each queued item, not on hold, that no member can take until you act, with the reason for each member: one of those above, or an agent daemon that does not answer. `add` gives the same warning for the item it just queued. A member that is only busy with a run or held by a lock takes the item later, so it is no reason to warn. `list --watch` does not give this warning, since it would run git for every frame.
+
+An item that does have such a member, when each of them is busy with a run, held by a lock or without an agent daemon, ends the pass instead (`no_destination`), and the items behind it wait too. A run or a lock ends by itself. A stopped workspace does not start by itself: until someone launches it, or runs `workspace agentd --ensure` in it, an item pinned to it keeps the items behind it waiting. `work-queue hold ITEM --project NAME` puts such an item aside.
+
+A pass reads the branches just before it takes the queue's lock. A branch switched between that and the start is not noticed. That is usually a moment, but up to a minute when the pass has to fetch for a need on `merged`.
+
+A pass that cannot start anything says why: the queue is `disabled`, `paused`, `empty` or at its limit (`queue_limit_reached`), a workflow run is going (`run_going`), no member can take the item of a project's queue (`no_destination`), every queued item is on hold (`on_hold`), or every queued item it could start [waits for another](#items-that-need-others) (`need_waiting` or `need_failed`).
 
 ### Restarts and reboots
 
@@ -122,10 +152,19 @@ A daemon that stops while an item is `starting` or `active` starts nothing twice
 
 An item is `queued`, `starting`, `active` or `held`. At most one item is not `queued`, and it comes first. A finished item leaves the queue for history with an outcome: `succeeded`, `failed`, `cancelled`, `skipped`, `interrupted` or `launch_failed`. History is kept for 365 days.
 
-- `starting`: a pass has claimed the item and is starting its run. The claim names the process that holds it. While that process is alive, another pass says the start is in progress and does nothing; run `advance` again once it lands. `rm`, `move`, `skip` and `cancel` refuse a starting item with `item_starting`.
+- `starting`: a pass has claimed the item and is starting its run. The claim names the process that holds it. While that process is alive, another pass says the start is in progress and does nothing; run `advance` again once it lands. `rm`, `move`, `edit`, `hold`, `release`, `skip` and `cancel` refuse a starting item with `item_starting`.
 - `interrupted`: a pass found a `starting` item whose process had died and no run carrying its claim. The item goes to history as `interrupted` and the queue pauses with that reason, since it is not known whether the start did anything. If the run did get made, the pass adopts it and the item goes on as `active`. An item with `--worktree` goes back to `queued` in its place instead, and starts again in the same worktree once the queue is on, not paused and not blocked. It gets 3 starts; when the third is interrupted too, it ends `interrupted`. Stopping a hand-run `advance` with Ctrl-C during a start counts as an interruption too, so run `work-queue disable` as well if the item should not start again.
 - `active`: the item's run is going. When the run completes the item finishes `succeeded`; when it fails or is cancelled the item finishes with that outcome.
+- `on_hold`: not a state of its own. A queued item that a person put on hold with `work-queue hold` keeps `state: "queued"` and its place, and a pass passes it over and starts the next item that can run. `list` and `show` print its state as `on_hold`, its `reason` is `on_hold` whatever its needs say, and `status` counts it as `3 queued (1 on hold)`. An item that needs it waits for it. `work-queue release ITEM` takes it off hold, and it runs in its old place. Holding an item that is on hold, or releasing one that is not, says `unchanged`. Only a queued item can be put on hold or released; `starting`, `active` and `held` items refuse with `item_starting` or `item_active`. A pass that finds every queued item on hold starts nothing and says so, with the `release` command.
 - `held`: the item waits on a person, and `reason` says for what. A held item moves on when its run does, or when you `work-queue skip` it. Which holds pause the queue is under [Holds](#holds-and-pauses).
+
+### Editing an item that has not started
+
+`work-queue edit ITEM` changes a queued item, one on hold too, before its run starts. Give at least one of `--prompt`, `--input` and `--on-fail`; `--if-revision N` refuses with `stale_revision` unless the queue is at that revision. `--input K=V` sets that input and keeps the others. `--prompt` is a `workflow` item's prompt and the text of a `go` item that is text: one added with `--text`, or whose argument is a sentence (`add go "Fix the login page"`). The new text of a `go` item must be a sentence too, since `go` reads a single word as a ticket, pull request or branch. A `workflow` item's `task` input, when it has one, is used in place of its prompt, as after `add`; `edit --prompt` without `--input task=TEXT` then warns (`task_input_kept`). The checks are those of `add`; the workflow is not looked up. Id, place, needs, target, hold and source stay, and an edit that changes nothing says `unchanged`.
+
+A `go` item whose argument is a single word names a ref, so another text would be a different item: `edit --prompt` refuses it with `item_not_editable` (`details.reason` is `ref`); remove the item and add it again. A `go` item that already has a checkout, put back after an interrupted start, had its ref and workflow chosen from the old text, so it refuses `--prompt` too (`details.reason` is `checkout`); its `--input` and `--on-fail` still change. A `workflow` item with a checkout takes `--prompt`, since its start reads the prompt again; its branch keeps its old name.
+
+A `go` item added with `--worktree` and no `--text` may name a ticket or pull request in its sentence. `go` reads the sentence when the item starts, not when it is added, so the new sentence is read the same way: a ref in it decides the branch, and one that is no longer in it does not. An item of a task list keeps its `source`, so `add --from --retry-failed` later queues the list's text, not the edit. A running, starting or held item refuses with `item_active` or `item_starting`; `held` there means its run waits for a person, which is not `on_hold`.
 
 ### Failure pauses the queue and outlives the run
 
@@ -149,7 +188,7 @@ To go on:
 
 - Fix the work in the run: `workspace workflow resume RUN`. The queue stays paused until `work-queue resume`.
 - Put the checkout back (branch, commits, changes). The item's `detail` then says `cleared`. Run `workspace work-queue resume --name WORKSPACE` (or `--project NAME` for a project queue); the next pass ends the run and goes on. While the queue is paused over this item no pass ends the run, since you may be about to resume it.
-- Give up on the item. A workspace queue: `workspace work-queue skip --name WORKSPACE`, then `workspace workflow cancel RUN`. A project queue has no `skip`: `workspace workflow cancel RUN`, then `workspace work-queue resume --project NAME`.
+- Give up on the item. A workspace queue: `workspace work-queue skip --name WORKSPACE`, then `workspace workflow cancel RUN`. A project queue: `workspace work-queue skip --project NAME`, then `workspace workflow cancel RUN`.
 
 #### Holds and pauses
 
@@ -159,21 +198,27 @@ These hold without pausing the queue: a gate (on one step of a parallel group to
 
 An open `workspace ask` neither holds the item nor hides a stop. Some holds wait for the sweep to decide: a gone pane holds once the sweep has recorded it with no restart to come, which can take about five minutes; an idle step holds after its stall limit plus 10 minutes; an automatic retry that is due but can't happen holds after 10 minutes. Time the machine was asleep or the run was paused does not count.
 
-`work-queue cancel` cancels the workflow run of the item given, or with no ITEM the one that is `starting`, `active` or `held`, records it as `cancelled` and pauses the queue. A run that has already ended is left alone and only the item is recorded. With `--and-continue` it does not pause and clears any pause already set, and one pass starts the next item (this needs a branch, as `advance` does). A queued item, or no current item, is `item_not_active`: remove a queued item with `work-queue rm`. A `starting` item is `item_starting`; retry once its start has landed.
+`work-queue cancel` cancels the workflow run of the item given, or with no ITEM the one that is `starting`, `active` or `held`, records it as `cancelled` and pauses the queue. A run that has already ended is left alone and only the item is recorded. With `--and-continue` it does not pause and clears any pause already set, and one pass starts the next item (this needs a checkout on a branch, as `advance` does, and refuses without one before it cancels anything; `cancel` alone also works when the checkout is gone or its HEAD is detached). A queued item, or no current item, is `item_not_active`: remove a queued item with `work-queue rm`. A `starting` item is `item_starting`; retry once its start has landed.
 
-`rm` takes several items at once and removes all of them or none; a name that matches no item, or two, removes nothing. `rm` and `move` refuse a `starting` item with `item_starting` and an active or held one with `item_active`.
+`rm` takes several items at once and removes all of them or none; a name that matches no item, or two, removes nothing. `rm`, `move`, `edit`, `hold` and `release` refuse a `starting` item with `item_starting` and an active or held one with `item_active`.
 
 ### When the workspace is gone
 
-`kill`, `finish` and `prune` leave the workspace's queue as it is. Its items can never start, so close them with [`workspace cleanup --leftovers`](README.cleanup.md#leftovers-of-gone-workspaces). Each one goes to the history as `cancelled` with reason `workspace_gone`, whatever its state was. If the queue was paused, the pause is lifted too. A workspace whose item another process is starting is skipped.
+Items of a workspace that is gone can never start. So [`kill`](README.kill.md#work-queue-items) refuses with `queued_work` while the workspace's queue holds items that would be stranded, or a project's queue holds one pinned to the workspace with `--target`. `kill --force` ends them: queued items are `cancelled` with reason `workspace_gone`, and one whose run is going in another workspace is `skipped` with the same reason, its run left going. An item another process is starting right now refuses with `item_starting`, also with `--force`. The whole table is on [`kill`](README.kill.md#work-queue-items)'s page. [`finish`](README.finish.md#work-queue-items) refuses the same way, before it opens a pull request, and `finish --force` ends the items too. [`projects kill`](README.projects.md#kill) removes nothing while any worktree of the project has such items; its `--force` ends them without discarding unsaved work, and an item being started is never overridden. An item of a project's queue that needs one ended this way is then `need_failed`.
+
+[`prune`](README.prune.md#work-queue-items) skips a workspace that has such items and removes the others, and `prune --force` ends them. It ends no workflow run, so an item whose run is going in the workspace itself stands in the way too, and with `--force` it is `skipped` and the run is named, not ended. An item whose run has ended is recorded as it ended.
+
+Ended items stay in the queue's history, but `work-queue history list --name WS` answers `unknown_workspace` once the workspace is gone, so the CLI cannot list its own history; it is the file `work-queue-history.jsonl` in the workspace's state directory (`$XDG_STATE_HOME/workspace/WS/`, by default `~/.local/state/workspace/WS/`). A project's queue still shows its items, ended ones included, with `work-queue history list --project NAME`.
+
+A workspace that was deleted by hand leaves its queue as it was. Close it with [`workspace cleanup --leftovers`](README.cleanup.md#leftovers-of-gone-workspaces), which does not look at project queues. Each item goes to the history as `cancelled` with reason `workspace_gone`, whatever its state was. If the queue was paused, the pause is lifted too. A workspace whose item another process is starting is skipped.
 
 ### What `skip` does to a run that is still going
 
-`skip` finishes the held item as `skipped`, clears the pause and never touches its run. A run still going in the queue's workspace blocks the next start (a pass refuses with `run_going`); one in an item's own worktree does not. While the run goes, the `skip` row carries a warning and a `workflow cancel RUN` next action; run that to end the run. `skip` without a held item fails with `item_not_held`.
+`skip` finishes the held item as `skipped`, clears the pause and never touches its run. A run still going in the queue's workspace blocks the next start (a pass refuses with `run_going`); one in an item's own worktree does not. On a project's own queue (`--project`) a run that still goes keeps its workspace busy until it ends; another member may take the next item. While the run goes, the `skip` row carries a warning and a `workflow cancel RUN` next action; run that to end the run. `skip` without a held item fails with `item_not_held`.
 
 ### `go` items need a linked worktree workspace
 
-A `go` item runs `workspace go --here` in the workspace's checkout. `add go` refuses with `go_here_unavailable` where that cannot run in place: a main checkout, a worktree with no workspace of its own, a detached HEAD, or the default branch. Add the item from a linked worktree workspace. If a run is already going when the pass reaches the item, `go` takes its task route instead of starting a run, so nothing is started and the item is `launch_failed` with `run_going`.
+A `go` item runs `workspace go --here` in the workspace's checkout. `add go` refuses with `go_here_unavailable` where that cannot run in place: a main checkout, a worktree with no workspace of its own, a detached HEAD, or the default branch. Add the item from a linked worktree workspace. For a project's queue the members are judged instead: [which members an item may run in](#which-members-an-item-may-run-in). If a run is already going when the pass reaches the item, `go` takes its task route instead of starting a run, so nothing is started and the item is `launch_failed` with `run_going`.
 
 None of this applies with `--worktree`, which runs nothing in place: `add go ARG --worktree` works from the main checkout too.
 
@@ -199,7 +244,7 @@ None of this applies with `--worktree`, which runs nothing in place: `add go ARG
 
 **The worktree stays** when the item ends, with its branch and its agent session, and so does one a failed start had made. The output says where it is. Remove it with `workspace finish` or `workspace kill`, or with `workspace prune` once its pull request is merged or closed. Making a worktree also adds `.worktrees` to the main checkout's `.gitignore` when that file exists without it, which leaves an uncommitted change there.
 
-In a project's queue, the member that is picked or named by `--target` is only where the start is made from. An item without `--worktree` is never put in a worktree this queue made for another item, unless `--target` names it. The queue knows those worktrees from its items and its history, so one is an ordinary member again once its item's history is gone, after 365 days. It does not know the ones a member's own queue made.
+In a project's queue, the member that is picked or named by `--target` is only where the start is made from. An item without `--worktree` is never put in a worktree this queue made for another item, unless `--target` names it ([all the rules](#which-members-an-item-may-run-in)). The queue knows those worktrees from its items and its history, so one is an ordinary member again once its item's history is gone, after 365 days. It does not know the ones a member's own queue made.
 
 The run's turns end in another workspace, so a workspace's queue starts the next item on its daemon's next scan, not right after the turn.
 
@@ -217,7 +262,7 @@ workspace work-queue add workflow rpiv --prompt "Document the export" --worktree
 
 `--needs` takes the id, or a unique start of one, of a queued or finished item of the same queue. A workspace's queue and its project's are two queues. Repeat the flag for more needs; the item waits for all of them. In a [task list](#task-lists), a task's `needs` names other tasks of the list, as `"T1"` or as `{"task": "T1", "until": "merged"}`.
 
-An item keeps the needs it was added with. To change them, remove the item and add it again; `move` changes only its place. An `add` that would make items wait for each other is refused with `queue_needs_cycle`.
+An item keeps the needs it was added with. To change them, remove the item and add it again; `move` changes only its place, and `edit` only its text, inputs and `--on-fail`. An `add` that would make items wait for each other is refused with `queue_needs_cycle`.
 
 Items queued by an older version (`work_queue` 7 or lower in `workspace capabilities`) have no needs, even those from a task list with `needs`. They start in queue order. To make them wait, `rm` them and add the list again.
 
@@ -249,7 +294,7 @@ What to do depends on where the needed item came from:
 - **Added by hand.** Queueing it again gives it a new id, and the waiting item still names the old one. Remove the waiting item and add it again with `--needs` and the new id.
 - **No longer needed**, say because you did the work yourself. Remove the waiting item and add it again without the need. For a task, `rm` its item, take the need out of the list's file and add the file with `--from`.
 
-To remove an item from a project's queue, give `rm` the queue: `work-queue rm ITEM --project NAME`.
+To remove an item from a project's queue, give `rm` the queue: `work-queue rm ITEM --project NAME`. `move`, `edit`, `hold`, `release`, `skip`, `cancel`, `show` and `active` take the project's queue the same way, and the actions they print then name `--project NAME`. `cancel --project` resolves no checkout; with `--and-continue` it runs one project pass.
 
 `rm` warns when it removes an item that others need and names them (`needed_item_removed`). `add --needs` warns when a need has already failed (`need_failed`). Both still do what you asked.
 
@@ -401,13 +446,13 @@ A list that is taken can still come with warnings, each with a [code](README.jso
 
 ### Reading the queue
 
-`list` prints one row per item (position, id, state, kind, what it runs, headless and age, plus a TASK column of `LIST/TASK` when an item came from a [task list](#task-lists)) and a footer: on, off or paused, and why. `show` prints one item: a line with its id, state, kind and what it runs, a line with its position, whether it is headless, its `on_fail` and when it was added, and, where set, one line each for its task (with its title, size and where its list came from), worktree (workspace, branch and path, once its start has chosen them), run id, reason, what is in the way (read from the held item's detail: the commits, changed paths, branch or moved HEAD, or the step of a gate with its `workflow approve RUN --step STEP`), log path and error. `active`, `status`, `list` and the sentence `advance` prints say the same about a held item. The JSON rows are in [JSON](README.json.md). A finished item is in `history show`. `active` prints the item that is starting, active or held and what it waits on, or `Nothing is active`. `status` prints one line per queue: on, off or paused, the active item and how many are queued. With `--project`, `status` reads every workspace's queue of the project plus the project's own, and `history show` finds the item in the project's history when no workspace's has it.
+`list` prints one row per item (position, id, state, kind, what it runs, headless and age, plus a TASK column of `LIST/TASK` when an item came from a [task list](#task-lists)) and a footer: on, off or paused, and why. `show` prints one item: a line with its id, state, kind and what it runs, a line with its position, whether it is headless, its `on_fail` and when it was added, and, where set, one line each for its task (with its title, size and where its list came from), worktree (workspace, branch and path, once its start has chosen them), run id, reason, what is in the way (read from the held item's detail: the commits, changed paths, branch or moved HEAD, or the step of a gate with its `workflow approve RUN --step STEP`), log path and error. `active`, `status`, `list` and the sentence `advance` prints say the same about a held item. The JSON rows are in [JSON](README.json.md). A finished item is in `history show`. `active` prints the item that is starting, active or held and what it waits on, or `Nothing is active`. `status` prints one line per queue: on, off or paused, the active item and how many are queued (`3 queued (1 on hold)` when some are on hold). With `--project`, `status` reads every workspace's queue of the project plus the project's own, and `history show` finds the item in the project's history when no workspace's has it.
 
 `list` and `show` also say what a queued item waits for; see [Why an item waits](#why-an-item-waits).
 
 `move` takes exactly one of `--before`, `--after`, `--top` and `--bottom`. The running item cannot move (`item_active`), and moving an item to where it is says `unchanged`. `--if-revision N` guards against someone else changing the queue: it fails with `stale_revision` unless the queue is at revision N. `list --json` gives the revision.
 
-`history list` shows finished items oldest first; `history show` prints one with its spec, and its next action is the `work-queue add` that queues it again. `history clear` takes exactly one of `--before DATE` and `--all`, asks first unless `--yes`, and under `--json`, `--no-input` or without a terminal fails with `confirmation_required` instead of asking.
+`history list` shows finished items oldest first; `history show` prints one with its spec, and its next action is the `work-queue add` that queues it again as `add` takes it now. That command leaves out `--target` when the workspace is no longer a member of the project or its directory is gone, and a `--needs` whose item is in neither the queue nor its history. A need of a task from a list names the task's retry when there is one. It has `--worktree` when the item can't run in a checkout that is there any more: a project item with no member left that may run it, or a `go` item where `go` can't run in place. Under `--json` its `why` says what differs from the item and why. There is no such command when a worktree can't help either. When the queue file can't be read and the command depends on it, the entry still shows, with a warning (`add_again_unavailable`) in place of the command. `history clear` takes exactly one of `--before DATE` and `--all`, asks first unless `--yes`, and under `--json`, `--no-input` or without a terminal fails with `confirmation_required` instead of asking.
 
 `graph [--name WS | --project [NAME]]` draws the queue in order, with a line under each item for each need. An item that others need and that has finished or is gone comes first, once, marked `✓` or `✗`. A queued item that waits for a need is `◆` `need_waiting`, or `need_failed` when the need ended without succeeding. A `merged` need says it must be on the default branch, with the short commit while it is not; `graph` does no git check, so a commit not recorded as met reads as not there yet. When the history can't be read, only the needs that depend on it show as `unknown`. `--json` gives `nodes` and `edges` (see [README.json.md](README.json.md#work-queue)).
 
@@ -425,7 +470,7 @@ Other ways to follow a queue:
 
 ### JSON output
 
-See [README.json.md](README.json.md#work-queue). Action verbs (`add`, `rm`, `move`, `cancel`, `enable`, `disable`, `resume`, `skip`, `advance`, `history clear`) print an action document; the reading verbs print a document with their payload under `queues`, `item`, `entries` or `entry`.
+See [README.json.md](README.json.md#work-queue). Action verbs (`add`, `rm`, `move`, `edit`, `hold`, `release`, `cancel`, `enable`, `disable`, `resume`, `skip`, `advance`, `history clear`) print an action document; the reading verbs print a document with their payload under `queues`, `item`, `entries` or `entry`.
 
 ## Examples
 
@@ -479,6 +524,9 @@ workspace work-queue resume
 
 # For a script: move an item only if nobody changed the queue since revision 12
 workspace work-queue move 3fa9 --bottom --if-revision 12 --json
+
+# Change the text and one input of an item that has not started
+workspace work-queue edit 3fa9 --prompt "Fix the login page" --input depth=deep
 
 # One line per workspace of the project
 workspace wq status --project

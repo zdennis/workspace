@@ -1489,6 +1489,25 @@ RSpec.describe Workspace::CLI do
       expect(JSON.parse(raw.string)["results"].first).to include("branch" => branch, "remote_branch" => remote)
     end
 
+    it "puts the ended queue items and a run left going in the JSON row, and the queue's warnings beside the notes sentence" do
+      own = {"workspace" => "myproject.worktree-x"}
+      queue = {items: [{"id" => "aaaa1111", "what" => "rpiv", "outcome" => "skipped", "reason" => "workspace_gone", "run_id" => "wr_1", "queue" => own}],
+               runs_going: [{"run_id" => "wr_1", "workspace" => "myproject.worktree-y", "id" => "aaaa1111", "queue" => own}], warnings: ["left one"]}
+      held = {"dir" => "/notes", "files" => 1}
+      kill_command = instance_double(Workspace::Commands::Kill, call: "myproject.worktree-x", dev_stopped: false, notes_inside_worktree: held, branch_result: nil,
+        remote_branch_result: nil, leftovers_result: {inbox: 0, asks: 0, warnings: [], queue: queue})
+      raw = StringIO.new
+      cli, = build_test_cli(kill_command: kill_command, output: Workspace::OutputGate.new(raw))
+
+      cli.run(["kill", "-f", "--name", "myproject.worktree-x", "--json"])
+
+      document = JSON.parse(raw.string)
+      expect(document["results"].first).to include("notes_inside_worktree" => held,
+        "queue_cancelled" => [{"id" => "aaaa1111", "outcome" => "skipped", "reason" => "workspace_gone", "run_id" => "wr_1", "queue" => own}],
+        "warnings" => [include("code" => "run_still_going")], "next_actions" => [{"action" => "workflow cancel", "args" => ["wr_1"], "needs" => []}])
+      expect(document["warnings"]).to eq([Workspace::Commands::Kill.notes_sentence(held), "left one"])
+    end
+
     it "reports an open pull request refusal as a JSON error with its code and retry" do
       kill_command = instance_double(Workspace::Commands::Kill)
       allow(kill_command).to receive(:call).and_raise(Workspace::Error.new("open", code: "open_pull_request",
@@ -10666,6 +10685,27 @@ RSpec.describe Workspace::CLI do
         expect(exit_status { cli.run(["prune", "--json", "--name", "a"]) }).to eq(1)
 
         expect(parse_one(raw)).to include("status" => "failed")
+      end
+
+      it "counts skipped_queued as it does skipped_unsaved, and exits 0 for it on a dry run" do
+        rows = [prune_row("a", "removed"), prune_row("b", "skipped_queued", error: "queued_work")]
+        [[rows, [], 3, "partial"], [rows.drop(1), [], 1, "failed"], [rows.drop(1), ["--dry-run"], 0, "dry_run"]].each do |given, flags, exit_code, status|
+          cli, raw, = action_cli(prune_command: double("prune", call_structured: given))
+
+          expect(exit_status { cli.run(["prune", "--json", *flags]) }).to eq(exit_code)
+
+          expect(parse_one(raw)).to include("status" => status, "summary" => include("skipped_queued" => 1))
+        end
+      end
+
+      it "puts what prune yields about a queue in warnings" do
+        prune = double("prune")
+        allow(prune).to receive(:call_structured).and_yield("the queue of app can't be read").and_return([prune_row("a", "removed")])
+        cli, raw, = action_cli(prune_command: prune)
+
+        expect(exit_status { cli.run(["prune", "--json"]) }).to eq(0)
+
+        expect(parse_one(raw)["warnings"]).to eq(["the queue of app can't be read"])
       end
 
       it "with --dry-run reports status dry_run and exit 0, and passes --force through" do

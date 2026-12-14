@@ -439,14 +439,15 @@ module Workspace
     # Never raises: a run whose file is malformed is reported, and the others are still ended.
     #
     # @param actor [String] who makes the change, one of {WorkflowRunChange::ACTORS}
-    # @return [Hash{String=>Array<String>}] "cancelled", the ids of the runs ended, and "failed", the ones that could not be
+    # @return [Hash{String=>Array<String>}] "cancelled", the ids of the runs ended, and "failed", the ones that could not
+    #   be; a run that ended by itself meanwhile is in neither
     def workspace_killed(workspace, actor:)
       result = {"cancelled" => [], "failed" => []}
       @store.going.select { |run| run.workspace == workspace }.each do |run|
         cancel(run.id, actor: actor, cause: "kill")
         result["cancelled"] << run.id
-      rescue
-        result["failed"] << run.id
+      rescue => e
+        result["failed"] << run.id unless e.is_a?(Workspace::Error) && e.code == "run_not_active"
       end
       result
     rescue

@@ -71,7 +71,7 @@ module Workspace
     # @return [Boolean]
     def self.timed?(snapshot)
       return false unless snapshot["enabled"] == true && !snapshot["paused"]
-      snapshot["items"].any? { |item| item["state"] == "queued" && (item["needs"] || []).any? { |need| !need["met_at"] } }
+      snapshot["items"].any? { |item| WorkQueueItem.startable?(item) && (item["needs"] || []).any? { |need| !need["met_at"] } }
     end
 
     # @param item [Hash] a pending item or a finished entry
@@ -113,6 +113,7 @@ module Workspace
       needs = merged ? "needs #{name} on the default branch" : "needs #{name} to succeed"
       case blocker["state"]
       when "queued", "starting", "active", "held" then "#{needs}; it is #{blocker["state"]}"
+      when "on_hold" then "#{needs}; it is on hold"
       when "not_merged" then "#{needs}; commit #{TerminalText.escape(blocker["commit"].to_s[0, 8])} is not there yet"
       when "no_commit"
         "#{needs}, but no commit was recorded for it, so that can't be checked; remove this item and add it again " \
@@ -207,6 +208,13 @@ module Workspace
       merged.select { |need| judge(need, on_base).met? }
     end
 
+    # @param need [Hash] a stored need
+    # @return [Hash, nil] what the need stands for now, met or not: the pending item, else the newest finished entry; nil
+    #   when nothing matches
+    def find(need)
+      pending(need) || finished(need)
+    end
+
     # @api private
     # @return [Array<Hash>] the pending items a queued item waits for
     def followed(item)
@@ -226,7 +234,7 @@ module Workspace
 
     def judge(need, on_base)
       item = pending(need)
-      return found(need, item, item["state"], WAITING) if item
+      return found(need, item, item["on_hold"] ? "on_hold" : item["state"], WAITING) if item
       entry = finished(need)
       return Need.new(need: need, id: need["item"], found: nil, state: "removed", verdict: FAILED, commit: nil) unless entry
       return found(need, entry, entry["outcome"], FAILED) unless entry["outcome"] == "succeeded"

@@ -217,6 +217,7 @@ require_relative "workspace/work_queue_worktree"
 require_relative "workspace/work_queue_rounds"
 require_relative "workspace/work_queue_advance"
 require_relative "workspace/work_queue_branch_check"
+require_relative "workspace/work_queue_member_rule"
 require_relative "workspace/work_queue_project_advance"
 require_relative "workspace/work_queue_desk"
 require_relative "workspace/work_queue_project_desk"
@@ -1064,7 +1065,14 @@ module Workspace
     work_queue_store_for = lambda do |workspace|
       WorkQueueStore.new(path: config.work_queue_path(workspace), history: work_queue_history_for.call(workspace), workspace: workspace, event_log: event_log)
     end
-    workspace_leftovers = WorkspaceLeftovers.new(inbox_for: workflow_inbox_for, ask_store_for: ask_store_for, queue_store_for: work_queue_store_for, event_log: event_log, error_output: error_output)
+    project_work_queue_store_for = lambda do |project|
+      WorkQueueStore.new(path: config.project_work_queue_path(project), history: WorkQueueHistory.new(path: config.project_work_queue_history_path(project)),
+        project: project, event_log: event_log)
+    end
+    leftovers_reconcile = nil # built below over the workflow status, which is built after this
+    workspace_leftovers = WorkspaceLeftovers.new(inbox_for: workflow_inbox_for, ask_store_for: ask_store_for, queue_store_for: work_queue_store_for,
+      project_queues: -> { config.project_work_queue_names.to_h { |project| [project, project_work_queue_store_for.call(project)] } },
+      reconcile: Deferred.new { leftovers_reconcile }, run_store: workflow_store, event_log: event_log, error_output: error_output)
     prune_command = Commands::Prune.new(state: state, project_config: project_config, project_settings: project_settings, git: git, stop_command: stop_command, daemon_stopper: agent_daemon_stopper, event_log: event_log, tmux: tmux, pull_requests: GhPullRequests.new(git: git), locks: name_migration, leftovers: workspace_leftovers, output: output, error_output: error_output, input: input)
     remove_command = Commands::Remove.new(project_config: project_config, project_settings: project_settings, state: state, tmux: tmux, git: git, file_backup: file_backup, locks: name_migration, output: output, input: input)
     claude_command = Commands::Claude.new(state: state, tmux: tmux, agent_labels: agent_labels, agent_commands: agent_commands, output: output, error_output: error_output)
@@ -1267,6 +1275,7 @@ module Workspace
       session_names: workflow_session_names, server_for: workflow_server_for)
     workflow_status = WorkflowStatus.new(store: workflow_store, panes: workflow_panes, snapshot_client: agent_snapshot_client, ask_store_for: ask_store_for,
       gate_note: workflow_gate_note, recovery_entry: workflow_recovery_entry, downtime: workflow_downtime, live_usage: workflow_live_usage)
+    leftovers_reconcile = WorkQueueReconcile.new(run_store: workflow_store, lock_holder: lock_holder, status: workflow_status)
     workflow_workspace_facts = WorkflowWorkspaceFacts.new(liveness: Liveness.new(tmux: tmux), project_config: project_config, config: config,
       agents: ProjectAgents.new(client: agent_snapshot_client))
     workflow_review_orphans = WorkflowReviewOrphans.new(tmux: tmux, store: workflow_store, panes: workflow_panes)
@@ -1675,23 +1684,20 @@ module Workspace
       workflow_project: workflow_project, catalog: workflow_catalog)
     work_queue_worktree = WorkQueueWorktree.new(git: git, start_ref: start_ref, workflow_start: workflow_start_command, go: go_command,
       protected_branch: protected_branch, launch_mode: launch_mode)
-    project_work_queue_store_for = lambda do |project|
-      WorkQueueStore.new(path: config.project_work_queue_path(project), history: WorkQueueHistory.new(path: config.project_work_queue_history_path(project)),
-        project: project, event_log: event_log)
-    end
     work_queue_look = WorkQueueLook.new(run_store: workflow_store, status: workflow_status, needs_me: workflow_needs_me,
       engine: workflow_engine, branch_check: WorkQueueBranchCheck.new(git: git, guard: workflow_guard), daemon_running: config.method(:agent_running?), default_stall: sweep_default_stall, downtime: workflow_downtime)
     work_queue_merged_check = WorkQueueMergedCheck.new(git: git)
     work_queue_advance = WorkQueueAdvance.new(store_factory: work_queue_store_for, run_store: workflow_store, starters: work_queue_starters.to_h,
       worktrees: work_queue_worktree, lock_holder: lock_holder, status: workflow_status, look: work_queue_look, branch_of: git.method(:head_name),
       merged_check: work_queue_merged_check)
+    work_queue_member_rule = WorkQueueMemberRule.new(git: git, protected_branch: protected_branch)
     work_queue_project_advance = WorkQueueProjectAdvance.new(store_factory: project_work_queue_store_for, run_store: workflow_store,
       starters: work_queue_starters.to_h, worktrees: work_queue_worktree, lock_holder: lock_holder, status: workflow_status, look: work_queue_look, catalog: project_catalog,
-      lock_namespace: lock_namespace, workflow_catalog: workflow_catalog, agent_running: config.method(:agent_running?),
+      member_rule: work_queue_member_rule, lock_namespace: lock_namespace, workflow_catalog: workflow_catalog, agent_running: config.method(:agent_running?),
       here: ->(member) { Commands::WorkflowStart::Here.new(workspace: member.workspace, path: member.path, caller_pane: nil) },
       branch_of: git.method(:head_name), merged_check: work_queue_merged_check)
     work_queue_command = Commands::WorkQueue.new(store_factory: work_queue_store_for, history_factory: work_queue_history_for, advance: work_queue_advance,
-      project_advance: work_queue_project_advance, project_store_factory: project_work_queue_store_for,
+      project_advance: work_queue_project_advance, project_store_factory: project_work_queue_store_for, member_rule: work_queue_member_rule,
       task_lists: WorkQueueTaskListSource.new(catalog: workflow_catalog, workflow_project: workflow_project, run_store: workflow_store, evidence: workflow_evidence),
       decisions: workflow_engine, run_store: workflow_store, checkout: workspace_checkout, go: go_command, status_scope: status_scope,
       agent_ensurer: ensure_agent_command, agent_running: config.method(:agent_running?), watch_loop: watch_loop, working_dir: working_dir, output: output, error_output: error_output, input: input)

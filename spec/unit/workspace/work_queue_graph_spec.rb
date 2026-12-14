@@ -50,6 +50,14 @@ RSpec.describe Workspace::WorkQueueGraph do
     expect(edge(g, "b2", "a1")).to include("state" => "succeeded", "met" => true)
   end
 
+  it "gives an item on hold the state on_hold and the waiting mark, whatever its needs say" do
+    held = item("b2", needs: [need("a1")]).merge("on_hold" => {"at" => "2026-12-14T00:00:00Z"})
+    g = graph([item("a1"), held, item("c3").merge("on_hold" => {"at" => "2026-12-14T00:00:00Z"})])
+
+    expect(g.nodes.map { |n| [n["id"], n["state"], n["mark"]] }).to eq([["a1", "queued", "·"], ["b2", "on_hold", "◆"], ["c3", "on_hold", "◆"]])
+    expect(g.lines.last).to include("◆ waiting")
+  end
+
   it "marks a removed need as a node of its own" do
     g = graph([item("b2", needs: [need("gone")])])
 

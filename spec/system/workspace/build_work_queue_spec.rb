@@ -30,11 +30,13 @@ RSpec.describe "Workspace.build_cli work queue wiring" do
       merged_check = instance_double(Workspace::WorkQueueMergedCheck)
       expect(Workspace::WorkQueueMergedCheck).to receive(:new).with(git: an_instance_of(Workspace::Git)).once.and_return(merged_check)
       expect(Workspace::WorkQueueAdvance).to receive(:new).with(hash_including(look: look, worktrees: worktrees, merged_check: merged_check)).and_return(instance_double(Workspace::WorkQueueAdvance))
+      member_rule = instance_double(Workspace::WorkQueueMemberRule)
+      expect(Workspace::WorkQueueMemberRule).to receive(:new).with(git: an_instance_of(Workspace::Git), protected_branch: an_instance_of(Workspace::ProtectedBranch)).once.and_return(member_rule)
       expect(Workspace::WorkQueueProjectAdvance).to receive(:new).with(
         store_factory: instance_of(Proc), run_store: an_instance_of(Workspace::WorkflowRunStore), starters: {}, worktrees: worktrees,
         lock_holder: an_instance_of(Workspace::LockHolder), status: an_instance_of(Workspace::WorkflowStatus),
         look: look,
-        catalog: an_instance_of(Workspace::ProjectCatalog), lock_namespace: an_instance_of(Workspace::LockNamespace),
+        catalog: an_instance_of(Workspace::ProjectCatalog), member_rule: member_rule, lock_namespace: an_instance_of(Workspace::LockNamespace),
         workflow_catalog: an_instance_of(Workspace::WorkflowCatalog), agent_running: an_instance_of(Method),
         here: instance_of(Proc), branch_of: an_instance_of(Method), merged_check: merged_check
       ).and_return(instance_double(Workspace::WorkQueueProjectAdvance, call: []))
@@ -48,14 +50,16 @@ RSpec.describe "Workspace.build_cli work queue wiring" do
     end
   end
 
-  it "gives the work-queue command the source of its task lists" do
+  it "gives the work-queue command the source of its task lists and the pass's member rule" do
     Dir.mktmpdir("workspace-wq-lists") do |home|
       source = instance_double(Workspace::WorkQueueTaskListSource)
       expect(Workspace::WorkQueueTaskListSource).to receive(:new).with(
         catalog: an_instance_of(Workspace::WorkflowCatalog), workflow_project: an_instance_of(Workspace::WorkflowProject),
         run_store: an_instance_of(Workspace::WorkflowRunStore), evidence: an_instance_of(Workspace::WorkflowEvidence)
       ).once.and_return(source)
-      expect(Workspace::Commands::WorkQueue).to receive(:new).with(hash_including(task_lists: source)).and_return(instance_double(Workspace::Commands::WorkQueue))
+      rule = instance_double(Workspace::WorkQueueMemberRule)
+      expect(Workspace::WorkQueueMemberRule).to receive(:new).once.and_return(rule)
+      expect(Workspace::Commands::WorkQueue).to receive(:new).with(hash_including(task_lists: source, member_rule: rule)).and_return(instance_double(Workspace::Commands::WorkQueue))
 
       Workspace.build_cli(output: StringIO.new, error_output: StringIO.new, input: StringIO.new, env: {"HOME" => home}, exit_handler: FakeExitHandler)
     end

@@ -1270,4 +1270,44 @@ RSpec.describe Workspace::WorkQueueAdvance do
       expect(actions(pass.first)).to eq([["work-queue enable", "--name", "api-w"]])
     end
   end
+
+  describe "an item on hold" do
+    it "is passed over for the next one, and runs in its old place once released" do
+      first, second, third = enabled_queue(3)
+      store.put_on_hold(first)
+      expect(pass.last).to include("outcome" => "started", "id" => second)
+      expect(item(first)).to include("state" => "queued")
+      store.transaction { |q| q.finish(second, outcome: "cancelled") }
+      run_store.archive("run-1")
+      store.release(first)
+      expect(pass.last).to include("outcome" => "started", "id" => first)
+      expect(item(third)["state"]).to eq("queued")
+    end
+
+    it "gives the row unchanged with the reason on_hold and the first id when every item is on hold" do
+      first, second = enabled_queue(2)
+      store.put_on_hold(first)
+      store.put_on_hold(second)
+      expect(pass).to eq([{"outcome" => "unchanged", "id" => first, "kind" => "workflow", "reason" => "on_hold", "run_id" => nil,
+                           "next_actions" => [Workspace::NextAction.build("work-queue release", first, "--name", "api-w")]}])
+      expect(started).to be_empty
+    end
+
+    it "does not pause a queue at its limit when every item is on hold" do
+      first = enabled_queue.first
+      store.put_on_hold(first)
+      store.transaction { |q| q.set_limits(max_runs: 1, max_tokens: nil) && q.count_run("run-x", started_at: nil) }
+      expect(pass.first).to include("reason" => "on_hold")
+      expect(store.snapshot["paused"]).to be_nil
+    end
+
+    it "makes a follower of it wait on it" do
+      first = enabled_queue.first
+      store.add(kind: "workflow", spec: {"workflow" => "rpiv"}, needs: [{"item" => first, "until" => "completed"}])
+      store.put_on_hold(first)
+      rows = pass
+      expect(rows.last).to include("outcome" => "unchanged", "reason" => "need_waiting")
+      expect(rows.last["blocked_by"].first).to include("item" => first, "state" => "on_hold")
+    end
+  end
 end

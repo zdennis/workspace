@@ -2211,6 +2211,10 @@ module Workspace
           "With --project the item goes to the project's own queue, which `work-queue advance --project` and a",
           "member's agent daemon deliver: a member workspace picks the item when it can take it. --target pins it",
           "to one member; no daemon is started, and a warning says when none of the member daemons answers.",
+          "Without --worktree such an item runs in a member's own checkout: only in a linked worktree on a branch of its own,",
+          "never the main checkout. When no member may ever run it, add refuses it (`branch_not_allowed`, or",
+          "`go_here_unavailable` for `go`): make a worktree workspace with `workspace start`, or give --worktree. When none can",
+          "take it just now, it is queued with a `no_queue_member` warning that says why.",
           "With --worktree the item runs in a new worktree workspace instead, made when the item starts, on a branch of its",
           "own (a --ref or go ARG that names a ticket, pull request or branch keeps that one's branch). A new branch starts",
           "from origin's default branch as it is then, or from --base. The worktree stays when the item ends, until",
@@ -2271,7 +2275,8 @@ module Workspace
           "shows when an item came from a task list (`work-queue add --from`). A footer says whether the",
           "queue is on, off or paused (and why) and whether the workspace's agent daemon is up; an off queue says",
           "how to turn it on, and an enabled one whose daemon is down gets a warning (`daemon_not_running`). --project",
-          "reads every workspace of a project and writes nothing. --watch redraws the table until Ctrl-C (exit 0); a",
+          "reads every workspace of a project and writes nothing, and warns (`no_queue_member`) about items of an enabled",
+          "project queue that no member can take until you act. --watch redraws the table until Ctrl-C (exit 0); a",
           "warning shows below the table, not on the error stream; it cannot be combined with --json."
         ],
         options: [NAME_OPT, WQ_PROJECT_OPT, WQ_WATCH_OPT, WQ_INTERVAL_OPT, JSON_OPT],
@@ -2283,24 +2288,26 @@ module Workspace
         ]
       },
       "show" => {
-        usage: ["work-queue show ITEM [--name WORKSPACE] [--json]"],
+        usage: ["work-queue show ITEM [--name WORKSPACE | --project [NAME]] [--json]"],
         summary: "Show one queued item in full",
         about: [WQ_ID, "It prints the item's spec, state, run and log path. A finished item is in `work-queue history show`."],
-        options: [NAME_OPT, JSON_OPT],
+        options: [NAME_OPT, WQ_PROJECT_OPT_ACTION, JSON_OPT],
         examples: [
           ["workspace work-queue show 3fa9", "one item by the start of its id"],
           ["workspace work-queue show 3fa9 --name api.worktree-x", "the same in another workspace"],
+          ["workspace work-queue show 3fa9 --project api", "one item of the project's own queue"],
           ["workspace work-queue show 3fa9 --json", "one JSON document, with next actions"]
         ]
       },
       "active" => {
-        usage: ["work-queue active [--name WORKSPACE] [--watch [--interval SECONDS]] [--json]"],
+        usage: ["work-queue active [--name WORKSPACE | --project [NAME]] [--watch [--interval SECONDS]] [--json]"],
         summary: "Show the item that is running and what it waits on",
         about: ["Says `Nothing is active` when no item is starting, active or held. A held item waits on a person; its next actions say how to approve or skip.", "--watch redraws it until Ctrl-C (exit 0); it cannot be combined with --json."],
-        options: [NAME_OPT, WQ_WATCH_OPT, WQ_INTERVAL_OPT, JSON_OPT],
+        options: [NAME_OPT, WQ_PROJECT_OPT_ACTION, WQ_WATCH_OPT, WQ_INTERVAL_OPT, JSON_OPT],
         examples: [
           ["workspace work-queue active", "which item the queue is on, and what it waits for"],
           ["workspace work-queue active --name api.worktree-x", "the same for another workspace"],
+          ["workspace work-queue active --project api", "the same for the project's own queue"],
           ["workspace work-queue active --watch", "follow the running item until Ctrl-C"],
           ["workspace work-queue active --json", "one JSON document, for a script"]
         ]
@@ -2318,7 +2325,7 @@ module Workspace
           "--json gives `nodes` (id, title, state, mark) and `edges` (from, to, until, state, met, commit): `from` is the",
           "item that waits. A history that can't be read makes the needs that depend on it `unknown`."
         ],
-        options: [NAME_OPT, WQ_PROJECT_OPT, JSON_OPT],
+        options: [NAME_OPT, WQ_PROJECT_OPT_ACTION, JSON_OPT],
         examples: [
           ["workspace work-queue graph", "the items of this workspace's queue and their needs"],
           ["workspace work-queue graph --project", "the project's own queue"],
@@ -2338,10 +2345,10 @@ module Workspace
         ]
       },
       "move" => {
-        usage: ["work-queue move ITEM (--before ID | --after ID | --top | --bottom) [--if-revision N] [--name WORKSPACE] [--json]"],
+        usage: ["work-queue move ITEM (--before ID | --after ID | --top | --bottom) [--if-revision N] [--name WORKSPACE | --project [NAME]] [--json]"],
         summary: "Move a queued item",
         about: [WQ_ID, "Give exactly one of --before, --after, --top and --bottom. The running item can't move. Moving an item to where it is says `unchanged`."],
-        options: [NAME_OPT,
+        options: [NAME_OPT, WQ_PROJECT_OPT_ACTION,
           ["--before ID", "Put the item before this item"],
           ["--after ID", "Put the item after this item"],
           ["--top", "Put the item first among the queued ones"],
@@ -2351,21 +2358,76 @@ module Workspace
         examples: [
           ["workspace work-queue move 3fa9 --top", "run this one next"],
           ["workspace work-queue move 3fa9 --after b71c", "place it behind another item"],
+          ["workspace work-queue move 3fa9 --top --project api", "run this one next from the project's own queue"],
           ["workspace work-queue move 3fa9 --bottom --if-revision 12", "only if nobody changed the queue since you read revision 12"]
         ]
       },
+      "edit" => {
+        usage: ["work-queue edit ITEM [--prompt TEXT] [--input K=V]... [--on-fail MODE] [--if-revision N] [--name WORKSPACE | --project [NAME]] [--json]"],
+        summary: "Change a queued item before it starts",
+        about: [WQ_ID,
+          "Give at least one of --prompt, --input and --on-fail. --input sets one input and leaves the others as they are.",
+          "--prompt is a `workflow` item's prompt, and the text of a `go` item added as text (with --text, or a sentence);",
+          "the new text of a `go` item must be a sentence too. A `go` item whose argument is a single word",
+          "(a ticket, pull request or branch) can't take --prompt (`item_not_editable`): remove it and add it again. The same for a `go` item whose start was",
+          "interrupted after it chose a checkout; its --input and --on-fail still change. A `go` item added with --worktree and no --text",
+          "reads its sentence when it starts, so a ticket or pull request named in the new sentence decides its branch, and one no longer named does not.",
+          "An item with a `task` input runs that, not its prompt; change it with --input task=TEXT (--prompt alone warns, `task_input_kept`).",
+          "An item on hold stays on hold; its id, place, needs and source stay. An item from a task list keeps its source, so",
+          "`add --from --retry-failed` later queues the list's text, not the edit. A running, starting or held item can't be edited;",
+          "an edit that changes nothing says `unchanged`."],
+        options: [NAME_OPT, WQ_PROJECT_OPT_ACTION,
+          ["--prompt TEXT", "The new task text (not blank)"],
+          ["--input K=V", "Set one workflow input (repeatable)"],
+          ["--on-fail MODE", "stop or continue"],
+          ["--if-revision N", "Refuse with stale_revision unless the queue's revision is N"],
+          JSON_OPT],
+        examples: [
+          ["workspace work-queue edit 3fa9 --prompt \"Fix the login page\"", "change the text before the item starts"],
+          ["workspace work-queue edit 3fa9 --input depth=deep --on-fail continue", "change an input and what a failure does"],
+          ["workspace work-queue edit 3fa9 --prompt \"Fix it\" --project api", "edit an item of the project's own queue"],
+          ["workspace work-queue edit 3fa9 --input depth=deep --if-revision 12", "only if nobody changed the queue since you read revision 12"]
+        ]
+      },
+      "hold" => {
+        usage: ["work-queue hold ITEM [--name WORKSPACE | --project [NAME]] [--json]"],
+        summary: "Put a queued item on hold",
+        about: [WQ_ID,
+          "A pass passes over an item on hold and starts the next one that can run. The item keeps its place and",
+          "its state stays `queued`; `work-queue list` and `show` print its state as `on_hold`. An item that needs it waits.",
+          "The running item can't be put on hold. Holding an item that is on hold says `unchanged`; `work-queue release` lifts it."],
+        options: [NAME_OPT, WQ_PROJECT_OPT_ACTION, JSON_OPT],
+        examples: [
+          ["workspace work-queue hold 3fa9", "let the queue go on without this item"],
+          ["workspace work-queue hold 3fa9 --project api", "the same for an item of the project's own queue"],
+          ["workspace work-queue hold 3fa9 --json", "for a script: one row with the outcome `on_hold` or `unchanged`"]
+        ]
+      },
+      "release" => {
+        usage: ["work-queue release ITEM [--name WORKSPACE | --project [NAME]] [--json]"],
+        summary: "Take a queued item off hold",
+        about: [WQ_ID,
+          "The item runs in the place it kept, once its turn comes. Releasing an item that is not on hold says `unchanged`."],
+        options: [NAME_OPT, WQ_PROJECT_OPT_ACTION, JSON_OPT],
+        examples: [
+          ["workspace work-queue release 3fa9", "let this item run in its old place"],
+          ["workspace work-queue release 3fa9 --project api", "the same for an item of the project's own queue"],
+          ["workspace work-queue release 3fa9 --json", "for a script: one row with the outcome `released` or `unchanged`"]
+        ]
+      },
       "cancel" => {
-        usage: ["work-queue cancel [ITEM] [--and-continue] [--name WORKSPACE] [--json]"],
+        usage: ["work-queue cancel [ITEM] [--and-continue] [--name WORKSPACE | --project [NAME]] [--json]"],
         summary: "Cancel the running item and pause the queue",
         about: [
           "With no ITEM it is the item that is starting, active or held. Its workflow run is cancelled and the item",
           "goes to history as `cancelled`; the queue pauses until `work-queue resume`. With --and-continue it does not",
           "pause, and one pass starts the next item. A queued item is removed with `work-queue rm`."
         ],
-        options: [NAME_OPT, ["--and-continue", "Go on to the next item instead of pausing the queue"], JSON_OPT],
+        options: [NAME_OPT, WQ_PROJECT_OPT_ACTION, ["--and-continue", "Go on to the next item instead of pausing the queue"], JSON_OPT],
         examples: [
           ["workspace work-queue cancel", "stop the running item and hold the queue"],
           ["workspace work-queue cancel --and-continue", "stop it and start the next one"],
+          ["workspace work-queue cancel --project api --and-continue", "the same for the project's own queue; one project pass starts the next item"],
           ["workspace work-queue cancel 3fa9 --json", "for a script: the cancelled item's row"]
         ]
       },
@@ -2434,17 +2496,20 @@ module Workspace
         ]
       },
       "skip" => {
-        usage: ["work-queue skip [ITEM] [--name WORKSPACE] [--json]"],
+        usage: ["work-queue skip [ITEM] [--name WORKSPACE | --project [NAME]] [--json]"],
         summary: "Skip the held item and clear the pause",
         about: [
           "The held item goes to history as `skipped` and the queue resumes; its workflow run is left alone, and a warning",
           "says so when it still goes (`workspace workflow cancel RUN` ends it). A run in the queue's own workspace blocks",
-          "the next start until it ends; one in the item's own worktree (`work-queue add --worktree`) does not."
+          "the next start until it ends; one in the item's own worktree (`work-queue add --worktree`) does not. On a",
+          "project's own queue (--project) a run that still goes keeps its workspace busy until it ends; another",
+          "member may take the next item."
         ],
-        options: [NAME_OPT, JSON_OPT],
+        options: [NAME_OPT, WQ_PROJECT_OPT_ACTION, JSON_OPT],
         examples: [
           ["workspace work-queue skip", "give up on the held item and move on"],
           ["workspace work-queue skip 3fa9", "name the item"],
+          ["workspace work-queue skip 3fa9 --project api", "the same for an item of the project's own queue"],
           ["workspace work-queue skip --json", "for a script: the row has the run id and a next action"]
         ]
       },
@@ -2460,7 +2525,8 @@ module Workspace
           "is printed as a sentence; the exit code is 1 when the pass hit a failure (a start that failed, a lost claim, an",
           "interrupted, failed or cancelled run), 3 when only some rows did, and 0 when an item is just held.",
           "With --project the pass runs the project's own queue instead of a member's: a claimed item starts in the first",
-          "member workspace that can take it — no going run, no lock its workflow needs, a daemon that answers."
+          "member workspace that can take it — no going run, no lock its workflow needs, a daemon that answers. An item",
+          "without --worktree starts only in a linked worktree on a branch of its own, never in the main checkout."
         ],
         options: [NAME_OPT,
           ["--project [NAME]", "The project's own queue (NAME, a member workspace or a path; bare: the project of the current workspace)"],
@@ -2477,7 +2543,9 @@ module Workspace
         summary: "Show one line per queue: on or off, pause, active item",
         about: [
           "The line says on, off or paused (and why), the active item, how many are queued and whether the agent",
-          "daemon is up; an enabled queue whose daemon is down gets a warning (`daemon_not_running`).",
+          "daemon is up; an enabled queue whose daemon is down gets a warning (`daemon_not_running`). With --project,",
+          "items of an enabled project queue that no member can take until you act get one too (`no_queue_member`), with the",
+          "reason for each member.",
           "A queue with limits gets a line below it with when the count started and what its runs have used, such as",
           "`2 of 5 runs, 300000 of 900000 tokens`; `at least` and a count of attempts mean some attempts",
           "recorded no tokens, so the real figure may be higher. The figures are read from the runs each time.",
@@ -3313,8 +3381,14 @@ module Workspace
           "Every worktree is checked before anything is removed. If any has unsaved work (uncommitted",
           "changes to tracked files or unpushed commits), can't be checked, has a checkout that is gone,",
           "or is running the dev environment, nothing is removed and each problem is listed. --force",
-          "overrides only a gone checkout or a failed check; unsaved work needs --discard-unsaved. A",
-          "running dev environment is never overridden: run 'workspace dev down' first.",
+          "overrides only a gone checkout, a failed check or work queue items; unsaved work needs",
+          "--discard-unsaved. A running dev environment is never overridden: run 'workspace dev down' first.",
+          "",
+          "It refuses too while a worktree's work queue holds items that would never start, while a",
+          "project's queue holds one pinned to it, or while the run of a current item is going in another",
+          "workspace, a worktree this command removes included (queued_work). --force ends the items:",
+          "queued ones are cancelled, and a run going elsewhere goes on, its item recorded as skipped. An",
+          "item being started right now is never overridden (item_starting); retry once its start has landed.",
           "",
           "It asks first. --force does not skip the prompt; --yes does. Without a terminal, or with --json, pass --yes",
           "(or --dry-run). If you run this from one of the worktrees, it is removed last.",
@@ -3324,7 +3398,7 @@ module Workspace
         ],
         options: [["--dry-run", "Run the checks and show what would be removed; remove nothing"],
           ["--yes", "Don't ask for confirmation (every check still runs)"],
-          ["--force", "Let worktrees whose checkout is gone or that git can't check past preflight (kill still re-checks for unsaved work, so an unknown one can fail)"],
+          ["--force", "Let worktrees whose checkout is gone or that git can't check past preflight (kill still re-checks for unsaved work, so an unknown one can fail), and end the worktrees' work queue items"],
           ["--discard-unsaved", "Also remove worktrees that have unsaved work, losing it"],
           ["--timeout DURATION", "Time all the unsaved-work checks may take together, e.g. 10 or 30s (default 5s); a worktree not checked in time can't be checked"],
           ["--json", "Print one schema-versioned result object (see docs/README.projects.md); needs --yes or --dry-run"]],
@@ -3332,7 +3406,7 @@ module Workspace
           ["workspace projects kill app", "once the work has landed: remove every worktree workspace of app, sessions and worktrees included, after one confirmation; the main checkout stays"],
           ["workspace projects kill app --dry-run", "run every check and show what would be removed or what refuses, removing nothing"],
           ["workspace projects kill app --yes --json", "for a script or without a terminal: no prompt, one result object"],
-          ["workspace projects kill ~/src/app --force --yes", "also remove worktrees whose checkout is gone or that git could not check; unsaved work still refuses"],
+          ["workspace projects kill ~/src/app --force --yes", "also remove worktrees whose checkout is gone or that git could not check, and end their work queue items; unsaved work still refuses"],
           ["workspace projects kill app --discard-unsaved --yes", "remove worktrees that have unsaved work too, losing their uncommitted changes and unpushed commits"]
         ]
       }
