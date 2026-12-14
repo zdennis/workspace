@@ -368,22 +368,24 @@ module Workspace
       end
 
       # Removes each candidate that nothing stands in the way of. The runs left going are named once all are done, also
-      # when one raised: only then is it known which of their workspaces this command removed.
+      # when one raised, be it in a late step of its own: only then is it known which of their workspaces this command
+      # removed.
       #
       # @yieldparam project [String]
       # @yieldparam result [Hash] what {#try_remove} gave for it
       # @return [Hash{String => Hash}] the results by project
       def remove_all(candidates, force:)
         results = {}
+        # The runs left going by each candidate whose worktree is gone, also by one that has no result.
+        going = {}
         candidates.each do |candidate|
-          results[candidate[:project]] = try_remove(candidate, force: force)
+          results[candidate[:project]] = try_remove(candidate, going, force: force)
           yield candidate[:project], results[candidate[:project]] if block_given?
         end
         results
       ensure
-        removed = with_outcome(results, "removed")
-        results.each do |project, result|
-          print_for(project, Kill.queue_lines({items: [], runs_going: result[:ended][:runs_going], warnings: []}, gone: removed)) if result[:ended]
+        going.each do |project, runs|
+          print_for(project, Kill.queue_lines({items: [], runs_going: runs, warnings: []}, gone: going.keys))
         end
       end
 
@@ -398,13 +400,14 @@ module Workspace
       # agent daemon does not start one in a checkout that is gone.
       #
       # @param candidate [Hash] a candidate hash from detect_candidates
+      # @param going [Hash{String => Array}] where {#end_queue_items} leaves the project's runs left going
       # @param force [Boolean] remove even if the worktree has unsaved work or the
       #   project has work queue items, unless one is being started right now
       # @return [Hash] :outcome ("removed", "skipped_unsaved", "skipped_queued" or
       #   "failed"); for a skip also :error (a code), :message and :row, what work
       #   queue items add to a structured row; for a removal :ended, what
       #   {WorkspaceLeftovers#cancel_queued} gave; and :warnings about queues
-      def try_remove(candidate, force:)
+      def try_remove(candidate, going, force:)
         path = candidate[:worktree_path]
         project = candidate[:project]
         found = queued_work(project)
@@ -421,7 +424,7 @@ module Workspace
           end
         end
 
-        ended = end_queue_items(project)
+        ended = end_queue_items(project, going)
         session_name = @tmux&.session_name_for(project)
         socket = @tmux&.socket_arguments(project)
         remove_config(project)
@@ -439,9 +442,10 @@ module Workspace
       end
 
       # Also without `force`: an item whose run has ended, and one added while git removed the worktree.
-      def end_queue_items(project)
+      def end_queue_items(project, going)
         return unless @leftovers
         ended = @leftovers.cancel_queued(project, ends_runs: false)
+        going[project] = ended[:runs_going]
         print_for(project, Kill.queue_lines(ended.merge(runs_going: [])))
         ended
       end

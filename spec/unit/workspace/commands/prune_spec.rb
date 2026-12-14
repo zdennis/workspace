@@ -1120,6 +1120,16 @@ RSpec.describe Workspace::Commands::Prune do
       expect(output.string).to include("End it with: workspace workflow cancel wr_1")
     end
 
+    it "names the run left going by the candidate whose own later step raises, in a workspace that is gone" do
+      ended[:items] = [{"id" => "aaaa1111", "what" => "rpiv", "outcome" => "skipped", "reason" => "workspace_gone", "run_id" => "wr_1", "queue" => own}]
+      ended[:runs_going] = [{"run_id" => "wr_1", "workspace" => "wt-a", "id" => "aaaa1111", "queue" => own}]
+      allow(project_settings).to receive(:remove).with("wt-a").and_raise(Errno::EACCES)
+
+      expect { command.call_structured(force: true) }.to raise_error(Errno::EACCES)
+      expect(output.string).to include("  wt-a: Warning: Run wr_1 of work queue item aaaa1111 was going in 'wt-a', which is now removed; the run was not ended. " \
+        "End it with: workspace workflow cancel wr_1\n")
+    end
+
     it "leaves the queue alone when git refuses to remove the worktree" do
       found["wt-a"][:items] = [queued("aaaa1111")]
       allow(git).to receive(:remove_worktree).with(root_a, force: true).and_raise(Workspace::Error, "locked")
