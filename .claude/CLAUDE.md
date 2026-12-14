@@ -412,6 +412,7 @@ New per-file detail goes there, never here.
 - `lib/workspace/doctor.rb` — Dependency and health checking, with `--fix` repairs.
 - `lib/workspace/project_config.rb` — Tmuxinator config generation and rendering.
 - `lib/workspace/project_catalog.rb` — Groups workspaces into projects (main checkout plus worktrees); backs `projects`.
+- `lib/workspace/worktree_names.rb` — Maps every known worktree directory to the workspace names it could carry.
 - `lib/workspace/project_groups.rb` — Groups of repositories stored as hand-editable files.
 - `lib/workspace/osascript_runner.rb` — Runs one AppleScript through `osascript` with a 5s limit.
 - `lib/workspace/ui_app_probe.rb` — The read-only macOS question behind `ui status`: which app takes `workspace-ui://` links.
