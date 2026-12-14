@@ -259,6 +259,7 @@ New per-file detail goes there, never here.
 - `lib/workspace/cli/project.rb` — `CLI::Project`, the `project` verb family parser: `project defaults [install|export]` and the flags each takes.
 - `lib/workspace/commands/ai.rb` — The `ai` verbs: `list`/`status` rows over the daemon's snapshot (raw-tmux agents included, not restartable) and `restart` through the daemon.
 - `lib/workspace/commands/ai_monitor.rb` — `ai monitor`: binds the calling pane to the `ai-monitor` pack and execs the default agent on it.
+- `lib/workspace/cli/bundle.rb` — `CLI::Bundle`, the `bundle` verb family parser.
 - `lib/workspace/cli/session_event_wiring.rb` — `CLI::SessionEventWiring.build`, the one construction of `Commands::SessionEvent` and its guards.
 - `lib/workspace/cli/session_event_entry.rb` — The fast `session-event` path `bin/workspace` takes before loading `lib/workspace`.
 - `lib/workspace/cli/hook_deadline.rb` — `CLI::HookDeadline`, the thread that ends a `session-event` process with exit 0 when its run takes too long.
@@ -314,6 +315,7 @@ New per-file detail goes there, never here.
 - `lib/workspace/bundle_installer.rb` — Installs a bundle under the install lock: plan, command gate, then library, snapshot and settings.
 - `lib/workspace/bundle_status.rb` — Compares each recorded bundle with the disk, offline: what is missing, changed or unreadable.
 - `lib/workspace/bundle_remover.rb` — Takes an installed bundle back out: settings, snapshot, library entries, then its record.
+- `lib/workspace/commands/bundle.rb` — The `bundle` verbs: `install`, its text, and the commands a refusal prints.
 
 ### Locks, plan, spine, inbox (`docs/architecture/locks-plan-spine-inbox.md`)
 
@@ -619,7 +621,7 @@ New per-file detail goes there, never here.
 
 ## Subcommands
 
-init, doctor, launch, start, add, stop, kill, finish, relaunch, restore, focus, list, status, whereis, shell-init, agent, daemon, pipeline, sessions, review, snapshot, session-event, lock, dev, parent, notes, plan, ticket, skills, spine, pr, rebase, push, promote, go, projects, project, ask, inbox, capabilities, ui, binding, library, instructions, workflow, step, rename, template, fan-out
+init, doctor, launch, start, add, stop, kill, finish, relaunch, restore, focus, list, status, whereis, shell-init, agent, daemon, pipeline, sessions, review, snapshot, session-event, lock, dev, parent, notes, plan, ticket, skills, spine, pr, rebase, push, promote, go, projects, project, ask, inbox, capabilities, ui, binding, library, bundle, instructions, workflow, step, rename, template, fan-out
 
 ## Adding a Subcommand
 

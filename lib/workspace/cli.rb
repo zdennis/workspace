@@ -16,7 +16,7 @@ module Workspace
     SUBCOMMANDS = %w[
       init doctor launch start stop add add-project kill rename finish relaunch restore
       focus deactivate reactivate tile resize capture fan-out agent agentd lock dev parent notes plan ticket skills spine journey goal pr rebase push promote projects project go
-      template capabilities daemon sessions review snapshot ask inbox hooks session-event agent-run handoff pipeline run library lib instructions workflow step work-queue wq
+      template capabilities daemon sessions review snapshot ask inbox hooks session-event agent-run handoff pipeline run library lib bundle instructions workflow step work-queue wq
       ai
       run-and-report report-run-status layout config tmux statusline current
       list-projects list status repair cleanup prune set-command event-log events digest next work cockpit
@@ -25,7 +25,7 @@ module Workspace
 
     # The verbs a family parser takes, each to the key of its object in +families:+. {#run} hands
     # such a verb, its arguments and the run's {Invocation} to that family before its own case.
-    ROUTES = {"workflow" => :workflow, "step" => :workflow, "agent" => :agent, "agentd" => :agent, "daemon" => :agent, "sessions" => :agent, "review" => :agent, "agent-run" => :agent_run, "handoff" => :agent_run, "ai" => :ai, "pipeline" => :pipeline, "plan" => :plan_spine, "spine" => :plan_spine, "journey" => :plan_spine, "goal" => :plan_spine, "template" => :template, "project" => :project, "work-queue" => :work_queue, "wq" => :work_queue}.freeze
+    ROUTES = {"workflow" => :workflow, "step" => :workflow, "agent" => :agent, "agentd" => :agent, "daemon" => :agent, "sessions" => :agent, "review" => :agent, "agent-run" => :agent_run, "handoff" => :agent_run, "ai" => :ai, "pipeline" => :pipeline, "plan" => :plan_spine, "spine" => :plan_spine, "journey" => :plan_spine, "goal" => :plan_spine, "template" => :template, "project" => :project, "bundle" => :bundle, "work-queue" => :work_queue, "wq" => :work_queue}.freeze
 
     # @param workspace_name [Workspace::WorkspaceName, nil] settles a given workspace name to its on-disk spelling (nil leaves names as given)
     # @param config [Workspace::Config] configuration for path lookups
@@ -565,6 +565,7 @@ module Workspace
           alfred          Manage the Alfred workflow for workspace focus
           ask             Record a question an unattended agent hit, with its default (this workspace's, or ask [WS])
           binding         Bind a pane to a workflow run, a PR review or a play, so it survives /clear and compaction
+          bundle          Install a directory of workflows, library entries and project settings as a whole, from a path or GitHub
           capabilities    Print what this CLI supports, as feature revisions (for scripts and the UI)
           capture         Print a tmux pane's scrollback buffer to stdout
           cleanup         Detect and remove zombie sessions from state (--dry-run reports only)

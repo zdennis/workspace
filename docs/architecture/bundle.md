@@ -81,6 +81,10 @@ A bundle is one directory of workflow definitions, library entries and project d
   - The answer has `id`, `version`, `source`, `ref`, `commit`, `outcome` (`installed`, `updated` or `unchanged`), `dry_run`, `workflows` and `steps` (`name`, `outcome`), `library` (`ref`, `outcome`), `projects` (`project`, `path`, and `settings` with `key`, `outcome`, `old`, `new` and `wanted`), `skipped_projects`, `commands`, `warnings` and `backups`. The planner's warnings are joined by a `bundle_setting_kept` for each setting whose other value stays.
   - A settings file or library entry that changed after the plan was made stops the install, as does a file that can't be written (`bundle_install_failed`). That error and `bundle_settings_changed` list the backups made until then in `details.backups`. The record still says `installing` then, and the same install, run again, plans from what is there and finishes.
   - Even a refused install or a dry run leaves `.bundles/install.lock` behind, and nothing else.
+- `lib/workspace/commands/bundle.rb` — `Commands::Bundle.new(installer:, output:, error_output:)`, the `bundle` verbs. `#install(source, working_dir:, yes:, dry_run:, json:)` calls `BundleInstaller#install` and answers its Hash. With `json: true` it prints nothing, since the document has it all.
+  - The text has a line for each part and setting that changed, then the commands, the backups, and the dry run note. A setting that is kept for the person's value is only in its warning. Warnings go to `error_output`.
+  - A refusal's commands and an error's backups go to `error_output`, before the error the CLI prints there. The error itself is raised again.
+  - Everything from the bundle goes through `TerminalText`. Each line of a command is printed after `    | `, so no line of one can pass for the place of another.
 
 ## On disk
 

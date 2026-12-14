@@ -4804,12 +4804,45 @@ module Workspace
       }
     }.freeze
 
+    BUNDLE_YES_OPT = ["--yes", "Accept the new and changed commands of the bundle"].freeze
+    BUNDLE_DRY_RUN_OPT = ["--dry-run", "Say what would happen; install nothing"].freeze
+
+    BUNDLE = {
+      "install" => {
+        usage: ["bundle install SOURCE [--yes] [--dry-run] [--json]"],
+        summary: "Install a bundle, or bring an installed one up to date",
+        about: [
+          "SOURCE is a local directory (it starts with /, ~/, ./ or ../), owner/repo/path, or a GitHub address with a branch,",
+          "tag or commit: https://github.com/OWNER/REPO/tree/REF/PATH. Every file is read at one commit. A bundle at the root",
+          "of a repository is refused: it needs a path.",
+          "",
+          "A bundle holds a bundle.yml and one or more of workflows/, library/ and project-defaults/project.yml. Everything is",
+          "checked before anything is installed, and one fault refuses the whole bundle. A bundle with settings must be",
+          "installed inside the project's checkout. A setting the project has already keeps its value, with a warning.",
+          "",
+          "It prints every command workspace would run that is new or changed since the last install. Without --yes it then",
+          "stops, installs nothing and exits 1 (confirmation_required). It never asks. So a first install needs --yes when the",
+          "bundle has any command. Skills, agents and plays are text you trust: they can tell an agent to run things, and they",
+          "are not in that list.",
+          "",
+          "Hooks, permission rules and links are always refused (bundle_forbidden). See docs/README.bundle.md."
+        ],
+        options: [BUNDLE_YES_OPT, BUNDLE_DRY_RUN_OPT, JSON_OPT],
+        examples: [
+          ["workspace bundle install acme/bundles/team --dry-run", "read what a bundle would install and every command it holds, and install nothing"],
+          ["workspace bundle install https://github.com/acme/bundles/tree/v1.2.0/team --yes", "install the version you read, and accept its commands"],
+          ["workspace bundle install ./team-bundle", "install a bundle you are writing; stops when a command is new or changed"],
+          ["workspace bundle install acme/bundles/team --json", "for a script: a refusal lists the new and changed commands in details.commands"]
+        ]
+      }
+    }.freeze
+
     # The tables by command; the specs and the routing tests read them.
     COMMANDS = {
       "plan" => PLAN, "daemon" => DAEMON, "workflow" => WORKFLOW, "library" => LIBRARY, "spine" => SPINE,
       "binding" => BINDING, "step" => STEP, "review" => REVIEW, "pr" => PR, "ticket" => TICKET, "goal" => GOAL, "template" => TEMPLATE, "work-queue" => WORK_QUEUE,
       "notes" => NOTES, "instructions" => INSTRUCTIONS, "ui" => UI, "event-log" => EVENT_LOG, "projects" => PROJECTS,
-      "projects group" => GROUPS, "project" => PROJECT, "config" => CONFIG, "layout" => LAYOUT, "ask" => ASK, "inbox" => INBOX,
+      "projects group" => GROUPS, "project" => PROJECT, "bundle" => BUNDLE, "config" => CONFIG, "layout" => LAYOUT, "ask" => ASK, "inbox" => INBOX,
       "agent-run" => AGENT_RUN, "handoff" => HANDOFF, "ai" => AI, "lock" => LOCK, "dev" => DEV, "pipeline" => PIPELINE,
       "skills" => SKILLS
     }.freeze

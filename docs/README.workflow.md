@@ -437,7 +437,7 @@ A definition is a YAML file named for its id. These places are searched, in this
 1. The project's own, `~/.config/workspace/projects/NAME/workflows/<id>.yml`, for the project the command works for.
 2. The user's, `~/.config/workspace/workflows/<id>.yml`.
 3. The directories listed in the `workflows.sources` config key, in list order (see [Installing from sources](#installing-from-sources)).
-4. The workflows of each installed bundle, as the layer `bundle:ID`, in the order of the bundle ids.
+4. The workflows of each installed [bundle](README.bundle.md), as the layer `bundle:ID`, in the order of the bundle ids.
 5. The presets that ship with workspace.
 
 So copying a preset into either directory and editing it replaces it, for that project or for every project. Each row of `workflow show` and each `show ID` says which place the definition came from (`project`, `global`, `source:N`, `bundle:ID` or `builtin`).

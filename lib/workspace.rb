@@ -494,6 +494,7 @@ require_relative "workspace/commands/spine_start"
 require_relative "workspace/commands/projects"
 require_relative "workspace/commands/groups"
 require_relative "workspace/commands/project_defaults"
+require_relative "workspace/commands/bundle"
 require_relative "workspace/commands/review"
 require_relative "workspace/agent_resume_command"
 require_relative "workspace/commands/restore"
@@ -557,6 +558,7 @@ require_relative "workspace/cli/plan_spine"
 require_relative "workspace/cli/work_queue"
 require_relative "workspace/cli/template"
 require_relative "workspace/cli/project"
+require_relative "workspace/cli/bundle"
 require_relative "workspace/cli/session_event_wiring"
 require_relative "workspace/cli/session_event_entry"
 require_relative "workspace/cli/hook_deadline"
@@ -953,12 +955,13 @@ module Workspace
   # @param task_store [Workspace::TaskStore, nil] the task store `start`, `finish`, `kill` and `rename` share; nil builds the one over the state directory
   # @param skill_source [Workspace::SkillSource, nil] where skill links and the sweep schedule's program come from; nil builds one over the installation directory
   # @param library_source_runner [#call, nil] runs the `gh` calls of the REF-less `library install`, as +workflow_source_runner+ does; nil runs the real one
+  # @param bundle_source_runner [#call, nil] runs the `gh` calls of `bundle install`, as +workflow_source_runner+ does; nil runs the real one
   # @param workflow_source_runner [#call, nil] runs the `gh` calls of `workflow install`: `(argv, chdir:, timeout:)` answering `[stdout, stderr, success]`; nil runs the real one
   # @param osascript [#call, nil] runs the AppleScript `ITerm` and `WindowManager` send: `(script)` answering an `OsascriptRunner::Result`; nil runs the real `osascript`
   # @param ui_osascript [#call, nil] runs the JXA script of `ui status`, the same way; nil runs the real `osascript -l JavaScript`
   # @param detacher [Workspace::DetachedSpawn, nil] starts the background run of a `relaunch` that includes the caller's own workspace; nil builds the real one
   # @return [Workspace::CLI] a fully-wired CLI instance
-  def self.build_cli(output: $stdout, error_output: $stderr, input: $stdin, env: ENV, logger: nil, launchctl: nil, exit_handler: nil, editor_launcher: nil, tmux: nil, task_store: nil, skill_source: nil, workflow_source_runner: nil, library_source_runner: nil, osascript: nil, ui_osascript: nil, sleeper: nil, detacher: nil)
+  def self.build_cli(output: $stdout, error_output: $stderr, input: $stdin, env: ENV, logger: nil, launchctl: nil, exit_handler: nil, editor_launcher: nil, tmux: nil, task_store: nil, skill_source: nil, workflow_source_runner: nil, library_source_runner: nil, bundle_source_runner: nil, osascript: nil, ui_osascript: nil, sleeper: nil, detacher: nil)
     # The cockpit's raw-mode key reads need the stream itself, not the prompt wrapper.
     terminal_input = input
     input = PromptInput.new(input, no_input: PromptInput.env_truthy?(env))
@@ -1691,6 +1694,13 @@ module Workspace
     project_defaults_command = Commands::ProjectDefaults.new(project_defaults: project_defaults, project_settings: project_settings,
       workspace_checkout: workspace_checkout, file_backup: file_backup, output: output, error_output: error_output)
     project_family = CLI::Project.new(project_defaults_command: project_defaults_command, common: common, working_dir: working_dir)
+    bundle_planner = BundlePlanner.new(store: bundle_store, fetcher: BundleFetcher.new(runner: bundle_source_runner || GithubSourceClient.method(:run)),
+      library_installer: library_source_installer, project_defaults: project_defaults, project_settings: project_settings, needs: workflow_needs,
+      workflow_project: workflow_project, git: git, config: config, workflow_sources: workflow_source_dirs)
+    bundle_installer = BundleInstaller.new(store: bundle_store, planner: bundle_planner, library_installer: library_source_installer,
+      settings_file: BundleSettingsFile.new(project_settings: project_settings, file_backup: file_backup))
+    bundle_command = Commands::Bundle.new(installer: bundle_installer, output: output, error_output: error_output)
+    bundle_family = CLI::Bundle.new(bundle_command: bundle_command, common: common, working_dir: working_dir)
     plan_spine_family = CLI::PlanSpine.new(plan_command: plan_command, plan_dispatch_command: plan_dispatch_command, plan_task_command: plan_task_command,
       spine_command: spine_command, spine_init_command: spine_init_command, spine_start_command: spine_start_command, goal_command: goal_command,
       status_scope: status_scope, project_detector: project_detector, launcher: launcher, common: common, names: names, working_dir: working_dir)
@@ -1794,7 +1804,7 @@ module Workspace
       launcher: launcher,
       relauncher: relauncher,
       agent_hook_setup: agent_hook_setup,
-      families: {workflow: workflow_family, agent: agent_family, agent_run: agent_run_family, ai: ai_family, pipeline: pipeline_family, plan_spine: plan_spine_family, template: template_family, project: project_family, work_queue: work_queue_family},
+      families: {workflow: workflow_family, agent: agent_family, agent_run: agent_run_family, ai: ai_family, pipeline: pipeline_family, plan_spine: plan_spine_family, template: template_family, project: project_family, bundle: bundle_family, work_queue: work_queue_family},
       working_dir: working_dir,
       config: config,
       state: state,
