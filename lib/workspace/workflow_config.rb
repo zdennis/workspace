@@ -9,6 +9,8 @@ module Workspace
     DEFAULT_DOWNTIME_AFTER = 120
     DEFAULT_INFRA_RETRY_MAX = 2
     DEFAULT_RECOVER_MAX_PER_RUN = 2
+    ARCHIVE_KEYS = {runs: "workflows.archive.keep_runs", evidence: "workflows.archive.keep_evidence"}.freeze
+    private_constant :ARCHIVE_KEYS
 
     # @param config_resolver [Workspace::ConfigResolver]
     def initialize(config_resolver:)
@@ -138,6 +140,39 @@ module Workspace
       value.nil? ? DEFAULT_RECOVER_MAX_PER_RUN : ConfigSchema.parse("workflows.recover.max_per_run", value)
     rescue ArgumentError, Workspace::ConfigParseError
       DEFAULT_RECOVER_MAX_PER_RUN
+    end
+
+    # How many finished runs and how many runs' evidence the archive keeps:
+    # `workflows.archive.keep_runs` and `.keep_evidence` from the global file,
+    # each at its default when unset. Unlike the readers above it never falls
+    # back on bad input, because a value read as a default could delete runs:
+    # it raises for a global file that can't be read or parsed, for `workflows`
+    # or `workflows.archive` set to something that is not a mapping, and for a
+    # value `config set` would refuse.
+    #
+    # @return [Hash{Symbol => Integer}] frozen `{runs:, evidence:}`
+    # @raise [Workspace::Error] when the limits can't be trusted
+    def archive_limits
+      data = @config_resolver.view(workspace: "", upto: "global", strict_global: true).data_by_layer(ARCHIVE_KEYS.fetch(:runs)).fetch("global")
+      workflows = data["workflows"]
+      unless workflows.nil? || workflows.is_a?(Hash)
+        raise Workspace::Error.new("workflows must be a mapping in the global config, so the archive limits can't be read. Fix it, then retry")
+      end
+      archive = workflows && workflows["archive"]
+      unless archive.nil? || archive.is_a?(Hash)
+        raise Workspace::Error.new("workflows.archive must be a mapping in the global config, so the archive limits can't be read. Fix it, then retry")
+      end
+      ARCHIVE_KEYS.transform_values do |name|
+        value = archive && archive[name.split(".").last]
+        next ConfigSchema.default(name) if value.nil?
+        begin
+          ConfigSchema.parse(name, value)
+        rescue ArgumentError
+          raise Workspace::Error.new("#{name} is #{value.inspect}, which must be an integer of 1 or more. Fix it, then retry")
+        end
+      end.freeze
+    rescue SystemCallError => e
+      raise Workspace::Error.new("The global config can't be read: #{e.message}")
     end
 
     private

@@ -267,4 +267,62 @@ RSpec.describe Workspace::WorkflowConfig do
       expect(config.recover_max_per_run).to eq(2)
     end
   end
+
+  describe "#archive_limits" do
+    before { allow(project_settings).to receive(:load_global_strict) { global } }
+
+    def archive(value)
+      global["workflows"] = {"archive" => value}
+    end
+
+    it "gives 2000 runs and 500 evidence when unset, frozen" do
+      limits = config.archive_limits
+
+      expect(limits).to eq({runs: 2000, evidence: 500})
+      expect(limits).to be_frozen
+    end
+
+    it "reads both set values, as numbers or numeric strings" do
+      archive({"keep_runs" => 3000, "keep_evidence" => "100"})
+
+      expect(config.archive_limits).to eq({runs: 3000, evidence: 100})
+    end
+
+    it "gives the default of the key that is not set" do
+      archive({"keep_runs" => 10})
+      expect(config.archive_limits).to eq({runs: 10, evidence: 500})
+
+      archive({"keep_evidence" => 7})
+      expect(config.archive_limits).to eq({runs: 2000, evidence: 7})
+    end
+
+    it "raises, naming the file, when the global file can't be parsed" do
+      allow(project_settings).to receive(:load_global_strict).and_raise(Workspace::ConfigParseError.new("/c/config.yml", "bad"))
+
+      expect { config.archive_limits }.to raise_error(Workspace::ConfigParseError, /\/c\/config\.yml/)
+    end
+
+    it "raises a workspace error when the global file can't be opened" do
+      allow(project_settings).to receive(:load_global_strict).and_raise(Errno::EACCES, "/c/config.yml")
+
+      expect { config.archive_limits }.to raise_error(Workspace::Error, /can't be read.*\/c\/config\.yml/)
+    end
+
+    it "raises when workflows or workflows.archive is not a mapping" do
+      global["workflows"] = "oops"
+      expect { config.archive_limits }.to raise_error(Workspace::Error, /workflows must be a mapping/)
+
+      archive([1, 2])
+      expect { config.archive_limits }.to raise_error(Workspace::Error, /workflows\.archive must be a mapping/)
+    end
+
+    it "raises, naming the key, for 0, -1 and abc" do
+      [0, -1, "abc"].each do |bad|
+        archive({"keep_runs" => 5, "keep_evidence" => bad})
+        expect { config.archive_limits }.to raise_error(Workspace::Error, /workflows\.archive\.keep_evidence/)
+        archive({"keep_runs" => bad})
+        expect { config.archive_limits }.to raise_error(Workspace::Error, /workflows\.archive\.keep_runs/)
+      end
+    end
+  end
 end

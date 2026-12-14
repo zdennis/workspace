@@ -2529,6 +2529,64 @@
       "min": 0
     },
     {
+      "key": "workflows.archive.keep_runs",
+      "scope": "global",
+      "type": "integer",
+      "value": null,
+      "masked": false,
+      "default": 2000,
+      "effective": 2000,
+      "source": "default",
+      "source_file": null,
+      "line": null,
+      "column": null,
+      "resolve": "global",
+      "target_layer": "global",
+      "affects": [
+        "main",
+        "main.worktree-a"
+      ],
+      "applies": "next_call",
+      "settable": true,
+      "sensitive": false,
+      "overridable_in": [
+        "global"
+      ],
+      "layers": [],
+      "doc": "How many finished workflow runs are kept (default `2000`); the oldest by file time are summarised in `runs-summary.jsonl` and then removed. A config that can't be read stops this pruning until it is fixed",
+      "problems": [],
+      "min": 1
+    },
+    {
+      "key": "workflows.archive.keep_evidence",
+      "scope": "global",
+      "type": "integer",
+      "value": null,
+      "masked": false,
+      "default": 500,
+      "effective": 500,
+      "source": "default",
+      "source_file": null,
+      "line": null,
+      "column": null,
+      "resolve": "global",
+      "target_layer": "global",
+      "affects": [
+        "main",
+        "main.worktree-a"
+      ],
+      "applies": "next_call",
+      "settable": true,
+      "sensitive": false,
+      "overridable_in": [
+        "global"
+      ],
+      "layers": [],
+      "doc": "How many finished workflow runs keep their evidence directory (default `500`); older runs keep their run file and lose the copies. Evidence never outlives its run, so a value above `workflows.archive.keep_runs` has no extra effect",
+      "problems": [],
+      "min": 1
+    },
+    {
       "key": "events.rotate_size",
       "scope": "global",
       "type": "size",
