@@ -535,10 +535,12 @@ RSpec.describe Workspace::Commands::ProjectActions do
 
     # Records each call with the output written so far. Raises +kill_errors+
     # for a workspace before its block runs (as Kill's re-check would), and
-    # +late_errors+ after it (as a failing config removal would).
+    # +late_errors+ after it (as a failing config removal would), and
+    # +mid_errors+ between its work on the queue and its block.
     let(:kill_calls) { [] }
     let(:kill_errors) { {} }
     let(:late_errors) { {} }
+    let(:mid_errors) { {} }
     let(:after_kill_block) { ->(_project) {} }
     # Per workspace: what `Kill#queued_work` finds, and what its kill then did with the queue.
     let(:queued) { {} }
@@ -550,16 +552,18 @@ RSpec.describe Workspace::Commands::ProjectActions do
       log = kill_calls
       errors = kill_errors
       late = late_errors
+      mid = mid_errors
       after_block = after_kill_block
       Class.new do
-        attr_reader :leftovers_result
+        attr_reader :queue_result
         define_method(:queued_work) { |project| {items: [], starting: [], unreadable: []}.merge(finds.fetch(project, {})) }
         define_method(:call) do |project, force: false, confirm: true, quiet: false, missing_ok: false, warn_inactive: true, cancel_queued: force, also_removed: [], &block|
           log << {project: project, force: force, confirm: confirm, quiet: quiet, missing_ok: missing_ok, warn_inactive: warn_inactive,
                   cancel_queued: cancel_queued, also_removed: also_removed, output_so_far: out.string.dup}
-          @leftovers_result = nil
+          @queue_result = nil
           raise errors[project] if errors[project]
-          @leftovers_result = {inbox: 0, asks: 0, warnings: [], queue: {items: [], runs_going: [], warnings: []}.merge(ends.fetch(project, {}))}
+          @queue_result = {items: [], runs_going: [], warnings: []}.merge(ends.fetch(project, {}))
+          raise mid[project] if mid[project]
           block&.call(project)
           after_block.call(project)
           raise late[project] if late[project]
@@ -1170,6 +1174,17 @@ RSpec.describe Workspace::Commands::ProjectActions do
           "warnings" => [include("code" => "run_still_going")], "next_actions" => [{"action" => "workflow cancel", "args" => ["wr_1"], "needs" => []}]
         )
         expect(payload["warnings"]).to eq(["left one"])
+      end
+
+      it "names what was ended, and the removed worktree, when the kill fails right after it" do
+        queued["app.worktree-login"] = {items: [waiting]}
+        ended["app.worktree-login"] = {items: [{"id" => "aaaa1111", "what" => "rpiv", "outcome" => "cancelled", "reason" => "workspace_gone", "run_id" => nil, "queue" => {"workspace" => "app.worktree-login"}}]}
+        mid_errors["app.worktree-login"] = Errno::EACCES.new("inbox")
+
+        _, payload = kill_json(force: true)
+
+        expect(row(payload, "app.worktree-login")).to include("outcome" => "failed", "reason" => "error", "worktree_removed" => true,
+          "queue_cancelled" => [include("id" => "aaaa1111", "outcome" => "cancelled")])
       end
 
       it "refuses over a run in a sibling too, and does not call it going once that sibling is removed" do

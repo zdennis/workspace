@@ -1655,6 +1655,16 @@ RSpec.describe Workspace::Commands::Kill, "work queue items" do
     expect(command.leftovers_result[:queue]).to eq(ended)
   end
 
+  it "still says what it did with the queue when a later step fails" do
+    ended[:items] = [{"id" => "aaaa1111", "what" => "rpiv", "outcome" => "cancelled", "reason" => "workspace_gone", "run_id" => nil, "queue" => own}]
+    allow(leftovers).to receive(:clear).and_raise(Errno::EACCES)
+
+    expect { command.call(name, confirm: false) }.to raise_error(Errno::EACCES)
+
+    expect(command.leftovers_result).to be_nil
+    expect(command.queue_result).to eq(ended)
+  end
+
   it "names a run left going, and prints every warning" do
     ended[:items] = [{"id" => "aaaa1111", "what" => "rpiv", "outcome" => "skipped", "reason" => "workspace_gone", "run_id" => "wr_1", "queue" => own}]
     ended[:runs_going] = [{"run_id" => "wr_1", "workspace" => "app.worktree-y", "id" => "aaaa1111", "queue" => own}]

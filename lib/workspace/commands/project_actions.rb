@@ -331,16 +331,17 @@ module Workspace
         {outcome: "failed", reason: (e.unsaved == :unknown) ? "unknown" : "unsaved", message: first_line(e.message)}
       rescue Workspace::Error, SystemCallError, IOError => e
         message = first_line(e.message)
-        return {outcome: "failed", reason: "error", message: "#{message} (its worktree is already removed)", worktree_gone: true, queue: ended_queue} if worktree_gone
+        return {outcome: "failed", reason: "error", message: "#{message} (its worktree is already removed)", worktree_gone: true, queue: ended_queue} if worktree_gone || ended_queue
         # An item added, or a start made, since the preflight.
         if e.is_a?(Workspace::Error) && QUEUE_REASONS.include?(e.code)
           return {outcome: "failed", reason: e.code, message: message, next_actions: e.details["next_actions"]}
         end
-        {outcome: "failed", reason: "error", message: message, queue: ended_queue}
+        {outcome: "failed", reason: "error", message: message}
       end
 
       # What the last kill did with the work queue items of its workspace; nil when it did not get that far.
-      def ended_queue = @kill_command.leftovers_result&.dig(:queue)
+      # It gets there only once the worktree is removed.
+      def ended_queue = @kill_command.queue_result
 
       def first_line(message)
         message.lines.first.to_s.strip

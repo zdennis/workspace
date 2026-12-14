@@ -90,6 +90,12 @@ module Workspace
       #   whose item `"id"` was recorded as cancelled, and its `warnings` name the others.
       attr_reader :leftovers_result
 
+      # The `queue` of {#leftovers_result}, also when {#call} raised after it had ended the items; by then the worktree
+      # is removed. Nil when the call did not get that far. Reset at the start of every call.
+      #
+      # @return [Hash, nil]
+      attr_reader :queue_result
+
       # What the last {#call} did with the branch's remote copy when asked to delete it. Reset at the start
       # of every call.
       #
