@@ -275,6 +275,7 @@ New per-file detail goes there, never here.
 
 - `lib/workspace/work_queue_history.rb` — Age-pruned `work-queue-history.jsonl` of finished queue items: append, filtered reads, id-prefix lookup and clear.
 - `lib/workspace/work_queue_item.rb` — Pure reads of one queue item Hash: its one-line summary and the next actions it offers.
+- `lib/workspace/work_queue_needs.rb` — Pure rule for whether a queue item's needs let it start.
 - `lib/workspace/work_queue_store.rb` — Flock-guarded `work-queue.json` of pending queue items: revision, toggle, pause, claims and one `transaction` for the advance pass.
 - `lib/workspace/work_queue_task_list.rb` — Parses and checks a `tasks.json` task list, naming every problem at once, and orders its tasks by `needs`.
 - `lib/workspace/work_queue_task_adds.rb` — Adds a checked task list to a work queue in one transaction, all or none, and says what came of each task.

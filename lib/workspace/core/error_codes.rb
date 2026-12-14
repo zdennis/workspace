@@ -246,6 +246,7 @@ module Workspace
       "run_going" => "work-queue advance: go took the task route because a run is going, so nothing was started and the item is launch_failed. details.workspace.",
       "unknown_queue_item" => "No work queue item (finished, for history show; pending, for the others) has an id starting with the given text. details.id.",
       "ambiguous_queue_item" => "The given text starts the id of more than one work queue item; give more of the id. details.id, details.matches.",
+      "queue_needs_cycle" => "work-queue add: the new item's needs lead back to it through queued items, so none of them could ever start, and nothing was queued. details.items (the ids along the cycle, the first one last again).",
       "unknown_id" => "agent-run queue cancel: no prompt with that id is queued (it was typed, dropped or never made), or its text may already be in the pane (details.state: delivering).",
       "context_unavailable" => "The agent can't report context usage, so /clear can't be confirmed.",
       "context_unknown" => "The agent's context usage couldn't be read.",
