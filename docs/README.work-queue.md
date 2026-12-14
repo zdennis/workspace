@@ -256,7 +256,7 @@ The keys of a task:
 | `workflow` | unless the list has one | A workflow id, looked up from the queue's checkout (for a project's queue, from the `--target` member's, else the project's first member's) |
 | `inputs` | no | An object of the workflow's other inputs, each value a string. Every required input must be here, also one that `--here` could fill from the branch |
 | `worktree` | no | `true` or `false`, in place of the list's: whether this task runs in a worktree of its own. `--worktree` still makes it one when this is `false`. Only `true` or `false` is taken |
-| `needs` | no | An array of ids of tasks in this list that must start first. A cycle is refused |
+| `needs` | no | An array of the tasks in this list that this one waits for. Each is a task's id (`"T1"`), which waits until that task has succeeded, or an object such as `{"task": "T1", "until": "merged"}`. `until` is `completed` (the same as the id alone, and the default) or `merged`: the task has succeeded and its commit is on the default branch. One task given with both, any other key, and a cycle are refused |
 | `title` | no | A short name, shown by `add` and `show` |
 | `size` | no | `S`, `M` or `L`, shown by `show`. It changes nothing about the run |
 

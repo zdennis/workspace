@@ -129,9 +129,9 @@ module Workspace
       end
 
       # Queues the tasks of a task list ({Workspace::WorkQueueTaskList}), all or none, in an order that respects their
-      # `needs`. A task already in the queue, or that succeeded from it, is left alone; one that ended any other way is
-      # named and queued again only with `retry_failed`. The queue, `project`, `target` and the daemon are as in {#add},
-      # with the daemon started, or warned about, once for the whole list.
+      # `needs`, which each new item stores. A task already in the queue, or that succeeded from it, is left alone; one
+      # that ended any other way is named and queued again only with `retry_failed`. The queue, `project`, `target` and
+      # the daemon are as in {#add}, with the daemon started, or warned about, once for the whole list.
       #
       # @param from [String, nil] the list's path, read from the working directory when relative
       # @param from_run [String, nil] the run whose step wrote the list
@@ -144,13 +144,14 @@ module Workspace
       # @param dry_run [Boolean] check the list and say what would happen; write nothing and start no daemon
       # @return [Array<Hash>] a row for each task in the order to run them: `added`, `would_add` (a dry run), `unchanged`
       #   or `not_queued`. Beside the four usual keys each has `source` (the task and its list), and `target` with
-      #   `project`. `needs_unmet` names the needs of a queued task that are `not_queued`. `last_outcome`, `run_id` and
-      #   `finished_at` are there when the answer comes from the history, where `id` is then found. A `not_queued` row
-      #   has a `next_actions` entry that queues it again. The first row has the `warnings` of the whole call.
+      #   `project`. `needs_unmet` names the needs of a queued task that are `not_queued`; a task already in the queue
+      #   goes by the needs stored on its item. `last_outcome`, `run_id` and `finished_at` are there when the answer
+      #   comes from the history, where `id` is then found. A `not_queued` row has a `next_actions` entry that queues it
+      #   again. The first row has the `warnings` of the whole call.
       # @raise [Workspace::UsageError] unless exactly one of `from` and `from_run` is given, for a path that can't be
       #   read and for a `target` that is no member
-      # @raise [Workspace::Error] `invalid_task_list`, `unknown_run`, `task_list_unavailable` or `queue_full`; nothing
-      #   is queued then
+      # @raise [Workspace::Error] `invalid_task_list`, `unknown_run`, `task_list_unavailable`, `queue_full` or
+      #   `queue_needs_cycle`; nothing is queued then
       def add_list(from: nil, from_run: nil, name: nil, project: nil, target: nil, headless: false, on_fail: "stop",
         retry_failed: false, dry_run: false, added_by: "person", worktree: false, base: nil)
         raise UsageError, "Give exactly one of --from PATH and --from-run RUN." unless [from, from_run].compact.size == 1

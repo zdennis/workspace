@@ -380,7 +380,7 @@ RSpec.describe Workspace::Commands::WorkQueue do
     def source_of(id, **extra) = {"type" => "file", "path" => "/repo/api-w/tasks.json", "list" => "export-csv", "task" => id}.merge(extra.transform_keys(&:to_s))
 
     def task(id, needs: [], **extra)
-      Workspace::WorkQueueTaskList::Task.new(id: id, needs: needs, spec: {"workflow" => "rpiv", "prompt" => "Do #{id}"},
+      Workspace::WorkQueueTaskList::Task.new(id: id, needs: needs, needs_until: needs.to_h { |need| [need, "completed"] }, spec: {"workflow" => "rpiv", "prompt" => "Do #{id}"},
         dedupe_key: "task-list:export-csv/#{id}", source: source_of(id, **extra), worktree: false)
     end
 
@@ -467,6 +467,17 @@ RSpec.describe Workspace::Commands::WorkQueue do
           T2 needs T1, which is not queued.
         To queue T1 again, run `workspace work-queue add --from /repo/api-w/tasks.json --retry-failed --name api-w --headless --on-fail continue`.
       TEXT
+    end
+
+    it "names no unmet need of a queued task that was stored without it" do
+      allow(task_lists).to receive(:from_file).and_return([list_of(task("T1"), task("T2")), []])
+      command.add_list(from: "tasks.json")
+      finish("aaaa1111", "failed")
+      allow(task_lists).to receive(:from_file).and_return([list, []])
+      clear_output
+
+      expect(command.add_list(from: "tasks.json").last).not_to have_key("needs_unmet")
+      expect(output.string).not_to include("T2 needs")
     end
 
     it "names no unmet need of a task that has started or ended" do

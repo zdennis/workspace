@@ -84,6 +84,16 @@ RSpec.describe Workspace::WorkQueueTaskAdds do
     end
   end
 
+  def item_of(id)
+    store.snapshot["items"].find { |item| item.dig("source", "task") == id }
+  end
+
+  # The id of the item each stored need of a task leads to now, and its state.
+  def stands(id)
+    needs = Workspace::WorkQueueNeeds.new(items: store.snapshot["items"], finished: -> { history.entries })
+    needs.resolve(item_of(id)).map { |need| [need.id, need.state, need.verdict] }
+  end
+
   def bytes
     [path, history_path].map { |file| File.binread(file) if File.exist?(file) }
   end
@@ -250,6 +260,105 @@ RSpec.describe Workspace::WorkQueueTaskAdds do
         expect(outcomes(entries)).to eq("T1" => :not_queued, "T2" => :added, "T3" => :added)
         expect(entries.map(&:needs_unmet)).to eq([[], ["T1"], []])
         expect(add(tasks, retry_failed: true).map(&:needs_unmet)).to eq([[], []])
+      end
+    end
+
+    describe "the needs it stores" do
+      let(:tasks) { {"T1" => [], "T2" => ["T1"]} }
+
+      it "are the items of the needed tasks, with their until, and none for a task without needs" do
+        add({"T3" => [{"task" => "T1", "until" => "merged"}, "T2"], "T1" => [], "T2" => ["T1"]})
+        one = item_of("T1")["id"]
+        two = item_of("T2")["id"]
+        expect(item_of("T1")).not_to have_key("needs")
+        expect(item_of("T2")["needs"]).to eq([{"item" => one, "until" => "completed", "list" => "csv", "task" => "T1"}])
+        expect(item_of("T3")["needs"]).to eq([
+          {"item" => one, "until" => "merged", "list" => "csv", "task" => "T1"}, {"item" => two, "until" => "completed", "list" => "csv", "task" => "T2"}
+        ])
+      end
+
+      it "name a task that is running" do
+        add({"T1" => []})
+        id = claim
+        add(tasks)
+        expect(stands("T2")).to eq([[id, "active", "need_waiting"]])
+      end
+
+      it "name a task that succeeded by its finished item" do
+        add({"T1" => []})
+        id = finish("T1", "succeeded")["id"]
+        add(tasks)
+        expect(item_of("T2")["needs"]).to eq([{"item" => id, "until" => "completed", "list" => "csv", "task" => "T1"}])
+        expect(stands("T2")).to eq([[id, "succeeded", "ready"]])
+      end
+
+      it "name a task that is left out by its newest finished item" do
+        add({"T1" => []})
+        finish("T1", "failed")
+        add({"T1" => []}, retry_failed: true)
+        id = finish("T1", "cancelled")["id"]
+        expect(outcomes(add(tasks))).to eq("T1" => :not_queued, "T2" => :added)
+        expect(item_of("T2")["needs"]).to eq([{"item" => id, "until" => "completed", "list" => "csv", "task" => "T1"}])
+        expect(stands("T2")).to eq([[id, "cancelled", "need_failed"]])
+      end
+
+      it "name the pending item of a task that is queued again, not its finished one" do
+        add({"T1" => []})
+        finish("T1", "failed")
+        add({"T1" => []}, retry_failed: true)
+        add(tasks)
+        expect(item_of("T2")["needs"].first["item"]).to eq(item_of("T1")["id"])
+      end
+
+      it "stay as they are on a queued task, which then waits for the retry of the task it needs" do
+        add(tasks)
+        old = finish("T1", "failed")["id"]
+        before = item_of("T2")["needs"]
+        expect(stands("T2")).to eq([[old, "failed", "need_failed"]])
+
+        expect(outcomes(add(tasks, retry_failed: true))).to eq("T1" => :added, "T2" => :unchanged)
+        expect(item_of("T2")["needs"]).to eq(before)
+        expect(stands("T2")).to eq([[item_of("T1")["id"], "queued", "need_waiting"]])
+      end
+
+      it "stay as they are on a queued task whose needs changed in the list" do
+        add({"T1" => [], "T2" => []})
+        before = bytes
+        expect(outcomes(add(tasks))).to eq("T1" => :unchanged, "T2" => :unchanged)
+        expect(bytes).to eq(before)
+      end
+    end
+
+    it "names a left-out need of a queued task by the needs stored on it, not by the list" do
+      add({"T1" => [], "T2" => ["T1"], "T3" => []})
+      finish("T1", "failed")
+      entries = add({"T1" => [], "T2" => [], "T3" => ["T1"]})
+      expect(entries.to_h { |entry| [entry.task.id, entry.needs_unmet] }).to eq("T1" => [], "T2" => ["T1"], "T3" => [])
+    end
+
+    context "with a list edited so that a retried task needs a queued one that waits for it" do
+      let(:edited) { {"T0" => [], "T1" => ["T3"], "T2" => [], "T3" => ["T2"]} }
+
+      before do
+        add({"T1" => [], "T2" => ["T1"]})
+        finish("T1", "failed")
+      end
+
+      it "refuses the cycle in the dry run and in the add, and adds nothing" do
+        before = bytes
+        follower = item_of("T2")["id"]
+        expect { adds(edited).preview(retry_failed: true) }.to raise_error(Workspace::Error) { |error|
+          expect(error.code).to eq("queue_needs_cycle")
+          expect(error.details).to eq(items: ["task-list:csv/T1", "task-list:csv/T3", follower, "task-list:csv/T1"])
+          expect(error.message).to include("task-list:csv/T1 (Do T1) -> task-list:csv/T3 (Do T3) -> #{follower} (Do T2) -> task-list:csv/T1")
+        }
+        expect { add(edited, retry_failed: true) }.to raise_error(Workspace::Error) { |error| expect(error.code).to eq("queue_needs_cycle") }
+        expect(bytes).to eq(before)
+      end
+
+      it "takes the list in both when the failed task is left out" do
+        expect(outcomes(adds(edited).preview(retry_failed: false))).to eq("T0" => :would_add, "T2" => :unchanged, "T3" => :would_add, "T1" => :not_queued)
+        expect(outcomes(add(edited))).to eq("T0" => :added, "T2" => :unchanged, "T3" => :added, "T1" => :not_queued)
       end
     end
 

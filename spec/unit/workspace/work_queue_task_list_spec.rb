@@ -55,10 +55,10 @@ RSpec.describe Workspace::WorkQueueTaskList do
 
       expect(list.id).to eq("export-csv")
       expect(list.tasks.map(&:to_h)).to eq([
-        {id: "T1", needs: [], spec: {"workflow" => "rpiv", "prompt" => "Do T1"}, dedupe_key: "task-list:export-csv/T1",
+        {id: "T1", needs: [], needs_until: {}, spec: {"workflow" => "rpiv", "prompt" => "Do T1"}, dedupe_key: "task-list:export-csv/T1",
          source: {"type" => "file", "path" => "/work/tasks.json", "list" => "export-csv", "task" => "T1", "title" => "Add the writer", "size" => "S"},
          worktree: false},
-        {id: "T2", needs: ["T1"], spec: {"workflow" => "rpiv", "prompt" => "Do T2"}, dedupe_key: "task-list:export-csv/T2",
+        {id: "T2", needs: ["T1"], needs_until: {"T1" => "completed"}, spec: {"workflow" => "rpiv", "prompt" => "Do T2"}, dedupe_key: "task-list:export-csv/T2",
          source: {"type" => "file", "path" => "/work/tasks.json", "list" => "export-csv", "task" => "T2"},
          worktree: false}
       ])
@@ -125,6 +125,58 @@ RSpec.describe Workspace::WorkQueueTaskList do
     it "takes a need given twice as one" do
       list = parse(document(task("T1", needs: %w[T2 T2]), task("T2")))
       expect(list.tasks.map { |each| [each.id, each.needs] }).to eq([["T2", []], ["T1", ["T2"]]])
+    end
+  end
+
+  describe "a task's needs" do
+    def needs_until(*needs)
+      parse(document(task("T1"), task("T2"), task("T3", needs: needs))).tasks.last.needs_until
+    end
+
+    def needs_problems(*needs)
+      problems(document(task("T1"), task("T2", needs: needs)))
+    end
+
+    it "wait for an id to complete, and for an object to reach its until" do
+      expect(needs_until("T1", {"task" => "T2", "until" => "merged"})).to eq("T1" => "completed", "T2" => "merged")
+      expect(needs_until({"task" => "T1", "until" => "completed"}, {"task" => "T2"})).to eq("T1" => "completed", "T2" => "completed")
+    end
+
+    it "may name a task twice with the same until" do
+      expect(needs_until("T1", {"task" => "T1", "until" => "completed"}, {"task" => "T1"})).to eq("T1" => "completed")
+    end
+
+    it "order the tasks in the object form too" do
+      list = parse(document(task("T1", needs: [{"task" => "T2", "until" => "merged"}]), task("T2")))
+      expect(list.tasks.map { |each| [each.id, each.needs] }).to eq([["T2", []], ["T1", ["T2"]]])
+    end
+
+    it "make a cycle in the object form too" do
+      expect(problems(document(task("T1", needs: [{"task" => "T2", "until" => "merged"}]), task("T2", needs: ["T1"]))))
+        .to eq(["needs form a cycle: T1 -> T2 -> T1"])
+    end
+
+    it "can't name a task with both until" do
+      expect(needs_problems("T1", {"task" => "T1", "until" => "merged"}))
+        .to eq(['T2: needs names "T1" with both until completed and until merged; give it once'])
+    end
+
+    it "take only the two untils" do
+      rule = "until must be one of completed, merged"
+      expect(needs_problems({"task" => "T1", "until" => "done"}, {"task" => "T1", "until" => nil}))
+        .to eq(["T2: needs \"T1\" until \"done\"; #{rule}", "T2: needs \"T1\" until nil; #{rule}"])
+    end
+
+    it "take no other key, and an object only with a task" do
+      expect(needs_problems({"task" => "T1", "untl" => "merged"}, {"until" => "merged"}, {})).to eq([
+        'T2: needs: unknown key "untl" (keys: task, until)', "T2: needs has an object without a task", "T2: needs has an object without a task"
+      ])
+    end
+
+    it "must name a task of the list, once for each wrong one" do
+      expect(needs_problems("T9", {"task" => "T9", "until" => "merged"}, {"task" => nil}, ["T1"])).to eq(
+        ['"T9"', "nil", '["T1"]'].map { |need| "T2: needs names #{need}, which is not the id of a task in the list" }
+      )
     end
   end
 

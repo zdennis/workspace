@@ -22,12 +22,14 @@ module Workspace
 
     LIST_KEYS = %w[schema_version id workflow worktree tasks].freeze
     TASK_KEYS = %w[id title text size needs workflow worktree inputs].freeze
+    NEED_KEYS = %w[task until].freeze
     SIZES = %w[S M L].freeze
 
-    # One task, ready to queue: `id`, `needs` (the ids of other tasks of the list), `spec` (what
-    # {WorkQueueStarters#workflow} reads), `dedupe_key` (`task-list:LIST/TASK`), `source` (where it came from) and `worktree` (whether it runs in a worktree of its
-    # own: the task's own value, else the list's, else false).
-    Task = Data.define(:id, :needs, :spec, :dedupe_key, :source, :worktree)
+    # One task, ready to queue: `id`, `needs` (the ids of other tasks of the list), `needs_until` (each of those ids to
+    # `completed` or `merged`), `spec` (what {WorkQueueStarters#workflow} reads), `dedupe_key` (`task-list:LIST/TASK`),
+    # `source` (where it came from) and `worktree` (whether it runs in a worktree of its own: the task's own value, else
+    # the list's, else false).
+    Task = Data.define(:id, :needs, :needs_until, :spec, :dedupe_key, :source, :worktree)
 
     # @return [String] the list's id
     attr_reader :id
@@ -145,27 +147,44 @@ module Workspace
         add("#{where}: text is missing or blank; it says what the task's run works on") unless filled?(entry["text"])
         add("#{where}: size #{quote(entry["size"])} must be one of #{SIZES.join(", ")}") if entry.key?("size") && !SIZES.include?(entry["size"])
         add("#{where}: worktree must be true or false, not #{quote(entry["worktree"])}") if entry.key?("worktree") && !boolean?(entry["worktree"])
-        needs = check_needs(where, entry)
+        needs_until = check_needs(where, entry)
         inputs = check_inputs(where, entry)
         workflow = check_workflow(where, entry, inputs)
         return unless id
-        Task.new(id: id, needs: needs,
+        Task.new(id: id, needs: needs_until.keys, needs_until: needs_until,
           spec: {"workflow" => workflow, "prompt" => entry["text"]}.merge(inputs.empty? ? {} : {"inputs" => inputs}),
           dedupe_key: "task-list:#{@list["id"]}/#{id}",
           source: @origin.merge("list" => @list["id"], "task" => id).merge(entry.slice("title", "size")),
           worktree: worktree_of(entry))
       end
 
-      # @return [Array<String>] the needs that name a task of the list
+      # @return [Hash{String=>String}] the id of each needed task of the list to its `until`
       def check_needs(where, entry)
         needs = entry.fetch("needs", [])
         unless needs.is_a?(Array)
           add("#{where}: needs must be an array of task ids")
-          return []
+          return {}
         end
-        known, unknown = needs.uniq.partition { |need| @ids.include?(need) }
-        unknown.each { |need| add("#{where}: needs names #{quote(need)}, which is not the id of a task in the list") }
-        known
+        asked = Hash.new { |hash, id| hash[id] = [] }
+        needs.uniq.each do |need|
+          next asked[need] |= [WorkQueueNeeds::COMPLETED] unless need.is_a?(Hash)
+          check_keys("#{where}: needs: ", need, NEED_KEYS)
+          next add("#{where}: needs has an object without a task") unless need.key?("task")
+          asked[need["task"]] |= check_until(where, need)
+        end
+        known, unknown = asked.partition { |id, _| @ids.include?(id) }
+        unknown.each { |id, _| add("#{where}: needs names #{quote(id)}, which is not the id of a task in the list") }
+        known.each { |id, untils| add("#{where}: needs names #{quote(id)} with both until #{untils.join(" and until ")}; give it once") if untils.size > 1 }
+        known.to_h { |id, untils| [id, untils.first] }
+      end
+
+      # @return [Array<String>] the need's one `until`, or none when it is wrong
+      def check_until(where, need)
+        allowed = [WorkQueueNeeds::COMPLETED, WorkQueueNeeds::MERGED]
+        value = need.fetch("until", WorkQueueNeeds::COMPLETED)
+        return [value] if allowed.include?(value)
+        add("#{where}: needs #{quote(need["task"])} until #{quote(value)}; until must be one of #{allowed.join(", ")}")
+        []
       end
 
       # @return [Hash{String=>Object}] the inputs as given, wrong values included; {} when they are no object
