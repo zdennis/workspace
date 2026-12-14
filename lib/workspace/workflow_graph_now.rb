@@ -113,6 +113,9 @@ module Workspace
         kind = details["kind"].to_s
         return "The step waits at the gate #{clip(details["gate"] || details["step"])}." if kind == "gate" && (details["gate"] || details["step"])
         WAITING_YOU_TEXTS[kind] || "The step waits for a person."
+      when "failed_check"
+        again = WorkflowTransitions.repeat_words(details["repeated_attempts"]) if details["repeated"] == true
+        again ? "The step stopped on #{again}." : TEXTS[code]
       else
         TEXTS[code] || "The step is in state #{clip(code)}."
       end

@@ -129,6 +129,15 @@ RSpec.describe Workspace::WorkflowDefinition do
     end
   end
 
+  describe "on_repeat through an import" do
+    it "comes from the library step, or from the host over it" do
+      library("verify", "steps:\n  verify:\n    prompt: P\n    on_repeat: continue\n")
+
+      expect(parse("steps:\n  v:\n    import: verify\n").steps[0]["on_repeat"]).to eq("continue")
+      expect(parse("steps:\n  v:\n    import: verify\n    on_repeat: stop\n").steps[0]["on_repeat"]).to eq("stop")
+    end
+  end
+
   describe "R2: one library step imported twice" do
     it "gives two independent steps, and an override on one leaves the other alone" do
       library

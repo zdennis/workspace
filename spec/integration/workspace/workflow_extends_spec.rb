@@ -71,6 +71,15 @@ RSpec.describe "workflow extends" do
     expect(step["skip_reason"]).to eq("Not needed")
   end
 
+  it "gives a child the on_repeat of a parent step it inherits, and keeps it off the steps that don't write it" do
+    write(builtin_dir, "base", parent_yaml.sub("    gate: approve\n", "    on_repeat: continue\n"))
+    write(global_dir, "child", "extends: base\n")
+
+    steps = catalog.find("child").steps
+    expect(steps.find { |s| s["id"] == "two" }["on_repeat"]).to eq("continue")
+    expect(steps.find { |s| s["id"] == "one" }).not_to have_key("on_repeat")
+  end
+
   it "lays the child over the parent: its keys replace, its inputs add, replace swaps a step in place, steps adds after a step" do
     write(global_dir, "child", <<~YAML)
       extends: base

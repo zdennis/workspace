@@ -77,6 +77,59 @@ RSpec.describe Workspace::WorkflowSimulator do
     expect(result["steps"].first["attempts"].size).to eq(2)
   end
 
+  describe "a step that fails the same way again" do
+    let(:same_logs) { Array.new(15) { {"check" => "fail", "log" => "push refused\n"} } }
+
+    def shipping(ship_extra = "")
+      Workspace::WorkflowDefinition.parse(<<~YAML, id: "demo", source: "file", path: nil)
+        max_attempts: 12
+        steps:
+          verify:
+            prompt: verify it
+          ship:
+            prompt: ship it
+            status: {run: "true"}
+            #{ship_extra}
+      YAML
+    end
+
+    def ship(attempts, definition) = play(JSON.generate("steps" => {"ship" => attempts}), definition: definition)
+
+    def attempt_counts(result) = result["steps"].to_h { |step| [step["id"], step["attempts"].size] }
+
+    it "stops at the step's second attempt, though the step has no on_fail and the run has attempts left" do
+      result = ship(same_logs, shipping)
+
+      expect(result["stopped"]).to eq("step" => "ship", "attempt" => 2, "reason" => "failed_check")
+      expect(attempt_counts(result)).to eq("verify" => 2, "ship" => 2)
+    end
+
+    it "goes on to the run's max_attempts when the step says on_repeat: continue" do
+      result = ship(same_logs, shipping("on_repeat: continue"))
+
+      expect(result["stopped"]).to eq("step" => "ship", "attempt" => 6, "reason" => "failed_check")
+      expect(attempt_counts(result)).to eq("verify" => 6, "ship" => 6)
+    end
+
+    it "goes on to the run's max_attempts when the log differs each time" do
+      result = ship((1..15).map { |n| {"check" => "fail", "log" => "#{n} pushes refused\n"} }, shipping)
+
+      expect(result["stopped"]).to eq("step" => "ship", "attempt" => 6, "reason" => "failed_check")
+      expect(attempt_counts(result)).to eq("verify" => 6, "ship" => 6)
+    end
+
+    it "completes rpiv-auto-approve after its plan is turned down four times with an empty log and one summary" do
+      preset = PresetSimulation.definition("rpiv-auto-approve")
+      rejected = Array.new(4) { {"check" => "fail", "log" => "", "report" => "pass", "summary" => "The plan was turned down."} }
+      approved = {"correctness" => "approve", "tests" => "approve", "maintainability" => "approve"}
+
+      result = play(JSON.generate("steps" => {"plan_review" => rejected + [{}], "code_review" => [{"reviews" => approved}]}), definition: preset, inputs: PresetSimulation.inputs(preset))
+
+      expect(result).to include("outcome" => "completed", "stopped" => nil)
+      expect(result["run"]["loops"]).to eq("plan_review->plan" => 4)
+    end
+  end
+
   it "fails a step the agent reports as failed, with the agent's code" do
     result = play("steps:\n  build:\n    - {report: fail, summary: stuck, code: no_luck}\n", definition: definition)
     failed = result["transitions"].find { |each| each["type"] == "step_failed" }
@@ -791,5 +844,36 @@ RSpec.describe Workspace::WorkflowSimulator, "against the engine's own rules" do
     failed = play(exec_definition, "steps:\n  build: [{require: {exec: fail}}, {require: {exec: fail}}]\n")
     expect(failed["steps"].first["attempts"].map { |each| each["code"] }).to eq(%w[require_exec require_exec])
     expect(failed).to include("outcome" => "stopped")
+  end
+end
+
+RSpec.describe Workspace::WorkflowSimulator::SimChecker, "default log" do
+  let(:dir) { Dir.mktmpdir("wf-sim-checker") }
+  let(:script) { Workspace::WorkflowSimScript.parse("steps: {}\n", definition: {"steps" => [{"id" => "verify"}]}, source: "s.yml") }
+
+  after { FileUtils.rm_rf(dir) }
+
+  def signature_of(attempt, checker: described_class.new(script))
+    log = File.join(dir, "verify.#{attempt}.check.log")
+    checker.call(log: log)
+    Workspace::WorkflowFailureSignature.new.of({"code" => "failed_check", "exit_code" => 1, "log" => log}, summary: nil)
+  end
+
+  it "names the step and attempt, so two attempts give different signatures" do
+    first = signature_of(1)
+    second = signature_of(2)
+
+    expect(File.read(File.join(dir, "verify.2.check.log"))).to eq("simulated check, attempt 2 of verify\n")
+    expect(first["digest"]).not_to eq(second["digest"])
+  end
+
+  it "gives the same signature to the same log: written twice" do
+    scripted = Workspace::WorkflowSimScript.parse(
+      "steps:\n  verify:\n    - {check: fail, log: same}\n    - {check: fail, log: same}\n",
+      definition: {"steps" => [{"id" => "verify", "status" => {"run" => "true"}}]}, source: "s.yml"
+    )
+    checker = described_class.new(scripted)
+
+    expect(signature_of(1, checker: checker)["digest"]).to eq(signature_of(2, checker: checker)["digest"])
   end
 end

@@ -300,6 +300,7 @@ require_relative "workspace/workflow_default_needs"
 require_relative "workspace/workflow_branch_inputs"
 require_relative "workspace/workflow_seed"
 require_relative "workspace/workflow_log_tail"
+require_relative "workspace/workflow_failure_signature"
 require_relative "workspace/workflow_extends"
 require_relative "workspace/workflow_imports"
 require_relative "workspace/review_round_path"
@@ -567,6 +568,8 @@ module Workspace
   #   (default: one over `guard` and `gate_note`)
   # @param log_tail [Workspace::WorkflowLogTail, nil] reads the end of a failed check's log for `on_fail`'s `log_tail`
   #   (default: a new one)
+  # @param failure_signature [Workspace::WorkflowFailureSignature, nil] digests each failed attempt, to compare it with the next
+  #   (default: a new one)
   # @param alerts [Workspace::WorkflowAlerts, nil] tells a person of a gate, a failure, a stall or a finish through `alerts.notify`
   #   (default: none)
   # @param inbox_for [#call, nil] given a workspace name, its inbox store, for a guard's warning and each review round's item
@@ -610,7 +613,7 @@ module Workspace
   #   `subagents` refusal (default: nil, which skips that check)
   # @return [Workspace::WorkflowEngine]
   def self.build_workflow_engine(store:, resources:, composer:, panes:, checker:, commands_config:, lineage:, git:, guard:, excludes:, gate_note:,
-    env_stopper: nil, workspace_known: nil, event_log: nil, task_store: nil, attempt_record: nil, require_check: nil, log_tail: nil, alerts: nil, run_inbox: nil, inbox_for: nil, ask_for: nil, review_round: nil, review_tally: nil, review_closer: nil, review_revision: nil,
+    env_stopper: nil, workspace_known: nil, event_log: nil, task_store: nil, attempt_record: nil, require_check: nil, log_tail: nil, failure_signature: nil, alerts: nil, run_inbox: nil, inbox_for: nil, ask_for: nil, review_round: nil, review_tally: nil, review_closer: nil, review_revision: nil,
     review_runner: nil, round_rerun: nil, review_summary: nil, round_holder: nil, holder_alive: nil, interrupter: ->(*) { raise Workspace::Error, "cannot interrupt: no key presser was given" }, clock: -> { Time.now },
     prompt_writer: File.method(:write), downtime: nil, exec_program: WorkflowExecProgram, transcript: TranscriptSummary.new, main_agent: nil, needs: nil)
     attempt_record ||= WorkflowAttemptRecord.new(guard: guard, clock: clock)
@@ -629,11 +632,12 @@ module Workspace
       review_closer ||= runner.method(:close)
     end
     log_tail ||= WorkflowLogTail.new
+    failure_signature ||= WorkflowFailureSignature.new
     round_rerun ||= WorkflowRoundRerun.new(change: change, store: store, dispatch: dispatch, attempt_record: attempt_record,
       review_revision: review_revision, holder: round_holder, clock: clock)
     review_summary ||= WorkflowReviewSummary.new(inbox_for: inbox_for, clock: clock)
     progress = WorkflowProgress.new(change: change, store: store, dispatch: dispatch, attempt_record: attempt_record, panes: panes,
-      log_tail: log_tail, review_tally: review_tally, guard: guard, round_rerun: round_rerun, review_summary: review_summary,
+      log_tail: log_tail, failure_signature: failure_signature, review_tally: review_tally, guard: guard, round_rerun: round_rerun, review_summary: review_summary,
       clock: clock)
     evaluation = WorkflowEvaluation.new(change: change, store: store, progress: progress, panes: panes, checker: checker, require_check: require_check,
       guard: guard, commands_config: commands_config, inbox_for: inbox_for, ask_for: ask_for, review_round: review_round, review_tally: review_tally, review_closer: review_closer, review_revision: review_revision, round_rerun: round_rerun, transcript: transcript, clock: clock)

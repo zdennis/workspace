@@ -386,6 +386,10 @@ module Workspace
     def stop_phrase(run, step)
       reason = run.reason_for(step) || {}
       return "was stopped by its review (#{reason["code"]})" if review_stop?(reason["code"])
+      if reason["code"] == "failed_check" && reason.dig("details", "repeated") == true
+        again = WorkflowTransitions.repeat_words(reason.dig("details", "repeated_attempts"))
+        return "stopped on #{again}" if again
+      end
       return unless reason["code"] == AGENT_INPUT_CODE
       (reason.dig("details", "state") == "stuck") ? "is stuck" : "needs an answer from you"
     end

@@ -11,7 +11,7 @@ RSpec.describe Workspace::WorkflowProgress do
   let(:log_tail) { RecordingLogTail.new }
 
   subject(:progress) do
-    described_class.new(change: change, store: store, dispatch: dispatch, attempt_record: attempt_record, panes: panes, log_tail: log_tail, clock: -> { now })
+    described_class.new(change: change, store: store, dispatch: dispatch, attempt_record: attempt_record, panes: panes, log_tail: log_tail, failure_signature: Workspace::WorkflowFailureSignature.new, clock: -> { now })
   end
 
   def steps(**overrides)
@@ -224,7 +224,7 @@ RSpec.describe Workspace::WorkflowProgress do
 
     it "waits out an on_fail backoff with nothing held, keeping the pane it began in" do
       panes = RecordingWorkflowPanes.new(bound: {"wr_1" => "%4"})
-      progress = described_class.new(change: change, store: store, dispatch: dispatch, attempt_record: attempt_record, panes: panes, log_tail: log_tail, clock: -> { now })
+      progress = described_class.new(change: change, store: store, dispatch: dispatch, attempt_record: attempt_record, panes: panes, log_tail: log_tail, failure_signature: Workspace::WorkflowFailureSignature.new, clock: -> { now })
       on_fail = {"goto" => "plan", "max" => 2, "backoff" => 30}
       context = ctx
 
@@ -415,7 +415,7 @@ RSpec.describe Workspace::WorkflowProgress do
 
     it "keeps the failing sibling's pane and every other sibling's bound while its move waits" do
       bound = RecordingWorkflowPanes.new(bound: {"wr_1" => {"lint" => "%5", "test" => "%6"}})
-      scoped = described_class.new(change: change, store: store, dispatch: dispatch, attempt_record: attempt_record, panes: bound, log_tail: log_tail, clock: -> { now })
+      scoped = described_class.new(change: change, store: store, dispatch: dispatch, attempt_record: attempt_record, panes: bound, log_tail: log_tail, failure_signature: Workspace::WorkflowFailureSignature.new, clock: -> { now })
 
       run = scoped.fail_step(grouped_run.merge("pane" => "%6"), failure, ctx: ctx)
 
@@ -667,7 +667,7 @@ RSpec.describe Workspace::WorkflowProgress do
 
     it "holds the retry when its pane is gone, keeping the wait marked blocked" do
       panes = RecordingWorkflowPanes.new(gone: ["%3"])
-      progress = described_class.new(change: change, store: store, dispatch: dispatch, attempt_record: attempt_record, panes: panes, log_tail: log_tail, clock: -> { now })
+      progress = described_class.new(change: change, store: store, dispatch: dispatch, attempt_record: attempt_record, panes: panes, log_tail: log_tail, failure_signature: Workspace::WorkflowFailureSignature.new, clock: -> { now })
 
       run = progress.start_retry(run_hash("backoff" => waiting), ctx: ctx, cause: "backoff_ended")
 
@@ -732,7 +732,7 @@ RSpec.describe Workspace::WorkflowProgress do
     it "names another run still going on the pane" do
       panes = RecordingWorkflowPanes.new(runs_on: {"%3" => "wr_9"})
       going << "wr_9"
-      progress = described_class.new(change: change, store: store, dispatch: dispatch, attempt_record: attempt_record, panes: panes, log_tail: log_tail, clock: -> { now })
+      progress = described_class.new(change: change, store: store, dispatch: dispatch, attempt_record: attempt_record, panes: panes, log_tail: log_tail, failure_signature: Workspace::WorkflowFailureSignature.new, clock: -> { now })
 
       expect(progress.retry_pane_problem(run_hash, {"pane" => "%3"})).to eq(code: "pane_has_run",
         message: "pane %3 is now running workflow run wr_9. Name another agent pane with `workflow resume --pane PANE`")
@@ -740,10 +740,10 @@ RSpec.describe Workspace::WorkflowProgress do
 
     it "says a pane that does not look like the one the wait began in has changed, and nothing for one that does" do
       panes = RecordingWorkflowPanes.new(same: false)
-      progress = described_class.new(change: change, store: store, dispatch: dispatch, attempt_record: attempt_record, panes: panes, log_tail: log_tail, clock: -> { now })
+      progress = described_class.new(change: change, store: store, dispatch: dispatch, attempt_record: attempt_record, panes: panes, log_tail: log_tail, failure_signature: Workspace::WorkflowFailureSignature.new, clock: -> { now })
 
       expect(progress.retry_pane_problem(run_hash, {"pane" => "%3", "identity" => "id-3"})[:code]).to eq("pane_changed")
-      expect(described_class.new(change: change, store: store, dispatch: dispatch, attempt_record: attempt_record, panes: RecordingWorkflowPanes.new, log_tail: log_tail)
+      expect(described_class.new(change: change, store: store, dispatch: dispatch, attempt_record: attempt_record, panes: RecordingWorkflowPanes.new, log_tail: log_tail, failure_signature: Workspace::WorkflowFailureSignature.new)
         .retry_pane_problem(run_hash, {"pane" => "%3", "identity" => "id-3"})).to be_nil
     end
   end
@@ -807,7 +807,7 @@ RSpec.describe Workspace::WorkflowProgress do
     describe "the checkout's snapshot" do
       it "is stored on the round as it starts" do
         guard = RecordingGuard.new(head: "b" * 40, tree: "c" * 64)
-        progress = described_class.new(change: change, store: store, dispatch: dispatch, attempt_record: attempt_record, panes: panes, log_tail: log_tail,
+        progress = described_class.new(change: change, store: store, dispatch: dispatch, attempt_record: attempt_record, panes: panes, log_tail: log_tail, failure_signature: Workspace::WorkflowFailureSignature.new,
           guard: guard, clock: -> { now })
 
         run = progress.pass_step(run_hash(definition_steps: steps("review" => review)), ctx: ctx)
@@ -819,7 +819,7 @@ RSpec.describe Workspace::WorkflowProgress do
       it "is not taken for a held round" do
         guard = RecordingGuard.new
         held = described_class.new(change: change, store: store, dispatch: RecordingDispatch.new(holds: "budget_spent"), attempt_record: attempt_record,
-          panes: panes, log_tail: log_tail, guard: guard, clock: -> { now })
+          panes: panes, log_tail: log_tail, failure_signature: Workspace::WorkflowFailureSignature.new, guard: guard, clock: -> { now })
         held.pass_step(run_hash(definition_steps: steps("review" => review)), ctx: ctx)
 
         expect(guard.calls).to be_empty
@@ -827,7 +827,7 @@ RSpec.describe Workspace::WorkflowProgress do
 
       it "is taken again for a redelivered round, so an edit between the deliveries is not a change" do
         guard = RecordingGuard.new(head: "d" * 40, tree: "e" * 64)
-        again = described_class.new(change: change, store: store, dispatch: dispatch, attempt_record: attempt_record, panes: panes, log_tail: log_tail,
+        again = described_class.new(change: change, store: store, dispatch: dispatch, attempt_record: attempt_record, panes: panes, log_tail: log_tail, failure_signature: Workspace::WorkflowFailureSignature.new,
           guard: guard, clock: -> { now })
         given = reviewing_hash
         given["steps"]["plan"]["review"].merge!("delivery" => "failed", "snapshot" => {"head" => "a" * 40, "tree_sha256" => "t" * 64})
@@ -840,7 +840,7 @@ RSpec.describe Workspace::WorkflowProgress do
 
       it "is taken for a held round when it starts" do
         guard = RecordingGuard.new(head: "d" * 40, tree: "e" * 64)
-        again = described_class.new(change: change, store: store, dispatch: dispatch, attempt_record: attempt_record, panes: panes, log_tail: log_tail,
+        again = described_class.new(change: change, store: store, dispatch: dispatch, attempt_record: attempt_record, panes: panes, log_tail: log_tail, failure_signature: Workspace::WorkflowFailureSignature.new,
           guard: guard, clock: -> { now })
         held = reviewing_hash("state" => "running", "reason" => nil)
         held["steps"]["plan"]["review"] = {"round" => 2, "delivery" => nil, "held" => "budget_spent"}
@@ -863,7 +863,7 @@ RSpec.describe Workspace::WorkflowProgress do
         tally = RecordingReviewTally.new
         context = ctx
 
-        progress = described_class.new(change: change, store: store, dispatch: dispatch, attempt_record: attempt_record, panes: panes, log_tail: log_tail,
+        progress = described_class.new(change: change, store: store, dispatch: dispatch, attempt_record: attempt_record, panes: panes, log_tail: log_tail, failure_signature: Workspace::WorkflowFailureSignature.new,
           review_tally: tally, clock: -> { now })
         progress.pass_step(run_hash(definition_steps: steps("review" => review)), ctx: context)
 
@@ -873,7 +873,7 @@ RSpec.describe Workspace::WorkflowProgress do
 
       it "already there stops the run review_tampered, the round spent and recorded, and a resume starts a fresh one" do
         tally = RecordingReviewTally.new(opened: {code: "review_tampered", problem: "it was there"})
-        progress = described_class.new(change: change, store: store, dispatch: dispatch, attempt_record: attempt_record, panes: panes, log_tail: log_tail,
+        progress = described_class.new(change: change, store: store, dispatch: dispatch, attempt_record: attempt_record, panes: panes, log_tail: log_tail, failure_signature: Workspace::WorkflowFailureSignature.new,
           review_tally: tally, clock: -> { now })
         context = ctx
 
@@ -889,7 +889,7 @@ RSpec.describe Workspace::WorkflowProgress do
         expect(state.last_attempt.to_h["rounds"].map { |each| each.slice("round", "ended") }).to eq([{"round" => 1, "ended" => "review_tampered"}])
         expect(change.events.last).to eq(["wr_1", "review_ended", {"step" => "plan", "attempt" => 1, "round" => 1, "outcome" => "review_tampered"}])
 
-        resumed = described_class.new(change: change, store: store, dispatch: dispatch, attempt_record: attempt_record, panes: panes, log_tail: log_tail,
+        resumed = described_class.new(change: change, store: store, dispatch: dispatch, attempt_record: attempt_record, panes: panes, log_tail: log_tail, failure_signature: Workspace::WorkflowFailureSignature.new,
           review_tally: RecordingReviewTally.new, clock: -> { now })
         again = ctx
         after = resumed.restart_review(run, ctx: again)
@@ -902,7 +902,7 @@ RSpec.describe Workspace::WorkflowProgress do
       it "is not made for a held round" do
         tally = RecordingReviewTally.new
         progress = described_class.new(change: change, store: store, dispatch: RecordingDispatch.new(holds: "budget_spent"), attempt_record: attempt_record,
-          panes: panes, log_tail: log_tail, review_tally: tally, clock: -> { now })
+          panes: panes, log_tail: log_tail, failure_signature: Workspace::WorkflowFailureSignature.new, review_tally: tally, clock: -> { now })
 
         progress.pass_step(run_hash(definition_steps: steps("review" => review)), ctx: ctx)
 
@@ -916,7 +916,7 @@ RSpec.describe Workspace::WorkflowProgress do
         # Two rounds spent on earlier attempts (a gate's reject, `--from` or an `on_fail` loop never reset the count).
         given["steps"]["plan"]["review_rounds"] = 2
         tally = RecordingReviewTally.new
-        progress = described_class.new(change: change, store: store, dispatch: dispatch, attempt_record: attempt_record, panes: panes, log_tail: log_tail,
+        progress = described_class.new(change: change, store: store, dispatch: dispatch, attempt_record: attempt_record, panes: panes, log_tail: log_tail, failure_signature: Workspace::WorkflowFailureSignature.new,
           review_tally: tally, clock: -> { now })
         context = ctx
 
@@ -1257,7 +1257,7 @@ RSpec.describe Workspace::WorkflowProgress do
     describe "with a review summary" do
       let(:summary) { RecordingReviewSummary.new }
       let(:progress) do
-        described_class.new(change: change, store: store, dispatch: dispatch, attempt_record: attempt_record, panes: panes, log_tail: log_tail,
+        described_class.new(change: change, store: store, dispatch: dispatch, attempt_record: attempt_record, panes: panes, log_tail: log_tail, failure_signature: Workspace::WorkflowFailureSignature.new,
           review_summary: summary, clock: -> { now })
       end
       let(:approved) { {outcome: :approved, reviews: [], approvals: 2, need: 2, must: []} }
@@ -1320,7 +1320,7 @@ RSpec.describe Workspace::WorkflowProgress do
 
       it "names no summary on the outcome when it could not be written, and still posts" do
         unwritten = RecordingReviewSummary.new({"problem" => "no directory"})
-        subject = described_class.new(change: change, store: store, dispatch: dispatch, attempt_record: attempt_record, panes: panes, log_tail: log_tail,
+        subject = described_class.new(change: change, store: store, dispatch: dispatch, attempt_record: attempt_record, panes: panes, log_tail: log_tail, failure_signature: Workspace::WorkflowFailureSignature.new,
           review_summary: unwritten, clock: -> { now })
 
         run = decide(gated_hash, approved, subject)
@@ -1392,7 +1392,7 @@ RSpec.describe Workspace::WorkflowProgress do
 
       it "adds the verdict copies to the reviewed attempt's evidence after what is there, and keeps them out of the round record" do
         copy = {"name" => "plan.1.r1.review.skeptic.md", "kind" => "review", "sha256" => "abc", "bytes" => 3}
-        progress = described_class.new(change: change, store: store, dispatch: dispatch, panes: panes, log_tail: log_tail, clock: -> { now },
+        progress = described_class.new(change: change, store: store, dispatch: dispatch, panes: panes, log_tail: log_tail, failure_signature: Workspace::WorkflowFailureSignature.new, clock: -> { now },
           attempt_record: RecordingAttemptRecord.new(round_evidence: [copy]))
         given = reviewing_hash
         prompt = {"name" => "plan.1.prompt.md", "kind" => "prompt", "sha256" => "def", "bytes" => 9}
@@ -1531,7 +1531,7 @@ RSpec.describe Workspace::WorkflowProgress do
         it "is delivered by restart_review as the same round, keeping its redeliveries, revision and snapshot, with no second record" do
           context = ctx
           guard = RecordingGuard.new(head: "d" * 40, tree: "e" * 64)
-          progress = described_class.new(change: change, store: store, dispatch: dispatch, attempt_record: attempt_record, panes: panes, log_tail: log_tail,
+          progress = described_class.new(change: change, store: store, dispatch: dispatch, attempt_record: attempt_record, panes: panes, log_tail: log_tail, failure_signature: Workspace::WorkflowFailureSignature.new,
             guard: guard, holder: -> { {"pid" => 7} }, clock: -> { now })
 
           run = progress.restart_review(paused_rerun, ctx: context)
@@ -1655,7 +1655,7 @@ RSpec.describe Workspace::WorkflowProgress do
       let(:holder) { {"pid" => 4321, "started" => "Tue Nov 10 11:59:00 2026"} }
 
       subject(:progress) do
-        described_class.new(change: change, store: store, dispatch: dispatch, attempt_record: attempt_record, panes: panes, log_tail: log_tail,
+        described_class.new(change: change, store: store, dispatch: dispatch, attempt_record: attempt_record, panes: panes, log_tail: log_tail, failure_signature: Workspace::WorkflowFailureSignature.new,
           holder: -> { holder }, clock: -> { now })
       end
 
@@ -1819,7 +1819,7 @@ RSpec.describe Workspace::WorkflowProgress do
     it "judges a waiting retry against the run's pane, which no sibling slot or binding overrides" do
       panes = RecordingWorkflowPanes.new(runs_on: {"%3" => "wr_9"})
       going << "wr_9"
-      progress = described_class.new(change: change, store: store, dispatch: dispatch, attempt_record: attempt_record, panes: panes, log_tail: log_tail, clock: -> { now })
+      progress = described_class.new(change: change, store: store, dispatch: dispatch, attempt_record: attempt_record, panes: panes, log_tail: log_tail, failure_signature: Workspace::WorkflowFailureSignature.new, clock: -> { now })
 
       problem = progress.retry_pane_problem(run_hash(definition_steps: sibling_steps), {"pane" => "%3"})
 

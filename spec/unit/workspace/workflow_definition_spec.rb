@@ -389,6 +389,38 @@ RSpec.describe Workspace::WorkflowDefinition do
     end
   end
 
+  describe "a step's on_repeat" do
+    def repeat_yaml(line)
+      "steps:\n  a:\n    prompt: P\n#{line}"
+    end
+
+    it "reads stop and continue" do
+      expect(parse(repeat_yaml("    on_repeat: stop\n")).steps[0]["on_repeat"]).to eq("stop")
+      expect(parse(repeat_yaml("    on_repeat: continue\n")).steps[0]["on_repeat"]).to eq("continue")
+    end
+
+    it "leaves the key out of a step that doesn't write it" do
+      expect(parse(repeat_yaml("")).steps[0]).not_to include("on_repeat")
+    end
+
+    it "refuses any other value" do
+      expect(problems(repeat_yaml("    on_repeat: maybe\n"))).to include(a_string_matching(/step a: on_repeat must be stop or continue, got "maybe"/))
+      expect(problems(repeat_yaml("    on_repeat: true\n"))).to include(a_string_matching(/step a: on_repeat must be stop or continue/))
+    end
+
+    it "parses on a fan_out sibling" do
+      yaml = "steps:\n  checks:\n    fan_out:\n      lint:\n        prompt: P\n        produces: [lint.md]\n        on_repeat: continue\n"
+      expect(parse(yaml).steps.first["on_repeat"]).to eq("continue")
+    end
+
+    it "reads as stop for a missing key, a stored step with none and a non-step" do
+      expect(described_class.stops_on_repeat?({"id" => "a"})).to be(true)
+      expect(described_class.stops_on_repeat?({"on_repeat" => "stop"})).to be(true)
+      expect(described_class.stops_on_repeat?({"on_repeat" => "continue"})).to be(false)
+      expect(described_class.stops_on_repeat?(nil)).to be(true)
+    end
+  end
+
   describe "step attempt warnings" do
     def found(yaml, code)
       parse(yaml).warnings.select { |w| w["code"] == code }
@@ -816,7 +848,7 @@ RSpec.describe Workspace::WorkflowDefinition do
       "input Task: required must be true or false",
       "step id \"Build\" must be lowercase letters, digits, '-' and '_'",
       "step Build needs exactly one of prompt and prompt_file",
-      "step test has unknown key retries (known: title, prompt, prompt_file, include, produces, status, gate, guard, require, uses, on_fail, context, timeout, on_timeout, max_attempts, review, after, execution_mode, skip_when, skip_reason)",
+      "step test has unknown key retries (known: title, prompt, prompt_file, include, produces, status, gate, guard, require, uses, on_fail, context, timeout, on_timeout, max_attempts, review, after, execution_mode, skip_when, skip_reason, on_repeat)",
       "step test: prompt uses {{inputs.nope}}, which nothing supplies (known: {{workspace}}, {{branch}}, {{artifacts}}, {{run}}, {{inputs.Task}})",
       "step test: prompt uses {{secret}}, which nothing supplies (known: {{workspace}}, {{branch}}, {{artifacts}}, {{run}}, {{inputs.Task}})",
       "step test: produces \"../escape.md\" must be a path under the run's artifacts directory",

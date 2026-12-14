@@ -208,6 +208,7 @@ module Workspace
       work = WorkflowRun.from_h(run).thawed
       guard = WorkflowRun.slot_dig(work, work["current"], "reason", "details", "guard")
       step_state(work)["attempts"].last["guard_accepted"] = guard
+      step_state(work)["attempts"].last.delete("failure_signature")
       WorkflowRun.slots(work, work["current"])["reason"] = nil
       work["state"] = "running"
       judge(work, ctx, nil, [], guard: false)
@@ -452,6 +453,9 @@ module Workspace
       explicit = stored_report if stored_report.is_a?(Hash) && stored_report["source"] == "report"
       attempt.delete("status_report") if explicit
       attempt["status_report"] = status_report if status_report && !explicit
+      # The consumed report's words stay for the failure signature, until a later turn says something else.
+      attempt.delete("report_summary") if status_report
+      attempt["report_summary"] = explicit["detail"] if explicit && !explicit["detail"].to_s.empty?
       status_report = explicit || status_report
       # A turn that ended on the attempt shows its line reached the agent.
       attempt.delete("delivery")

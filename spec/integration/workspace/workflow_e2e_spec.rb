@@ -679,6 +679,42 @@ RSpec.describe "a workflow run from start to completed" do
         expect(run["state"]).to eq("completed")
       end
 
+      it "keeps the guard failure's signature while the stop stands, and drops it once the accepted attempt passes" do
+        stopped_by_head_moved
+        expect(stored["steps"]["research"]["attempts"].last["failure_signature"]).to include("digest" => /\A\h{64}\z/)
+        person_accepts_new_head
+
+        run = engine.resume("wr_1", actor: "person", accept_guard: true, note: "I rebased on purpose.", caller_pane: "%1")
+
+        expect(outcomes(run, "research")).to eq(["overridden"])
+        expect(run["steps"]["research"]["attempts"].last).not_to have_key("failure_signature")
+      end
+
+      it "drops the guard failure's signature when the accepted attempt is then rejected in review" do
+        text = File.read(fixture).sub("    produces: [design.md]\n", "    produces: [design.md]\n    guard: unchanged\n")
+        @definition = Workspace::WorkflowDefinition.parse(text, id: "e2e", source: "global", path: fixture)
+        start
+        artifact("research.md")
+        turn_ended
+        artifact("plan.md")
+        plan_file("active")
+        turn_ended
+        engine.approve("wr_1", actor: "person")
+        allow(guard).to receive(:check).and_return(moved)
+        artifact("design.md")
+        turn_ended
+        expect(stored["steps"]["design"]["attempts"].last["failure_signature"]).to include("digest" => /\A\h{64}\z/)
+        person_accepts_new_head
+        engine.resume("wr_1", actor: "person", accept_guard: true, note: "I rebased on purpose.", caller_pane: "%1")
+        verdict("skeptic", "reject", seq: 1)
+
+        run = turn_ended("%9")
+
+        attempt = run["steps"]["design"]["attempts"].first
+        expect(attempt).to include("outcome" => "failed", "code" => "review_rejected")
+        expect(attempt).not_to have_key("failure_signature")
+      end
+
       it "accepts only the guard: a step missing its produces file does not advance, and passes overridden once the file is there" do
         stopped_by_head_moved(produced: false)
         expect(stored["reason"]).to include("code" => "failed_check")

@@ -114,6 +114,11 @@ RSpec.describe Workspace::WorkflowGraph do
     expect(annotations["b"]["context"]).to eq("continue")
   end
 
+  it "annotates a step that continues on a repeat" do
+    graph = described_class.build({"steps" => [step("a", on_repeat: "continue")]}).to_h
+    expect(graph["nodes"].find { |node| node["id"] == "a" }["annotations"]).to include("on_repeat" => "continue")
+  end
+
   it "points every edge at a declared node, with unique node ids, in every shipped preset" do
     presets.each do |id|
       graph = graph_of(id)

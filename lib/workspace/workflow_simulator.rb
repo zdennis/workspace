@@ -595,7 +595,7 @@ module Workspace
         found = LOG.match(File.basename(log))
         said = found ? @script.attempt(found[:step], found[:n].to_i) : {}
         FileUtils.mkdir_p(File.dirname(log))
-        File.write(log, said.fetch("log", "simulated check\n"))
+        File.write(log, said.fetch("log") { found ? "simulated check, attempt #{found[:n]} of #{found[:step]}\n" : "simulated check\n" })
         case said.fetch("check", "pass")
         when "pass" then {exit_code: 0, timed_out: false}
         when "fail" then {exit_code: 1, timed_out: false}

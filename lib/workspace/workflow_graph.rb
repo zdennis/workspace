@@ -9,7 +9,7 @@ module Workspace
   # every edge joins two declared nodes. Pure: it reads a definition hash and does no I/O; renderers map model
   # ids to their own.
   class WorkflowGraph
-    STEP_ANNOTATIONS = %w[produces status require guard uses timeout on_timeout max_attempts context].freeze
+    STEP_ANNOTATIONS = %w[produces status require guard uses timeout on_timeout max_attempts on_repeat context].freeze
     REVIEW_ANNOTATIONS = %w[from need must max_rounds].freeze
     LEGEND_KEYS = %w[max_attempts timeout timeout_action stall budget].freeze
 

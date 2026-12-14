@@ -375,6 +375,12 @@ module Workspace
         to_h["redelivery_pending"]
       end
 
+      # @return [Integer, nil] the attempt up to which failures no longer count toward a repeat, since a person resumed
+      #   the run after it ({WorkflowTransitions.repeated_attempts}). Not one of {PER_STEP_KEYS}: it is no owed work.
+      def repeats_after
+        to_h["repeats_after"]
+      end
+
       # @return [Attempt, nil]
       def last_attempt
         attempts.last
@@ -404,7 +410,7 @@ module Workspace
         n started_at ended_at outcome context prompt_file head definition_sha256 prompt_sha256 packs outputs
         agent session usage reasons check code proofs reported status_report asked_input evidence remote warnings redelivered redelivery
         delivery delivering_since after_park reviews review_outcome retry_of rounds stalls refusal budget_interrupt hang_guard_denies
-        background_reminder
+        background_reminder failure_signature report_summary
       ].freeze
 
       # @param hash [Hash{String=>Object}, nil]

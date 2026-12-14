@@ -40,7 +40,7 @@ module Workspace
     NEEDS_LISTS = %w[files programs remotes packs].freeze
     NEEDS_KEYS = (NEEDS_LISTS + ["workspace"]).freeze
 
-    STEP_KEYS = %w[title prompt prompt_file include produces status gate guard require uses on_fail context timeout on_timeout max_attempts review after execution_mode skip_when skip_reason].freeze
+    STEP_KEYS = %w[title prompt prompt_file include produces status gate guard require uses on_fail context timeout on_timeout max_attempts review after execution_mode skip_when skip_reason on_repeat].freeze
 
     # What a `fan_out` group step may hold. A group has no body of its own: its `fan_out:` is a mapping of sibling
     # step id to an ordinary step body, and the siblings are flattened into the steps list at the group's place,
@@ -69,6 +69,7 @@ module Workspace
     # What a step does past its `timeout`: raise the `timed_out` flag only, stop the agent, or fail the step.
     ON_TIMEOUT_ACTIONS = %w[warn interrupt fail].freeze
     DEFAULT_ON_TIMEOUT = "warn"
+    ON_REPEAT_ACTIONS = %w[stop continue].freeze
     INPUT_PATTERN_LIMIT = 300
     INPUT_KEYS = %w[description required pattern].freeze
     ON_FAIL_KEYS = %w[goto max context log_tail backoff except].freeze
@@ -334,6 +335,14 @@ module Workspace
     def self.on_timeout(step)
       value = step.is_a?(Hash) ? step["on_timeout"] : nil
       ON_TIMEOUT_ACTIONS.include?(value) ? value : DEFAULT_ON_TIMEOUT
+    end
+
+    # Whether a step stops the run when it fails the same way again. A step with no `on_repeat` key, as in a run stored before the key existed, stops.
+    #
+    # @param step [Hash] a step of {#to_h}, or of a stored run's definition
+    # @return [Boolean] false only for `on_repeat: continue`
+    def self.stops_on_repeat?(step)
+      !(step.is_a?(Hash) && step["on_repeat"] == "continue")
     end
 
     # The `stall` of a definition hash: seconds of silence that count as a stall; nil when unset, or in a definition stored before the key existed.
@@ -1133,6 +1142,7 @@ module Workspace
       }.merge(review_spec.review(raw["review"], where, inputs).then { |review| review ? {"review" => review} : {} })
         .merge(group ? {"execution_mode" => mode} : {})
         .merge(skip_from(raw, where, inputs))
+        .merge(on_repeat_from(raw, where))
     end
 
     # The `skip_when` map (declared input name to a value or list of values) and `skip_reason` text of a step; a key the
@@ -1153,6 +1163,15 @@ module Workspace
         end
       end
       found
+    end
+
+    # The `on_repeat` of a step; a key the step doesn't write leaves no entry.
+    def on_repeat_from(raw, where)
+      return {} unless raw.key?("on_repeat")
+      value = raw["on_repeat"]
+      return {"on_repeat" => value} if ON_REPEAT_ACTIONS.include?(value)
+      problem "#{where}: on_repeat must be #{ON_REPEAT_ACTIONS.join(" or ")}, got #{value.inspect[0, 60]}"
+      {}
     end
 
     # Checks a `skip_when` map against the declared inputs; returns input name to a frozen list of strings (names stringified, as `inputs:` does). An empty string is allowed: it matches an input left out.

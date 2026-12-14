@@ -17,6 +17,13 @@ RSpec.describe Workspace::WorkflowGraphNow do
 
   def now(row:, run: self.run) = described_class.build(row: row, run: run)
 
+  describe "a failed check that stopped on a repeat" do
+    it "names the repeat in the reason text" do
+      reason = {"code" => "failed_check", "details" => {"repeated" => true, "repeated_attempts" => [{"attempt" => 1, "log" => "/a/1.log"}, {"attempt" => 2, "log" => "/a/2.log"}]}}
+      expect(now(row: row(reason: reason, state: "waiting"))["reason"]["text"]).to eq("The step stopped on the same failure twice.")
+    end
+  end
+
   describe "reason and waiting_on" do
     [
       [{reason: {"code" => "waiting_lock", "details" => {"resource" => "devenv", "position" => 2, "total" => 3}}, state: "waiting"}, "waiting_lock", "lock", /devenv.*2 of 3/],

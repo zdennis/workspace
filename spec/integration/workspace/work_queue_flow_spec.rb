@@ -350,6 +350,38 @@ RSpec.describe "a work queue from add to history over real runs" do
     expect(wq_json("advance").dig("results", 0)).to include("outcome" => "started", "id" => "bbbb2222", "run_id" => "wr_2")
   end
 
+  it "holds the item and pauses when its run stops on a check that fails the same way twice, with retries left" do
+    definitions["retried"] = <<~YAML
+      max_attempts: 20
+      inputs:
+        task: {description: What the run is about., required: true}
+      steps:
+        build:
+          prompt: Build {{inputs.task}}.
+        verify:
+          prompt: Test {{inputs.task}}.
+          status: {command: test, timeout: 5m}
+    YAML
+    allow(checker).to receive(:call) do |log:, **|
+      FileUtils.mkdir_p(File.dirname(log))
+      File.write(log, "1 failure\n")
+      {exit_code: 1, timed_out: false}
+    end
+    wq_json("add", "workflow", "retried", "--prompt", "Retried task")
+    wq_json("add", "workflow", "gated", "--prompt", "Next task")
+    wq_json("enable")
+    wq_json("advance")
+
+    2.times { turn_ended("wr_1") }
+    expect(run("wr_1")).to include("state" => "running", "current" => "build")
+    2.times { turn_ended("wr_1") }
+    expect(run("wr_1")["reason"]).to include("code" => "failed_check", "details" => include("repeated" => true))
+
+    expect(wq_json("advance")["results"]).to contain_exactly(include("outcome" => "held", "id" => "aaaa1111", "reason" => "failed_check", "run_id" => "wr_1"))
+    expect(queue).to include("state" => "paused", "paused_reason" => "failed_check")
+    expect(queue["items"].map { |item| item.values_at("id", "state") }).to eq([%w[aaaa1111 held], %w[bbbb2222 queued]])
+  end
+
   describe "a run that stops for a person" do
     # Puts a pane in the daemon's snapshot, in its state since now.
     def pane(state, id: "%5")

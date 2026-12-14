@@ -1926,6 +1926,8 @@ module Workspace
         why = row["kind"] || row["code"]
         note = row["gate_file"]&.fetch("name", nil)
         why = "#{why} (#{row["detail"] || note})" if row["detail"] || note
+        again = WorkflowTransitions.repeat_words(row["repeated_attempts"]) if row["repeated"]
+        why = "#{why}: #{again}" if again
         action = row["next_action"]
         command = action ? ([action["action"]] + action["args"] + needed(action)).join(" ") : "-"
         [row["run"], row["workspace"], row["step"].to_s, wait_text(row["waiting_seconds"]), why, command]
@@ -2331,6 +2333,7 @@ module Workspace
         when "stop" then traits << "on fail: stop"
         end
         traits << "continues the conversation" if step["context"] == "continue"
+        traits << "on repeat: continue" if step["on_repeat"] == "continue"
         traits.join(" · ")
       end
 
@@ -2851,17 +2854,10 @@ module Workspace
             ("with #{Array(details["invalid"]).map { |each| "#{each["file"]} (#{PRODUCES_PROBLEMS.fetch(each["rule"], each["rule"])})" }.join(", ")}" if Array(details["invalid"]).any?),
             ("and background tasks were still listed after 90 minutes: #{tasks.join(", ")}" if tasks.any?)].compact.join(" ")
         when "failed_check"
-          if details["cause"] == "reported"
-            "step #{details["step"]} was reported failed#{": #{details["summary"]}" if details["summary"]}"
-          elsif details["cause"] == "timeout"
-            "step #{details["step"]} ran past its #{details["timeout"]} second time limit and was failed by the sweep"
-          elsif details["cause"] == "permission_wait"
-            "step #{details["step"]} was failed by the sweep: pane #{details["pane"]} waited at #{details["screen"] ? "a waiting screen" : "a permission dialog"} nobody answered#{" for #{details["waited"]} seconds" if details["waited"]}. Deny or close it (or stop the agent) before you resume the run: allowed, the old attempt carries on without the run's locks and its work is ignored"
-          elsif details["cause"] == "require"
-            "step #{details["step"]} failed #{details["code"]}: #{TerminalText.escape(details["detail"].to_s)}"
-          else
-            "step #{details["step"]}'s check #{details["timed_out"] ? "ran past its time limit" : "exited #{details["exit_code"].inspect}"}; log: #{details["log"]}"
-          end
+          text = failed_check_text(details)
+          again = repeat_text(details)
+          # An agent's summary often ends its own sentence.
+          again ? "#{text}#{"." unless text.match?(/[.?!]\s*\z/)} #{again}" : text
         when "budget_spent"
           "step #{details["step"]} was not started: #{budget_sentence(details)}"
         when "run_timed_out"
@@ -2874,6 +2870,31 @@ module Workspace
             "resume to review it as it is, or resume --from #{details["step"]} to run the step again"
         when *WorkflowTransitions::REVIEW_STOPS then "step #{details["step"]}'s review round #{details["round"]} stopped#{": #{TerminalText.escape(details["problem"].to_s)}" if details["problem"]}"
         else details.to_s
+        end
+      end
+
+      # "This is the same failure twice: attempt 1 (log PATH), attempt 2 (log PATH)" for a stop on a repeat, else nil.
+      def repeat_text(details)
+        return nil unless details["repeated"] == true
+        again = WorkflowTransitions.repeat_words(details["repeated_attempts"])
+        return nil unless again
+        each = details["repeated_attempts"].grep(Hash).map do |entry|
+          "attempt #{TerminalText.escape(entry["attempt"].to_s)}#{" (log #{TerminalText.escape(entry["log"].to_s)})" if entry["log"]}"
+        end
+        "This is #{again}: #{each.join(", ")}"
+      end
+
+      def failed_check_text(details)
+        if details["cause"] == "reported"
+          "step #{details["step"]} was reported failed#{": #{details["summary"]}" if details["summary"]}"
+        elsif details["cause"] == "timeout"
+          "step #{details["step"]} ran past its #{details["timeout"]} second time limit and was failed by the sweep"
+        elsif details["cause"] == "permission_wait"
+          "step #{details["step"]} was failed by the sweep: pane #{details["pane"]} waited at #{details["screen"] ? "a waiting screen" : "a permission dialog"} nobody answered#{" for #{details["waited"]} seconds" if details["waited"]}. Deny or close it (or stop the agent) before you resume the run: allowed, the old attempt carries on without the run's locks and its work is ignored"
+        elsif details["cause"] == "require"
+          "step #{details["step"]} failed #{details["code"]}: #{TerminalText.escape(details["detail"].to_s)}"
+        else
+          "step #{details["step"]}'s check #{details["timed_out"] ? "ran past its time limit" : "exited #{details["exit_code"].inspect}"}; log: #{details["log"]}"
         end
       end
     end

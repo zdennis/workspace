@@ -817,7 +817,8 @@ module Workspace
       old_sha = stored["base_sha"]
       stored["base_sha"] = base["base_sha"]
       stored["base_guard"] = base["base_guard"]
-      stored["steps"].each_value { |each| each.delete("redelivery_pending") }
+      # Without a retry the stopped attempt is judged again below, so its new failure is the first that counts.
+      restart_counts(stored, judged_again: guard_retry ? nil : step)
       rebind(stored, pane) if pane
       drop_park(stored, "taken_over")
       event(stored, "guard_overridden", {"step" => step, "attempt" => step_state(stored)["attempts"].last&.fetch("n", nil), "guard" => guard,
@@ -868,7 +869,7 @@ module Workspace
       end
       event(stored, "step_interrupted", "step" => step, "attempt" => n, "pane" => old_pane, "usage_counted" => !closed["usage"].nil?)
       @recovery&.close_stalls(stored, action: "restarted")
-      stored["steps"].each_value { |each| each.delete("redelivery_pending") }
+      restart_counts(stored, by_person: !(infra_retry || reboot_recovery))
       rebind(stored, pane) if moving
       drop_park(stored, "taken_over")
       WorkflowRun.add_context(stored, stored["current"], interrupted_brief(stored, closed), first: true)
@@ -877,6 +878,21 @@ module Workspace
       event(stored, "run_resumed", {"step" => step, "state" => "running", "restart_step" => true}.merge(retry_n ? {"infra_retry" => retry_n} : {}))
       dispatch(stored, ctx, "resume", context: "fresh", budgeted: true, retry_of: {"attempt" => n})
       WorkflowRun.from_h(stored)
+    end
+
+    # A resume starts the sweep's retry count again on every step, also for a retry waiting on a lock. A person's also
+    # starts the comparison of failures again ({WorkflowTransitions.repeated_attempts}): each step's `repeats_after` is
+    # its last attempt with a failure to compare. An attempt still to be judged has none yet, so it is not covered; nor
+    # is the last one of the step +judged_again+, whose failure is about to be replaced. An automatic restart
+    # (+by_person+ false) sets no mark.
+    def restart_counts(stored, by_person: true, judged_again: nil)
+      stored["steps"].each do |id, state|
+        state.delete("redelivery_pending")
+        next unless by_person
+        attempts = (id == judged_again) ? state["attempts"][0...-1] : state["attempts"]
+        last = attempts.reverse.find { |attempt| attempt["failure_signature"] }
+        state["repeats_after"] = last["n"] if last
+      end
     end
 
     # Why a sibling that runs as a sub-agent of the run's own pane is not restarted or moved to another pane: it has no
@@ -1065,8 +1081,7 @@ module Workspace
       spend_rounds(stored, extra_rounds, from)
       # A resume that keeps the attempt ends its stalls, so its clocks run again; a new attempt's start ends them anyway.
       @recovery&.close_stalls(stored, action: "resumed") unless WorkflowTransitions.starts_attempt?(stored, from: from, pane: pane)
-      # A person's resume starts the sweep's retry count again, also for a retry waiting on a lock.
-      stored["steps"].each_value { |each| each.delete("redelivery_pending") }
+      restart_counts(stored)
       rebind(stored, pane) if pane
       drop_park(stored, "taken_over")
       # Dropping a park replaces the run's nested Hashes.
