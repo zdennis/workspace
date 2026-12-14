@@ -62,6 +62,15 @@ RSpec.describe Workspace::Commands::WorkflowReflect do
     expect(output.string).to include("pane %23", File.join(run_dir, "reflection.md"), "binding clear --pane %23")
   end
 
+  it "gives the composer the time the evidence was pruned, or nil" do
+    command.call(run: "wr_1")
+    expect(reflection).to have_received(:compose).with(anything, evidence_dir: evidence, evidence_pruned_at: nil)
+    FileUtils.rm_rf(run_dir)
+    allow(store).to receive(:evidence_pruned_at).with("wr_1").and_return("2026-12-01T00:00:00Z")
+    command.call(run: "wr_1")
+    expect(reflection).to have_received(:compose).with(anything, evidence_dir: evidence, evidence_pruned_at: "2026-12-01T00:00:00Z")
+  end
+
   it "leaves the run's file and events as they were" do
     before = run_digests
     command.call(run: "wr_1")

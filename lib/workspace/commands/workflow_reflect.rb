@@ -58,6 +58,7 @@ module Workspace
         end
         dir = File.join(@evidence_dir, id)
         path = File.join(dir, "reflection.md")
+        pruned_at = @store.evidence_pruned_at(id)
         prepare_dir(dir, id)
         kind_at_path = entry_kind(path)
         raise not_a_file(id, path) if kind_at_path == :other
@@ -65,7 +66,7 @@ module Workspace
         refuse_if_running(id)
         kind = agent_kind(agent, found.workspace)
         instructions = File.join(dir, "reflection.prompt.md")
-        AtomicFile.write(instructions, @reflection.compose(found, evidence_dir: @evidence_dir))
+        AtomicFile.write(instructions, @reflection.compose(found, evidence_dir: @evidence_dir, evidence_pruned_at: pruned_at))
         pane = start(found, kind, id, dir, instructions)
         document = {"schema_version" => JSON_SCHEMA_VERSION, "ok" => true, "run" => id, "pane" => pane, "path" => path,
                     "instructions" => instructions, "exists" => false}

@@ -70,6 +70,12 @@ RSpec.describe Workspace::WorkflowReflection do
     expect(out).to include("When the file is written, end your turn.")
   end
 
+  it "says the logs and write-ups were pruned when given the time, and says nothing without it" do
+    pruned = described_class.new.compose(run_with, evidence_dir: evidence, evidence_pruned_at: "2026-12-01T00:00:00Z")
+    expect(pruned).to include("were pruned on 2026-12-01T00:00:00Z", "not a finding")
+    expect(text_for(run_with)).not_to include("pruned")
+  end
+
   it "keeps every evidence log and write-up body between its fence and nowhere else" do
     out = text_for(run_with(check: "check body one\ncheck body two\n", writeup: "write-up body\n"))
     inside, outside = split_fences(out)
