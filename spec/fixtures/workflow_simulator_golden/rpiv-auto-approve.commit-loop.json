@@ -351,7 +351,12 @@
         "review_supportive",
         "review_skeptical",
         "review_implementer"
-      ]
+      ],
+      "attempts": {
+        "review_supportive": 1,
+        "review_skeptical": 1,
+        "review_implementer": 1
+      }
     },
     {
       "n": 16,
