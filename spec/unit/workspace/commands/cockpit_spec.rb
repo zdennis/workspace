@@ -1692,13 +1692,16 @@ RSpec.describe Workspace::Commands::Cockpit do
     end
 
     context "when the item changes before y" do
-      let(:state) { {row: queue_row("queue:ws:abc", queue: {"workspace" => "ws"}, position: 2)} }
+      let(:state) { {row: queue_row("queue:ws:abc", queue: {"workspace" => "ws"}, position: 2), changed: false} }
+      let(:after_change) { Queue.new }
       let(:work_items) do
         shared = state
-        seen = reads
+        signal = after_change
         lambda do
-          seen << 1
-          [shared[:row]]
+          flagged = shared[:changed]
+          row = shared[:row]
+          signal << 1 if flagged
+          [row]
         end
       end
       let(:command) do
@@ -1707,16 +1710,20 @@ RSpec.describe Workspace::Commands::Cockpit do
           work_queue: work_queue_double, work_queue_output: wq_output, work_queue_error_output: wq_error_output)
       end
 
-      # Changes the row while the overlay is open and waits inside one poll for a work read to carry it, so the
-      # answer comes before the loop's own drain.
+      # Changes the row once, when the overlay first shows, then blocks until a work read that saw the change has
+      # run, so the answer comes before the loop's own drain.
       def change_during_overlay(row_changes, answer)
         shared = state
+        signal = after_change
+        changed = false
         {until: -> {
           next false unless last_frame.include?("(y/N)")
-          baseline = reads.size
-          shared.update(row: shared[:row].merge(row_changes))
-          sleep 0.1
-          reads.size > baseline
+          unless changed
+            changed = true
+            shared.update(row: shared[:row].merge(row_changes))
+            shared[:changed] = true
+          end
+          !signal.pop(timeout: 5).nil?
         }, key: answer}
       end
 
