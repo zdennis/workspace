@@ -59,6 +59,22 @@ module Workspace
       entries(run_hash).any? { |entry| !older_than?(entry["since"], now, OWED_MAX_AGE) }
     end
 
+    # @param delivery [Hash] a step line ({WorkflowDispatch}): "step" and "attempt", or a composed line's "attempts"
+    # @return [String] the key of its `line` entry, "<step>.<attempt>"
+    def self.line_key(delivery)
+      step = delivery["step"]
+      attempt = delivery["attempt"] || (delivery["attempts"].is_a?(Hash) ? delivery["attempts"][step] : nil)
+      "#{step}.#{attempt}"
+    end
+
+    # @param run_hash [Hash, #to_h] a stored run
+    # @param delivery [Hash] a step line
+    # @return [Hash, nil] the `line` entry owed for it
+    def self.line_entry(run_hash, delivery)
+      key = line_key(delivery)
+      entries(run_hash).find { |entry| entry["kind"] == "line" && entry["key"] == key }
+    end
+
     def self.matches?(entry, gone)
       return entry["key"] == gone if gone.is_a?(String)
       %w[kind key since].all? { |field| !gone.key?(field) || entry[field] == gone[field] }

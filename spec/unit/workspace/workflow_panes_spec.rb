@@ -737,6 +737,39 @@ RSpec.describe Workspace::WorkflowPanes do
                                               "prompt" => "Read plan.md and follow it.", "force" => false, "wait" => true}])
     end
 
+    describe "the typing mark (typing:) of a fresh step" do
+      let(:asked) { [] }
+
+      def typing(answer)
+        lambda do
+          asked << sockets.map { |_path, socket| socket.sent.size }
+          answer
+        end
+      end
+
+      it "asks once, with the socket open and nothing written to it yet" do
+        replies << JSON.generate("ok" => true) + "\n"
+
+        expect(panes.kick(workspace: "app", pane: "%5", text: "x", fresh: true, typing: typing(true))).to eq(ok: true)
+        expect(asked).to eq([[0]])
+        expect(sockets.first.last.sent.size).to eq(1)
+      end
+
+      it "is not asked when there is no daemon to send to" do
+        expect(panes.kick(workspace: "app", pane: "%5", text: "x", fresh: true, typing: typing(true))).to include(ok: false, code: "no_daemon")
+        expect(asked).to eq([])
+      end
+
+      it "writes nothing to the socket and answers not_typed when it says no or raises" do
+        replies << JSON.generate("ok" => true) + "\n"
+        expect(panes.kick(workspace: "app", pane: "%5", text: "x", fresh: true, typing: typing(false))).to include(ok: false, code: "not_typed")
+
+        replies << JSON.generate("ok" => true) + "\n"
+        expect(panes.kick(workspace: "app", pane: "%5", text: "x", fresh: true, typing: -> { raise "boom" })).to include(ok: false, code: "not_typed")
+        expect(sockets.map { |_path, socket| socket.sent }).to eq([[], []])
+      end
+    end
+
     describe "a pane whose turn is marked as hung" do
       let(:message) do
         "the agent in pane %5 looks hung: its screen shows a running turn, but it has sent no events for 45m; " \
@@ -1137,6 +1170,64 @@ RSpec.describe Workspace::WorkflowPanes do
       expect(kick).to eq(ok: true)
       expect(tmux).to have_received(:deliver).twice
       expect(sleeps).to eq([])
+    end
+
+    describe "the typing mark (typing:)" do
+      let(:order) { [] }
+      let(:answer) { true }
+      let(:typing) do
+        lambda do
+          order << :typing
+          answer
+        end
+      end
+
+      def kick_marked = panes.kick(workspace: "app", pane: "%5", text: "x", fresh: false, typing: typing)
+
+      before do
+        allow(tmux).to receive(:deliver) do
+          order << :deliver
+          typed
+        end
+      end
+
+      it "asks once, just before the first key" do
+        expect(kick_marked).to eq(ok: true)
+        expect(order).to eq([:typing, :deliver])
+      end
+
+      it "is not asked when the pane refuses: a spinner, a busy row, or a pane that is gone" do
+        screen[0] = box("✽ Frosting… (3s)", "")
+        expect(kick_marked).to include(ok: false, code: "pane_busy")
+
+        screen[0] = box
+        shown["activity_state"] = nil
+        shown["state"] = "working"
+        expect(kick_marked).to include(ok: false, code: "pane_busy")
+
+        allow(tmux).to receive(:session_name_for_pane).with("%5").and_return(nil)
+        allow(tmux).to receive(:session_name_for_pane).with("%5", project: "app", strict: true).and_return(nil)
+        expect(kick_marked).to include(ok: false, code: "pane_gone")
+        expect(order).to eq([])
+      end
+
+      context "when it says no" do
+        let(:answer) { false }
+
+        it "types nothing and answers not_typed" do
+          expect(kick_marked).to include(ok: false, code: "not_typed")
+          expect(order).to eq([:typing])
+        end
+      end
+
+      context "when it raises" do
+        let(:typing) { -> { raise Workspace::Error.new("run ended", code: "run_not_active") } }
+
+        it "types nothing and answers not_typed" do
+          expect(kick_marked).to include(ok: false, code: "not_typed")
+          expect(tmux).not_to have_received(:deliver)
+        end
+      end
     end
 
     it "types into an idle box whose top rule scrolled into history on a short pane" do

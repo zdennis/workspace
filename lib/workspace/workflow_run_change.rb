@@ -1,6 +1,6 @@
 module Workspace
   # The one way a workflow run changes: under the run's lock, with the attempt record's reasons kept before and
-  # after the change, the history lines its block wrote ({#event}) queued and written with `from_state`, `to_state`, `actor` and `cause`
+  # after the change, a `line` entry owed ({WorkflowOwed}) in the same write for each step line the change registered, the history lines its block wrote ({#event}) queued and written with `from_state`, `to_state`, `actor` and `cause`
   # once the run is stored and before the lock is given up, `workflow_changed` written when what a reader sees moved, alerts fired once the lock is given
   # up with what the block registered to follow it ({Context#after_lock}), and then the line of each step the change started typed, through +deliver+, one after another. It never runs a check, a review round or a window close: a
   # block that registers one reads it back from its {Context} and the caller runs it through
@@ -63,6 +63,14 @@ module Workspace
       def add_delivery(delivery)
         @deliveries = deliveries.reject { |each| each["step"] == delivery["step"] } << delivery
         delivery
+      end
+
+      # Puts the registered lines back with their claims stamped, as {WorkflowRunChange#call} owes them; not for blocks.
+      #
+      # @param stamped [Array<Hash{String=>Object}>] one per line registered, in order
+      # @return [void]
+      def claimed(stamped)
+        @deliveries = stamped
       end
 
       # With an argument, registers the check or proof to run once the lock is given up; without, the one registered.
@@ -133,8 +141,10 @@ module Workspace
     # @param event_log [Workspace::EventLog, nil] gets `workflow_changed`
     # @param run_inbox [Workspace::WorkflowRunInbox, nil] resolves the run's review requests and alerts once a change
     #   ends it, after the after-lock blocks and outside the run's lock
-    def initialize(store:, attempt_record:, deliver:, alerts: nil, event_log: nil, run_inbox: nil)
+    # @param clock [#call] returns the current Time, for the `since` of an owed line
+    def initialize(store:, attempt_record:, deliver:, alerts: nil, event_log: nil, run_inbox: nil, clock: -> { Time.now })
       @store = store
+      @clock = clock
       @attempt_record = attempt_record
       @deliver = deliver
       @alerts = alerts
@@ -174,7 +184,8 @@ module Workspace
         given = @attempt_record.reasons(run: read)
         changed = queueing(run_id, ctx) { yield(given, ctx) } || given
         raise TypeError, "a run change's block returned #{changed.class}, not a WorkflowRun" unless changed.is_a?(WorkflowRun)
-        @attempt_record.reasons(run: changed, was_open: was_open)
+        kept = @attempt_record.reasons(run: changed, was_open: was_open)
+        ctx.deliveries.empty? ? kept : owe_lines(kept, ctx)
       end
       return nil unless run
       changed(run.to_h) unless before == WorkflowTransitions.fingerprint(run.to_h)
@@ -225,6 +236,23 @@ module Workspace
       rescue
         nil
       end
+    end
+
+    # Owes one `line` entry per registered line in the change's own write, so a process that dies before the line is
+    # typed leaves its record: key "<step>.<attempt>", claim 1, or the claim an entry already under that key holds
+    # (a retype raises it). Each line is handed to +deliver+ with that claim stamped on it, in place of any it had.
+    def owe_lines(run, ctx)
+      hash = run.to_h
+      stamped = ctx.deliveries.map do |delivery|
+        line = delivery.to_h.except("claim")
+        held = WorkflowOwed.line_entry(hash, line)
+        claim = [held&.fetch("claim", nil), 1].grep(Integer).max
+        entry = held || {"kind" => "line", "key" => WorkflowOwed.line_key(line), "since" => @clock.call.utc.iso8601(3), "claimed_at" => nil}
+        hash = WorkflowOwed.add(hash, entry.merge("claim" => claim, "line" => line))
+        line.merge("claim" => claim)
+      end
+      ctx.claimed(stamped)
+      WorkflowRun.from_h(hash)
     end
 
     def after_lock(block, run)

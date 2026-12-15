@@ -120,7 +120,62 @@ RSpec.describe Workspace::WorkflowRunChange do
       end
 
       expect(result).to eq(:typed)
-      expect(delivered).to eq([[run_id, {"step" => "a", "pane" => "%1"}, false]])
+      expect(delivered).to eq([[run_id, {"step" => "a", "pane" => "%1", "claim" => 1}, false]])
+    end
+
+    describe "owed lines" do
+      let(:change) { described_class.new(store: store, attempt_record: attempt_record, deliver: deliver, alerts: alerts, event_log: event_log, clock: -> { now }) }
+      let(:line) { {"step" => "a", "attempt" => 1, "workspace" => "app", "pane" => "%1", "text" => "Read it.", "fresh" => false, "cause" => "first"} }
+
+      it "owes each registered line in the change's own write, claim 1, and hands the line on with that claim" do
+        file = nil
+        deliver = lambda do |id, delivery|
+          file = stored_run(store, id)
+          delivered << [id, delivery]
+          :typed
+        end
+        owing = described_class.new(store: store, attempt_record: attempt_record, deliver: deliver, clock: -> { now })
+
+        owing.call(run_id, actor: "engine", cause: "test") do |run, ctx|
+          ctx.deliver(line)
+          edited(run) { |work| work["steps"]["a"]["attempts"].last["delivery"] = "delivering" }
+        end
+
+        expect(file["owed"]).to eq([{"kind" => "line", "key" => "a.1", "since" => "2026-10-04T12:00:00.000Z", "claimed_at" => nil, "claim" => 1, "line" => line}])
+        expect(file.dig("steps", "a", "attempts", 0, "delivery")).to eq("delivering")
+        expect(delivered).to eq([[run_id, line.merge("claim" => 1)]])
+      end
+
+      it "keys a composed line by its first step and that step's attempt" do
+        composed = {"step" => "a", "steps" => ["a", "b"], "attempts" => {"a" => 1, "b" => 2}, "pane" => "%1", "text" => "x", "fresh" => true}
+        change.call(run_id, actor: "engine", cause: "test") do |_run, ctx|
+          ctx.deliver(composed)
+          nil
+        end
+
+        expect(stored_run(store, run_id)["owed"].map { |entry| [entry["key"], entry["claim"]] }).to eq([["a.1", 1]])
+      end
+
+      it "keeps the higher claim, the since and the claim stamp of an entry already owed under the key, and drops an old claim the line carried" do
+        edit_run(store, run_id) do |run|
+          run["owed"] = [{"kind" => "line", "key" => "a.1", "since" => "2026-10-04T11:00:00.000Z", "claimed_at" => "2026-10-04T11:30:00.000Z", "claim" => 3, "tries" => 1, "line" => line}]
+        end
+
+        change.call(run_id, actor: "engine", cause: "test") do |_run, ctx|
+          ctx.deliver(line.merge("claim" => 1))
+          nil
+        end
+
+        expect(stored_run(store, run_id)["owed"]).to eq([{"kind" => "line", "key" => "a.1", "since" => "2026-10-04T11:00:00.000Z", "claimed_at" => "2026-10-04T11:30:00.000Z",
+                                                          "claim" => 3, "tries" => 1, "line" => line}])
+        expect(delivered.map { |_id, delivery, _locked| delivery["claim"] }).to eq([3])
+      end
+
+      it "owes nothing for a change that registers no line, leaving the run with no owed key" do
+        change.call(run_id, actor: "engine", cause: "test") { |_run, _ctx| nil }
+
+        expect(stored_run(store, run_id)).not_to have_key("owed")
+      end
     end
 
     it "lets deliver make a change of its own after the first one is written" do

@@ -649,7 +649,7 @@ module Workspace
     # The change types a step's line through Dispatch, which is built after it.
     dispatch = nil
     change = WorkflowRunChange.new(store: store, attempt_record: attempt_record, deliver: ->(run_id, delivery) { dispatch.deliver(run_id, delivery) },
-      alerts: alerts, event_log: event_log, run_inbox: run_inbox)
+      alerts: alerts, event_log: event_log, run_inbox: run_inbox, clock: clock)
     dispatch = WorkflowDispatch.new(change: change, store: store, resources: resources, panes: panes, prompt: prompt, attempt_record: attempt_record,
       guard: guard, env_stopper: env_stopper, event_log: event_log, downtime: downtime, before_check: require_check, clock: clock)
     if review_runner

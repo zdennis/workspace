@@ -161,7 +161,11 @@ module Workspace
     #
     # @param run_id [String]
     # @param delivery [Hash{String=>Object}] the line {#dispatch} registered
-    # @return [WorkflowRun] the run afterwards; as stored when it was cancelled while the line was on its way
+    # The kick types only once it wins the line's claim ({#mark_typing}): a kick that loses it (answer `not_typed`)
+    # types nothing, writes no `step_dispatched` and settles nothing, so of two kicks of one line at most one types.
+    #
+    # @return [WorkflowRun] the run afterwards; as stored when it was cancelled while the line was on its way, or
+    #   when the kick lost the line's claim
     # @raise [Workspace::Error] code `unknown_run`
     def deliver(run_id, delivery)
       if @store.run(run_id).paused
@@ -169,12 +173,16 @@ module Workspace
         return held if held
       end
       record_remote(run_id, delivery) if delivery["remote_baseline"]
+      won = false
+      typing = -> { won = mark_typing(run_id, delivery) }
       kick = begin
-        @panes.kick(workspace: delivery["workspace"], pane: delivery["pane"], text: delivery["text"], fresh: delivery["fresh"], run_id: run_id)
+        @panes.kick(workspace: delivery["workspace"], pane: delivery["pane"], text: delivery["text"], fresh: delivery["fresh"], run_id: run_id, typing: typing)
       rescue => e
         # Whatever went wrong, the mark is settled here: left set, it would hold off `resume` for nothing.
         {ok: false, code: e.respond_to?(:code) ? e.code : "error", message: e.message.lines.first.to_s.scrub.strip}
       end
+      # The claim was lost: whoever holds it (a retype) or whatever moved the run on owns the attempt.
+      return @store.run(run_id) if !kick[:ok] && kick[:code].to_s == "not_typed"
       # The daemon answers `no_such_pane` from one look at its pane list: tmux is asked again, here and not under the run lock.
       if %w[no_such_pane pane_gone].include?(kick[:code].to_s) && !@panes.pane_gone?(delivery["pane"], workspace: delivery["workspace"])
         kick = kick.merge(pane_listed: true)
@@ -185,7 +193,7 @@ module Workspace
                **self.class.refusal_event_keys(self.class.refusal(kick))}
       event["steps"] = delivery["steps"] if delivery["steps"].is_a?(Array)
       @store.record_event(run_id, "step_dispatched", event)
-      @change.call(run_id, actor: "engine", cause: "delivery") { |run| settle(run, delivery, kick) }
+      @change.call(run_id, actor: "engine", cause: "delivery") { |run| settle(run, delivery, kick, won) }
     rescue Workspace::Error => e
       # Cancelled while the line was on its way: the cancel stands.
       raise unless e.code == "run_not_active"
@@ -734,8 +742,19 @@ module Workspace
     # A fan_out sibling's line is settled whichever sibling the cursor is on: the group's lines are typed one after another.
     # A `subagents` group's one composed line names every sibling it was typed for ("steps" with each one's attempt
     # number under "attempts"): a kick's answer settles them all — a failed one puts each named sibling on its own wait.
-    def settle(run, delivery, kick)
+    #
+    # A line owed with a claim is settled only by the kick that won it (+won+) or, before any kick marked it, while its
+    # `line` entry still holds that claim; the entry is taken off then. Otherwise the run is left as it is, so a slow
+    # kick's late refusal can't undo an attempt another kick owns. A line with no claim was never owed and settles as it is.
+    def settle(run, delivery, kick, won = false)
       work = run.thawed
+      claim = delivery["claim"]
+      unless claim.nil?
+        entry = WorkflowOwed.line_entry(work, delivery)
+        held = entry && entry["claim"] == claim
+        return run unless won || held
+        work = WorkflowOwed.remove(work, [entry.slice("kind", "key", "since")]) if held
+      end
       ids, numbers = delivery_steps(delivery)
       after = nil
       settled = ids.filter_map do |id|
@@ -751,6 +770,28 @@ module Workspace
       settled.each { |state, attempt, id| not_delivered(work, state, attempt, kick, id) }
       return WorkflowRun.from_h(work) unless ids.include?(work["current"])
       park_again(WorkflowRun.from_h(work), after, kick)
+    end
+
+    # The typing mark, a compare-and-set the kick obeys: under the run's lock, true only when the run has not ended,
+    # every attempt the line names is still that attempt, `delivering` and unmarked, and the line's `line` entry is
+    # still owed with the line's `claim`. Then each attempt gets `typing_at` and the entry is taken off, in one write
+    # with no history line. False otherwise (a line with no claim included), writing nothing; a run that can't be changed raises.
+    def mark_typing(run_id, delivery)
+      won = false
+      @change.call(run_id, actor: "engine", cause: "typing") do |run|
+        next if WorkflowRunStore::TERMINAL_STATES.include?(run.state)
+        work = run.thawed
+        ids, numbers = delivery_steps(delivery)
+        attempts = ids.map { |id| work.dig("steps", id, "attempts")&.last }
+        next unless ids.zip(attempts).all? { |id, attempt| on_step?(work, id) && attempt.is_a?(Hash) && attempt["n"] == numbers[id] && attempt["delivery"] == "delivering" && !attempt.key?("typing_at") }
+        entry = WorkflowOwed.line_entry(work, delivery)
+        next unless entry && !delivery["claim"].nil? && entry["claim"] == delivery["claim"]
+        at = now_iso
+        attempts.each { |attempt| attempt["typing_at"] = at }
+        won = true
+        WorkflowRun.from_h(WorkflowOwed.remove(work, [entry.slice("kind", "key", "since")]))
+      end
+      won
     end
 
     # Whether the run is still on +step_id+: the cursor names it, or it is a fan_out sibling (the cursor names only one).
@@ -901,8 +942,10 @@ module Workspace
         held = true
         work = stored.thawed
         work["steps"].fetch(delivery["step"])["attempts"].last.delete("delivery")
-        WorkflowRun.slots(work, delivery["step"])["pause_hold"] = {"kind" => "delivery", "step" => delivery["step"], "attempt" => delivery["attempt"], "delivery" => delivery}
-        WorkflowRun.from_h(work)
+        # The hold is the line's record now; the unpause owes it again under a new entry.
+        WorkflowRun.slots(work, delivery["step"])["pause_hold"] = {"kind" => "delivery", "step" => delivery["step"], "attempt" => delivery["attempt"], "delivery" => delivery.except("claim")}
+        entry = WorkflowOwed.line_entry(work, delivery)
+        WorkflowRun.from_h(entry ? WorkflowOwed.remove(work, [entry.slice("kind", "key", "since")]) : work)
       end
       return nil unless paused
       if held

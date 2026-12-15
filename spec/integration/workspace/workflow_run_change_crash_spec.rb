@@ -59,13 +59,15 @@ module RunChangeCrash
       @idle_for = seconds
     end
 
+    # A refusal comes before the crash point and the typing mark, as the real kick's refusals come before its mark; the
+    # +typing:+ in +rest+ goes on to the shared kick, which asks it before it types.
     def kick(text: nil, **rest)
-      @points.check!(:before_kick, text)
       refusal = @refusals.find { |each| each[:match].call(text) }
       if refusal
         @refusals.delete(refusal)
         return {ok: false, code: refusal[:code], message: "refused by the crash spec"}
       end
+      @points.check!(:before_kick, text)
       result = __getobj__.kick(text: text, **rest)
       @points.check!(:after_kick, text)
       result

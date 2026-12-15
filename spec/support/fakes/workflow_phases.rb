@@ -380,9 +380,12 @@ end
 # Fake of the Workspace::WorkflowPanes calls the phases make: bindings, pane runs and gone panes as scripted, a +kick+
 # that answers what it was given, and the calls that change or ask about a pane kept in +calls+.
 class RecordingWorkflowPanes
-  CONTROL_METHODS = %i[calls gone_checks].freeze
+  CONTROL_METHODS = %i[calls gone_checks typing].freeze
 
   attr_reader :calls
+
+  # @return [#call, nil] the +typing:+ the last +kick+ was given
+  attr_reader :typing
 
   # @return [Array<Array>] each +pane_gone?+ asked: the pane and the workspace it named
   attr_reader :gone_checks
@@ -403,7 +406,10 @@ class RecordingWorkflowPanes
   # @param pids [Hash{String=>Integer}] the process tmux started in each pane; nil for one it does not list
   # @param spawned [Array<Hash>] what each +spawn_author+ answers, in order
   # @param typed [Hash] what +type_if_idle+ answers
-  def initialize(bound: {}, runs_on: {}, dead: [], kick: {ok: true}, typed: {ok: true}, same: true, gone: [], restarted: [], reviewing: {}, no_daemon: false, on_kick: nil, turn_over: [], rows: {}, idle: [], pids: {}, spawned: [])
+  # @param mark [Boolean] +kick+ asks its +typing:+ before it answers, as the real kick does before its first key, and
+  #   answers `not_typed` when it says no or raises
+  def initialize(bound: {}, runs_on: {}, dead: [], kick: {ok: true}, typed: {ok: true}, same: true, gone: [], restarted: [], reviewing: {}, no_daemon: false, on_kick: nil, turn_over: [], rows: {}, idle: [], pids: {}, spawned: [], mark: false)
+    @mark = mark
     @typed = typed
     @spawned = spawned.dup
     @pids = pids
@@ -511,10 +517,19 @@ class RecordingWorkflowPanes
     true
   end
 
-  def kick(workspace:, pane:, text:, fresh:, run_id: nil, opened: false)
+  # +typing+ is kept as the last one given (+typing+), not recorded in +calls+; it is asked only with +mark:+.
+  def kick(workspace:, pane:, text:, fresh:, run_id: nil, opened: false, typing: nil)
+    @typing = typing
     @calls << [:kick, {workspace: workspace, pane: pane, text: text, fresh: fresh, run_id: run_id, opened: opened}]
     @on_kick&.call(workspace: workspace, pane: pane, text: text, fresh: fresh, run_id: run_id)
+    return Workspace::WorkflowPanes::NOT_TYPED.dup if @mark && typing && !may_type?(typing)
     @kick
+  end
+
+  private def may_type?(typing)
+    typing.call == true
+  rescue
+    false
   end
 
   def type_if_idle(workspace:, pane:, text:)
