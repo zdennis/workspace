@@ -199,9 +199,10 @@ module Workspace
     end
 
     # Decides the step a person's `resume --accept-guard` took a guard stop on, as {#evaluate} would with the step's
-    # `guard:` left out, and the protected-file check too when the accepted stop was `protected_changed` (any other
-    # accepted stop leaves the check in, so a protected file this step changed stops it here): its `produces` files, its `require:` proofs (one run outside the lock registered on +ctx+) and its
-    # `status:` check (registered on +ctx+, run by {#finish_check}). The stopped attempt already ended, so it is marked
+    # `guard:` left out: its `produces` files, its `require:` proofs (one run outside the lock registered on +ctx+) and
+    # its `status:` check (registered on +ctx+, run by {#finish_check}). An accepted `protected_changed` stop instead
+    # keeps the step's `guard:` and leaves the protected-file check out; any other accepted stop keeps that check, so a
+    # protected file this step changed stops it here. The stopped attempt already ended, so it is marked
     # `guard_accepted` (the guard's code) and is never finished again: when the rest passes, now or once
     # {#finish_check} applies a result, it reads `overridden` ({WorkflowProgress#pass_overridden}); when it does not,
     # the step stops with that reason (`turn_ended_incomplete`, or `failed_check` with the proof's or check's code).
@@ -216,7 +217,9 @@ module Workspace
       step_state(work)["attempts"].last.delete("failure_signature")
       WorkflowRun.slots(work, work["current"])["reason"] = nil
       work["state"] = "running"
-      judge(work, ctx, nil, [], guard: false)
+      # A `protected_changed` stop takes only the protected files: it can come from a timeout or a reported fail that
+      # never ran the step's own guard, so that guard still runs. Any other accepted stop was that guard.
+      judge(work, ctx, nil, [], guard: guard == "protected_changed")
       WorkflowRun.from_h(work)
     end
 

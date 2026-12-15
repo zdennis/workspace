@@ -5045,6 +5045,36 @@ steps:
       expect(accepted["files"].map { |file| file["path"] }).to eq(["acceptance.md"])
     end
 
+    it "still runs the step's own guard when a person accepts a timed-out step's protected_changed stop" do
+      allow(guard).to receive_messages(check: nil, config_change: nil)
+      start(definition(<<~YAML), inputs: {})
+        steps:
+          goals:
+            prompt: Write the acceptance criteria.
+            produces: [acceptance.md]
+            protect: [acceptance.md]
+          build:
+            prompt: Build it.
+            produces: [build.md]
+            guard: unchanged
+            status: bin/check
+      YAML
+      write_artifact("acceptance.md", "approved\n")
+      engine.turn_ended("wr_1", actor: "agent", pane: "%5")
+      write_artifact("acceptance.md", "weakened\n")
+      write_artifact("build.md", "built\n")
+      allow(guard).to receive(:check).and_return({"code" => "head_moved", "base_sha" => "0" * 40, "head" => "2" * 40})
+      engine.time_out("wr_1", actor: "sweep", step: "build", attempt: 1, elapsed: 700, timeout: 600)
+      expect(stored_run(store, "wr_1")["reason"]["details"]).to include("guard" => "protected_changed")
+
+      run = engine.resume("wr_1", actor: "person", accept_guard: true, note: "I reworded it.")
+
+      expect(run).to include("state" => "waiting", "current" => "build")
+      expect(run["reason"]["details"]).to include("cause" => "guard", "guard" => "head_moved")
+      expect(run["protected"]["goals"]["files"]["acceptance.md"]).to eq(Digest::SHA256.hexdigest("weakened\n"))
+      expect(check_calls).to be_empty
+    end
+
     it "checks a later step against the hashes the owner stored when a loop brought it back and it passed again" do
       check_results.push({exit_code: 1, timed_out: false})
       start(protecting("{goto: goals, max: 1}"), inputs: {})
