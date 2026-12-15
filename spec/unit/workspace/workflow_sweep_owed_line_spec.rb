@@ -76,7 +76,7 @@ RSpec.describe Workspace::WorkflowSweep, "an owed step line" do
   end
 
   it "changes nothing on a dry run" do
-    expect(sweep.call(run: "wr_1", dry_run: true).first).to include("outcome" => "dry_run", "cause" => "owed_line", "action" => "settle")
+    expect(sweep.call(run: "wr_1", dry_run: true).first).to include("outcome" => "dry_run", "reason" => "owed_line", "cause" => "owed_line", "action" => "settle")
   end
 
   context "when the attempt was marked typing_at" do

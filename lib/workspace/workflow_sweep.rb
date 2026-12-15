@@ -396,7 +396,7 @@ module Workspace
       else "the #{what} was owed, but the run has ended; #{dry_run ? "would clear" : "cleared"} it"
       end
       reason = (settled["outcome"] == "sent") ? OWED_SENT_REASONS.fetch(settled["kind"]) : OWED_REASONS.fetch(settled["outcome"])
-      WorkflowSweepRows.row(run, dry_run ? "dry_run" : "settled", reason: reason, cause: reason, message: message)
+      WorkflowSweepRows.row(run, dry_run ? "dry_run" : "settled", reason: reason, cause: reason, message: message, action: dry_run ? "settle" : nil)
     end
 
     # The live readings' caches of runs that are no longer going; a pass naming one run lists no others, so it prunes none.
@@ -776,7 +776,7 @@ module Workspace
       ready = WorkflowPanes.settled?(shown, @clock.call) && !@stuck&.hung?(run, shown)
       what = "step #{run.current}'s line was owed to #{pane_text(run, pane)} and its typing never began"
       if pass[:dry_run]
-        return ready ? WorkflowSweepRows.row(run, "dry_run", message: "#{what}; settling it", cause: "owed_line", action: "settle") : nil
+        return ready ? WorkflowSweepRows.row(run, "dry_run", reason: "owed_line", message: "#{what}; settling it", cause: "owed_line", action: "settle") : nil
       end
       refusal = pass[:allow]&.call(run)
       return WorkflowSweepRows.row(run, "nothing", reason: "refused", message: refusal, cause: "owed_line") if refusal

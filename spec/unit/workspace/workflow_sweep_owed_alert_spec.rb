@@ -76,8 +76,8 @@ RSpec.describe Workspace::WorkflowSweep, "owed alerts and expired entries" do
   it "says what it would settle on a dry run" do
     settles("wr_9", [{"kind" => "alert", "key" => "wr_9/plan/finished", "outcome" => "sent"}], dry_run: true)
 
-    expect(sweep.call(dry_run: true).map { |row| row.values_at("outcome", "reason", "message") })
-      .to eq([["dry_run", "owed_alert", "the alert wr_9/plan/finished was owed and never sent; would send it"]])
+    expect(sweep.call(dry_run: true).map { |row| row.values_at("outcome", "reason", "action", "message") })
+      .to eq([["dry_run", "owed_alert", "settle", "the alert wr_9/plan/finished was owed and never sent; would send it"]])
   end
 
   it "keeps to the workspace asked for, and leaves a run the caller refuses alone" do
