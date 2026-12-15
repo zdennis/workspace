@@ -235,8 +235,8 @@ module Workspace
     def self.check_checks(where, step, entry, problems)
       problems << "#{where}: check is set, and the step has no status: check" if entry.key?("check") && !step["status"]
       if entry.key?("check")
-        runs = Array(entry["check"])
-        unless (entry["check"].is_a?(Array) ? runs.size.between?(1, MAX_CHECK_RUNS) : true) && runs.all? { |each| CHECKS.include?(each) }
+        runs = entry["check"].is_a?(Array) ? entry["check"] : [entry["check"]]
+        unless runs.size.between?(1, MAX_CHECK_RUNS) && runs.all? { |each| CHECKS.include?(each) }
           problems << "#{where}: check must be one of #{CHECKS.join(", ")}, or a list of 1 to #{MAX_CHECK_RUNS} of them, one per run of the check"
         end
       end
