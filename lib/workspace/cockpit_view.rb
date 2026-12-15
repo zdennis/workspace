@@ -217,6 +217,7 @@ module Workspace
       entries.each_with_index do |(text, row, heading), index|
         if forced.include?(index)
           pending -= 1
+          skip_group = false if heading
           kept << text
           next
         end

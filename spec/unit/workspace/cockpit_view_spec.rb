@@ -320,6 +320,24 @@ RSpec.describe Workspace::CockpitView do
       expect(body.grep(/more\z/).size).to eq(1)
     end
 
+    it "keeps every stuck and need row and the selected later row, and counts all hidden rows, with rows after Work" do
+      list = 4.times.map { |i| situation("s#{i}", klass: "stuck", workspace: "stuck#{i}") }
+      list += 4.times.map { |i| situation("n#{i}", klass: "need", workspace: "need#{i}") }
+      list += %w[default fyi progress done].flat_map { |k| 3.times.map { |i| situation("#{k}#{i}", klass: k, workspace: "#{k}#{i}") } }
+      model = work_model(list, 10.times.map { |i| work_item("run:#{i}", workspace: "work#{i}") })
+      model.move(1) until model.selected && model.selected["workspace"] == "progress1"
+      lines = render(model, height: 30, color: true).split("\n", -1)
+      body = lines[1, 23]
+      text = body.join("\n").gsub(/\e\[[0-9;]*m/, "")
+      shown = text.scan(/\b(?:stuck|need|work|default|fyi|progress|done)\d+\b/).uniq
+
+      4.times { |i| expect(text).to include("stuck#{i}", "need#{i}") }
+      expect(text.index("need3")).to be < text.index("WORK")
+      expect(lines.grep(/\e\[7m> progress1/).size).to eq(1)
+      expect(body.grep(/more\z/).size).to eq(1)
+      expect(text[/… (\d+) more/, 1].to_i).to eq(8 + 10 + 12 - shown.size)
+    end
+
     it "keeps a selected work row visible past the fold" do
       list = 6.times.map { |i| situation("s#{i}", klass: "stuck", workspace: "stuck#{i}") }
       model = work_model(list, 20.times.map { |i| work_item("run:#{i}", workspace: "work#{i}") })
@@ -351,6 +369,21 @@ RSpec.describe Workspace::CockpitView do
           expect(lines.map { |l| l.gsub(/\e\[[0-9;]*m/, "").length }.max).to be <= w
         end
       end
+    end
+  end
+
+  describe "folding" do
+    it "shows the rows of the selected row's group that fit after a skipped group before it" do
+      list = 4.times.map { |i| situation("n#{i}", klass: "need", workspace: "need#{i}") }
+      list += 3.times.map { |i| situation("d#{i}", klass: "default", workspace: "dflt#{i}") }
+      list += 3.times.map { |i| situation("f#{i}", klass: "fyi", workspace: "fyi#{i}") }
+      model = model_for(list)
+      model.move(1) until model.selected["workspace"] == "fyi0"
+      lines = render(model, height: 16).split("\n", -1)
+
+      expect(lines.grep(/dflt/)).to be_empty
+      expect(lines.grep(/\A[> ] fyi\d/).size).to eq(2)
+      expect(lines.grep(/more\z/)).to eq(["… 4 more"])
     end
   end
 
