@@ -917,11 +917,12 @@ module Workspace
       return nil unless entry
       line = entry["line"]
       {step: step, attempt: run.dig("steps", step, "attempts").last["n"], claim: entry["claim"],
-       refusal: refused_dispatch(run["id"], line["step"], line["attempt"], entry["claim"])}
+       refusal: refused_dispatch(run["id"], line["step"], line["attempt"], entry["claim"], line["attempts"])}
     end
 
     # The newest `step_dispatched` line of +step+ and +attempt+ that recorded a refusal (`delivered: false`) under +claim+.
-    def refused_dispatch(run_id, step, attempt, claim)
+    # A subagent group's line also names each sibling's attempt (+attempts+), so an older attempt's refusal never matches.
+    def refused_dispatch(run_id, step, attempt, claim, attempts = nil)
       return nil if claim.nil?
       found = nil
       since = 0
@@ -929,7 +930,7 @@ module Workspace
         page = @store.events(run_id, since: since)
         page["events"].each do |event|
           found = event if event["type"] == "step_dispatched" && event["step"] == step && event["attempt"] == attempt &&
-            event["delivered"] == false && event["claim"] == claim
+            event["delivered"] == false && event["claim"] == claim && event["attempts"] == attempts
         end
         break unless page["truncated"]
         since = page["next_since"]

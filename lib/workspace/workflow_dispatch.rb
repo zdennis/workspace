@@ -192,6 +192,7 @@ module Workspace
                **kick.slice(:warning, :proof_missing).transform_keys(&:to_s),
                **self.class.refusal_event_keys(self.class.refusal(kick))}
       event["steps"] = delivery["steps"] if delivery["steps"].is_a?(Array)
+      event["attempts"] = delivery["attempts"] if delivery["attempts"].is_a?(Hash)
       # A refused line's code, claim and tmux's answer let a later tick finish this settle if the process dies first ({#settle_refused}).
       event.merge!(refused_keys(kick, delivery)) unless kick[:ok]
       @store.record_event(run_id, "step_dispatched", event)
