@@ -1156,6 +1156,12 @@ RSpec.describe Workspace::WorkflowTransitions do
       expect(described_class.after_failure(failed_run({"goto" => "verify", "max" => 5}), dialog)).to eq(kind: :stop)
     end
 
+    it "stops a protected_changed under a goto that would loop and that does not except it" do
+      changed = {"cause" => "guard", "guard" => "protected_changed", "code" => "protected_changed"}
+
+      expect(described_class.after_failure(failed_run({"goto" => "verify", "max" => 5}), changed)).to eq(kind: :stop)
+    end
+
     it "stops a permission_wait_timeout ahead of a fan_out group's goto" do
       run = failed_run(nil)
       run["definition"]["steps"].first["group"] = "checks"
@@ -1716,6 +1722,35 @@ RSpec.describe Workspace::WorkflowTransitions do
       expect(described_class.failure_text({"cause" => "permission_wait", "pane" => "%5", "waited" => 3700})).to eq("its pane %5 waited at a permission dialog nobody answered for 3700 seconds")
       expect(described_class.failure_text({"cause" => "permission_wait", "pane" => "%5", "screen" => true})).to eq("its pane %5 waited at a waiting screen nobody answered")
       expect(described_class.failure_text({"exit_code" => 2, "log" => "l"})).to eq("its check exited 2 (log: l)")
+    end
+
+    it "words a protected_changed failure with each file's owner step, with no base or head" do
+      failure = {"cause" => "guard", "guard" => "protected_changed", "paths" => ["acceptance.md", "spec/a_spec.rb"],
+                 "protected" => [{"path" => "acceptance.md", "step" => "goals", "kind" => "artifact"}, {"path" => "spec/a_spec.rb", "step" => "tests_first", "kind" => "committed"}]}
+
+      expect(described_class.failure_text(failure)).to eq("files earlier steps protect changed (acceptance.md of goals, spec/a_spec.rb of tests_first)")
+    end
+  end
+
+  describe "a protected_changed stop" do
+    def stopped(details)
+      {"id" => "wr_1", "state" => "waiting", "current" => "implement", "base_sha" => nil,
+       "reason" => {"code" => "failed_check", "details" => {"cause" => "guard", "guard" => "protected_changed"}.merge(details)},
+       "steps" => {"implement" => {"state" => "failed", "attempts" => [{"n" => 1}]}}}
+    end
+
+    it "is recoverable with no base commit" do
+      expect(described_class.guard_unrecoverable?(stopped("paths" => ["acceptance.md"]))).to be(false)
+    end
+
+    it "says to put the files back, or to pass their owner again" do
+      run = stopped("paths" => ["acceptance.md"], "protected" => [{"path" => "acceptance.md", "step" => "goals", "kind" => "artifact"}])
+
+      expect(described_class.guard_recovery(run)).to eq("Put acceptance.md back as goals left it, then resume (or run `workflow resume wr_1 --from goals` to pass goals again).")
+    end
+
+    it "says to put the files back when the owners are not recorded" do
+      expect(described_class.guard_recovery(stopped("paths" => ["a.md", "b.md"]))).to eq("Put a.md, b.md back as the steps that protect them left them, then resume.")
     end
   end
 

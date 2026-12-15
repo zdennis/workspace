@@ -4934,6 +4934,65 @@ steps:
     end
   end
 
+  describe "files a step protects" do
+    def write_artifact(name, content)
+      path = artifact(name)
+      File.write(path, content)
+      File.utime(now.first, now.first, path)
+    end
+
+    def protecting(on_fail)
+      definition(<<~YAML)
+        steps:
+          goals:
+            prompt: Write the acceptance criteria.
+            produces: [acceptance.md]
+            protect: [acceptance.md]
+          build:
+            prompt: Build it.
+            produces: [build.md]
+            status: bin/check
+            on_fail: #{on_fail}
+      YAML
+    end
+
+    it "fails a later step that edited a protected file with protected_changed and stops the run, its explicit goto notwithstanding" do
+      start(protecting("{goto: goals, max: 2}"), inputs: {})
+      write_artifact("acceptance.md", "approved\n")
+      engine.turn_ended("wr_1", actor: "agent", pane: "%5")
+      write_artifact("acceptance.md", "weakened\n")
+      write_artifact("build.md", "built\n")
+
+      run = engine.turn_ended("wr_1", actor: "agent", pane: "%5")
+
+      expect(run).to include("state" => "waiting", "current" => "build", "loops" => {})
+      expect(run["reason"]).to include("code" => "failed_check")
+      expect(run["reason"]["details"]).to include("cause" => "guard", "guard" => "protected_changed", "code" => "protected_changed", "paths" => ["acceptance.md"],
+        "protected" => [{"path" => "acceptance.md", "step" => "goals", "kind" => "artifact"}])
+      expect(check_calls).to be_empty
+    end
+
+    it "checks a later step against the hashes the owner stored when a loop brought it back and it passed again" do
+      check_results.push({exit_code: 1, timed_out: false})
+      start(protecting("{goto: goals, max: 1}"), inputs: {})
+      write_artifact("acceptance.md", "first\n")
+      engine.turn_ended("wr_1", actor: "agent", pane: "%5")
+      write_artifact("build.md", "built\n")
+      engine.turn_ended("wr_1", actor: "agent", pane: "%5")
+      expect(stored_run(store, "wr_1")).to include("current" => "goals", "loops" => {"build->goals" => 1})
+
+      now[0] += 60
+      write_artifact("acceptance.md", "rewritten\n")
+      engine.turn_ended("wr_1", actor: "agent", pane: "%5")
+      write_artifact("build.md", "built again\n")
+      run = engine.turn_ended("wr_1", actor: "agent", pane: "%5")
+
+      expect(run["state"]).to eq("completed")
+      expect(run["steps"]["build"]["attempts"].map { |attempt| attempt["outcome"] }).to eq(%w[failed passed])
+      expect(history_lines.count { |line| line["type"] == "protected_recorded" }).to eq(2)
+    end
+  end
+
   describe "#resume" do
     it "refuses a run at a gate, which is approved or rejected instead" do
       start

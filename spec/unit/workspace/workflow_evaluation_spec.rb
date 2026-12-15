@@ -1524,6 +1524,93 @@ RSpec.describe Workspace::WorkflowEvaluation do
     end
   end
 
+  describe "#evaluate with files other steps protect" do
+    let(:protected) { Workspace::WorkflowProtected.new(guard: guard, commands_config: commands) }
+
+    def write(root, name, content)
+      path = File.join(root, name)
+      FileUtils.mkdir_p(File.dirname(path))
+      File.write(path, content)
+    end
+
+    def sha(content) = Digest::SHA256.hexdigest(content)
+
+    def protected_run(entries, overrides = {})
+      run_hash(**overrides).merge("protected" => entries)
+    end
+
+    it "fails a later step that edited a protected artifact with protected_changed, naming the file and its owner" do
+      produce
+      write(artifacts, "acceptance.md", "edited\n")
+
+      evaluation(protected: protected).evaluate(protected_run("goals" => {"files" => {"acceptance.md" => sha("approved\n")}, "committed" => {}}), ctx: ctx)
+
+      expect(progress.calls).to eq([[:fail_step, "plan", {"cause" => "guard", "guard" => "protected_changed", "paths" => ["acceptance.md"],
+                                                          "protected" => [{"path" => "acceptance.md", "step" => "goals", "kind" => "artifact"}],
+                                                          "code" => "protected_changed", "code_source" => "engine"}]])
+    end
+
+    it "fails a later step that edited a committed test another step protects, before its proofs and check run" do
+      produce
+      write(dir, "spec/a_spec.rb", "weakened\n")
+      require_check = RecordingRequire.new(checks: [nil])
+
+      evaluation(protected: protected, require_check: require_check)
+        .evaluate(protected_run({"tests_first" => {"files" => {}, "committed" => {"spec/a_spec.rb" => sha("strict\n")}}},
+          definition_step: step("require" => [{"commits" => 1}], "status" => {"command" => "test", "timeout" => 60})), ctx: ctx)
+
+      expect(require_check.calls).to be_empty
+      expect(progress.calls.last[2]).to include("guard" => "protected_changed", "paths" => ["spec/a_spec.rb"],
+        "protected" => [{"path" => "spec/a_spec.rb", "step" => "tests_first", "kind" => "committed"}])
+    end
+
+    it "counts a deleted protected file as changed" do
+      produce
+
+      evaluation(protected: protected).evaluate(protected_run("goals" => {"files" => {"acceptance.md" => sha("approved\n")}, "committed" => {}}), ctx: ctx)
+
+      expect(progress.calls.last[2]).to include("code" => "protected_changed", "paths" => ["acceptance.md"])
+    end
+
+    it "passes a step that left the protected files as they were" do
+      produce
+      write(artifacts, "acceptance.md", "approved\n")
+
+      evaluation(protected: protected).evaluate(protected_run("goals" => {"files" => {"acceptance.md" => sha("approved\n")}, "committed" => {}}), ctx: ctx)
+
+      expect(progress.calls).to eq([[:pass_step, "plan"]])
+    end
+
+    it "does not check the step's own protected files" do
+      produce
+
+      evaluation(protected: protected).evaluate(protected_run("plan" => {"files" => {"plan.md" => sha("approved\n")}, "committed" => {}}), ctx: ctx)
+
+      expect(progress.calls).to eq([[:pass_step, "plan"]])
+    end
+
+    it "reports the step's own missing produces file first, as turn_ended_incomplete" do
+      write(artifacts, "acceptance.md", "edited\n")
+
+      run = evaluation(protected: protected).evaluate(protected_run("goals" => {"files" => {"acceptance.md" => sha("approved\n")}, "committed" => {}}), ctx: ctx)
+
+      expect(run.reason["code"]).to eq("turn_ended_incomplete")
+      expect(progress.calls).to be_empty
+    end
+
+    it "leaves the check out when a person accepted a guard stop" do
+      produce
+      accepted = protected_run({"goals" => {"files" => {"acceptance.md" => sha("approved\n")}, "committed" => {}}}, state: "failed").merge(
+        "state" => "waiting", "reason" => {"code" => "failed_check", "since" => "2026-11-10T11:55:00Z", "details" => {"cause" => "guard", "guard" => "protected_changed"}}
+      )
+      accepted["steps"]["plan"]["attempts"][0].merge!("ended_at" => "2026-11-10T11:55:00Z", "outcome" => "failed", "code" => "protected_changed")
+
+      evaluation(protected: protected).evaluate_accepted(accepted, ctx: ctx)
+
+      expect(progress.calls).to eq([[:pass_overridden, "plan"]])
+    end
+  end
+
   describe "#evaluate_accepted" do
     def accepted_run(definition_step: step("guard" => "unchanged"))
       run_hash(definition_step: definition_step, state: "failed").merge(
