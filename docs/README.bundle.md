@@ -95,7 +95,7 @@ Error: Bundle team has 2 new or changed commands that workspace would run. Nothi
 
 Each line of a command has a `|` in front. On a first install every command is new, so a bundle with any command needs `--yes`. A command the new version no longer has needs no yes.
 
-These are listed: a step's `status`, `guard`, `require` (`exec` and `command`) and review `revision`; every setting that is a command, such as `commands.test`; the choice of a tmuxinator template or of the agent (`agent.kind`); and each template in `library/template/`. A template is shown as a digest of its files, so read those files themselves.
+These are listed: a step's `status`, `guard`, `before` (`exec`), `require` (`exec` and `command`) and review `revision`, and the same `require` entries at the top of a workflow; every setting that is a command, such as `commands.test`; the choice of a tmuxinator template or of the agent (`agent.kind`); and each template in `library/template/`. A template is shown as a digest of its files, so read those files themselves.
 
 **`--yes` accepts what the source holds at that moment.** A branch can move between your reading and your install. To accept exactly what you read, do one of these:
 

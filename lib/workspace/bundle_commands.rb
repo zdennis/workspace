@@ -83,6 +83,8 @@ module Workspace
 
     def definition(found, file, data)
       data = mapping(file, nil, data)
+      # Top-level proofs apply to every step, so their commands run in each.
+      proofs(found, file, "require", data["require"]) unless data["require"].nil?
       STEP_MAPPINGS.each do |part|
         steps(found, file, part, data[part]) unless data[part].nil?
       end
@@ -102,6 +104,7 @@ module Workspace
       status(found, file, "#{key}.status", body["status"]) unless body["status"].nil?
       add(found, file, "#{key}.guard", body["guard"]) unless body["guard"].nil?
       proofs(found, file, "#{key}.require", body["require"]) unless body["require"].nil?
+      checks(found, file, "#{key}.before", body["before"]) unless body["before"].nil?
       review(found, file, "#{key}.review", body["review"]) unless body["review"].nil?
       steps(found, file, "#{key}.fan_out", body["fan_out"]) unless body["fan_out"].nil?
     end
@@ -124,6 +127,18 @@ module Workspace
           count = counts[name] += 1
           add(found, file, [key, name, (count if count > 1)].compact.join("."), text)
         end
+      end
+    end
+
+    # A `before:` list holds only `exec:` checks, run before the step starts. Numbered like {#proofs}.
+    def checks(found, file, key, value)
+      raise invalid(file, key, "must be a list") unless value.is_a?(Array)
+      count = 0
+      value.each do |entry|
+        text = mapping(file, key, entry)["exec"]
+        next if text.nil?
+        count += 1
+        add(found, file, [key, "exec", (count if count > 1)].compact.join("."), text)
       end
     end
 
