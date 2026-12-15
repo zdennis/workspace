@@ -187,7 +187,34 @@ module Workspace
       Result.new(:stopped, pid, "stopped the daemon for #{name} (pid #{pid})").freeze
     end
 
+    # The `--wc-socket` a daemon was started with, from its command line as
+    # `ps` prints it: words joined by spaces, so a path with a space in it
+    # can't always be told from a path followed by a workspace name or
+    # another flag. The last one given is read, as the daemon's own parser
+    # does, in any spelling that parser takes (`--wc`, `--wc-socket=PATH`).
+    #
+    # @param words [Array<String>] the daemon's command line, split
+    # @param name [String] the workspace the daemon serves
+    # @return [String, Symbol, nil] the path, nil when the daemon named
+    #   none, :unknown when it named one that can't be read back
+    def wc_socket_of(words, name)
+      index = words.rindex { |word| flag?(word, "--wc-socket") }
+      return nil unless index
+
+      value = words[(index + 1)..].take_while { |word| !word.start_with?("-") }
+      value.unshift(words[index].split("=", 2).last) if words[index].include?("=")
+      value.pop if value.size > 1 && WorkspaceName.same?(value.last, name) && words.none? { |word| flag?(word, "--name") }
+      (value.size == 1 && value.first.start_with?("/")) ? value.first : :unknown
+    end
+
     private
+
+    # Whether +word+ is +flag+ as OptionParser would take it: the flag or an
+    # abbreviation of it down to its first letter, with or without `=VALUE`.
+    def flag?(word, flag)
+      given = word.split("=", 2).first
+      given.length >= 3 && flag.start_with?(given)
+    end
 
     def refused(pid, message)
       Result.new(:refused, pid, message).freeze

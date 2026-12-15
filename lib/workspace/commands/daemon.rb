@@ -272,7 +272,7 @@ module Workspace
           holder = @stopper.holder(name, old_pid)
           return holder_refusal(name, old_pid, holder) if holder.refusal
 
-          wc_socket ||= old_wc_socket(holder.words, name)
+          wc_socket ||= @stopper.wc_socket_of(holder.words, name)
           if wc_socket == :unknown
             return failed("wc_socket_unknown", old_pid, "the daemon for #{name} (pid #{old_pid}) was started with a --wc-socket " \
               "whose path can't be read back from its command line (a relative path, or one with a space); nothing was stopped. " \
@@ -315,7 +315,7 @@ module Workspace
         agentd = process && process[:args].to_s.split.drop(1).include?("agentd")
         return nil unless answering || agentd || pids&.size.to_i > 1
 
-        wc_socket = agentd ? old_wc_socket(process[:args].to_s.split, name) : nil
+        wc_socket = agentd ? @stopper.wc_socket_of(process[:args].to_s.split, name) : nil
         on_found&.call(name)
         Entry.new(name, pid, socket, @config.agent_log_path(name), started_at(process), wc_socket.is_a?(String) ? wc_socket : nil, answering,
           answering ? daemon_version(name) : nil)
@@ -402,31 +402,6 @@ module Workspace
         return if @project_config.exists?(name)
 
         raise Workspace::Error.new("Unknown workspace '#{name}'", code: "unknown_workspace", details: {"name" => name})
-      end
-
-      # The `--wc-socket` a daemon was started with, from its command line as
-      # `ps` prints it: words joined by spaces, so a path with a space in it
-      # can't always be told from a path followed by a workspace name or
-      # another flag. The last one given is read, as the daemon's own parser
-      # does, in any spelling that parser takes (`--wc`, `--wc-socket=PATH`).
-      #
-      # @return [String, Symbol, nil] the path, nil when the daemon named
-      #   none, :unknown when it named one that can't be read back
-      def old_wc_socket(words, name)
-        index = words.rindex { |word| flag?(word, "--wc-socket") }
-        return nil unless index
-
-        value = words[(index + 1)..].take_while { |word| !word.start_with?("-") }
-        value.unshift(words[index].split("=", 2).last) if words[index].include?("=")
-        value.pop if value.size > 1 && WorkspaceName.same?(value.last, name) && words.none? { |word| flag?(word, "--name") }
-        (value.size == 1 && value.first.start_with?("/")) ? value.first : :unknown
-      end
-
-      # Whether +word+ is +flag+ as OptionParser would take it: the flag or an
-      # abbreviation of it down to its first letter, with or without `=VALUE`.
-      def flag?(word, flag)
-        given = word.split("=", 2).first
-        given.length >= 3 && flag.start_with?(given)
       end
 
       # What to add to a failure after the old daemon was signalled: once it
