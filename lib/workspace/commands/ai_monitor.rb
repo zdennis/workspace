@@ -5,11 +5,15 @@ module Workspace
     # `ai monitor`: run inside a tmux pane, binds the pane to the built-in `ai-monitor` pack
     # and replaces the process with the workspace's default coding agent, started on that pack.
     # The binding makes the SessionStart hook hand the pack back after a restart or `/clear`.
-    # Claude Code gets `/loop 5m` for its cadence; a kind with no scheduler would tick once,
-    # so it is refused unless forced.
+    # Any agent kind can start a monitor: the start prompt tells the agent to set up the
+    # five-minute schedule itself, so whether a scheduler exists is the harness's to say.
     class AiMonitor
-      # The kinds whose harness can re-run a prompt on a schedule.
-      SCHEDULER_KINDS = %w[claude].freeze
+      # The scheduling half of the start prompt, composed into the `prompt` argument next to
+      # the `--main-pane` line. It names no harness: the agent discovers at runtime whether
+      # its harness can schedule recurring work.
+      SCHEDULING_PROMPT = "Follow the pack. Set up a recurring schedule of five minutes or less " \
+        "that re-reads and follows it. If your harness has no scheduler, follow the pack once " \
+        "and record that with `workspace inbox add`."
 
       # @param agent_commands [Workspace::AgentCommands] the default kind and its configured command
       # @param library [Workspace::Library] finds the pack and builds its prompt and binding
@@ -30,12 +34,11 @@ module Workspace
       # @param pane [String, nil] the pane to bind (`$TMUX_PANE`)
       # @param main_pane [String, nil] a main pane to pin in the start prompt
       # @param dry_run [Boolean] print the argv instead of running it
-      # @param force [Boolean] start a kind that has no scheduler
       # @param cwd [String] where the pack is looked up from
       # @return [Array<String>, nil] the argv on a dry run; nothing returns after a real exec
-      # @raise [Workspace::Error] code `monitor_no_pane` without a pane, `monitor_no_scheduler` for a
-      #   kind with no scheduler and no `force`, `pane_bound_to_run` when a going workflow run owns the pane
-      def call(workspace:, pane:, main_pane: nil, dry_run: false, force: false, cwd: Dir.pwd)
+      # @raise [Workspace::Error] code `monitor_no_pane` without a pane, `pane_bound_to_run`
+      #   when a going workflow run owns the pane
+      def call(workspace:, pane:, main_pane: nil, dry_run: false, cwd: Dir.pwd)
         if pane.to_s.empty?
           raise Workspace::Error.new("`ai monitor` runs inside a tmux pane, and $TMUX_PANE is not set. Run it from a pane of the workspace's tmux session, or add a monitor pane to a template (see docs/README.template.md).",
             code: "monitor_no_pane", details: {"workspace" => workspace})
@@ -45,17 +48,10 @@ module Workspace
             code: "pane_bound_to_run", details: {"workspace" => workspace, "pane" => pane, "run" => run})
         end
         kind = @agent_commands.kind(workspace)
-        scheduler = SCHEDULER_KINDS.include?(kind)
-        if !scheduler && !force
-          raise Workspace::Error.new("The #{kind} agent has no scheduler, so the monitor would tick once. Use --force to start it anyway.",
-            code: "monitor_no_scheduler", details: {"workspace" => workspace, "kind" => kind})
-        end
-        Warn.puts(@error_output, "The #{kind} agent has no scheduler; the monitor will tick once.") unless scheduler
 
         play, _body = @library.pack("ai-monitor", cwd: cwd)
         extra = main_pane.to_s.empty? ? nil : "The main agent pane is #{main_pane}; use it as %MAIN."
-        prompt = @library.play_prompt([play], extra)
-        prompt = "/loop 5m #{prompt}" if scheduler
+        prompt = @library.play_prompt([play], [extra, SCHEDULING_PROMPT].compact.join("\n\n"))
         argv = command_words(@agent_commands.command_for(workspace, kind)) + [prompt]
 
         if dry_run

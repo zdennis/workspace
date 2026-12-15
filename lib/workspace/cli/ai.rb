@@ -101,14 +101,12 @@ module Workspace
         name = nil
         main_pane = nil
         dry_run = false
-        force = false
 
         parser = OptionParser.new do |opts|
-          opts.banner = "Usage: workspace ai monitor [--name NAME] [--main-pane PANE] [--dry-run] [--force]"
+          opts.banner = "Usage: workspace ai monitor [--name NAME] [--main-pane PANE] [--dry-run]"
           opts.on("--name NAME", "--workspace NAME", "Workspace name (default: detected from cwd)") { |v| name = v }
           opts.on("--main-pane PANE", "The main agent pane, named in the start prompt") { |v| main_pane = v }
           opts.on("--dry-run", "Print the agent command instead of binding and starting it") { dry_run = true }
-          opts.on("--force", "Start even when the agent kind has no scheduler") { force = true }
         end
         parser.parse!(args)
         name = @names.pick_workspace_name(invocation, name, args.shift)
@@ -121,7 +119,7 @@ module Workspace
         raise Error, "workspace ai monitor is not available in this build" unless @ai_monitor
 
         @ai_monitor.call(workspace: name, pane: invocation.env["TMUX_PANE"], main_pane: main_pane,
-          dry_run: dry_run, force: force, cwd: @working_dir)
+          dry_run: dry_run, cwd: @working_dir)
       end
 
       def restart(args, invocation)

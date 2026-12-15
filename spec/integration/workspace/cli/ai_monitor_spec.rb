@@ -46,10 +46,12 @@ RSpec.describe Workspace::CLI::Ai do
       help_asked: false, quiet: false, env: env)
   end
 
-  it "prints the agent command with the /loop 5m prompt and binds and starts nothing" do
+  it "prints the agent command with the prose prompt and binds and starts nothing" do
     family.call("ai", %w[monitor --name myapp --dry-run --main-pane %3], invocation("TMUX_PANE" => "%9"))
 
-    expect(output.string).to match(%r{\Aclaude /loop\\ 5m\\ Read.*ai-monitor\.md.*main\\ agent\\ pane\\ is\\ \\%3}m)
+    printed = output.string
+    expect(printed).to match(%r{\Aclaude Read\\ .*ai-monitor\.md.*main\\ agent\\ pane\\ is\\ \\%3.*recurring\\ schedule}m)
+    expect(printed).not_to include("/loop")
     expect(binder).not_to have_received(:bind)
     expect(execed).to be_empty
   end
