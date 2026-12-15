@@ -268,7 +268,6 @@ module Workspace
       "agent_stopped" => "The agent stopped during the restart.",
       "not_bound" => "The pane isn't bound to a run, review or play (`binding show`, `binding clear`), or not to a workflow run (`step done`, `step status`; details.pane).",
       "monitor_no_pane" => "ai monitor ran without $TMUX_PANE, so there is no pane to bind and nothing was started. details.workspace.",
-      "monitor_no_scheduler" => "ai monitor: the default agent kind has no scheduler, so the monitor would tick once; nothing was started. --force starts it anyway. details.workspace, details.kind.",
       "pane_not_ready" => "agent status request: the pane can't take typed text safely now, so nothing was typed. details.reason: unknown, unsupported_agent, waiting, question_open, no_input_prompt, input_not_empty or input_changed (after pasting). Also agent-run send --when-idle, reason unknown: the agent daemon hasn't scanned or identified the pane yet, so nothing was queued. Also interrupt_turn, reason no_input_prompt or unknown (tmux listed no panes): nothing was pressed.",
       "status_request_open" => "agent status request: the pane already has an open status request, so nothing was typed. details.request_id, details.expires_at.",
       "status_request_unknown" => "agent status post: --reply-to names no open request (already answered, never made, or the agent daemon restarted). details.request_id.",

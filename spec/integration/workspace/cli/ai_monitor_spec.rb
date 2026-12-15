@@ -64,6 +64,10 @@ RSpec.describe Workspace::CLI::Ai do
   it "prints the monitor help page naming its errors and the order rule" do
     family.call("ai", %w[monitor --help], invocation({}).with(help_asked: true))
 
-    expect(output.string).to include("monitor_no_pane", "monitor_no_scheduler", "MONITOR_COMMAND")
+    text = output.string
+    expect(text).to include("monitor_no_pane", "pane_bound_to_run", "MONITOR_COMMAND")
+    expect(text).not_to include("monitor_no_scheduler")
+    expect(text).not_to include("/loop")
+    expect(text).not_to include("--force")
   end
 end
