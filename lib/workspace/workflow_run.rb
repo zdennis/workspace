@@ -75,6 +75,9 @@ module Workspace
       define_method(key) { to_h[key] }
     end
 
+    # @return [Array<Hash>] the follow-ups this run still owes ({WorkflowOwed}); empty for a file with no `owed`
+    def owed = to_h["owed"].is_a?(Array) ? to_h["owed"] : []
+
     # @return [Integer] how many restarts a reboot recovery has made on this run; 0 when none is stored
     def reboot_recoveries = to_h["reboot_recoveries"].is_a?(Integer) ? to_h["reboot_recoveries"] : 0
 

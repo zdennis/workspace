@@ -1024,4 +1024,85 @@ RSpec.describe Workspace::WorkflowRunStore do
       expect(store.run("wr_1").to_h["note"]).to eq("held")
     end
   end
+
+  describe "#change_owed" do
+    let(:entry) { {"kind" => "alert", "key" => "k", "since" => "2026-10-04T11:00:00Z", "claimed_at" => nil} }
+
+    it "rewrites only owed on a running run, with no history line and the other keys untouched" do
+      create("note" => "kept")
+      before = store.run("wr_1").to_h
+
+      stored = store.change_owed("wr_1") { |owed| owed + [entry] }
+
+      expect(stored.owed).to eq([entry])
+      expect(store.run("wr_1").to_h).to eq(before.merge("owed" => [entry]))
+      expect(File.exist?(File.join(runs_dir, "wr_1.events.jsonl"))).to be(false)
+    end
+
+    it "removes the owed key when the block returns an empty list, and changes nothing for nil" do
+      create
+      store.change_owed("wr_1") { [entry] }
+      expect(store.change_owed("wr_1") { nil }.owed).to eq([entry])
+
+      store.change_owed("wr_1") { [] }
+
+      expect(JSON.parse(File.read(File.join(runs_dir, "wr_1.json")))).not_to have_key("owed")
+    end
+
+    it "yields an empty list for a run file with no owed key" do
+      create
+      seen = nil
+      store.change_owed("wr_1") { |owed| (seen = owed) && nil }
+
+      expect(seen).to eq([])
+    end
+
+    it "rewrites an archived run in the archive, without archiving again or calling the keeper" do
+      archived = []
+      keeping = described_class.new(dir: runs_dir, archive_dir: archive_dir, clock: -> { now.first }, id_generator: -> { "wr_1" }, after_archive: ->(run) { archived << run["id"] })
+      keeping.create({"workflow" => "rpiv", "workspace" => "app", "state" => "running"}.merge(whole))
+      keeping.change("wr_1") { |run| merged(run, "state" => "completed", "owed" => [entry]) }
+      archived.clear
+      before = JSON.parse(File.read(File.join(archive_dir, "wr_1.json")))
+
+      keeping.change_owed("wr_1") { [] }
+
+      after = JSON.parse(File.read(File.join(archive_dir, "wr_1.json")))
+      expect(after).to eq(before.except("owed"))
+      expect(archived).to eq([])
+      expect(Dir.children(runs_dir)).to eq([])
+    end
+
+    it "raises unknown_run for a run in neither place or an id that is not a run id" do
+      expect { store.change_owed("wr_nope") { [] } }.to raise_error(Workspace::Error) { |error| expect(error.code).to eq("unknown_run") }
+      expect { store.change_owed("../x") { [] } }.to raise_error(Workspace::Error) { |error| expect(error.code).to eq("unknown_run") }
+      expect(Dir.children(runs_dir)).to eq([]) if File.directory?(runs_dir)
+    end
+  end
+
+  describe "#delete_archived with owed entries" do
+    def archive_with(owed)
+      run = create
+      store.change(run["id"]) { |read| merged(read, "state" => "completed", "owed" => owed) }
+      run["id"]
+    end
+
+    it "keeps a run holding an entry younger than the maximum age" do
+      id = archive_with([{"kind" => "alert", "key" => "k", "since" => (now.first - 3600).iso8601}])
+      store.record_event(id, "run_started")
+
+      store.delete_archived(id)
+
+      expect(File.exist?(File.join(archive_dir, "#{id}.json"))).to be(true)
+      expect(store.run(id)).not_to be_nil
+    end
+
+    it "deletes a run whose entries have expired" do
+      id = archive_with([{"kind" => "alert", "key" => "k", "since" => (now.first - Workspace::WorkflowOwed::OWED_MAX_AGE - 1).iso8601}])
+
+      store.delete_archived(id)
+
+      expect(Dir.children(archive_dir)).to eq([])
+    end
+  end
 end

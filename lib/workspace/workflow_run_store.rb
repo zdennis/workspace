@@ -231,6 +231,40 @@ module Workspace
       raise store_error(e)
     end
 
+    # Changes only a run's `owed` entries, under the run's own lock, in whichever file holds the run: the runs
+    # directory while it goes, the archive once it has ended. No other key is touched, and no history line,
+    # archive move or keeper call follows, so settling a follow-up changes nothing a reader of the run sees.
+    #
+    # @param id [String] a run id
+    # @yieldparam owed [Array<Hash>] the entries stored now (empty for a file with none)
+    # @yieldreturn [Array<Hash>, nil] the entries to store; empty removes the `owed` key; nil changes nothing
+    # @return [WorkflowRun] the run as stored
+    # @raise [Workspace::Error] code `unknown_run`, or the store error when the file can't be written
+    def change_owed(id)
+      raise_unknown(id) unless valid_id?(id)
+      lock_path = File.join(@dir, "#{id}.lock")
+      FileLock.new(lock_path).hold do
+        path = path_for(@dir, id)
+        hash = read(path)
+        unless hash
+          path = path_for(@archive_dir, id)
+          hash = read(path)
+          # The lock file made for an archived run is not left behind.
+          FileUtils.rm_f(lock_path) unless File.exist?(path_for(@dir, id))
+          raise_unknown(id) unless hash
+        end
+        owed = yield(WorkflowRun.from_h(hash).owed)
+        next WorkflowRun.from_h(hash) if owed.nil?
+        stored = hash.except("owed")
+        stored["owed"] = owed unless owed.empty?
+        AtomicFile.write(path, JSON.pretty_generate(stored), encoding: Encoding::UTF_8)
+        FileUtils.rm_f(lock_path) unless File.exist?(path_for(@dir, id))
+        WorkflowRun.from_h(stored)
+      end
+    rescue SystemCallError, JSON::GeneratorError, EncodingError => e
+      raise store_error(e)
+    end
+
     # Appends one line to a run's history. Never raises: the history is a
     # record, and a run must not stop because it can't be written. A line that
     # can't be written is logged to the event errors log (see {#event_errors}).
@@ -317,13 +351,16 @@ module Workspace
     end
 
     # Removes an archived run: its events file, its marker, then its state file last, so a crash leaves a run
-    # the next pass still finds.
+    # the next pass still finds. A run whose file still holds an owed entry younger than
+    # {WorkflowOwed::OWED_MAX_AGE} is kept, since a settler still has something to do for it.
     #
     # @param id [String] a run id
     # @return [void]
     # @raise [Workspace::Error] when a file can't be removed
     def delete_archived(id)
       return unless valid_id?(id)
+      archived = read(path_for(@archive_dir, id))
+      return if archived && WorkflowOwed.fresh?(archived, @clock.call)
       [File.join(@archive_dir, "#{id}.events.jsonl"), pruned_marker(id), File.join(@archive_dir, "#{id}.json")].each do |path|
         File.delete(path)
       rescue Errno::ENOENT
