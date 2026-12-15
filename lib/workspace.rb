@@ -618,8 +618,8 @@ module Workspace
   #   engine's change, store, dispatch, attempt record, +review_revision+ and +round_holder+)
   # @param run_inbox [Workspace::WorkflowRunInbox, nil] resolves a run's review requests and alerts when a change ends it
   #   (default: none, so an ended run leaves its inbox items as they are)
-  # @param review_summary [Workspace::WorkflowReviewSummary, nil] writes each decided round's `summary.md` and posts its inbox item
-  #   (default: one over +inbox_for+)
+  # @param review_summary [Workspace::WorkflowReviewSummary, nil] writes each decided round's `summary.md` and posts its owed inbox item,
+  #   live and on a settle (default: one over +inbox_for+)
   # @param round_holder [#call, nil] answers the process that delivers a round a change starts ("pid", "started"), stored on
   #   the round as its `holder` (default: none stored)
   # @param holder_alive [#call, nil] given a round's `holder`, whether that process still runs, so a resume or a tick delivers a
@@ -648,8 +648,9 @@ module Workspace
     prompt = WorkflowPrompt.new(composer: composer, git: git, excludes: excludes, prompt_writer: prompt_writer)
     # The change types a step's line through Dispatch, which is built after it.
     dispatch = nil
+    review_summary ||= WorkflowReviewSummary.new(inbox_for: inbox_for, clock: clock)
     change = WorkflowRunChange.new(store: store, attempt_record: attempt_record, deliver: ->(run_id, delivery) { dispatch.deliver(run_id, delivery) },
-      alerts: alerts, event_log: event_log, run_inbox: run_inbox, clock: clock)
+      alerts: alerts, event_log: event_log, run_inbox: run_inbox, review_summary: review_summary, clock: clock)
     dispatch = WorkflowDispatch.new(change: change, store: store, resources: resources, panes: panes, prompt: prompt, attempt_record: attempt_record,
       guard: guard, env_stopper: env_stopper, event_log: event_log, downtime: downtime, before_check: require_check, clock: clock)
     if review_runner
@@ -661,7 +662,6 @@ module Workspace
     failure_signature ||= WorkflowFailureSignature.new
     round_rerun ||= WorkflowRoundRerun.new(change: change, store: store, dispatch: dispatch, attempt_record: attempt_record,
       review_revision: review_revision, holder: round_holder, clock: clock)
-    review_summary ||= WorkflowReviewSummary.new(inbox_for: inbox_for, clock: clock)
     protected = WorkflowProtected.new(guard: guard, commands_config: commands_config)
     progress = WorkflowProgress.new(change: change, store: store, dispatch: dispatch, attempt_record: attempt_record, panes: panes,
       log_tail: log_tail, failure_signature: failure_signature, review_tally: review_tally, guard: guard, round_rerun: round_rerun, review_summary: review_summary,

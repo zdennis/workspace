@@ -2,7 +2,7 @@ module Workspace
   # The one way a workflow run changes: under the run's lock, with the attempt record's reasons kept before and
   # after the change, a `line` entry owed ({WorkflowOwed}) in the same write for each step line the change registered, the history lines its block wrote ({#event}) queued and written with `from_state`, `to_state`, `actor` and `cause`
   # once the run is stored and before the lock is given up, `workflow_changed` written when what a reader sees moved (its failure skipping nothing after it), an `alert` entry owed in the same write for each
-  # alert episode the change started and sent and cleared once the lock is given up ({#settle_owed} sends one a crash left), with what the block registered to follow it ({Context#after_lock}), and then the line of each step the change started typed, through +deliver+, one after another. It never runs a check, a review round or a window close: a
+  # alert episode the change started and each follow-up its block owed ({Context#owe}), sent in that order and cleared once the lock is given up ({#settle_owed} sends one a crash left), and then the line of each step the change started typed, through +deliver+, one after another. It never runs a check, a review round or a window close: a
   # block that registers one reads it back from its {Context} and the caller runs it through
   # {WorkflowEvaluation#finish_follow_ups}.
   class WorkflowRunChange
@@ -107,18 +107,26 @@ module Workspace
         found ? @close_review = found : @close_review
       end
 
-      # Registers a block {WorkflowRunChange#call} runs once the lock is given up and the change stored, given the run
-      # as stored, as alerts fire: a notice to a person that must not hold the run's lock. A block that raises is
-      # dropped; it never fails the change.
+      # Owes a follow-up {WorkflowRunChange#call} stores in the change's own write as an owed entry ({WorkflowOwed})
+      # and sends once the lock is given up, after the change's alerts, given the run as stored: a notice to a person
+      # that must not hold the run's lock. A crash before it is sent leaves the entry for {WorkflowRunChange#settle_owed}.
+      # One owed again under the same kind and key replaces the one before.
       #
-      # @yieldparam run [WorkflowRun] the run as stored
+      # @param kind [String] one of {WorkflowOwed::SENT_KINDS} but `alert`, which the change owes itself: `inbox`
+      # @param key [String] the entry's key, `review:<run>:<step>` for an `inbox` entry
+      # @param payload [Hash{String=>Object}] plain JSON, everything the send needs besides the run
       # @return [void]
-      def after_lock(&block)
-        (@after_lock ||= []) << block
+      # @raise [ArgumentError] for a kind no send knows, which would sit unsent until it expired
+      def owe(kind, key, payload)
+        raise ArgumentError, "a change can't owe #{kind.inspect}, expected one of #{OWED_KINDS.join(", ")}" unless OWED_KINDS.include?(kind)
+        @owes = owes.reject { |each| each["kind"] == kind && each["key"] == key } << {"kind" => kind, "key" => key, "payload" => payload}
       end
 
-      # @return [Array<Proc>] the blocks registered with {#after_lock}, in order
-      def after_locks = @after_lock || []
+      # The kinds a block may owe ({#owe}): those a settle sends but `alert`, which the change owes itself.
+      OWED_KINDS = (WorkflowOwed::SENT_KINDS - %w[alert]).freeze
+
+      # @return [Array<Hash{String=>Object}>] the follow-ups registered with {#owe}, in order: "kind", "key", "payload"
+      def owes = @owes || []
 
       # Queues a line of the run's history, written once the run is stored, with the change's `from_state` and
       # `to_state`; dropped when the change raises.
@@ -140,10 +148,13 @@ module Workspace
     # @param alerts [Workspace::WorkflowAlerts, nil] reads the marks before and after, and fires what moved
     # @param event_log [Workspace::EventLog, nil] gets `workflow_changed`
     # @param run_inbox [Workspace::WorkflowRunInbox, nil] resolves the run's review requests and alerts once a change
-    #   ends it, after the after-lock blocks and outside the run's lock
-    # @param clock [#call] returns the current Time, for the `since` of an owed line
-    def initialize(store:, attempt_record:, deliver:, alerts: nil, event_log: nil, run_inbox: nil, clock: -> { Time.now })
+    #   ends it, after the owed follow-ups are sent and outside the run's lock
+    # @param review_summary [Workspace::WorkflowReviewSummary, nil] posts an owed `inbox` entry ({WorkflowReviewSummary#post_owed});
+    #   nil posts none, and the entry stays owed until it expires
+    # @param clock [#call] returns the current Time, for the `since` of an owed entry
+    def initialize(store:, attempt_record:, deliver:, alerts: nil, event_log: nil, run_inbox: nil, review_summary: nil, clock: -> { Time.now })
       @store = store
+      @review_summary = review_summary
       @clock = clock
       @attempt_record = attempt_record
       @deliver = deliver
@@ -175,7 +186,7 @@ module Workspace
       before = nil
       alert_before = nil
       from_state = nil
-      alerted = []
+      owing = []
       after_write = ->(stored) { flush(run_id, ctx, from_state, stored.state) }
       run = @store.change(run_id, nonblocking: nonblocking, after_write: after_write) do |read|
         before = WorkflowTransitions.fingerprint(read.to_h)
@@ -187,12 +198,13 @@ module Workspace
         raise TypeError, "a run change's block returned #{changed.class}, not a WorkflowRun" unless changed.is_a?(WorkflowRun)
         kept = @attempt_record.reasons(run: changed, was_open: was_open)
         owed, alerted = owe_alerts(ctx.deliveries.empty? ? kept : owe_lines(kept, ctx), alert_before)
+        owed, followed = owe_follow_ups(owed, ctx)
+        owing = alerted + followed
         owed
       end
       return nil unless run
       announce(run) unless before == WorkflowTransitions.fingerprint(run.to_h)
-      send_alerts(run_id, alerted, run)
-      ctx.after_locks.each { |each| after_lock(each, run) }
+      send_now(run_id, owing, run)
       @run_inbox&.resolve(run) if !RunLiveness::TERMINAL_STATES.include?(from_state) && RunLiveness::TERMINAL_STATES.include?(run.state)
       return run if ctx.deliveries.empty?
       ctx.deliveries.map { |delivery| @deliver.call(run_id, delivery) }.last
@@ -201,10 +213,12 @@ module Workspace
     # Settles what a run still owes ({WorkflowOwed}) past the delivery window, as the tick and the sweep do: under the
     # run's lock ({WorkflowRunStore#change_owed}), in its active or archived file, entries older than
     # {WorkflowOwed::OWED_MAX_AGE} are cleared unsent, a `line` entry of a run that has ended is cleared (nothing types
-    # it now), and each due `alert` entry is claimed (`claimed_at`), so a second settler looking at once finds it held.
-    # Once the lock is given up each claimed alert is sent ({WorkflowAlerts#send_episode}) and then cleared by kind,
-    # key and `since`. A crash between the send and the clear sends it again on a later settle: alerts are at least
-    # once. A `line` entry of a going run is left to {WorkflowRecovery#settle_line}. Takes no lock when nothing is to settle.
+    # it now), nor is an `inbox` entry (the run's end resolved its review requests, and a late post would open one
+    # again), and each due `alert` or `inbox` entry is claimed (`claimed_at`), so a second settler looking at once finds
+    # it held. Once the lock is given up each claimed entry is sent ({WorkflowAlerts#send_episode},
+    # {WorkflowReviewSummary#post_owed}) and then cleared by kind, key and `since`; one whose send failed stays for a
+    # later settle. A crash between the send and the clear sends it again: these are at least once. A `line` entry of a
+    # going run is left to {WorkflowRecovery#settle_line}. Takes no lock when nothing is to settle.
     #
     # @param run_id [String]
     # @param dry_run [Boolean] say what would be settled; change and send nothing
@@ -229,8 +243,7 @@ module Workspace
         gone = found.map(&:first)
         owed.reject { |entry| gone.include?(entry) } + claimed
       end
-      sent = claimed.select { |entry| send_owed(entry, run) }
-      clear_owed(run_id, sent)
+      sent = send_now(run_id, claimed, run)
       cleared.map { |entry, outcome| settled_row(entry, outcome) } + sent.map { |entry| settled_row(entry, "sent") }
     end
 
@@ -308,18 +321,35 @@ module Workspace
       [run, []]
     end
 
-    # Sends the alerts the change owed, after the lock, then clears them in one write.
-    def send_alerts(run_id, entries, run)
-      return if entries.empty?
-      entries.each { |entry| send_owed(entry, run) }
-      clear_owed(run_id, entries)
+    # Owes one entry per follow-up the block registered ({Context#owe}) in the change's own write.
+    # @return [Array(WorkflowRun, Array<Hash>)] the run to store and the entries owed
+    def owe_follow_ups(run, ctx)
+      return [run, []] if ctx.owes.empty?
+      since = @clock.call.utc.iso8601(3)
+      entries = ctx.owes.map { |owe| owe.merge("since" => since, "claimed_at" => nil) }
+      [WorkflowRun.from_h(entries.reduce(run.to_h) { |hash, entry| WorkflowOwed.add(hash, entry) }), entries]
+    end
+
+    # Sends owed entries in order, after the lock, then clears those sent in one write.
+    # @return [Array<Hash>] the entries sent
+    def send_now(run_id, entries, run)
+      sent = entries.select { |entry| send_owed(entry, run) }
+      clear_owed(run_id, sent)
+      sent
     end
 
     # Sends one owed entry. @return [Boolean] whether it was sent and may be cleared
     def send_owed(entry, run)
-      return false unless entry["kind"] == "alert" && @alerts
-      @alerts.send_episode(entry["episode"].to_h, run)
-      true
+      case entry["kind"]
+      when "alert"
+        return false unless @alerts
+        @alerts.send_episode(entry["episode"].to_h, run)
+        true
+      when "inbox"
+        !!@review_summary&.post_owed(run.to_h, entry["payload"].to_h)
+      else
+        false
+      end
     end
 
     # Clears +entries+ by kind, key and `since`, so an entry a later change owed under the same key stays. A run that
@@ -337,12 +367,6 @@ module Workspace
     # `workflow_changed`, whose failure must not keep the change's alerts and follow-ups from going out.
     def announce(run)
       changed(run.to_h)
-    rescue
-      nil
-    end
-
-    def after_lock(block, run)
-      block.call(run)
     rescue
       nil
     end

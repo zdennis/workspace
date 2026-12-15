@@ -30,6 +30,14 @@ RSpec.describe Workspace::WorkflowRecovery, "an owed alert" do
     expect(change.calls.first).to eq([:settle_owed, "wr_1", {dry_run: false}])
   end
 
+  it "settles a due review inbox item the same way" do
+    stored([{"kind" => "inbox", "key" => "review:wr_1:build", "since" => (now - window - 1).utc.iso8601(3), "claimed_at" => nil, "payload" => {"step" => "build"}}])
+    settled["wr_1"] = [{"kind" => "inbox", "key" => "review:wr_1:build", "outcome" => "sent"}]
+
+    expect(recovery.tick("wr_1", actor: "daemon")).to be_a(Workspace::WorkflowRun)
+    expect(change.calls.first).to eq([:settle_owed, "wr_1", {dry_run: false}])
+  end
+
   it "answers nil when the settle sent nothing (another settler held it)" do
     stored([alert])
 

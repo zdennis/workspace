@@ -214,9 +214,9 @@ module Workspace
     #   "workspace", "outcome" (`nothing`, `recorded`,
     #   `evaluated`, `interrupted`, `timed_out`, `respawned`, `redelivered`, `retried`, `settled` (a step line owed and never
     #   typed: typed again, reason `owed_line`, or its lost refusal settled, reason `owed_refusal`; one row per owed
-    #   entry of a going or ended run settled: an alert sent, reason `owed_alert`, an entry past
-    #   {WorkflowOwed::OWED_MAX_AGE} cleared unsent, reason `owed_expired`, an ended run's line cleared, reason
-    #   `owed_dropped`), `stopped` (a review round stopped
+    #   entry of a going or ended run settled: an alert sent, reason `owed_alert`, a review inbox item posted, reason
+    #   `owed_inbox`, an entry past {WorkflowOwed::OWED_MAX_AGE} cleared unsent, reason `owed_expired`, an ended run's
+    #   line or inbox item cleared, reason `owed_dropped`), `stopped` (a review round stopped
     #   for a person), `closed` (an orphan review window), `inbox_resolved` (an ended run's inbox item, resolved by the one-time
     #   backfill), `failed`, `dry_run`), "reason" (for a retry also `backoff`, `pane_busy`,
     #   `not_delivered`, `waiting_lock`), "message", "run_id",
@@ -381,8 +381,12 @@ module Workspace
       end
     end
 
-    OWED_REASONS = {"sent" => "owed_alert", "expired" => "owed_expired", "dropped" => "owed_dropped"}.freeze
+    OWED_REASONS = {"expired" => "owed_expired", "dropped" => "owed_dropped"}.freeze
     private_constant :OWED_REASONS
+
+    # A sent entry's reason names its kind: `owed_alert`, `owed_inbox`.
+    OWED_SENT_REASONS = {"alert" => "owed_alert", "inbox" => "owed_inbox"}.freeze
+    private_constant :OWED_SENT_REASONS
 
     def owed_row(run, settled, dry_run)
       what = "#{settled["kind"]} #{settled["key"]}"
@@ -391,7 +395,7 @@ module Workspace
       when "expired" then "the #{what} was owed longer than #{WorkflowOwed::OWED_MAX_AGE / 3600} hours; #{dry_run ? "would clear" : "cleared"} it unsent"
       else "the #{what} was owed, but the run has ended; #{dry_run ? "would clear" : "cleared"} it"
       end
-      reason = OWED_REASONS.fetch(settled["outcome"])
+      reason = (settled["outcome"] == "sent") ? OWED_SENT_REASONS.fetch(settled["kind"]) : OWED_REASONS.fetch(settled["outcome"])
       WorkflowSweepRows.row(run, dry_run ? "dry_run" : "settled", reason: reason, cause: reason, message: message)
     end
 

@@ -22,6 +22,10 @@ RSpec.describe Workspace::WorkflowTransitions, ".owed_due?" do
     expect(described_class.step_wake(run, now)&.first).to eq(:owed)
   end
 
+  it "wakes :owed for a review inbox item past the delivery window" do
+    expect(described_class.wakeable?(run_hash([alert(ago: window + 1, kind: "inbox")]), now)).to eq(:owed)
+  end
+
   it "does not wake for an alert inside the window, one freshly claimed, a line entry or an older file" do
     [[alert(ago: window - 1)], [alert(ago: window + 1, claimed_ago: 10)], [alert(ago: window + 1, kind: "line")], nil].each do |owed|
       run = run_hash(owed)

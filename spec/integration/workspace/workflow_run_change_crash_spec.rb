@@ -598,28 +598,29 @@ RSpec.describe Workspace::WorkflowRunChange, "when the engine dies mid-change" d
   end
 
   # Every decided round of the golden script is decided in the change that starts the next line (plan.2 after round
-  # 1's rejection), and the after-lock blocks run before the deliveries (lib/workspace/workflow_run_change.rb:168-170).
-  # The B4 crash and what it leaves: plan.2's line, owed in the change's own write, is typed again by recovery, so the
-  # run goes on to the golden end. Round 1's item is lost; plan.2's round posts the plan item again under the same key,
-  # so only +posted+ shows the loss.
+  # 1's rejection), and the owed follow-ups are sent before the deliveries (WorkflowRunChange#call).
+  # The B4 crash and what it leaves: round 1's item and plan.2's line, both owed in the change's own write. Recovery's
+  # tick posts the item and types the line again, so the run goes on to the golden end; plan.2's round posts the plan
+  # item again under the same key, so +posted+ shows round 1's post.
   def crash_round_one_notify
     points.arm(:inbox) { |key| key == "review:#{run_id}:plan" }
-    result = crash_and_recover
+    result = crash_and_recover do |store|
+      expect(store.run(run_id).owed.map { |entry| entry.values_at("kind", "key") }).to include(["inbox", "review:#{run_id}:plan"])
+    end
 
     expect(points.fired.first).to eq(:inbox)
     expect(File.file?(Workspace::WorkflowReviewSummary.path(result[:store].run(run_id).artifacts_dir, "plan", 1, 1))).to be(true)
     expect(result[:left].slice("n", "delivery")).to eq("n" => 2, "delivery" => "delivering")
     expect(result[:passes]).to eq(1)
     expect(inbox.items.keys).to eq(["review:#{run_id}:plan", "review:#{run_id}:code_review"])
-    expect(inbox.posted).not_to include(["review:#{run_id}:plan", 1, 1])
     result
   end
 
-  it "B4: the round 1 inbox notify raising keeps summary.md but loses the review item (1 pass)" do
+  it "B4: the round 1 inbox notify raising keeps summary.md, and recovery posts the review item once (1 pass)" do
     crash_round_one_notify
-    pending "WorkflowReviewSummary#notify posts the review_request item once, after the lock, and nothing posts it " \
-      "again (lib/workspace/workflow_review_summary.rb:92-114)"
-    expect(inbox.posted).to include(["review:#{run_id}:plan", 1, 1])
+
+    expect(inbox.posted.count(["review:#{run_id}:plan", 1, 1])).to eq(1)
+    expect(inbox.posted.map(&:first)).to eq(["review:#{run_id}:plan", "review:#{run_id}:plan", "review:#{run_id}:code_review"])
   end
 
   it "B4: the round 1 inbox notify raising leaves plan.2 untyped, and recovery types it once and ends at the golden state (1 pass)" do

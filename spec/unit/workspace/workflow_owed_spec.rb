@@ -122,6 +122,13 @@ RSpec.describe Workspace::WorkflowOwed do
       expect(sorted(lines, ended: true)).to eq([%w[a.1 dropped], %w[b.1 dropped]])
     end
 
+    it "sends a going run's due inbox item and drops an ended run's, due or not, never sending it" do
+      items = [entry(kind: "inbox", key: "review:wr_1:plan", ago: window + 1), entry(kind: "inbox", key: "review:wr_1:build")]
+
+      expect(sorted(items, ended: false)).to eq([%w[review:wr_1:plan sent]])
+      expect(sorted(items, ended: true)).to eq([%w[review:wr_1:plan dropped], %w[review:wr_1:build dropped]])
+    end
+
     it "settles nothing for an older file with no entries" do
       expect(described_class.settling(described_class.entries({"id" => "wr_1"}), ended: true, now: now)).to eq([])
     end

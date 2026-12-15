@@ -371,4 +371,43 @@ RSpec.describe Workspace::WorkflowReviewSummary do
       expect(broken.notify(run, step: "plan", attempt: 2, round: 3, outcome: :approved, summary: written)).to be_nil
     end
   end
+
+  describe "#post_owed" do
+    let(:written) { {"path" => File.join(round_dir, "summary.md"), "sha256" => "s", "findings" => %w[skeptic]} }
+    let(:branch) { {moved: true, before: "a" * 40, after: "b" * 40, remote: "origin", ref: "refs/heads/feature/x", problem: nil} }
+
+    # The payload as the run file keeps it: through JSON.
+    def stored_payload(**given)
+      JSON.parse(JSON.generate(described_class.owed_payload(step: "plan", attempt: 2, round: 3, outcome: :rejected, summary: written, **given)))
+    end
+
+    it "posts from a payload that went through the run file the item notify posts from the same arguments" do
+      expect(summary.post_owed(run, stored_payload(branch: branch))).to be(true)
+      owed = inbox.calls.last
+
+      summary.notify(run, step: "plan", attempt: 2, round: 3, outcome: :rejected, summary: written, branch: branch)
+      expect(owed).to eq(inbox.calls.last)
+      expect(owed[1]["body"]).to include("The branch moved under the round")
+    end
+
+    it "keeps only what the item names of the branch answer in the payload" do
+      expect(stored_payload(branch: branch)).to eq("step" => "plan", "attempt" => 2, "round" => 3, "outcome" => "rejected", "summary" => written,
+        "branch" => {"moved" => true, "before" => "a" * 40, "after" => "b" * 40})
+      expect(stored_payload["branch"]).to be_nil
+    end
+
+    it "answers true when there is nothing to post, so the entry is cleared" do
+      quiet = run.merge("definition" => {"steps" => [{"id" => "plan", "review" => review.merge("notify" => false)}]})
+
+      expect(summary.post_owed(quiet, stored_payload)).to be(true)
+      expect(described_class.new.post_owed(run, stored_payload)).to be(true)
+      expect(inbox.calls).to be_empty
+    end
+
+    it "answers false when the inbox can't be written, so the entry stays owed" do
+      failing = described_class.new(inbox_for: ->(_name) { raise Errno::EACCES, "inbox" })
+
+      expect(failing.post_owed(run, stored_payload)).to be(false)
+    end
+  end
 end

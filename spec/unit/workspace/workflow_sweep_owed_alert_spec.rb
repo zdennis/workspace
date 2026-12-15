@@ -51,6 +51,20 @@ RSpec.describe Workspace::WorkflowSweep, "owed alerts and expired entries" do
     expect(rows.last["message"]).to include("the run has ended")
   end
 
+  it "reports a review inbox item the settle posted as owed_inbox, and one an ended run dropped as owed_dropped" do
+    item = {"kind" => "inbox", "key" => "review:wr_9:plan", "since" => now.utc.iso8601(3), "claimed_at" => nil, "payload" => {"step" => "plan"}}
+    finished.replace([ended_run(owed: [item])])
+    # The engine's answer for each entry: the sweep names the reason by the entry's kind and outcome.
+    settles("wr_9", [{"kind" => "inbox", "key" => "review:wr_9:plan", "outcome" => "sent"}, {"kind" => "inbox", "key" => "review:wr_9:build", "outcome" => "dropped"}])
+
+    rows = sweep.call
+
+    expect(rows.map { |row| row.values_at("outcome", "reason", "message") }).to eq([
+      ["settled", "owed_inbox", "the inbox review:wr_9:plan was owed and never sent; sent it"],
+      ["settled", "owed_dropped", "the inbox review:wr_9:build was owed, but the run has ended; cleared it"]
+    ])
+  end
+
   it "asks no settle of a run with nothing to settle now: an alert inside the window, or none" do
     finished.replace([ended_run("wr_8", owed: [alert.merge("since" => now.utc.iso8601(3))]), ended_run("wr_7", owed: nil)])
     allow(engine).to receive(:settle_owed)
