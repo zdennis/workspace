@@ -325,13 +325,13 @@ module Workspace
           opts.on("--name NAME", "Workspace name (defaults to the detected project or PROJECT)") { |v| name = v }
           opts.on("--wc-socket PATH", "Path to the work-coordinator socket") { |v| wc_socket = v }
           opts.on("-f", "--force", "Kill any running agent for this workspace before starting") { force = true }
-          opts.on("--ensure", "Start the agent in the background unless one is already running (safe to repeat)") { ensure_running = true }
+          opts.on("--ensure", "Start the agent in the background unless one is running; replace an idle one of another version (safe to repeat)") { ensure_running = true }
           opts.separator ""
           opts.separator "Examples:"
           opts.separator "  workspace agentd    # run for the project detected from the current directory"
           opts.separator "  workspace agentd scooter --wc-socket /tmp/wc-dev.sock    # named project, non-default coordinator"
           opts.separator "  workspace agentd --force    # replace the agent already running for this workspace"
-          opts.separator "  workspace agentd --ensure   # make sure one is running; exits 0 if it already was"
+          opts.separator "  workspace agentd --ensure   # make sure one is running; exits 0 if it already was, restarting an idle old one"
           opts.separator "  workspace agentd restart    # stop the running agent and start a new one in the background"
         end
         parser.parse!(args)
