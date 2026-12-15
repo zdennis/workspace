@@ -148,7 +148,7 @@ RSpec.describe Workspace::WorkReader do
       asked = []
       reader = described_class.new(status: status, goal_reader_for: ->(_) { goal_reader }, queue_store_for: ->(_) { queue_store },
         run_store: run_store, socket_block: socket_block, project_queue_names: -> { ["proj"] }, project_queue_store_for: ->(_) { store },
-        project_queue_history_for: ->(name) { asked << name && history })
+        project_queue_history_for: ->(name) { (asked << name) && history })
 
       result = reader.project_items_for["proj"]
 

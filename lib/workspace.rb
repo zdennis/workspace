@@ -774,11 +774,12 @@ module Workspace
     # its own, over the project_config and git it was given. Without them (or when the workspace resolves to no
     # project) there is no project desk.
     project_catalog = project_config && git && ProjectCatalog.new(project_config: project_config, git: git)
+    project_work_queue_history_for = ->(project) { WorkQueueHistory.new(path: config.project_work_queue_history_path(project)) }
     work_queue_project_desk_factory ||= lambda do |workspace:|
       project = project_catalog&.find(workspace)
       next nil unless project
       store = WorkQueueStore.new(path: config.project_work_queue_path(project.name),
-        history: WorkQueueHistory.new(path: config.project_work_queue_history_path(project.name)), project: project.name)
+        history: project_work_queue_history_for.call(project.name), project: project.name)
       WorkQueueProjectDesk.new(project: project.name, members: project.members.filter_map(&:workspace), store: store,
         run_store: workflow_store || WorkflowRunStore.new(dir: config.workflow_runs_dir, archive_dir: config.workflow_archive_dir),
         executable: File.expand_path("../bin/workspace", __dir__), log_path: ->(_name) { config.agent_log_path(workspace) },
@@ -1084,11 +1085,12 @@ module Workspace
     # Taken under a run's lock, so the inbox's flock is inside it. Nothing takes them the other way round.
     workflow_inbox_for = ->(workspace) { InboxStore.new(path: config.inbox_path("workspace", workspace), scope: "workspace:#{workspace}", error_output: error_output) }
     work_queue_history_for = ->(workspace) { WorkQueueHistory.new(path: config.work_queue_history_path(workspace)) }
+    project_work_queue_history_for = ->(project) { WorkQueueHistory.new(path: config.project_work_queue_history_path(project)) }
     work_queue_store_for = lambda do |workspace|
       WorkQueueStore.new(path: config.work_queue_path(workspace), history: work_queue_history_for.call(workspace), workspace: workspace, event_log: event_log)
     end
     project_work_queue_store_for = lambda do |project|
-      WorkQueueStore.new(path: config.project_work_queue_path(project), history: WorkQueueHistory.new(path: config.project_work_queue_history_path(project)),
+      WorkQueueStore.new(path: config.project_work_queue_path(project), history: project_work_queue_history_for.call(project),
         project: project, event_log: event_log)
     end
     leftovers_reconcile = nil # built below over the workflow status, which is built after this
@@ -1576,7 +1578,7 @@ module Workspace
       WorkReader.new(status: status, goal_reader_for: goal_reader_for, queue_store_for: work_queue_store_for,
         run_store: workflow_store, socket_block: TmuxSocketBlock.new(tmux: tmux), project_of: project_of, marks: marks,
         queue_history_for: work_queue_history_for,
-        project_queue_history_for: ->(project) { WorkQueueHistory.new(path: config.project_work_queue_history_path(project)) },
+        project_queue_history_for: project_work_queue_history_for,
         project_queue_names: -> { config.project_work_queue_names }, project_queue_store_for: project_work_queue_store_for)
     end
     # The branch is the active task's, as `goal show` reads it, else the checkout's.
