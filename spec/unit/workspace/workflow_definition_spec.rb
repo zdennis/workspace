@@ -779,6 +779,110 @@ RSpec.describe Workspace::WorkflowDefinition do
     end
   end
 
+  describe "on_fail routes" do
+    def two_steps(on_fail, status: "    status: {run: \"true\", report_code: true}\n")
+      "steps:\n  a:\n    prompt: P\n    produces: [a.md]\n  b:\n    prompt: P\n#{status}    on_fail: #{on_fail}\n"
+    end
+
+    it "keeps routes apart from the goto mapping, with max 1 when unset" do
+      step = parse(two_steps("{goto: a, routes: {flaky: {retry: check, max: 3}, no_commit: {goto: a}, again: {retry: step}, tampered: stop}}")).to_h["steps"].last
+      expect(step["on_fail"]).to eq("goto" => "a", "max" => 1, "context" => nil)
+      expect(step["on_fail_routes"]).to eq(
+        "flaky" => {"retry" => "check", "max" => 3}, "no_commit" => {"goto" => "a", "max" => 1},
+        "again" => {"retry" => "step", "max" => 1}, "tampered" => "stop"
+      )
+    end
+
+    it "reads an on_fail of routes alone as no on_fail plus the routes" do
+      step = parse(two_steps("{routes: {flaky: {goto: b, max: 2}}}")).to_h["steps"].last
+      expect(step["on_fail"]).to be_nil
+      expect(step["on_fail_routes"]).to eq("flaky" => {"goto" => "b", "max" => 2})
+    end
+
+    it "writes no on_fail_routes key for a step without routes" do
+      expect(parse(two_steps("{goto: a}")).steps.last).not_to have_key("on_fail_routes")
+      expect(parse(minimal).steps.first).not_to have_key("on_fail_routes")
+    end
+
+    it "refuses a route goto to an unknown step or a later one" do
+      expect(problems(two_steps("{routes: {flaky: {goto: nowhere}}}")))
+        .to eq(["step b: on_fail routes flaky: goto must name this step or an earlier one (a, b), got \"nowhere\""])
+      later = "steps:\n  a:\n    prompt: P\n    produces: [a.md]\n    on_fail: {routes: {flaky: {goto: b}}}\n  b:\n    prompt: P\n    produces: [b.md]\n"
+      expect(problems(later)).to eq(["step a: on_fail routes flaky: goto must name this step or an earlier one (a), got \"b\""])
+    end
+
+    it "refuses a route value with a bad shape, retry or max" do
+      expect(problems(two_steps("{routes: {flaky: {goto: a, retry: step}}}"))).to eq(["step b: on_fail routes flaky needs exactly one of goto and retry"])
+      expect(problems(two_steps("{routes: {flaky: {retry: later}}}"))).to eq(["step b: on_fail routes flaky: retry must be step or check, got \"later\""])
+      expect(problems(two_steps("{routes: {flaky: {retry: step, max: 0}}}"))).to eq(["step b: on_fail routes flaky: max must be a whole number of 1 or more, got 0"])
+      expect(problems(two_steps("{routes: {flaky: go}}")).first).to start_with("step b: on_fail routes flaky must be stop, {goto: STEP} or {retry: step|check}")
+      expect(problems(two_steps("{routes: {flaky: {retry: step, backoff: 2m}}}")).first).to start_with("step b: on_fail routes flaky has unknown key backoff")
+      expect(problems(two_steps("{routes: {Flaky: stop}}"))).to eq(["step b: on_fail routes code \"Flaky\" must be lowercase letters, digits and _, starting with a letter, at most 40 characters"])
+      expect(problems(two_steps("{routes: [flaky]}")).first).to start_with("step b: on_fail routes must be a mapping of failure code")
+    end
+
+    it "refuses retry: check on a step with no status:" do
+      expect(problems(two_steps("{routes: {flaky: {retry: check}}}", status: "    produces: [b.md]\n")))
+        .to eq(["step b: on_fail routes flaky: retry: check runs the step's status: again, and the step has no status:; use retry: step or add status:"])
+    end
+
+    it "refuses a route on a code that always stops the run" do
+      expect(problems(two_steps("{routes: {protected_changed: {goto: a}}}")).first)
+        .to start_with("step b: on_fail routes protected_changed: protected_changed always stops the run for a person")
+      expect(problems(two_steps("{routes: {permission_wait_timeout: stop}}")).size).to eq(1)
+    end
+
+    it "refuses a code named in both routes and except" do
+      expect(problems(two_steps("{goto: a, except: [flaky], routes: {flaky: {retry: step}}}")))
+        .to eq(["step b: on_fail routes flaky: flaky is also in on_fail except; name it in one of them"])
+    end
+
+    it "refuses the goto keys in an on_fail of routes alone" do
+      expect(problems(two_steps("{max: 2, routes: {flaky: {retry: step}}}")))
+        .to eq(["step b: on_fail max belongs to an on_fail goto, and this on_fail has only routes:; add goto: STEP or remove max"])
+      expect(problems(two_steps("{backoff: 2m, except: [guard], routes: {flaky: {retry: step}}}")).first)
+        .to start_with("step b: on_fail backoff, except belong to an on_fail goto")
+    end
+
+    it "refuses routes on a fan_out sibling and in a group's on_fail" do
+      sibling = "steps:\n  plan:\n    prompt: P\n    produces: [plan.md]\n  checks:\n    fan_out:\n      lint:\n        prompt: P\n        produces: [lint.md]\n" \
+        "      test:\n        prompt: P\n        produces: [test.md]\n        on_fail: {goto: lint, routes: {flaky: {retry: step}}}\n"
+      expect(problems(sibling)).to eq(["step test (in fan_out group checks): a fan_out sibling can't take on_fail routes: yet (a sibling's failure waits for the rest of its group, which a route can't yet act on)"])
+      group = "steps:\n  plan:\n    prompt: P\n    produces: [plan.md]\n  checks:\n    on_fail: {goto: plan, routes: {flaky: {goto: plan}}}\n    fan_out:\n      lint:\n        prompt: P\n        produces: [lint.md]\n"
+      expect(problems(group)).to eq(["step checks: a fan_out group's on_fail can't take routes: yet (a group's failures wait for every sibling, which a route can't yet act on); give the group a plain goto or stop"])
+    end
+
+    it "refuses a route goto from a step outside every group into a fan_out sibling" do
+      text = "steps:\n  plan:\n    prompt: P\n    produces: [plan.md]\n  checks:\n    fan_out:\n      lint:\n        prompt: P\n        produces: [lint.md]\n" \
+        "  report:\n    prompt: P\n    produces: [report.md]\n    on_fail: {routes: {flaky: {goto: lint}}}\n"
+      expect(problems(text))
+        .to eq(["step report: on_fail routes flaky goto lint goes into fan_out group checks, which a step outside the group can't do yet; name a step outside every group"])
+    end
+
+    it "warns on a route code nothing but the agent can report, unless the status reports codes" do
+      warned = parse(two_steps("{routes: {flaky: {retry: step}, check_failed: {retry: step}}}", status: "    status: \"true\"\n")).warnings
+      expect(warned.map { |each| each.values_at("code", "step") }).to eq([%w[route_code_unreportable b]])
+      expect(warned.first["message"]).to include("routes failure code flaky", "step done --code flaky", "report_code: true")
+      expect(parse(two_steps("{routes: {flaky: {retry: step}}}")).warnings).to eq([])
+    end
+
+    it "warns as for no on_fail at all when an on_fail holds routes alone" do
+      body = ->(on_fail) { "max_attempts: 2\nsteps:\n  a:\n    prompt: P\n    produces: [a.md]\n    guard: unchanged\n  b:\n    prompt: P\n    require:\n      - commits: 1\n    max_attempts: 5\n#{on_fail}  c:\n    prompt: P\n    produces: [c.md]\n    max_attempts: 1\n" }
+      routed = parse(body.call("    on_fail: {routes: {check_failed: {retry: step, max: 3}}}\n")).warnings
+      plain = parse(body.call("")).warnings
+      expect(routed).to eq(plain)
+      expect(plain.map { |each| each["code"] }).to include("guard_unchanged_loop_back", "step_attempts_exceed_run")
+    end
+
+    it "counts a later step's route goto in the guard loop-back warning" do
+      text = "steps:\n  a:\n    prompt: P\n    produces: [a.md]\n    guard: unchanged\n  b:\n    prompt: P\n    require:\n      - commits: 1\n    on_fail: stop\n" \
+        "  c:\n    prompt: P\n    produces: [c.md]\n    on_fail: {goto: b, routes: {check_failed: {goto: a}}}\n"
+      expect(parse(text).warnings.select { |each| each["code"] == "guard_unchanged_loop_back" }.map { |each| [each["step"], each["message"][/but (\S+)/, 1]] })
+        .to eq([%w[a c]])
+      expect(parse(text.sub(", routes: {check_failed: {goto: a}}", "")).warnings.map { |each| each["code"] }).not_to include("guard_unchanged_loop_back")
+    end
+  end
+
   it "reads a prompt from prompt_file, beside the definition" do
     Dir.mktmpdir("wf-def") do |dir|
       File.write(File.join(dir, "build.md"), "Build from a file.\n")

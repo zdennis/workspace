@@ -74,7 +74,14 @@ module Workspace
     ON_REPEAT_ACTIONS = %w[stop continue].freeze
     INPUT_PATTERN_LIMIT = 300
     INPUT_KEYS = %w[description required pattern].freeze
-    ON_FAIL_KEYS = %w[goto max context log_tail backoff except].freeze
+    ON_FAIL_KEYS = %w[goto max context log_tail backoff except routes].freeze
+
+    # The keys of an `on_fail` that describe its plain goto loop, so a mapping with no `goto` may not hold them.
+    ON_FAIL_GOTO_KEYS = %w[max context log_tail backoff except].freeze
+
+    # What an `on_fail` route that is a mapping may hold, and the steps a `retry:` route may run again.
+    ROUTE_KEYS = %w[goto retry max].freeze
+    ROUTE_RETRIES = %w[step check].freeze
 
     # The most entries an `on_fail` `except` list may hold, and the most characters of one.
     MAX_FAIL_EXCEPT = 8
@@ -264,7 +271,9 @@ module Workspace
     #   "instructions", "max_attempts" and "steps", an ordered list where each step has "id",
     #   "title", "prompt", "include", "produces", "status" (nil, or "command" or "run" with
     #   "timeout" seconds), "gate", "guard" (nil, "unchanged" or "config"), "require" (a list of one-key proofs such as `{"commits" => 1}`), "uses", "on_fail" (nil, "stop", or "goto", "max", "context", and, only when set, "log_tail" and "backoff" seconds),
-    #   "context" and "timeout" (seconds or nil), and, only when written, "protect" (`{"files" => [...], "committed" => [...]}`); a `fan_out` group's siblings sit in "steps" at the group's place,
+    #   "context" and "timeout" (seconds or nil), and, only when written, "protect" (`{"files" => [...], "committed" => [...]}`)
+    #   and "on_fail_routes" (failure code to "stop", `{"goto" => STEP, "max" => N}` or `{"retry" => "step"|"check", "max" => N}`;
+    #   an `on_fail` of routes alone leaves "on_fail" nil); a `fan_out` group's siblings sit in "steps" at the group's place,
     #   each also with "group" (the group step's id) and "execution_mode" (the mode it runs with, its own or the
     #   group's), and only then is there "groups": group id to "title",
     #   "checkout", "on_fail" (`stop`, or the goto mapping a step's `on_fail` has), "steps" (its sibling ids, in order) and, only when the definition set it,
@@ -297,7 +306,7 @@ module Workspace
       else
         []
       end
-      missing + idle + retry_warnings + step_attempt_warnings + guard_after_commit_warnings + WorkflowReviewSpec.round_warnings(steps, @data["max_attempts"]) + WorkflowFanOutSpec.warnings(@data["groups"]) + @notes + unused_action
+      missing + idle + retry_warnings + step_attempt_warnings + guard_after_commit_warnings + route_code_warnings + WorkflowReviewSpec.round_warnings(steps, @data["max_attempts"]) + WorkflowFanOutSpec.warnings(@data["groups"]) + @notes + unused_action
     end
 
     # Every project command a definition checks with: each step's `status: command:` and each `require: command:` not marked optional.
@@ -564,7 +573,7 @@ module Workspace
     # `guard: unchanged` compares HEAD to the run's starting commit, so it passes only while no step has
     # committed. A guarded step at or after the first step with `require: commits:` can never pass. A guarded
     # step before it passes the first time, but fails with `head_moved` when a later step's failure sends the
-    # run back to it: through its `on_fail` goto, or the one-step-back loop a step with no `on_fail` takes.
+    # run back to it: through its `on_fail` goto, a route's `goto`, or the one-step-back loop a step with no `on_fail` takes.
     # Only `require: commits:` counts as committing, so a step that merely may commit is not guessed at.
     def guard_after_commit_warnings
       first_commit = steps.index { |step| Array(step["require"]).any? { |entry| entry.is_a?(Hash) && entry.key?("commits") } }
@@ -589,12 +598,32 @@ module Workspace
             elsif on_fail.nil?
               WorkflowTransitions.implicit_target(steps, later)
             end
-            target_index = ids.index(target) if target
-            later["id"] if target_index && target_index <= index
+            targets = [target] + route_targets(later)
+            later["id"] if targets.any? { |each| (target_index = ids.index(each)) && target_index <= index }
           end
           next [] if loopers.empty?
           [{"code" => "guard_unchanged_loop_back", "step" => step["id"],
-            "message" => "step #{step["id"]} sets guard: unchanged, but #{loopers.join(", ")} (a step that commits, or follows one) can send the run back to it when #{(loopers.size > 1) ? "they fail" : "it fails"} once a commit has been made, through on_fail goto or the default one-step-back loop. The guard then sees the earlier commit and stops the run with head_moved instead of retrying. Use guard: config on #{step["id"]}, or set on_fail: stop (or a goto to a step that may change the checkout) on #{loopers.join(", ")}."}]
+            "message" => "step #{step["id"]} sets guard: unchanged, but #{loopers.join(", ")} (a step that commits, or follows one) can send the run back to it when #{(loopers.size > 1) ? "they fail" : "it fails"} once a commit has been made, through on_fail goto, an on_fail route or the default one-step-back loop. The guard then sees the earlier commit and stops the run with head_moved instead of retrying. Use guard: config on #{step["id"]}, or set on_fail: stop (or a goto to a step that may change the checkout) on #{loopers.join(", ")}."}]
+        end
+      end
+    end
+
+    # The steps a step's `on_fail` routes send the run to: a `goto` route's step, and the step itself for `retry: step`.
+    def route_targets(step)
+      (step["on_fail_routes"] || {}).values.filter_map do |route|
+        next unless route.is_a?(Hash)
+        route["goto"] || ((route["retry"] == "step") ? step["id"] : nil)
+      end
+    end
+
+    # A route on a code only the agent can give: the engine never sets it, and the step's `status:` can't report it
+    # without `report_code: true`, so only `step done --code` could.
+    def route_code_warnings
+      steps.flat_map do |step|
+        next [] if step.dig("status", "report_code") == true
+        (step["on_fail_routes"] || {}).keys.reject { |code| Workspace::WorkflowEngine::ENGINE_CODES.include?(code) }.map do |code|
+          {"code" => "route_code_unreportable", "step" => step["id"],
+           "message" => "step #{step["id"]} routes failure code #{code}, which the engine never sets, and its status: has no report_code: true, so nothing but the agent's step done --code #{code} could report it. If the check should report it, add report_code: true to status: and have the check print code: #{code} as its last line; if the agent reports it, this warning can be ignored."}
         end
       end
     end
@@ -1031,11 +1060,17 @@ module Workspace
     def cross_group_gotos(steps)
       group_of = steps.to_h { |step| [step["id"], step["group"]] }
       steps.each do |step|
+        next unless step["group"].nil?
         on_fail = step["on_fail"]
-        next unless on_fail.is_a?(Hash) && step["group"].nil?
-        target = group_of[on_fail["goto"]] or next
-        for_step(step["id"]) do
-          problem "step #{step["id"]}: on_fail goto #{on_fail["goto"]} goes into fan_out group #{target}, which a step outside the group can't do yet; name a step outside every group"
+        gotos = on_fail.is_a?(Hash) ? [["on_fail goto", on_fail["goto"]]] : []
+        (step["on_fail_routes"] || {}).each do |code, route|
+          gotos << ["on_fail routes #{code} goto", route["goto"]] if route.is_a?(Hash) && route["goto"]
+        end
+        gotos.each do |label, goto|
+          target = group_of[goto] or next
+          for_step(step["id"]) do
+            problem "step #{step["id"]}: #{label} #{goto} goes into fan_out group #{target}, which a step outside the group can't do yet; name a step outside every group"
+          end
         end
       end
     end
@@ -1087,6 +1122,7 @@ module Workspace
         .merge(skip_from(raw, where, inputs))
         .merge(on_repeat_from(raw, where))
         .merge(protect_from(raw, where))
+        .merge(on_fail_routes_from(raw, step_id, earlier, where, group: group))
     end
 
     # The `skip_when` map (declared input name to a value or list of values) and `skip_reason` text of a step; a key the
@@ -1380,6 +1416,18 @@ module Workspace
       return "stop" if value == "stop"
       return problem("#{where}: on_fail must be stop, or a mapping with goto and max") unless value.is_a?(Hash)
       unknown_keys(value, ON_FAIL_KEYS, "#{where}: on_fail")
+      if value.key?("routes")
+        if group_of
+          problem "#{where}: a fan_out group's on_fail can't take routes: yet (a group's failures wait for every sibling, which a route can't yet act on); give the group a plain goto or stop"
+        elsif group
+          problem "#{where} (in fan_out group #{group}): a fan_out sibling can't take on_fail routes: yet (a sibling's failure waits for the rest of its group, which a route can't yet act on)"
+        end
+        unless value.key?("goto")
+          goto_keys = value.keys & ON_FAIL_GOTO_KEYS
+          problem "#{where}: on_fail #{goto_keys.join(", ")} #{(goto_keys.size > 1) ? "belong" : "belongs"} to an on_fail goto, and this on_fail has only routes:; add goto: STEP or remove #{goto_keys.join(", ")}" if goto_keys.any?
+          return nil
+        end
+      end
       goto = value["goto"].to_s
       if group_of && !earlier.include?(goto)
         problem "#{where}: a fan_out group's on_fail goto must name a step before the group that is in no group (#{earlier.empty? ? "there is none" : earlier.join(", ")}), got #{value["goto"].inspect}"
@@ -1417,6 +1465,77 @@ module Workspace
       end
       {"goto" => goto, "max" => max, "context" => context, "log_tail" => log_tail, "backoff" => backoff,
        "except" => (except unless except.nil? || except.empty?)}.compact.merge("context" => context)
+    end
+
+    # The `routes:` of a step's `on_fail`, kept apart from the goto mapping {#on_fail_from} returns: failure code to
+    # "stop", `{"goto" => STEP, "max" => N}` or `{"retry" => "step"|"check", "max" => N}`. A route's `goto`, like a
+    # plain one, names an earlier step or the step itself. No entry for a step that writes none, nor for a sibling
+    # ({#on_fail_from} refuses its routes).
+    def on_fail_routes_from(raw, step_id, earlier, where, group: nil)
+      on_fail = raw["on_fail"]
+      return {} unless on_fail.is_a?(Hash) && on_fail.key?("routes") && group.nil?
+      value = on_fail["routes"]
+      unless value.is_a?(Hash) && value.any?
+        problem "#{where}: on_fail routes must be a mapping of failure code to stop, {goto: STEP} or {retry: step|check}, got #{value.inspect[0, 60]}"
+        return {}
+      end
+      except = on_fail["except"].is_a?(Array) ? on_fail["except"] : []
+      targets = earlier + [step_id]
+      routes = value.each_with_object({}) do |(key, route), found|
+        code = key.to_s
+        label = "#{where}: on_fail routes #{code}"
+        unless CODE_PATTERN.match?(code)
+          problem "#{where}: on_fail routes code #{code.inspect[0, 60]} must be lowercase letters, digits and _, starting with a letter, at most 40 characters"
+          next
+        end
+        if WorkflowTransitions::STOP_CODES.include?(code)
+          problem "#{label}: #{code} always stops the run for a person (#{WorkflowTransitions::STOP_CODES.join(", ")} do), so a route on it never runs; remove it"
+          next
+        end
+        if except.include?(code)
+          problem "#{label}: #{code} is also in on_fail except; name it in one of them"
+          next
+        end
+        parsed = route_from(route, label, targets, raw)
+        found[code] = parsed if parsed
+      end
+      routes.any? ? {"on_fail_routes" => routes} : {}
+    end
+
+    def route_from(route, label, targets, raw)
+      return "stop" if route == "stop"
+      unless route.is_a?(Hash)
+        problem "#{label} must be stop, {goto: STEP} or {retry: step|check}, with max: beside goto or retry, got #{route.inspect[0, 60]}"
+        return nil
+      end
+      unknown_keys(route, ROUTE_KEYS, label)
+      if route.key?("goto") == route.key?("retry")
+        problem "#{label} needs exactly one of goto and retry"
+        return nil
+      end
+      max = route.fetch("max", 1)
+      unless max.is_a?(Integer) && max >= 1
+        problem "#{label}: max must be a whole number of 1 or more, got #{max.inspect[0, 40]}"
+        return nil
+      end
+      if route.key?("goto")
+        goto = route["goto"]
+        unless targets.include?(goto)
+          problem "#{label}: goto must name this step or an earlier one (#{targets.join(", ")}), got #{goto.inspect[0, 60]}"
+          return nil
+        end
+        return {"goto" => goto, "max" => max}
+      end
+      retry_what = route["retry"]
+      unless ROUTE_RETRIES.include?(retry_what)
+        problem "#{label}: retry must be #{ROUTE_RETRIES.join(" or ")}, got #{retry_what.inspect[0, 40]}"
+        return nil
+      end
+      if retry_what == "check" && raw["status"].nil?
+        problem "#{label}: retry: check runs the step's status: again, and the step has no status:; use retry: step or add status:"
+        return nil
+      end
+      {"retry" => retry_what, "max" => max}
     end
 
     def context_from(value, where)

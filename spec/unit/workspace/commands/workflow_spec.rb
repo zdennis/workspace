@@ -4723,6 +4723,19 @@ RSpec.describe Workspace::Commands::Workflow do
       end
     end
 
+    it "refuses an on_fail route to an unknown step and warns on a route code nothing but the agent reports" do
+      routed = "title: Flow\nsteps:\n  plan:\n    prompt: Plan.\n    gate: approve\n  build:\n    prompt: Build.\n    status: \"true\"\n    on_fail: {routes: {flaky: {goto: %s}}}\n"
+      input.string = format(routed, "nowhere")
+      expect { command.validate(path: "-") }.to raise_error(Workspace::Error) { |e|
+        expect(e.code).to eq("invalid_workflow")
+        expect(e.details["problems"]).to eq(["step build: on_fail routes flaky: goto must name this step or an earlier one (plan, build), got \"nowhere\""])
+      }
+
+      input.string = format(routed, "plan")
+      command.validate(path: "-", json: true)
+      expect(json).to include("ok" => true, "warnings" => [include("code" => "route_code_unreportable", "step" => "build")])
+    end
+
     it "gives an empty warnings array for a definition with proof" do
       input.string = "steps:\n  plan:\n    prompt: Plan.\n    gate: approve\n"
 
