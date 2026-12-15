@@ -40,7 +40,7 @@ module Workspace
     NEEDS_LISTS = WorkflowNeedsParser::LISTS
     NEEDS_KEYS = WorkflowNeedsParser::KEYS
 
-    STEP_KEYS = %w[title prompt prompt_file include produces status gate guard require uses on_fail context timeout on_timeout max_attempts review after execution_mode skip_when skip_reason on_repeat protect].freeze
+    STEP_KEYS = %w[title prompt prompt_file include produces status gate guard require uses on_fail context timeout on_timeout max_attempts review after execution_mode skip_when skip_reason on_repeat protect before].freeze
 
     PROTECT_KEYS = %w[files committed].freeze
 
@@ -65,7 +65,8 @@ module Workspace
       "review" => "a fan_out sibling can't take review: yet (closing a review round's window closes every other review window of the run)",
       "uses" => "a fan_out sibling can't take uses: yet (a run holds one step's locks at a time, so a sibling's acquire would release the locks another sibling still needs)",
       "fan_out" => "a fan_out sibling can't hold a fan_out of its own (groups don't nest)",
-      "import" => "a fan_out sibling can't import: a step yet; write the step in the group"
+      "import" => "a fan_out sibling can't import: a step yet; write the step in the group",
+      "before" => "a fan_out sibling can't take before: yet (a failed check there would leave the group's other siblings and any author pane it spawned unaccounted for)"
     }.freeze
 
     # What a step does past its `timeout`: raise the `timed_out` flag only, stop the agent, or fail the step.
@@ -134,6 +135,11 @@ module Workspace
     DEFAULT_CHECK_TIMEOUT = 20 * 60
     EXEC_DEFAULT_TIMEOUT = 5 * 60
     EXEC_MAX_TIMEOUT = 2 * 60 * 60
+    # A step's `before:` check runs inside the run-change lock, so its default is short and its ceiling low.
+    BEFORE_DEFAULT_TIMEOUT = 60
+    BEFORE_MAX_TIMEOUT = 10 * 60
+    # Placeholders a `before:` entry can't use, since it runs before the step's attempt exists.
+    BEFORE_REFUSED_PLACEHOLDER = /\A(attempt\.|(run\.)?changed\.)/
 
     # The `{{name}}` placeholders a prompt may use besides `{{inputs.NAME}}`.
     VARIABLES = %w[workspace branch artifacts run].freeze
@@ -1137,6 +1143,7 @@ module Workspace
         .merge(skip_from(raw, where, inputs))
         .merge(on_repeat_from(raw, where))
         .merge(protect_from(raw, where))
+        .merge(before_from(raw, where, inputs))
         .merge(on_fail_routes_from(raw, step_id, earlier, where, group: group))
     end
 
@@ -1349,8 +1356,7 @@ module Workspace
     end
 
     # `exec: "program args"` with an optional `timeout:`, stored as `{"exec" => argv, "timeout" => seconds}`.
-    def exec_entry_from(entry, where, inputs)
-      label = "#{where}: require exec"
+    def exec_entry_from(entry, where, inputs, label: "#{where}: require exec", default: EXEC_DEFAULT_TIMEOUT, max: EXEC_MAX_TIMEOUT, max_text: "2h")
       if entry.key?("optional")
         problem "#{label} does not take optional:, which only command: does"
         return nil
@@ -1375,7 +1381,7 @@ module Workspace
         problems.each { |each| problem "#{label} #{each}" }
         ok = problems.empty?
       end
-      timeout = EXEC_DEFAULT_TIMEOUT
+      timeout = default
       if entry.key?("timeout")
         if entry["timeout"].nil?
           problem "#{label} timeout must be a duration such as 10m, got nothing"
@@ -1384,11 +1390,35 @@ module Workspace
           timeout = duration_from(entry["timeout"], "#{label} timeout")&.ceil
         end
       end
-      if timeout && timeout > EXEC_MAX_TIMEOUT
-        problem "#{label} timeout must be at most 2h, got #{entry["timeout"].inspect[0, 60]}"
+      if timeout && timeout > max
+        problem "#{label} timeout must be at most #{max_text}, got #{entry["timeout"].inspect[0, 60]}"
         timeout = nil
       end
       (ok && timeout) ? {"exec" => argv, "timeout" => timeout} : nil
+    end
+
+    # The `before` of a step: a list of `exec:` checks (each with an optional `timeout:`) run, in order, before the step's
+    # line is typed. Stored as `{"before" => [{"exec" => argv, "timeout" => seconds}, ...]}`; a step that writes none leaves no entry.
+    def before_from(raw, where, inputs)
+      return {} unless raw.key?("before")
+      value = raw["before"]
+      unless value.is_a?(Array) && value.any?
+        problem "#{where}: before must be a list of checks such as - exec: \"script/ready\", got #{value.inspect[0, 60]}"
+        return {}
+      end
+      entries = value.each_with_index.filter_map do |entry, index|
+        label = "#{where}: before entry #{index + 1}"
+        unless entry.is_a?(Hash) && entry.key?("exec")
+          problem "#{label} must be an exec: check, got #{entry.inspect[0, 60]}"
+          next
+        end
+        found = exec_entry_from(entry, where, inputs, label: label, default: BEFORE_DEFAULT_TIMEOUT, max: BEFORE_MAX_TIMEOUT, max_text: "10m")
+        next unless found
+        refused = found["exec"].flat_map { |arg| arg.scan(WorkflowArgv::PLACEHOLDER).flatten }.uniq.grep(BEFORE_REFUSED_PLACEHOLDER)
+        refused.each { |name| problem "#{label} uses {{#{name}}}, which a before check can't fill in (it runs before the step's attempt exists)" }
+        found unless refused.any?
+      end
+      (entries.size == value.size) ? {"before" => entries} : {}
     end
 
     def require_value_ok?(name, wanted, where, inputs)
@@ -1512,13 +1542,13 @@ module Workspace
           problem "#{label}: #{code} is also in on_fail except; name it in one of them"
           next
         end
-        parsed = route_from(route, label, targets, raw)
+        parsed = route_from(route, label, targets, raw, code)
         found[code] = parsed if parsed
       end
       routes.any? ? {"on_fail_routes" => routes} : {}
     end
 
-    def route_from(route, label, targets, raw)
+    def route_from(route, label, targets, raw, code)
       return "stop" if route == "stop"
       unless route.is_a?(Hash)
         problem "#{label} must be stop, {goto: STEP} or {retry: step|check}, with max: beside goto or retry, got #{route.inspect[0, 60]}"
@@ -1545,6 +1575,10 @@ module Workspace
       retry_what = route["retry"]
       unless ROUTE_RETRIES.include?(retry_what)
         problem "#{label}: retry must be #{ROUTE_RETRIES.join(" or ")}, got #{retry_what.inspect[0, 40]}"
+        return nil
+      end
+      if retry_what == "check" && code == "before_failed"
+        problem "#{label}: retry: check can't catch before_failed (a before check has no status: to run again); use retry: step or goto"
         return nil
       end
       if retry_what == "check" && raw["status"].nil?

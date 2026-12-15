@@ -255,6 +255,15 @@ RSpec.describe Workspace::WorkflowStarter do
       expect(error.details["program"]).to eq("nosuchprog_zz")
     end
 
+    it "refuses a before program that is not on PATH too" do
+      before_yaml = "title: Flow\nsteps:\n  one:\n    prompt: Go.\n    before:\n      - exec: \"nosuchprog_zz --flag\"\n"
+      before_def = Workspace::WorkflowDefinition.parse(before_yaml, id: "flow", source: "global", path: "/defs/flow.yml")
+      error = refusal { starter.preflight(definition: before_def, workspace: "app", worktree: worktree, inputs: {}, pane: "%3") }
+
+      expect(error.code).to eq("workflow_program_missing")
+      expect(error.details["steps"].map { |each| each["step"] }).to eq(["one"])
+    end
+
     it "asks only the injected checker" do
       checker = double("exec program")
       allow(checker).to receive(:problem).and_return(nil)

@@ -283,7 +283,7 @@ module Workspace
       )
     end
 
-    # Argument 1 of each `exec` proof must be a program {WorkflowExecProgram} accepts. A relative program is
+    # Argument 1 of each `exec` proof and `before` check must be a program {WorkflowExecProgram} accepts. A relative program is
     # judged in +tree+, the checkout that exists; nil (a worktree not made yet) leaves it unjudged, since the branch may add it.
     def check_exec_programs(data, tree)
       missing = exec_steps(data).filter_map do |step, argv|
@@ -315,7 +315,7 @@ module Workspace
 
     def exec_steps(data)
       data["steps"].flat_map do |step|
-        Array(step["require"]).select { |entry| entry.is_a?(Hash) && entry["exec"].is_a?(Array) }.map { |entry| [step["id"], entry["exec"]] }
+        (Array(step["require"]) + Array(step["before"])).select { |entry| entry.is_a?(Hash) && entry["exec"].is_a?(Array) }.map { |entry| [step["id"], entry["exec"]] }
       end
     end
 

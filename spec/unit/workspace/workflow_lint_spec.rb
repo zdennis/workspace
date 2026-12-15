@@ -129,6 +129,14 @@ RSpec.describe Workspace::WorkflowLint do
     end
   end
 
+  describe "before:" do
+    it "warns of a before program not on PATH, naming the step" do
+      yaml = "steps:\n  a:\n    prompt: P\n    before:\n      - exec: \"no-such-program-xyz --flag\"\n"
+      found = lint.call(definition(yaml), cwd: "/repo")
+      expect(found["warnings"]).to match([include("code" => "exec_program_missing", "step" => "a", "message" => /no-such-program-xyz.*is not on PATH/)])
+    end
+  end
+
   describe "require: exec" do
     def exec_def(*lines)
       body = lines.map { |l| "          - exec: #{l.inspect}\n" }.join

@@ -826,6 +826,59 @@ RSpec.describe Workspace::WorkflowDefinition do
     end
   end
 
+  describe "before" do
+    def before_yaml(*entries, extra: "")
+      "inputs:\n  task: {}\nsteps:\n  build:\n    prompt: B.\n#{extra}    before:\n#{entries.map { |e| "      - #{e}\n" }.join}"
+    end
+
+    it "stores each entry's argv and a timeout of 60 seconds unless given" do
+      step = parse(before_yaml("exec: script/ready --task '{{inputs.task}}'", "exec: other\n        timeout: 10m")).to_h["steps"].first
+      expect(step["before"]).to eq([{"exec" => ["script/ready", "--task", "{{inputs.task}}"], "timeout" => 60}, {"exec" => ["other"], "timeout" => 600}])
+    end
+
+    it "leaves no before key on a step that writes none" do
+      expect(parse(minimal).to_h["steps"].first).not_to have_key("before")
+    end
+
+    it "refuses a timeout over 10 minutes" do
+      expect(problems(before_yaml("exec: ready\n        timeout: 11m"))).to eq(["step build: before entry 1 timeout must be at most 10m, got \"11m\""])
+    end
+
+    it "refuses a non-list, an empty list and a non-exec entry" do
+      expect(problems("steps:\n  build:\n    prompt: B.\n    before: ready\n").first).to start_with("step build: before must be a list of checks")
+      expect(problems("steps:\n  build:\n    prompt: B.\n    before: []\n").first).to start_with("step build: before must be a list of checks")
+      expect(problems(before_yaml("commits: 1"))).to eq(["step build: before entry 1 must be an exec: check, got {\"commits\" => 1}"])
+    end
+
+    it "refuses attempt and changed placeholders, and names the entry" do
+      found = problems(before_yaml("exec: ok", "exec: \"ready {{attempt.head_before}}\"", "exec: \"ready -- {{changed.files}}\"", "exec: \"ready -- {{run.changed.files}}\""))
+      expect(found).to eq([
+        "step build: before entry 2 uses {{attempt.head_before}}, which a before check can't fill in (it runs before the step's attempt exists)",
+        "step build: before entry 3 uses {{changed.files}}, which a before check can't fill in (it runs before the step's attempt exists)",
+        "step build: before entry 4 uses {{run.changed.files}}, which a before check can't fill in (it runs before the step's attempt exists)"
+      ])
+    end
+
+    it "accepts the attempt-free placeholders" do
+      expect { parse(before_yaml("exec: \"ready {{checkout}} {{artifacts}} {{workspace}} {{branch}} {{run}} {{run.base_sha}}\"")) }.not_to raise_error
+    end
+
+    it "refuses an unknown placeholder like require exec does" do
+      expect(problems(before_yaml("exec: \"ready {{nope}}\"")).first).to match(/before entry 1 uses \{\{nope\}\}/)
+    end
+
+    it "refuses before on a fan_out sibling" do
+      yaml = "steps:\n  checks:\n    fan_out:\n      lint:\n        prompt: P\n        produces: [lint.md]\n        before:\n          - exec: ready\n"
+      expect(problems(yaml)).to eq(["step lint (in fan_out group checks): a fan_out sibling can't take before: yet (a failed check there would leave the group's other siblings and any author pane it spawned unaccounted for)"])
+    end
+
+    it "refuses the changed.tests list and any attempt.* name" do
+      found = problems(before_yaml("exec: \"ready -- {{changed.tests}}\"", "exec: \"ready {{attempt.head_before}}\""))
+      expect(found.size).to eq(2)
+      expect(found.first).to include("{{changed.tests}}")
+    end
+  end
+
   describe "on_fail routes" do
     def two_steps(on_fail, status: "    status: {run: \"true\", report_code: true}\n")
       "steps:\n  a:\n    prompt: P\n    produces: [a.md]\n  b:\n    prompt: P\n#{status}    on_fail: #{on_fail}\n"
@@ -866,6 +919,12 @@ RSpec.describe Workspace::WorkflowDefinition do
       expect(problems(two_steps("{routes: {flaky: {retry: step, backoff: 2m}}}")).first).to start_with("step b: on_fail routes flaky has unknown key backoff")
       expect(problems(two_steps("{routes: {Flaky: stop}}"))).to eq(["step b: on_fail routes code \"Flaky\" must be lowercase letters, digits and _, starting with a letter, at most 40 characters"])
       expect(problems(two_steps("{routes: [flaky]}")).first).to start_with("step b: on_fail routes must be a mapping of failure code")
+    end
+
+    it "refuses retry: check on the before_failed code" do
+      expect(problems(two_steps("{routes: {before_failed: {retry: check}}}")))
+        .to eq(["step b: on_fail routes before_failed: retry: check can't catch before_failed (a before check has no status: to run again); use retry: step or goto"])
+      expect { parse(two_steps("{routes: {before_failed: {retry: step}, other: {goto: a}}}")) }.not_to raise_error
     end
 
     it "refuses retry: check on a step with no status:" do
@@ -1055,7 +1114,7 @@ RSpec.describe Workspace::WorkflowDefinition do
       "input Task: required must be true or false",
       "step id \"Build\" must be lowercase letters, digits, '-' and '_'",
       "step Build needs exactly one of prompt and prompt_file",
-      "step test has unknown key retries (known: title, prompt, prompt_file, include, produces, status, gate, guard, require, uses, on_fail, context, timeout, on_timeout, max_attempts, review, after, execution_mode, skip_when, skip_reason, on_repeat, protect)",
+      "step test has unknown key retries (known: title, prompt, prompt_file, include, produces, status, gate, guard, require, uses, on_fail, context, timeout, on_timeout, max_attempts, review, after, execution_mode, skip_when, skip_reason, on_repeat, protect, before)",
       "step test: prompt uses {{inputs.nope}}, which nothing supplies (known: {{workspace}}, {{branch}}, {{artifacts}}, {{run}}, {{inputs.Task}})",
       "step test: prompt uses {{secret}}, which nothing supplies (known: {{workspace}}, {{branch}}, {{artifacts}}, {{run}}, {{inputs.Task}})",
       "step test: produces \"../escape.md\" must be a path under the run's artifacts directory",
