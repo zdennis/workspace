@@ -187,6 +187,13 @@ RSpec.describe Workspace::WorkflowRun do
       expect(described_class.from_h({"id" => "wr_1"}).hung_panes).to be_nil
     end
 
+    it "reads the protected hashes as stored, nil for a run that recorded none" do
+      stored = {"plan" => {"files" => {"plan.md" => "aa"}, "committed" => {}}}
+
+      expect(described_class.from_h({"protected" => stored}).protected).to eq(stored)
+      expect(described_class.from_h({"id" => "wr_1"}).protected).to be_nil
+    end
+
     it "reads nil for every key of an empty run" do
       given = described_class.from_h({})
 

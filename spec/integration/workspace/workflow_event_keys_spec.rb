@@ -12,7 +12,7 @@ module EventKeysSpec
   # pane, and the simulator's pane is always there).
   REQUIRED_TYPES = %w[
     run_started step_dispatching step_dispatched step_reported step_passed step_failed step_looped
-    step_checks_passed check_finished gate_waiting gate_approved gate_rejected
+    step_checks_passed check_finished protected_recorded gate_waiting gate_approved gate_rejected
     step_retry_started review_started review_ended review_rerun review_retry run_completed
   ].freeze
 

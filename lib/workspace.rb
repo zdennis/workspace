@@ -663,7 +663,7 @@ module Workspace
     review_summary ||= WorkflowReviewSummary.new(inbox_for: inbox_for, clock: clock)
     progress = WorkflowProgress.new(change: change, store: store, dispatch: dispatch, attempt_record: attempt_record, panes: panes,
       log_tail: log_tail, failure_signature: failure_signature, review_tally: review_tally, guard: guard, round_rerun: round_rerun, review_summary: review_summary,
-      clock: clock)
+      protected: WorkflowProtected.new(guard: guard, commands_config: commands_config), clock: clock)
     evaluation = WorkflowEvaluation.new(change: change, store: store, progress: progress, panes: panes, checker: checker, require_check: require_check,
       guard: guard, commands_config: commands_config, inbox_for: inbox_for, ask_for: ask_for, review_round: review_round, review_tally: review_tally, review_closer: review_closer, review_revision: review_revision, round_rerun: round_rerun, transcript: transcript, clock: clock)
     starter = WorkflowStarter.new(change: change, store: store, prompt: prompt, dispatch: dispatch, progress: progress,

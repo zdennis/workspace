@@ -154,6 +154,86 @@ RSpec.describe Workspace::WorkflowProgress do
     end
   end
 
+  describe "a step with protect:" do
+    let(:recorder) do
+      Class.new do
+        attr_reader :calls
+
+        def initialize(*results) = (@results = results) && (@calls = [])
+
+        def entry(run, step_def, attempts)
+          @calls << [step_def["protect"], attempts.size]
+          Marshal.load(Marshal.dump((@results.length > 1) ? @results.shift : @results.first))
+        end
+      end
+    end
+    let(:first) { {"files" => {"plan.md" => "aa"}, "committed" => {"t_spec.rb" => "bb"}, "unprotected" => [{"kind" => "artifact", "path" => "big.md", "reason" => "too_large"}]} }
+    let(:second) { {"files" => {"plan.md" => "cc"}, "committed" => {}} }
+    let(:protect) { {"files" => ["plan.md"], "committed" => ["tests"]} }
+    let(:protecting) { recorder.new(first, second) }
+
+    subject(:progress) do
+      described_class.new(change: change, store: store, dispatch: dispatch, attempt_record: attempt_record, panes: panes, log_tail: log_tail,
+        failure_signature: Workspace::WorkflowFailureSignature.new, protected: protecting, clock: -> { now })
+    end
+
+    it "stores the entry without its unprotected rows and records protected_recorded before step_passed" do
+      run = progress.pass_step(run_hash(definition_steps: steps("protect" => protect)), ctx: ctx)
+
+      expect(run.protected).to eq("plan" => {"files" => {"plan.md" => "aa"}, "committed" => {"t_spec.rb" => "bb"}})
+      expect(change.events.map { |event| event[1] }).to eq(%w[protected_recorded step_passed])
+      expect(change.events.first.last).to eq("step" => "plan", "attempt" => 1,
+        "files" => [{"path" => "plan.md", "sha256" => "aa", "kind" => "artifact"}, {"path" => "t_spec.rb", "sha256" => "bb", "kind" => "committed"}],
+        "unprotected" => [{"kind" => "artifact", "path" => "big.md", "reason" => "too_large"}])
+      expect(protecting.calls).to eq([[protect, 1]])
+    end
+
+    it "replaces the step's earlier entry whole when it passes again, keeping other steps' entries" do
+      given = run_hash(:definition_steps => steps("protect" => protect), "protected" => {"plan" => {"files" => {"old.md" => "zz"}, "committed" => {}}, "other" => {"files" => {"o.md" => "oo"}, "committed" => {}}})
+
+      run = progress.pass_step(given, ctx: ctx)
+
+      expect(run.protected["plan"]).to eq(first.except("unprotected"))
+      expect(run.protected["other"]).to eq("files" => {"o.md" => "oo"}, "committed" => {})
+    end
+
+    it "records at a passing override" do
+      given = run_hash(:definition_steps => steps("protect" => protect), "state" => "waiting")
+      given["steps"]["plan"] = {"state" => "failed", "attempts" => [{"n" => 1, "started_at" => "2026-11-10T11:00:00.000Z", "ended_at" => "2026-11-10T11:55:00.000Z", "outcome" => "failed", "code" => "head_moved"}]}
+
+      run = progress.pass_overridden(given, ctx: ctx)
+
+      expect(run.protected.keys).to eq(["plan"])
+    end
+
+    it "records at the gate wait, so an approval of the gate adds nothing" do
+      run = progress.pass_step(run_hash(definition_steps: steps("protect" => protect, "gate" => "approve")), ctx: ctx)
+
+      expect(run.protected.keys).to eq(["plan"])
+      expect(change.events.map { |event| event[1] }).to eq(%w[protected_recorded step_passed gate_waiting])
+    end
+
+    it "records a review step at the round's approval, not when its checks pass" do
+      review = {"from" => ["skeptic"], "need" => 1, "max_rounds" => 3}
+      checked = progress.pass_step(run_hash(definition_steps: steps("protect" => protect, "review" => review)), ctx: ctx)
+      expect(checked.protected).to be_nil
+      expect(protecting.calls).to be_empty
+
+      approved = progress.decide_review(checked, {outcome: :approved, reviews: [], approvals: 1, need: 1, must: []}, ctx: ctx)
+
+      expect(approved.protected.keys).to eq(["plan"])
+      expect(protecting.calls.size).to eq(1)
+      expect(change.events.map { |event| event[1] }.last(2)).to eq(%w[protected_recorded step_passed])
+    end
+
+    it "records nothing for a step with no protect:" do
+      run = progress.pass_step(run_hash, ctx: ctx)
+
+      expect(run.protected).to be_nil
+      expect(protecting.calls).to be_empty
+    end
+  end
+
   describe "#advance" do
     it "starts the step after the current one" do
       run = progress.advance(run_hash, ctx: ctx)
