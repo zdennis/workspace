@@ -493,9 +493,8 @@ RSpec.describe Workspace::CockpitModel do
         expect(keys_of_row(row)).to eq(%w[s])
       end
 
-      it "offers pause on a running run and unpause on a paused one" do
+      it "offers pause on a running run" do
         expect(keys_of_row(run_item)).to eq(%w[P])
-        expect(keys_of_row(run_item(code: "paused"))).to eq(%w[u])
       end
 
       it "offers nothing to a queue item with no queue owner or a running one with no run" do

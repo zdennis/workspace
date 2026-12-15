@@ -220,8 +220,8 @@ module Workspace
     # The action keys that apply to a work row.
     #
     # - `f` and `p` (focus, peek) need a tmux pane and a workspace.
-    # - `P` (pause) needs a running item with a run that is not paused.
-    # - `u` (unpause) needs a run the item shows as paused; on a queued item on hold it releases the hold.
+    # - `P` (pause) needs a running item with a run.
+    # - `u` (release) needs a queued item on hold; a paused run needs you, so it is offered `u` as a situation.
     # - `h` (hold) needs a queued item that is not on hold.
     # - `s` (skip) needs a queue item held for a person.
     # - `t` (move to top) needs a queued item with a queued item ahead of it, in a workspace or project queue.
@@ -234,9 +234,8 @@ module Workspace
       keys = []
       keys.push("f", "p") if present?(item.dig("tmux", "pane")) && present?(item["workspace"])
       run = item["run"].is_a?(Hash) ? item["run"]["id"] : nil
-      paused = item.dig("reason", "code") == "paused"
-      keys << "P" if present?(run) && item["state"] == "running" && !paused
-      keys << "u" if (present?(run) && paused) || (queued?(item) && on_hold?(item))
+      keys << "P" if present?(run) && item["state"] == "running"
+      keys << "u" if queued?(item) && on_hold?(item)
       if item["kind"] == "queue" && queue_owner?(item)
         keys << "h" if queued?(item) && !on_hold?(item)
         keys << "s" if item["state"] == "needs_you"
