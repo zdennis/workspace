@@ -216,6 +216,149 @@ RSpec.describe Workspace::DigestFold do
       expect(kinds(fold.fold(state, exited, facts: facts, now: now))).to eq([[:opened, "run-stuck:r1:agent_gone"]])
     end
 
+    describe "every stored stop reason" do
+      def going(code, kind: nil, since: "2026-12-05T11:00:00Z", gate: false)
+        {"id" => "r1", "workspace" => "ws", "state" => "waiting", "step" => "plan", "reason" => code,
+         "reason_kind" => kind, "reason_since" => since, "paused" => nil, "gate_waiting" => gate, "terminal" => false}
+      end
+
+      stuck = [["waiting_you", "dispatch"], ["waiting_you", "review"], ["waiting_you", "delivery"], ["failed_check", nil],
+        ["budget_spent", nil], ["run_timed_out", nil], ["turn_ended_incomplete", nil], ["pane_gone", nil], ["agent_gone", nil],
+        ["step_timed_out", nil]]
+      stuck.each do |code, kind|
+        it "opens one run-stuck situation for #{code} #{kind}".strip do
+          fold.reconcile(state, {"runs" => [going(code, kind: kind)]}, now: now)
+          expect(keys).to eq(["run-stuck:r1:#{code}"])
+          expect(keys("stuck")).to eq(["run-stuck:r1:#{code}"])
+        end
+      end
+
+      it "judges a run without reading the machine clock" do
+        allow(Time).to receive(:now).and_raise("clock read")
+        fold.reconcile(state, {"runs" => [going("failed_check"), going("waiting_lock", since: "2026-12-05T08:00:00Z").merge("id" => "r2")]}, now: now)
+        expect(keys).to eq(["run-stuck:r1:failed_check"])
+      end
+
+      def park(expires) = {"id" => "p1", "pane" => "%1", "expires_at" => expires}
+
+      it "opens nothing while a resume is parked and waiting, though the stored reason stays" do
+        fold.reconcile(state, {"runs" => [going("failed_check").merge("parked" => park("2026-12-05T12:30:00Z"))]}, now: now)
+        expect(keys).to be_empty
+      end
+
+      it "still hides a park at the very moment it expires" do
+        fold.reconcile(state, {"runs" => [going("failed_check").merge("parked" => park(now.utc.iso8601))]}, now: now)
+        expect(keys).to be_empty
+      end
+
+      it "opens run-stuck as waiting_you once a parked resume is past its limit" do
+        fold.reconcile(state, {"runs" => [going("failed_check").merge("parked" => park("2026-12-05T11:00:00Z"))]}, now: now)
+        expect(keys).to eq(["run-stuck:r1:waiting_you"])
+      end
+
+      it "opens only the gate when the park is past its limit and a gate waits" do
+        fold.reconcile(state, {"runs" => [going("waiting_you", kind: "gate", gate: true).merge("parked" => park("2026-12-05T11:00:00Z"))]}, now: now)
+        expect(keys).to eq(["gate:r1:plan"])
+      end
+
+      it "reads a park with no or an unreadable limit as past it, as the shared rule does" do
+        [park(nil), park("soon")].each do |p|
+          fold.reconcile(state, {"runs" => [going("failed_check").merge("parked" => p)]}, now: now)
+          expect(keys).to eq(["run-stuck:r1:waiting_you"])
+        end
+      end
+
+      describe "one fixture holding a run per stored code" do
+        let(:codes) do
+          stuck.map { |code, kind| [code, kind, false] } + [["review_no_change", nil, false], ["waiting_you", "gate", true],
+            ["turn_ended_background", nil, false], ["retry_backoff", nil, false], ["waiting_lock", nil, false]]
+        end
+        let(:fixture) do
+          codes.each_with_index.map do |(code, kind, gate), i|
+            going(code, kind: kind, gate: gate, since: "2026-12-05T11:50:00Z").merge("id" => "r#{i + 1}")
+          end
+        end
+        let(:expected) do
+          stuck_ids = stuck.each_index.map { |i| "run-stuck:r#{i + 1}:#{stuck[i][0]}" }
+          gate_id = "gate:r#{stuck.size + 2}:plan"
+          (stuck_ids + ["run-stuck:r#{stuck.size + 1}:review_no_change", gate_id]).sort
+        end
+
+        it "opens exactly the stuck codes once and the gate, then reconciles again with no changes" do
+          fold.reconcile(state, {"runs" => fixture}, now: now)
+          expect(keys.sort).to eq(expected)
+          expect(fold.reconcile(state, {"runs" => fixture}, now: now)).to eq([])
+          expect(keys.sort).to eq(expected)
+        end
+
+        it "opens the same keys when each run arrives as a workflow_changed line" do
+          fixture.each do |run|
+            fold.fold(state, life("workflow_changed", run_id: run["id"], workflow: "rpiv", state: "waiting", step: "plan", reason: run["reason"]),
+              facts: {"run" => run}, now: now)
+          end
+          expect(keys.reject { |key| key.start_with?("progress:") }.sort).to eq(expected)
+          expect(fold.reconcile(state, {"runs" => fixture}, now: now)).to eq([])
+        end
+      end
+
+      it "opens only the gate for a waiting_you gate" do
+        fold.reconcile(state, {"runs" => [going("waiting_you", kind: "gate", gate: true)]}, now: now)
+        expect(keys).to eq(["gate:r1:plan"])
+      end
+
+      [["turn_ended_background", nil], ["retry_backoff", nil], ["waiting_lock", nil]].each do |code, _|
+        it "opens nothing for #{code}" do
+          fold.reconcile(state, {"runs" => [going(code, since: "2026-12-05T08:00:00Z")]}, now: now)
+          expect(keys).to be_empty
+        end
+      end
+    end
+
+    describe "a paused run" do
+      let(:pause) { {"since" => "2026-12-05T11:30:00Z", "by" => "person"} }
+
+      def view(paused: nil, reason: "failed_check", state_name: "waiting", terminal: false)
+        {"id" => "r1", "workspace" => "ws", "state" => state_name, "step" => "plan", "reason" => reason, "reason_kind" => nil,
+         "reason_since" => "2026-12-05T11:00:00Z", "paused" => paused, "gate_waiting" => false, "terminal" => terminal}
+      end
+
+      it "opens one run-paused need, and no run-stuck for the stop it holds, from a workflow_changed line" do
+        fold.fold(state, changed(reason: "failed_check"), facts: {"run" => view}, now: now)
+        expect(keys("stuck")).to eq(["run-stuck:r1:failed_check"])
+        changes = fold.fold(state, changed(reason: "failed_check"), facts: {"run" => view(paused: pause)}, now: now)
+        expect(kinds(changes)).to eq([[:resolved, "run-stuck:r1:failed_check"], [:opened, "run-paused:r1"]])
+        expect(state["situations"]["run-paused:r1"]).to include("class" => "need", "reason" => "paused", "refs" => include("run" => "r1"))
+        expect(keys("stuck")).to be_empty
+        expect(keys("need")).to eq(["run-paused:r1"])
+      end
+
+      it "is picked up by the reconcile when no workflow_changed line came (the fingerprint ignores paused)" do
+        fold.reconcile(state, {"runs" => [view]}, now: now)
+        changes = fold.reconcile(state, {"runs" => [view(paused: pause)]}, now: now)
+        expect(kinds(changes)).to eq([[:resolved, "run-stuck:r1:failed_check"], [:opened, "run-paused:r1"]])
+        expect(fold.reconcile(state, {"runs" => [view(paused: pause)]}, now: now)).to eq([])
+      end
+
+      it "opens no run-stuck while paused, whatever stop reason follows" do
+        fold.reconcile(state, {"runs" => [view(paused: pause, reason: "pane_gone")]}, now: now)
+        expect(keys).to eq(["run-paused:r1"])
+      end
+
+      it "resolves run-paused on unpause and shows the stop again" do
+        fold.reconcile(state, {"runs" => [view(paused: pause)]}, now: now)
+        changes = fold.reconcile(state, {"runs" => [view]}, now: now)
+        expect(kinds(changes)).to eq([[:resolved, "run-paused:r1"], [:opened, "run-stuck:r1:failed_check"]])
+      end
+
+      it "resolves run-paused when the run ends, by line or by reconcile" do
+        fold.reconcile(state, {"runs" => [view(paused: pause)]}, now: now)
+        changes = fold.fold(state, changed(state_name: "failed"), facts: {"run" => {"terminal" => true, "state" => "failed"}}, now: now)
+        expect(kinds(changes)).to include([:resolved, "run-paused:r1"])
+        fold.reconcile(state, {"runs" => [view(paused: pause)]}, now: now)
+        expect(kinds(fold.reconcile(state, {"runs" => []}, now: now))).to eq([[:resolved, "run-paused:r1"]])
+      end
+    end
+
     it "treats an unknown run as ended" do
       fold.fold(state, changed(reason: "failed_check"), now: now)
       fold.fold(state, changed, facts: {"run" => {"terminal" => true}}, now: now)
@@ -231,6 +374,15 @@ RSpec.describe Workspace::DigestFold do
       expect(kinds(fold.fold(state, life("ask_answered", id: "a1"), now: now))).to eq([[:resolved, "ask:ws:a1"]])
       fold.fold(state, life("ask_created", id: "a2"), now: now)
       expect(kinds(fold.fold(state, life("ask_withdrawn", id: "a2"), now: now))).to eq([[:resolved, "ask:ws:a2"]])
+    end
+
+    it "opens an ask with the time it was asked as first_seen, and an update does not move it" do
+      ask = {"workspace" => "ws", "id" => "a1", "question" => "Q?", "asked_at" => "2026-12-05T11:00:00Z"}
+      fold.reconcile(state, {"asks" => [ask]}, now: now)
+      situation = state["situations"]["ask:ws:a1"]
+      expect(situation).to include("first_seen" => "2026-12-05T11:00:00.000Z", "last_seen" => "2026-12-05T12:00:00.000Z")
+      fold.reconcile(state, {"asks" => [ask.merge("question" => "Q2?")]}, now: now + 60)
+      expect(state["situations"]["ask:ws:a1"]).to include("reason" => "Q2?", "first_seen" => "2026-12-05T11:00:00.000Z")
     end
 
     it "resolves an ask the re-read no longer lists" do

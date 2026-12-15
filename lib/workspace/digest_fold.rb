@@ -11,7 +11,7 @@ module Workspace
   # `{"id", "class", "key", "workspace", "refs", "reason", "count", "first_seen", "last_seen", "state",
   # "notified_at", "rev"}`:
   #
-  # - `id` is `s_` and 12 hex digits of the SHA1 of the key and `first_seen`; a handled situation that
+  # - `id` is `s_` and 12 hex digits of the SHA1 of the key and the time it opened; a handled situation that
   #   opens again is a new situation with a new id.
   # - `class` is stuck, need, default, fyi, progress or done. `state` is open, deferred or handled; the fold
   #   only sets open and handled.
@@ -25,8 +25,12 @@ module Workspace
   #
   # - `perm:<pane>:<seq>` (need): `permission_requested`; resolved by `permission_resolved` for the same
   #   pane and agent, `agent_state` that is not waiting, `session_ended`, or a request from a new `boot_id`.
-  # - `run-stuck:<run>:<reason>` (stuck): a run whose reason is one of {STUCK_REASONS}; resolved when the
+  # - `run-stuck:<run>:<reason>` (stuck): a run whose stored reason {WorkflowNeedsMe.stopped?} counts, except
+  #   `waiting_lock` (`lock-wait:` covers it) and a `waiting_you` gate (`gate:` covers it); resolved when the
   #   reason differs or the run ends.
+  # - `run-paused:<run>` (need, reason `paused`): a going run whose view has `paused`; while it is open the run
+  #   has no `run-stuck:` (resume refuses a paused run), and unpausing resolves it so the stop shows again.
+  #   A pause writes no `workflow_changed` when the fingerprint does not move, so the reconcile may be what sees it.
   # - `gate:<run>:<step>` (need): a run whose re-read shows a gate waiting.
   # - `ask:<ws>:<id>` (default), `waiting:<pane>` (need), `queue-held:<ws>:<item or "paused">` (stuck).
   # - `lock-wait:<repo>:<lock>` (fyi, stuck after {LOCK_WAIT_LIMIT}).
@@ -43,7 +47,8 @@ module Workspace
   # that is absent means "not read": the fold then trusts the event, or does nothing when the event alone
   # says too little. The hash {#fold} takes holds the re-read of the one thing a line names:
   #
-  #   run:   {"id", "workspace", "state", "step", "reason" (a code or nil), "gate_waiting" (true or false),
+  #   run:   {"id", "workspace", "state", "step", "reason" (a code or nil), "reason_kind", "reason_since" (ISO 8601),
+  #           "paused" (a hash or nil), "gate_waiting" (true or false),
   #           "terminal" (true for a run that ended, is unknown or was pruned)}
   #   asks:  [{"id", "question", "pane_id"}]       # that workspace's open asks
   #   inbox: {"scope", "workspace", "items" => [{"id", "type", "title", "dedupe_key", "state", "run_id",
@@ -70,9 +75,6 @@ module Workspace
     # Notification types that mean the agent waits on a person. With no pane fact to say so, any other type
     # (`idle_prompt`, `auth_success`) opens no wait.
     WAITING_NOTIFICATIONS = %w[permission_prompt permission_request elicitation_dialog].freeze
-
-    # Run reasons that make a run stuck.
-    STUCK_REASONS = %w[failed_check run_timed_out budget_spent pane_gone agent_gone step_timed_out].freeze
 
     # Seconds a lock wait stays fyi before it counts as stuck, as {WorkflowNeedsMe} does.
     LOCK_WAIT_LIMIT = 30 * 60
@@ -280,15 +282,43 @@ module Workspace
       refs = {"run" => run_id}
       if view["terminal"] || TERMINAL_STATES.include?(view["state"])
         %W[run-stuck:#{run_id}: gate:#{run_id}:].each { |prefix| sync(pass, prefix, []) }
+        resolve(pass, "run-paused:#{run_id}")
         resolve(pass, "progress:#{run_id}")
         upsert(pass, "done:#{run_id}", "done", workspace, reason: "completed", refs: refs, bump: false) if view["state"] == "completed"
         return
       end
-      stuck = STUCK_REASONS.include?(view["reason"]) ? "run-stuck:#{run_id}:#{view["reason"]}" : nil
+      view = apply_park(view, pass)
+      paused = view["paused"] ? "run-paused:#{run_id}" : nil
+      stuck = (!paused && stuck_run?(view, pass)) ? "run-stuck:#{run_id}:#{view["reason"]}" : nil
       resolve_prefix(pass, "run-stuck:#{run_id}:", except: stuck)
+      resolve(pass, "run-paused:#{run_id}") unless paused
       upsert(pass, stuck, "stuck", workspace, reason: view["reason"], refs: refs, bump: bump) if stuck
+      upsert(pass, paused, "need", workspace, reason: "paused", refs: refs, bump: bump) if paused
       gate(pass, run_id, workspace, view, bump: bump)
       run_progress(pass, run_id, workspace, view) if progress
+    end
+
+    # A parked resume hides the stored reason while it waits, as `workflow status` does (the one rule is
+    # {WorkflowEngine.parked}); past its limit, or with an unreadable one, the run reads `waiting_you`
+    # (dispatch), unless a gate is what waits. With no pass time (the fold never reads the clock) a park counts as waiting.
+    def apply_park(view, pass)
+      return view unless view["parked"]
+      now = parse_time(pass.at)
+      return view.merge("reason" => nil, "reason_kind" => nil, "reason_since" => nil) if now.nil? || WorkflowEngine.parked({"parked" => view["parked"]}, now) == :waiting
+      return view if view["gate_waiting"]
+      view.merge("reason" => "waiting_you", "reason_kind" => "dispatch", "reason_since" => view["parked"].is_a?(Hash) ? view["parked"]["expires_at"] : nil)
+    end
+
+    def stuck_run?(view, pass)
+      code = view["reason"]
+      return false if code.nil? || code == "waiting_lock" || (code == "waiting_you" && view["reason_kind"] == "gate")
+      since = parse_time(view["reason_since"])
+      # Known gaps: the digest's run facts carry no reason actions, so a `retry_backoff` that needs another
+      # pane is never stuck here, while `workflow status --needs-me` lists it. `turn_ended_incomplete` opens
+      # at once: the digest has no pane read, so it lacks WorkflowStatus's 10 s grace and its "pane working
+      # again" hide. `waiting_lock` returned above, so `since` and `now` do not change the answer here;
+      # `stopped?` needs them only for its own lock rule.
+      WorkflowNeedsMe.stopped?(code, since: since, now: parse_time(pass.at) || since)
     end
 
     def gate(pass, run_id, workspace, view, bump: true)
@@ -318,7 +348,7 @@ module Workspace
       runs.each { |run| apply_run(pass, run["id"], run["workspace"], run, progress: false, bump: false) }
       going = runs.map { |run| run["id"] }
       pass.state["situations"].values.each do |s|
-        next unless s["key"].start_with?("run-stuck:", "gate:")
+        next unless s["key"].start_with?("run-stuck:", "run-paused:", "gate:")
         resolve_situation(pass, s) unless going.include?(s["refs"]["run"])
       end
     end
@@ -327,7 +357,8 @@ module Workspace
 
     def ask_spec(ask, workspace)
       {key: "ask:#{workspace}:#{ask["id"]}", cls: "default", workspace: workspace,
-       reason: clean(ask["question"]) || "question", refs: {"ask" => ask["id"], "pane" => ask["pane_id"]}}
+       reason: clean(ask["question"]) || "question", refs: {"ask" => ask["id"], "pane" => ask["pane_id"]},
+       first_seen: parse_time(ask["asked_at"])&.utc&.iso8601(3)}
     end
 
     def ask_event(pass, type, f, asks)
@@ -338,7 +369,7 @@ module Workspace
       key = "ask:#{workspace}:#{f["id"]}"
       return resolve(pass, key) unless type == "ask_created"
       spec = ask_spec({"id" => f["id"], "pane_id" => f["pane_id"]}, workspace)
-      upsert(pass, key, spec[:cls], workspace, reason: spec[:reason], refs: spec[:refs])
+      upsert(pass, key, spec[:cls], workspace, reason: spec[:reason], refs: spec[:refs], first_seen: spec[:first_seen])
     end
 
     def inbox_changed(pass, scope_fact)
@@ -442,12 +473,12 @@ module Workspace
 
     # Opens the situation, or, when it is open already, updates it: with +bump+ as a repeat of its event
     # (count and last_seen only, plus what the event now says), without it to what +count+ and the rest say.
-    def upsert(pass, key, cls, workspace, reason: nil, refs: {}, count: nil, bump: true)
+    def upsert(pass, key, cls, workspace, reason: nil, refs: {}, count: nil, bump: true, first_seen: nil)
       existing = pass.state["situations"][key]
       if existing.nil? || existing["state"] == "handled"
         situation = {"id" => "s_" + Digest::SHA1.hexdigest("#{key}#{pass.at}")[0, 12], "class" => cls, "key" => key,
                      "workspace" => workspace, "refs" => blank_refs.merge(refs), "reason" => reason, "count" => count || 1,
-                     "first_seen" => pass.at, "last_seen" => pass.at, "state" => "open", "notified_at" => nil, "rev" => pass.rev}
+                     "first_seen" => first_seen || pass.at, "last_seen" => pass.at, "state" => "open", "notified_at" => nil, "rev" => pass.rev}
         pass.state["situations"][key] = situation
         record(pass, :opened, situation)
       elsif bump
@@ -468,7 +499,7 @@ module Workspace
     def sync(pass, prefix, specs)
       specs.each do |spec|
         upsert(pass, spec[:key], spec[:cls], spec[:workspace], reason: spec[:reason], refs: spec.fetch(:refs, {}),
-          count: spec[:count], bump: false)
+          count: spec[:count], bump: false, first_seen: spec[:first_seen])
       end
       resolve_prefix(pass, prefix, except: specs.map { |spec| spec[:key] })
     end

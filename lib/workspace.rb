@@ -136,6 +136,7 @@ require_relative "workspace/gateway_window_closer"
 require_relative "workspace/workspace_checkout"
 require_relative "workspace/ticket_source"
 require_relative "workspace/project_catalog"
+require_relative "workspace/project_of_lookup"
 require_relative "workspace/worktree_names"
 require_relative "workspace/status_scope"
 require_relative "workspace/template_selection"
@@ -773,11 +774,12 @@ module Workspace
     # its own, over the project_config and git it was given. Without them (or when the workspace resolves to no
     # project) there is no project desk.
     project_catalog = project_config && git && ProjectCatalog.new(project_config: project_config, git: git)
+    project_work_queue_history_for = ->(project) { WorkQueueHistory.new(path: config.project_work_queue_history_path(project)) }
     work_queue_project_desk_factory ||= lambda do |workspace:|
       project = project_catalog&.find(workspace)
       next nil unless project
       store = WorkQueueStore.new(path: config.project_work_queue_path(project.name),
-        history: WorkQueueHistory.new(path: config.project_work_queue_history_path(project.name)), project: project.name)
+        history: project_work_queue_history_for.call(project.name), project: project.name)
       WorkQueueProjectDesk.new(project: project.name, members: project.members.filter_map(&:workspace), store: store,
         run_store: workflow_store || WorkflowRunStore.new(dir: config.workflow_runs_dir, archive_dir: config.workflow_archive_dir),
         executable: File.expand_path("../bin/workspace", __dir__), log_path: ->(_name) { config.agent_log_path(workspace) },
@@ -1083,11 +1085,12 @@ module Workspace
     # Taken under a run's lock, so the inbox's flock is inside it. Nothing takes them the other way round.
     workflow_inbox_for = ->(workspace) { InboxStore.new(path: config.inbox_path("workspace", workspace), scope: "workspace:#{workspace}", error_output: error_output) }
     work_queue_history_for = ->(workspace) { WorkQueueHistory.new(path: config.work_queue_history_path(workspace)) }
+    project_work_queue_history_for = ->(project) { WorkQueueHistory.new(path: config.project_work_queue_history_path(project)) }
     work_queue_store_for = lambda do |workspace|
       WorkQueueStore.new(path: config.work_queue_path(workspace), history: work_queue_history_for.call(workspace), workspace: workspace, event_log: event_log)
     end
     project_work_queue_store_for = lambda do |project|
-      WorkQueueStore.new(path: config.project_work_queue_path(project), history: WorkQueueHistory.new(path: config.project_work_queue_history_path(project)),
+      WorkQueueStore.new(path: config.project_work_queue_path(project), history: project_work_queue_history_for.call(project),
         project: project, event_log: event_log)
     end
     leftovers_reconcile = nil # built below over the workflow status, which is built after this
@@ -1295,8 +1298,11 @@ module Workspace
     end
     workflow_live_usage = WorkflowLiveUsage.new(dir: File.join(config.workflow_runs_dir, "live"), ledger: session_ledger,
       session_names: workflow_session_names, server_for: workflow_server_for)
-    workflow_status = WorkflowStatus.new(store: workflow_store, panes: workflow_panes, snapshot_client: agent_snapshot_client, ask_store_for: ask_store_for,
-      gate_note: workflow_gate_note, recovery_entry: workflow_recovery_entry, downtime: workflow_downtime, live_usage: workflow_live_usage)
+    new_workflow_status = lambda do
+      WorkflowStatus.new(store: workflow_store, panes: workflow_panes, snapshot_client: agent_snapshot_client, ask_store_for: ask_store_for,
+        gate_note: workflow_gate_note, recovery_entry: workflow_recovery_entry, downtime: workflow_downtime, live_usage: workflow_live_usage)
+    end
+    workflow_status = new_workflow_status.call
     leftovers_reconcile = WorkQueueReconcile.new(run_store: workflow_store, lock_holder: lock_holder, status: workflow_status)
     workflow_workspace_facts = WorkflowWorkspaceFacts.new(liveness: Liveness.new(tmux: tmux), project_config: project_config, config: config,
       agents: ProjectAgents.new(client: agent_snapshot_client))
@@ -1571,7 +1577,9 @@ module Workspace
       end
       WorkReader.new(status: status, goal_reader_for: goal_reader_for, queue_store_for: work_queue_store_for,
         run_store: workflow_store, socket_block: TmuxSocketBlock.new(tmux: tmux), project_of: project_of, marks: marks,
-        queue_history_for: work_queue_history_for)
+        queue_history_for: work_queue_history_for,
+        project_queue_history_for: project_work_queue_history_for,
+        project_queue_names: -> { config.project_work_queue_names }, project_queue_store_for: project_work_queue_store_for)
     end
     # The branch is the active task's, as `goal show` reads it, else the checkout's.
     goal_watch_factory = lambda do |workspace:, monitor:|
@@ -1729,11 +1737,14 @@ module Workspace
       member_rule: work_queue_member_rule, lock_namespace: lock_namespace, workflow_catalog: workflow_catalog, agent_running: config.method(:agent_running?),
       here: ->(member) { Commands::WorkflowStart::Here.new(workspace: member.workspace, path: member.path, caller_pane: nil) },
       branch_of: git.method(:head_name), merged_check: work_queue_merged_check)
-    work_queue_command = Commands::WorkQueue.new(caller_identity: caller_identity, store_factory: work_queue_store_for, history_factory: work_queue_history_for, advance: work_queue_advance,
-      project_advance: work_queue_project_advance, project_store_factory: project_work_queue_store_for, member_rule: work_queue_member_rule,
-      task_lists: WorkQueueTaskListSource.new(catalog: workflow_catalog, workflow_project: workflow_project, run_store: workflow_store, evidence: workflow_evidence),
-      decisions: workflow_engine, run_store: workflow_store, checkout: workspace_checkout, go: go_command, status_scope: status_scope,
-      agent_ensurer: ensure_agent_command, agent_running: config.method(:agent_running?), watch_loop: watch_loop, working_dir: working_dir, output: output, error_output: error_output, input: input)
+    build_work_queue_command = lambda do |output:, error_output:|
+      Commands::WorkQueue.new(caller_identity: caller_identity, store_factory: work_queue_store_for, history_factory: work_queue_history_for, advance: work_queue_advance,
+        project_advance: work_queue_project_advance, project_store_factory: project_work_queue_store_for, member_rule: work_queue_member_rule,
+        task_lists: WorkQueueTaskListSource.new(catalog: workflow_catalog, workflow_project: workflow_project, run_store: workflow_store, evidence: workflow_evidence),
+        decisions: workflow_engine, run_store: workflow_store, checkout: workspace_checkout, go: go_command, status_scope: status_scope,
+        agent_ensurer: ensure_agent_command, agent_running: config.method(:agent_running?), watch_loop: watch_loop, working_dir: working_dir, output: output, error_output: error_output, input: input)
+    end
+    work_queue_command = build_work_queue_command.call(output: output, error_output: error_output)
 
     work_queue_family = CLI::WorkQueue.new(work_queue_command: work_queue_command, common: common)
 
@@ -1755,23 +1766,36 @@ module Workspace
       )
     end
     digest_command = digest_factory.call(output: output)
-    work_project_names = nil
-    work_project_names_of = lambda do
-      work_project_names ||= project_catalog.all.each_with_object({}) do |project, names|
-        project.members.each { |member| names[member.workspace] = project.name if member.workspace }
+    # A one-shot command reads the catalog once. The cockpit lives on and rereads work, so its lookup reads again
+    # once the last read is older than `max_age`, from a catalog built anew (`ProjectCatalog#all` keeps its first
+    # answer), and a worktree started meanwhile gets its project.
+    work_project_of = ProjectOfLookup.new(catalog_factory: -> { project_catalog })
+    # The CLI's readers: over each workspace's daemon (up to 0.25 s each), or over none at all, with empty panes.
+    daemon_monitor_for = ->(workspace) { WorkReader::DaemonMonitor.new(workspace: workspace, client: agent_snapshot_client) }
+    cli_work_reader = lambda do |marks: true, daemons: true, own_status: false, project_of: work_project_of|
+      status, monitor_for = if daemons
+        # A reader on its own thread (the cockpit's) gets its own WorkflowStatus: it keeps per-call state.
+        [own_status ? new_workflow_status.call : workflow_status, daemon_monitor_for]
+      else
+        monitor = WorkReader::NoDaemonMonitor.new
+        [status_over.call(monitor), ->(_workspace) { monitor }]
       end
+      work_reader_over.call(status: status, monitor_for: monitor_for, project_of: project_of, marks: marks)
     end
-    work_reader = work_reader_over.call(status: workflow_status, monitor_for: ->(workspace) { WorkReader::DaemonMonitor.new(workspace: workspace, client: agent_snapshot_client) }, project_of: ->(workspace) { work_project_names_of.call[workspace] })
-    work_command = Commands::Work.new(reader: work_reader, run_store: workflow_store, status: workflow_status, scope: status_scope, task_store: task_store,
-      queue_workspaces: -> { Dir.glob(config.work_queue_path("*")).map { |path| File.basename(File.dirname(path)) } & project_config.available_projects },
-      plan_workspaces: lambda do
-        project_config.available_projects.select do |workspace|
-          File.file?(plan_command.path_for(workspace))
-        rescue Workspace::Error, SystemCallError
-          false
-        end
-      end,
-      digest_store: DigestStore.new(path: File.join(config.digest_dir, "situations.json")), output: output)
+    work_reader = cli_work_reader.call
+    build_work_command = lambda do |reader:|
+      Commands::Work.new(reader: reader, run_store: workflow_store, status: workflow_status, scope: status_scope, task_store: task_store,
+        queue_workspaces: -> { Dir.glob(config.work_queue_path("*")).map { |path| File.basename(File.dirname(path)) } & project_config.available_projects },
+        plan_workspaces: lambda do
+          project_config.available_projects.select do |workspace|
+            File.file?(plan_command.path_for(workspace))
+          rescue Workspace::Error, SystemCallError
+            false
+          end
+        end,
+        digest_store: DigestStore.new(path: File.join(config.digest_dir, "situations.json")), output: output)
+    end
+    work_command = build_work_command.call(reader: work_reader)
     next_command = Commands::Next.new(reader: work_reader, run_store: workflow_store, status: workflow_status, scope: status_scope, catalog: project_catalog, output: output)
     # The cockpit gets its own Focus, Workflow, Inbox and Ask with captured output, built through the same
     # build_*_command lambdas as the shared ones, and only when `cockpit` runs.
@@ -1783,8 +1807,16 @@ module Workspace
       cockpit_inbox_error_output = StringIO.new
       cockpit_ask_output = StringIO.new
       cockpit_ask_error_output = StringIO.new
+      cockpit_work_queue_output = StringIO.new
+      cockpit_work_queue_error_output = StringIO.new
+      # The cockpit's own readers build no run marks (dots, loops), which its rows never show, so a reread stays
+      # light; its first frame reads over no daemon, so a daemon that does not answer can't hold it up.
+      cockpit_work = build_work_command.call(reader: cli_work_reader.call(marks: false, own_status: true, project_of: ProjectOfLookup.new(catalog_factory: -> { ProjectCatalog.new(project_config: project_config, git: git) }, max_age: 2)))
+      cockpit_first_work = build_work_command.call(reader: cli_work_reader.call(marks: false, daemons: false))
       Commands::Cockpit.new(
         digest_factory: digest_factory,
+        work_items: -> { cockpit_work.document },
+        first_work_items: -> { cockpit_first_work.document },
         view: CockpitView.new,
         terminal_factory: -> { CockpitTerminal.new(input: terminal_input, output: output) },
         output: output,
@@ -1800,6 +1832,9 @@ module Workspace
         ask: build_ask_command.call(output: cockpit_ask_output, error_output: cockpit_ask_error_output),
         ask_output: cockpit_ask_output,
         ask_error_output: cockpit_ask_error_output,
+        work_queue: build_work_queue_command.call(output: cockpit_work_queue_output, error_output: cockpit_work_queue_error_output),
+        work_queue_output: cockpit_work_queue_output,
+        work_queue_error_output: cockpit_work_queue_error_output,
         workspace_root: ->(name) { project_config.project_root_for(name) },
         project_detector: project_detector,
         env: env

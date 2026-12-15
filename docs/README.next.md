@@ -2,6 +2,8 @@
 
 A cross-workspace rollup of what to do next: one block per workspace in scope, its items that wait for a person first, each row its state, reason code and the next action's command line. It builds the items through the same reads as [`work`](README.work.md) — it never re-derives a state or an action, never takes the digest lock and runs no git.
 
+To watch this live on one screen and act on it, use [`cockpit`](README.cockpit.md). `--json` stays the document for programs.
+
 ## Usage
 
 ```sh
@@ -56,6 +58,8 @@ Without a scope flag, the current workspace's project: its members' workspaces p
 `workspaces` is sorted by workspace name. Each workspace's items are ordered `needs_you` first, then by the [`work`](README.work.md) state order (`running`, `waiting`, `queued`, `done`), then id. Each item's `actions` array is its suggested next actions, the first entry the next one; an item with none lists `actions: []`. Items whose state is `dormant` are counted in `dormant` and left out of `items`.
 
 A workspace with nothing in flight is still listed, with `items: []` — it is not dropped.
+
+Items have the same shape as in [`work`](README.work.md), so a queue item also carries `queue`, `position`, `queued_ahead` and `queue_revision`. `next` leaves out project queues, since they belong to no workspace; [`work`](README.work.md) shows them (`queue:@<project>:<id>`, null `workspace`).
 
 ### `warnings` and `complete`
 

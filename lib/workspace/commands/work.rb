@@ -8,15 +8,15 @@ module Workspace
     # runs no git.
     #
     # Scope: with a project, its members' workspaces and the workspaces of going runs that belong to it
-    # ({WorkflowStatus#in_project?}). Without one, every workspace that has a going run, a work queue file,
-    # an active task or a plan file; it is not narrowed to the current workspace.
+    # ({WorkflowStatus#in_project?}), plus that project's own work queue. Without one, every workspace that has a going run, a work queue file,
+    # an active task or a plan file, and every project's work queue; it is not narrowed to the current workspace.
     #
     # `dormant` items are counted in `dormant` and left out of `items`. `since` filters the listed items only,
     # by `reason.since`: it keeps an item at or after it, so a person-waiting item older than the cutoff is
     # left out, and `dormant` is not affected. An item with no `reason.since` (a goal with no run and no plan file carries
     # none), or one whose time can't be read, is kept, so work is never hidden for lack of a timestamp.
     #
-    # `warnings` lists what could not be read: a source of one workspace (`workspace`, `source`), a source
+    # `warnings` lists what could not be read: a source of one workspace (`workspace`, `source`), a project's queue (`project`, `source`), a source
     # every workspace shares (`source` only, once) or the digest file (`source: "digest"`). `complete` is
     # false when there is any.
     class Work
@@ -80,13 +80,16 @@ module Workspace
       # @raise [Workspace::UsageError] for an empty project name
       def document(since: nil, project: nil, working_dir: nil)
         raise UsageError, "--project needs a project name." if project == ""
-        results = @reader.items_for(workspaces(project, working_dir))
+        found = project && @scope.resolve(name: nil, project: project, all: nil, working_dir: working_dir).project
+        results = @reader.items_for(workspaces(found))
         all = results.values.flat_map(&:items)
+        project_results = @reader.project_items_for(found ? [found.name] : nil, listed: all.filter_map { |item| item.dig("run", "id") })
+        all += project_results.values.flat_map(&:items)
         listed, dormant = all.partition { |item| item["state"] != "dormant" }
         listed = listed.select { |item| since_ok?(item, since) } if since
         order = WorkItems::STATES
         listed = listed.sort_by { |item| [order.index(item["state"]) || order.size, item["workspace"].to_s, item["id"].to_s] }
-        warnings = warnings(results)
+        warnings = warnings(results) + project_results.select { |_name, result| result.skipped.any? }.map { |name, result| {"project" => name, "source" => result.skipped.first} }
         warnings << {"source" => "digest"} if @digest_store.damaged?
         {"schema_version" => SCHEMA_VERSION, "ok" => true, "items" => listed, "dormant" => dormant.size, "digest" => digest,
          "warnings" => warnings, "complete" => warnings.empty?}
@@ -102,9 +105,8 @@ module Workspace
         shared.map { |source| {"source" => source} } + own
       end
 
-      def workspaces(project, working_dir)
-        return default_workspaces unless project
-        found = @scope.resolve(name: nil, project: project, all: nil, working_dir: working_dir).project
+      def workspaces(found)
+        return default_workspaces unless found
         members = found.members.filter_map(&:workspace)
         (members + @run_store.going.select { |run| @status.in_project?(run, found) }.map(&:workspace)).uniq.sort
       end
@@ -134,6 +136,7 @@ module Workspace
         end
         document["warnings"].each do |warning|
           where = warning["workspace"] ? "#{TerminalText.escape(warning["workspace"])}: " : ""
+          where = "project #{TerminalText.escape(warning["project"])}: " if warning["project"]
           @output.puts("Warning: #{where}could not read #{warning["source"]}; its work may be missing or partial.")
         end
         digest = document["digest"]

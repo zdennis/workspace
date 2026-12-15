@@ -10,6 +10,8 @@ module Workspace
     #   situation.
     # - Strip: never waits and never asks a daemon. It folds with local reads when the lock is free and prints
     #   the last saved file's strip line when it is not.
+    # - Saved: prints the last saved file's JSON document as it is, with its `saved_at`, never folding, waiting
+    #   or asking a daemon; the cockpit draws its first frame from it.
     # - Follow (JSON): prints `follow_started`, then a line per change as batches fold, until stopped. The lock
     #   is held for one batch at a time, never across a sleep.
     #
@@ -46,6 +48,8 @@ module Workspace
       end
 
       # @param strip [Boolean] print only the strip line, without waiting for the lock or asking a daemon
+      # @param saved [Boolean] print the last saved state's JSON document (+json+ is implied), with `saved_at` (nil
+      #   when no fold has saved one yet), without folding, waiting for the lock or asking a daemon
       # @param follow [Boolean] keep folding and print each change as a JSON line until stopped (needs +json+)
       # @param json [Boolean] JSON instead of readable lines
       # @param only [String, Array<String>, nil] keep these classes in the listed situations
@@ -53,10 +57,12 @@ module Workspace
       # @param max_polls [Integer, nil] stop following after this many batches (for tests)
       # @return [void]
       # @raise [Workspace::UsageError] `invalid_cursor` when +since+ is not a digest cursor
-      def call(strip: false, follow: false, json: false, only: nil, since: nil, max_polls: nil)
+      def call(strip: false, saved: false, follow: false, json: false, only: nil, since: nil, max_polls: nil)
         DigestDocument.parse_cursor(since) if since && !strip
         if strip
           print_strip
+        elsif saved
+          print_saved(only, since)
         elsif follow
           follow_changes(max_polls, only, since)
         else
@@ -73,6 +79,11 @@ module Workspace
         end
         state = outcome ? outcome.first : @store.read
         @output.puts DigestDocument.new(state).strip
+      end
+
+      def print_saved(only, since)
+        state = @store.read
+        @output.puts JSON.generate(DigestDocument.new(state).to_h(only: only, since: since).merge(saved_at: state["saved_at"]))
       end
 
       def print_once(json, only, since)

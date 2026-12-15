@@ -5268,6 +5268,8 @@ module Workspace
         opts.separator "queued, done), the reason for it, its tmux pane and the actions that move it on. It reads the saved"
         opts.separator "state, never takes the digest lock and runs no git. See docs/README.work.md."
         opts.separator ""
+        opts.separator "For one live screen to act from, use `workspace cockpit`; --json stays the document for programs."
+        opts.separator ""
         opts.separator "Options:"
         opts.on("--since WINDOW", "Only items whose reason.since is at or after the cutoff: now minus WINDOW (90s, 5m, 2h, 3d, 1w) or an ISO-8601 time; items with no timestamp are kept") { |value| options[:since] = Commands::Work.parse_since(value) }
         opts.on("--project NAME", "Only the workspaces of this project (default: every workspace with work)") { |value| options[:project] = value }
@@ -5297,6 +5299,8 @@ module Workspace
         opts.separator "line. It reads the saved state through the same reads as `work`, never takes the digest lock and"
         opts.separator "runs no git. See docs/README.next.md."
         opts.separator ""
+        opts.separator "For one live screen to act from, use `workspace cockpit`; --json stays the document for programs."
+        opts.separator ""
         opts.separator "Options:"
         opts.on("--name WORKSPACE", "Only this workspace") { |value| options[:name] = value }
         opts.on("--project NAME", "Only the workspaces of this project (default: the current workspace's project)") { |value| options[:project] = value }
@@ -5323,11 +5327,19 @@ module Workspace
         opts.banner = "Usage: workspace cockpit [--once] [--width N] [--height N] [--class LIST] [--[no-]color]"
         opts.separator ""
         opts.separator "A full-pane view of `workspace digest`: the open situations by class, kept live from the"
-        opts.separator "digest's change lines. Run it in a plain pane or window; it needs a terminal on stdin and stdout."
+        opts.separator "digest's change lines, and under what needs you a WORK section of running and queued items"
+        opts.separator "(`ws#N` is a workspace's queue, `@proj#N` a project's). Run it in a plain pane or window; it"
+        opts.separator "needs a terminal on stdin and stdout. It draws at once from the digest's saved state, with the"
+        opts.separator "header saying how old it is and that it is updating. Until the first fold lands only f and p act;"
+        opts.separator "any other key answers 'Still reading; nothing was done.' With no saved state it says it is reading. If that"
+        opts.separator "first read fails, the keys stay off and the answer names the error."
         opts.separator ""
         opts.separator "Keys: j/k or arrows move, Enter shows or hides the detail, q or Ctrl-C quits, Esc closes a box."
-        opts.separator "On the selected situation: f focuses its pane, p peeks at it, i answers its ask; r resumes a"
-        opts.separator "stuck run, a approves a gate and d marks its inbox items done, each after a y/N."
+        opts.separator "On the selected row: f focuses its pane, p peeks at it, i answers its ask. r resumes a stuck run,"
+        opts.separator "u unpauses a paused run or releases a held queue item, a approves a gate, d marks its inbox items"
+        opts.separator "done. In the WORK section: P pauses a running item, h holds a queued item, s skips one held for"
+        opts.separator "you, t moves a queued item to the top of its queue (offered only when one is ahead of it)."
+        opts.separator "Nothing that changes anything runs without y at its y/N line; any other key cancels."
         opts.separator ""
         opts.separator "Options:"
         opts.on("--once", "Print one frame and exit, without a terminal or keys (for scripts and tests)") { options[:once] = true }

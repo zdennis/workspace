@@ -24,6 +24,20 @@ module Workspace
       @clock = clock
     end
 
+    # The one rule for whether a stored stop reason waits for a person, shared with the digest.
+    #
+    # @param code [String] the reason's code
+    # @param since [Time, nil] when the reason began
+    # @param now [Time]
+    #   Known gap: this rule counts every `retry_backoff` as clearing by itself, while {#rows} lists one whose
+    #   resume needs a pane (it reads the reason's actions); the digest has no actions, so it never lists it.
+    # @return [Boolean] false for {CLEARS_BY_ITSELF}, and for a `waiting_lock` within {LOCK_WAIT_LIMIT} or with no `since`
+    def self.stopped?(code, since:, now:)
+      return false if CLEARS_BY_ITSELF.include?(code)
+      return !since.nil? && now - since > LOCK_WAIT_LIMIT if code == "waiting_lock"
+      true
+    end
+
     # @param runs [Array<Hash>] rows as {WorkflowStatus#runs} returns them
     # @return [Array<Hash>] one row per run that needs the person, longest wait first, a wait with no known start last:
     #   "run", "workflow", "workspace", "step", "attempt", "code" (the reason's code, or `stalled` / `idle`),
@@ -92,9 +106,8 @@ module Workspace
     def needs_person?(reason, stuck, since)
       return true if stuck && !reason
       case reason["code"]
-      when "waiting_lock" then !since.nil? && @clock.call - since > LOCK_WAIT_LIMIT
       when "retry_backoff" then Array(reason["actions"]).first&.fetch("needs", [])&.any? { |need| need["name"] == "pane" } || false
-      else !CLEARS_BY_ITSELF.include?(reason["code"])
+      else self.class.stopped?(reason["code"], since: since, now: @clock.call)
       end
     end
 

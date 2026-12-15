@@ -345,6 +345,35 @@ RSpec.describe Workspace::Commands::DigestCommand do
     end
   end
 
+  describe "saved" do
+    let(:batches) { [[perm(1)]] }
+
+    it "prints the saved state's document with its saved_at, folding nothing and taking no lock" do
+      store.state["revision"] = 3
+      store.state["saved_at"] = "2026-12-05T11:58:00Z"
+      store.state["situations"] = {"k" => {"id" => "s_k", "class" => "stuck", "key" => "k", "state" => "open", "rev" => 3, "refs" => {}},
+                                   "h" => {"id" => "s_h", "class" => "need", "key" => "h", "state" => "open", "rev" => 2, "refs" => {}}}
+      store.busy = true
+      allow(store).to receive(:transaction).and_raise("no lock may be taken")
+
+      command.call(saved: true, json: true, only: ["stuck"])
+
+      document = json_lines.first
+      expect(document).to include("cursor" => "d1.3", "saved_at" => "2026-12-05T11:58:00Z")
+      expect(document["situations"].map { |s| s["key"] }).to eq(["k"])
+      expect(document["counts"]).to include("stuck" => 1, "need" => 1)
+      expect(streams_built).to be_empty
+      expect(full_calls).to be_empty
+    end
+
+    it "gives a nil saved_at and the first cursor when nothing was saved" do
+      command.call(saved: true, json: true)
+
+      expect(json_lines.first).to include("cursor" => "d1.0", "saved_at" => nil, "situations" => [])
+      expect(streams_built).to be_empty
+    end
+  end
+
   describe "follow" do
     let(:batches) { [[], [perm(1)], [resolved(1)]] }
 

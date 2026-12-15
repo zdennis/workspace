@@ -113,6 +113,73 @@ RSpec.describe Workspace::WorkReader do
     expect(ids(reader.items("alpha"))).to include("queue:alpha:q1")
   end
 
+  describe "#project_items_for" do
+    let(:project_store) { instance_double(Workspace::WorkQueueStore, peek: {"revision" => 4, "items" => [{"id" => "p1", "state" => "queued", "kind" => "go", "spec" => {"text" => "x"}, "added_at" => "2026-12-06T09:00:00Z"}]}) }
+
+    def project_reader(stores)
+      described_class.new(status: status, goal_reader_for: ->(_) { goal_reader }, queue_store_for: ->(_) { queue_store },
+        run_store: run_store, socket_block: socket_block, project_queue_names: -> { stores.keys }, project_queue_store_for: ->(name) { stores.fetch(name) })
+    end
+
+    it "reads each project's queue without a lock and gives position and revision" do
+      results = project_reader("proj" => project_store).project_items_for
+      expect(ids(results["proj"])).to eq(["queue:@proj:p1"])
+      expect(results["proj"].items.first).to include("position" => 1, "queue_revision" => 4, "workspace" => nil)
+      expect(results["proj"].skipped).to eq([])
+    end
+
+    it "skips a project whose queue cannot be read and names queue" do
+      broken = instance_double(Workspace::WorkQueueStore)
+      allow(broken).to receive(:peek).and_raise(Workspace::Error.new("bad", code: "state_corrupt"))
+      results = project_reader("good" => project_store, "bad" => broken).project_items_for
+      expect(results["bad"].skipped).to eq(["queue"])
+      expect(ids(results["good"])).to eq(["queue:@good:p1"])
+    end
+
+    it "reads only the projects it is given" do
+      expect(project_reader("a" => project_store, "b" => project_store).project_items_for(["b"]).keys).to eq(["b"])
+    end
+
+    it "judges a project item's needs from the project's history, as a workspace item's" do
+      store = instance_double(Workspace::WorkQueueStore, peek: {"revision" => 2, "items" => [
+        {"id" => "bb22", "state" => "queued", "kind" => "go", "spec" => {"text" => "x"}, "needs" => [{"item" => "aa11", "until" => "completed"}]}
+      ]})
+      history = instance_double(Workspace::WorkQueueHistory, entries: [{"id" => "aa11", "outcome" => "failed"}])
+      asked = []
+      reader = described_class.new(status: status, goal_reader_for: ->(_) { goal_reader }, queue_store_for: ->(_) { queue_store },
+        run_store: run_store, socket_block: socket_block, project_queue_names: -> { ["proj"] }, project_queue_store_for: ->(_) { store },
+        project_queue_history_for: ->(name) { (asked << name) && history })
+
+      result = reader.project_items_for["proj"]
+
+      expect(asked).to eq(["proj"])
+      expect(history).to have_received(:entries).with(prune: false)
+      expect(result.items.first["reason"]["code"]).to eq("need_failed")
+      expect(result.items.first["blocked_by"]).not_to be_empty
+      expect(result.skipped).to eq([])
+    end
+
+    it "names queue_history when a project's history can't be read" do
+      store = instance_double(Workspace::WorkQueueStore, peek: {"revision" => 2, "items" => [
+        {"id" => "bb22", "state" => "queued", "kind" => "go", "spec" => {"text" => "x"}, "needs" => [{"item" => "aa11", "until" => "completed"}]}
+      ]})
+      history = instance_double(Workspace::WorkQueueHistory)
+      allow(history).to receive(:entries).and_raise(JSON::ParserError.new("bad"))
+      reader = described_class.new(status: status, goal_reader_for: ->(_) { goal_reader }, queue_store_for: ->(_) { queue_store },
+        run_store: run_store, socket_block: socket_block, project_queue_names: -> { ["proj"] }, project_queue_store_for: ->(_) { store },
+        project_queue_history_for: ->(_) { history })
+
+      result = reader.project_items_for["proj"]
+
+      expect(result.skipped).to eq(["queue_history"])
+      expect(result.items.first["reason"]["code"]).to eq("queued")
+    end
+
+    it "reads nothing when no project queues are wired" do
+      expect(reader.project_items_for).to eq({})
+    end
+  end
+
   describe "queued items with needs" do
     let(:history) { instance_double(Workspace::WorkQueueHistory, entries: [{"id" => "aa11", "outcome" => "failed"}]) }
     let(:with_history) do
@@ -261,6 +328,12 @@ RSpec.describe Workspace::WorkReader do
       allow(status).to receive(:runs).and_raise(Workspace::Error.new("runs broke"))
 
       expect(reader.items_for(%w[alpha beta]).values.map(&:skipped)).to eq([["runs"], ["runs"]])
+    end
+  end
+
+  describe Workspace::WorkReader::NoDaemonMonitor do
+    it "gives no panes and asks no daemon" do
+      expect(described_class.new.snapshot).to eq("panes" => [])
     end
   end
 

@@ -11,24 +11,38 @@ module Workspace
     # Narrowest frame the view draws; below it the frame says the terminal is too narrow.
     MIN_WIDTH = 60
 
-    # Classes that are never folded away when the rows outrun the height.
+    # Classes drawn before the Work section, so the fold fills them first.
     PINNED = %w[stuck need].freeze
 
     # What each action key does, as the detail block and footer name it.
     ACTION_LABELS = {
-      "f" => "focus", "p" => "peek", "r" => "resume", "a" => "approve", "d" => "done", "i" => "answer"
+      "f" => "focus", "p" => "peek", "P" => "pause", "r" => "resume", "u" => "unpause", "a" => "approve", "d" => "done", "i" => "answer",
+      "h" => "hold", "s" => "skip", "t" => "to top"
     }.freeze
 
-    FOOTER = "j/k move  f focus  p peek  r resume  a approve  d done  i ask  q quit".freeze
+    # The header's text in place of the counts while the digest has no saved situations and the first fold runs.
+    READING = "reading the digest…".freeze
+
+    # The header's mark after the counts while they come from saved state and the first fold runs.
+    UPDATING = "updating…".freeze
+
+    # The header's text, and the body's after "Nothing to show:", when the first fold failed and nothing was saved.
+    UNREAD = "could not read the digest".freeze
+
+    # The header's mark, right after `Cockpit` so a width cut can't drop it, when the work read was not complete.
+    PARTIAL = " · work partial".freeze
+
+    FOOTER = "q quit j/k move f focus p peek P pause r resume u unpause a approve d done i ask h hold s skip t top".freeze
     private_constant :FOOTER
 
     WORKSPACE_COLUMN = 18
     AGE_COLUMN = 4
+    QUEUE_TAG_COLUMN = 10
     DETAIL_LINES = 4
     BOLD = "\e[1m".freeze
     INVERSE = "\e[7m".freeze
     RESET = "\e[0m".freeze
-    private_constant :WORKSPACE_COLUMN, :AGE_COLUMN, :DETAIL_LINES, :BOLD, :INVERSE, :RESET
+    private_constant :WORKSPACE_COLUMN, :AGE_COLUMN, :QUEUE_TAG_COLUMN, :DETAIL_LINES, :BOLD, :INVERSE, :RESET
 
     # @param clock [#now] where the age column reads the time when `render` gets no `now:`
     def initialize(clock: Time)
@@ -45,21 +59,28 @@ module Workspace
     # @param status [String, nil] the status line text
     # @param now [Time, nil] the time ages are counted to; defaults to the clock's now
     # @param detail [Boolean] draw the selected situation's detail block; when false its lines go to the rows
+    # @param reading [Boolean] the situations are not folded yet: the header says they were saved +saved_at+ and
+    #   are updating, or, with no +saved_at+, header and body say the digest is being read instead of all clear
+    # @param saved_at [String, nil] ISO 8601 time the shown situations were saved; read only with +reading+
+    # @param failed [Boolean] with +reading+: the first fold failed, so the header drops "updating" and, with no
+    #   +saved_at+, header and body say the digest could not be read instead of all clear
+    # @param partial [Boolean] the work read was not complete, so the header says work rows may be missing
     # @return [String] exactly `height` lines joined by newlines, each at most `width` columns
-    def render(model, width:, height:, color: false, overlay: nil, status: nil, now: nil, detail: true)
+    def render(model, width:, height:, color: false, overlay: nil, status: nil, now: nil, detail: true, reading: false, saved_at: nil, failed: false, partial: false)
       now ||= @clock.now
       return frame([fit("Terminal too narrow: the cockpit needs #{MIN_WIDTH} columns.", width)], height) if width < MIN_WIDTH
 
       overlay = normalize(overlay)
       style = Style.new(color)
       bottom = [status_line(overlay, status, width, style), fit(FOOTER, width)]
-      top = [style.bold(fit(header(model), width))]
+      empty_reading = reading && saved_at.nil?
+      top = [style.bold(fit(partial_mark(header(model, reading, saved_at, now, failed), partial), width))]
       middle_height = height - top.size - bottom.size
       middle = if overlay && overlay[:type] == :peek
         peek_box(overlay, width, middle_height)
       else
         block = detail ? detail_block(model, width, style) : []
-        rows = body_lines(model, middle_height - block.size, width, now, style)
+        rows = body_lines(model, middle_height - block.size, width, now, style, empty_reading, failed)
         rows + block
       end
       frame(top + middle + bottom, height)
@@ -94,11 +115,22 @@ module Workspace
       lines.join("\n")
     end
 
-    def header(model)
+    # The header with the partial-work mark right after "Cockpit", so a width cut never drops it.
+    def partial_mark(line, partial)
+      partial ? line.sub("Cockpit", "Cockpit" + PARTIAL) : line
+    end
+
+    # The strip counts; unfolded, a mark that they are saved and updating, or the reading text in their place.
+    def header(model, reading, saved_at, now, failed)
+      return "Cockpit  #{failed ? UNREAD : READING}" if reading && saved_at.nil?
       counts = model.counts
       parts = DigestDocument::CLASSES.select { |name| counts[name] > 0 }
         .map { |name| "#{counts[name]} #{DigestDocument::STRIP_LABELS.fetch(name)}" }
-      "Cockpit  " + (parts.empty? ? DigestDocument::ALL_CLEAR : parts.join(" · "))
+      strip = "Cockpit  " + (parts.empty? ? DigestDocument::ALL_CLEAR : parts.join(" · "))
+      return strip unless reading
+      saved = age(saved_at, now)
+      when_saved = {"now" => " just now", "-" => ""}.fetch(saved, " #{saved} ago")
+      "#{strip} · saved#{when_saved}#{", #{UPDATING}" unless failed}"
     end
 
     def status_line(overlay, status, width, style)
@@ -114,20 +146,61 @@ module Workspace
 
     # The group headings and rows, folded to `budget` lines. The pinned classes come first in the model's
     # order, so they are filled first; a group that can't show its heading and one row folds whole.
-    def body_lines(model, budget, width, now, style)
+    def body_lines(model, budget, width, now, style, empty_reading, failed)
       return [] if budget < 1
-      if model.empty?
+      if model.empty? && empty_reading
+        return [fit(failed ? "  Nothing to show: #{UNREAD}." : "  Nothing to show yet: #{READING}", width)] + [""] * (budget - 1)
+      elsif model.empty?
         return [fit("  Nothing is waiting on you: #{DigestDocument::ALL_CLEAR}.", width)] + [""] * (budget - 1)
       end
 
-      entries = model.groups.flat_map do |group|
-        heading = style.bold(fit("#{DigestDocument::STRIP_LABELS.fetch(group[:class]).upcase} (#{group[:count]})", width))
-        rows = group[:situations].map { |s| [row(s, model, width, now, style), true, false, s["id"] == model.selected_id] }
-        [[heading, false, true, false]] + rows
-      end
+      groups = model.groups.group_by { |group| PINNED.include?(group[:class]) }
+      entries = (groups.fetch(true, []).flat_map { |group| group_entries(group, model, width, now, style) } +
+        work_entries(model, width, now, style) +
+        groups.fetch(false, []).flat_map { |group| group_entries(group, model, width, now, style) })
       return pad(entries.map(&:first), budget) if entries.size <= budget
 
       pad(fold(entries, budget - 1, width), budget)
+    end
+
+    def group_entries(group, model, width, now, style)
+      heading = style.bold(fit("#{DigestDocument::STRIP_LABELS.fetch(group[:class]).upcase} (#{group[:count]})", width))
+      rows = group[:situations].map { |s| [row(s, model, width, now, style), true, false, s["id"] == model.selected_id] }
+      [[heading, false, true, false]] + rows
+    end
+
+    def work_entries(model, width, now, style)
+      items = model.work_rows
+      return [] if items.empty?
+      heading = style.bold(fit("WORK (#{items.size})", width))
+      [[heading, false, true, false]] +
+        items.map { |item| [work_row(item, model, width, now, style), true, false, item["row_id"] == model.selected_id] }
+    end
+
+    # One work item: workspace or `@project`, its state and title, `queue#position` and its age.
+    def work_row(item, model, width, now, style)
+      selected = item["row_id"] == model.selected_id
+      reason_width = width - 2 - WORKSPACE_COLUMN - 1 - 1 - AGE_COLUMN
+      tag = queue_tag(item)
+      text_width = reason_width - QUEUE_TAG_COLUMN - 1
+      body = "#{fit("#{item["state"]}: #{item["title"]}", text_width).ljust(text_width)} #{tag.rjust(QUEUE_TAG_COLUMN)}"
+      owner = item["workspace"] || (item["project"] ? "@#{item["project"]}" : "")
+      text = "#{selected ? "> " : "  "}#{fit(owner, WORKSPACE_COLUMN).ljust(WORKSPACE_COLUMN)} #{body} " \
+        "#{age((item["reason"] || {})["since"], now).rjust(AGE_COLUMN)}"
+      selected ? style.inverse(text) : text
+    end
+
+    def queue_tag(item)
+      queue = item["queue"]
+      return "" unless queue.is_a?(Hash) && item["position"]
+      name = queue["workspace"] || (queue["project"] && "@#{queue["project"]}")
+      return "" unless name
+      position = "##{item["position"]}"
+      room = QUEUE_TAG_COLUMN - position.length
+      return fit(position, QUEUE_TAG_COLUMN) if room < 2
+      shown = TerminalText.escape(name)
+      shown = "#{shown[0, room - 1]}…" if shown.length > room
+      "#{shown}#{position}"
     end
 
     # Keeps the selected row and its heading first, so the selection is never folded away; the rest fill the
@@ -144,6 +217,7 @@ module Workspace
       entries.each_with_index do |(text, row, heading), index|
         if forced.include?(index)
           pending -= 1
+          skip_group = false if heading
           kept << text
           next
         end
@@ -171,7 +245,7 @@ module Workspace
       selected = situation["id"] == model.selected_id
       reason_width = width - 2 - WORKSPACE_COLUMN - 1 - 1 - AGE_COLUMN
       text = "#{selected ? "> " : "  "}#{fit(situation["workspace"], WORKSPACE_COLUMN).ljust(WORKSPACE_COLUMN)} " \
-        "#{fit(situation["reason"], reason_width).ljust(reason_width)} #{age(situation["last_seen"], now).rjust(AGE_COLUMN)}"
+        "#{fit(situation["reason"], reason_width).ljust(reason_width)} #{age(situation["key"].to_s.start_with?("ask:") ? situation["first_seen"] : situation["last_seen"], now).rjust(AGE_COLUMN)}"
       selected ? style.inverse(text) : text
     end
 
@@ -186,6 +260,8 @@ module Workspace
     end
 
     def detail_block(model, width, style)
+      work = model.selected_work
+      return work_detail(work, model, width, style) if work
       situation = model.selected
       return [""] * DETAIL_LINES unless situation
       keys = model.actions_for(situation)
@@ -194,6 +270,20 @@ module Workspace
         style.bold(fit("── #{situation["key"]} ", width).ljust(width, "─")),
         fit("Reason: #{situation["reason"]}", width),
         fit("Refs: #{refs_text(situation["refs"])}", width),
+        fit("Actions: #{actions}", width)
+      ]
+    end
+
+    def work_detail(item, model, width, style)
+      keys = model.actions_for(item)
+      labels = (item["kind"] == "queue") ? ACTION_LABELS.merge("u" => "release") : ACTION_LABELS
+      actions = keys.empty? ? "none" : keys.map { |k| "#{k} #{labels.fetch(k)}" }.join("  ")
+      run = item["run"]
+      run = run["id"] if run.is_a?(Hash)
+      [
+        style.bold(fit("── #{item["title"].to_s.empty? ? item["id"] : item["title"]} ", width).ljust(width, "─")),
+        fit("Reason: #{(item["reason"] || {})["text"]}", width),
+        fit("Run: #{run.to_s.empty? ? "none" : run}", width),
         fit("Actions: #{actions}", width)
       ]
     end

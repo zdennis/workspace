@@ -47,7 +47,7 @@ RSpec.describe Workspace::CockpitModel do
 
     it "accepts symbol keys, refs included" do
       sym = {id: "s_p", class: "need", key: "gate:wr_1:plan", workspace: "ws", refs: {run: "wr_1"}, state: "open", rev: 1}
-      model = described_class.new(cursor: "d1.3", situations: [sym])
+      model = described_class.new({cursor: "d1.3", situations: [sym]})
 
       expect(ids(model)).to eq(["s_p"])
       expect(model.actions_for(model.selected)).to eq(["a"])
@@ -297,6 +297,15 @@ RSpec.describe Workspace::CockpitModel do
       expect(actions("inbox-group:global:note:x", {"inbox" => ["i1"]}, workspace: nil, klass: "fyi")).to eq(%w[d])
     end
 
+    it "offers unpause, not resume, on a paused run" do
+      expect(actions("run-paused:wr_1", {"run" => "wr_1"}, klass: "stuck")).to eq(%w[u])
+      expect(actions("run-paused:wr_1", {"run" => "wr_1", "pane" => "%2"}, klass: "stuck")).to eq(%w[f p u])
+    end
+
+    it "offers no unpause on a stuck run" do
+      expect(actions("run-stuck:wr_1:pane_gone", {"run" => "wr_1"}, klass: "stuck")).not_to include("u")
+    end
+
     it "offers no resume on a stuck lock-wait" do
       expect(actions("lock-wait:repo:edit", {"run" => "wr_1"}, klass: "stuck")).to eq([])
     end
@@ -314,6 +323,191 @@ RSpec.describe Workspace::CockpitModel do
     it "offers nothing for no situation or an empty inbox list" do
       expect(model.actions_for(nil)).to eq([])
       expect(actions("inbox-group:ws:todo:x", {"inbox" => []})).to eq([])
+    end
+  end
+  describe "work rows" do
+    def item(id, state: "queued", kind: "queue", workspace: "ws", queue: nil, position: 1, pane: nil, queued_ahead: position - 1)
+      {"id" => id, "kind" => kind, "workspace" => workspace, "state" => state, "title" => id,
+       "queue" => queue || {"workspace" => workspace}, "position" => position, "queued_ahead" => queued_ahead, "tmux" => {"pane" => pane}}
+    end
+
+    def work_ids(model)
+      model.work_rows.map { |row| row["id"] }
+    end
+
+    it "lists running and queued items, running first, then by queue and position" do
+      model = described_class.new(nil, work: [
+        item("queue:b:2", position: 2, workspace: "b"),
+        item("queue:a:3", position: 3, workspace: "a"),
+        item("queue:a:1", position: 1, workspace: "a"),
+        item("run:r1", state: "running", kind: "run", workspace: "z", queue: {}),
+        item("queue:b:1", state: "running", position: 1, workspace: "b"),
+        item("goal:x", state: "dormant", kind: "goal"),
+        item("run:r2", state: "needs_you", kind: "run")
+      ])
+
+      expect(work_ids(model)).to eq(%w[queue:b:1 run:r1 queue:a:1 queue:a:3 queue:b:2])
+      expect(model.work_rows.first["row_id"]).to eq("work:queue:b:1")
+    end
+
+    it "keeps a needs_you queue item unless a queue-held situation shows it" do
+      shown = situation("queue-held:ws:i1", klass: "stuck")
+      model = described_class.new(document([shown]), work: [
+        item("queue:ws:i1", state: "needs_you"),
+        item("queue:@proj:i2", state: "needs_you", workspace: nil, queue: {"project" => "proj"})
+      ])
+
+      expect(work_ids(model)).to eq(["queue:@proj:i2"])
+    end
+
+    it "offers s on a queue-held situation, with the owner and id from its key" do
+      model = described_class.new
+      held = situation("queue-held:ws:i:1", klass: "stuck")
+
+      expect(model.actions_for(held)).to eq(["s"])
+      expect(described_class.held_item(held)).to include("id" => "queue:ws:i:1", "queue" => {"workspace" => "ws"})
+      expect(model.actions_for(situation("queue-held:", klass: "stuck"))).to eq([])
+      expect(described_class.held_item(situation("queue-held:ws:paused", klass: "stuck"))).to be_nil
+      expect(model.actions_for(situation("queue-held:ws:paused", klass: "stuck"))).not_to include("s")
+    end
+
+    it "moves the selection to the row now at the hidden work row's place when a queue-held situation hides it" do
+      model = described_class.new(document([situation("n")]), work: [item("queue:ws:1", state: "needs_you"), item("queue:ws:2", position: 2), item("queue:ws:3", position: 3)])
+      model.move(1)
+      expect(model.selected_id).to eq("work:queue:ws:1")
+
+      model.apply_line({"type" => "situation_opened", "cursor" => "d1.6", "situation" => situation("queue-held:ws:1", klass: "stuck")})
+
+      expect(work_ids(model)).to eq(%w[queue:ws:2 queue:ws:3])
+      expect(model.selected_id).to eq("s_n")
+    end
+
+    it "orders the selection stuck, need, work, then default, fyi, progress, done" do
+      model = described_class.new(document([
+        situation("d", klass: "done"), situation("df", klass: "default"), situation("n"), situation("s", klass: "stuck")
+      ]), work: [item("queue:ws:1")])
+
+      keys = model.selection_ids.map { |id| id.start_with?("work:") ? id : model.situation(id)["key"] }
+      expect(keys).to eq(["s", "n", "work:queue:ws:1", "df", "d"])
+    end
+
+    it "moves the selection across situations and work rows" do
+      model = described_class.new(document([situation("n"), situation("df", klass: "default")]), work: [item("queue:ws:1")])
+
+      expect(model.move(1)).to be_nil
+      expect(model.selected_id).to eq("work:queue:ws:1")
+      expect(model.selected_work["id"]).to eq("queue:ws:1")
+      expect(model.move(1)["key"]).to eq("df")
+      expect(model.selected_work).to be_nil
+      expect(model.move(1)["key"]).to eq("df")
+    end
+
+    it "keeps the selection on a work item that stays through replace_work" do
+      model = described_class.new(nil, work: [item("queue:ws:1"), item("queue:ws:2", position: 2)])
+      model.move(1)
+      model.replace_work([item("queue:ws:0", state: "running"), item("queue:ws:1"), item("queue:ws:2", position: 2)])
+
+      expect(model.selected_work["id"]).to eq("queue:ws:2")
+    end
+
+    it "moves the selection to the row now at its place when the item goes" do
+      model = described_class.new(nil, work: [item("queue:ws:1"), item("queue:ws:2", position: 2), item("queue:ws:3", position: 3)])
+      model.move(1)
+      model.replace_work([item("queue:ws:1"), item("queue:ws:3", position: 3)])
+
+      expect(model.selected_id).to eq("work:queue:ws:3")
+      model.replace_work([item("queue:ws:1")])
+      expect(model.selected_id).to eq("work:queue:ws:1")
+      model.replace_work([])
+      expect(model.selected_id).to be_nil
+      expect(model).to be_empty
+    end
+
+    it "falls back to a situation when the selected item goes" do
+      model = described_class.new(document([situation("n")]), work: [item("queue:ws:1")])
+      model.move(1)
+      model.replace_work([])
+
+      expect(model.selected["key"]).to eq("n")
+    end
+
+    it "gives work rows no counts and leaves situation rows unchanged" do
+      model = described_class.new(document([situation("n")]), work: [item("queue:ws:1")])
+
+      expect(model.counts["need"]).to eq(1)
+      expect(model.rows.map { |s| s["key"] }).to eq(["n"])
+    end
+
+    it "offers focus and peek on a work row with a pane and a workspace only" do
+      model = described_class.new(nil, work: [item("run:r", state: "running", kind: "run", pane: "%3"), item("queue:ws:1")])
+
+      expect(model.work_rows.map { |row| model.actions_for(row) }).to eq([%w[f p], %w[h]])
+      expect(model.actions_for(nil)).to eq([])
+    end
+
+    describe "item keys" do
+      def keys_of(**given)
+        extra = given.delete(:extra) || {}
+        row = item("queue:ws:7", **given).merge(extra)
+        described_class.new(nil, work: [row]).work_rows.first.then { |r| described_class.new.actions_for(r) }
+      end
+
+      def run_item(code: "working", state: "running")
+        item("run:r1", state: state, kind: "run", queue: {}).merge("run" => {"id" => "wr_1"}, "reason" => {"code" => code})
+      end
+
+      def keys_of_row(row)
+        model = described_class.new(nil, work: [row])
+        model.actions_for(model.work_rows.first)
+      end
+
+      it "offers hold on a queued item and move to top once a queued item sits ahead of it" do
+        expect(keys_of(position: 1)).to eq(%w[h])
+        expect(keys_of(position: 2)).to eq(%w[h t])
+      end
+
+      it "offers no move to top to a queued item behind only an active one" do
+        active = item("queue:ws:1", state: "running", position: 1)
+        queued = item("queue:ws:2", position: 2, queued_ahead: 0)
+        model = described_class.new(nil, work: [active, queued])
+
+        expect(model.actions_for(model.work_row("work:queue:ws:2"))).to eq(%w[h])
+      end
+
+      it "offers move to top on the second of two queued items only" do
+        first = item("queue:ws:1", position: 1, queued_ahead: 0)
+        second = item("queue:ws:2", position: 2, queued_ahead: 1)
+        model = described_class.new(nil, work: [first, second])
+
+        expect([first, second].map { |r| model.actions_for(model.work_row("work:#{r["id"]}")) }).to eq([%w[h], %w[h t]])
+      end
+
+      it "offers release on an item on hold, by reason code or flag" do
+        expect(keys_of(position: 3, extra: {"reason" => {"code" => "on_hold"}})).to eq(%w[u t])
+        expect(keys_of(position: 1, extra: {"on_hold" => {"at" => "x"}})).to eq(%w[u])
+      end
+
+      it "offers skip on a queue item held for a person, in a project queue too" do
+        row = item("queue:@app:9", state: "needs_you", workspace: nil, queue: {"project" => "app"})
+
+        expect(keys_of_row(row)).to eq(%w[s])
+      end
+
+      it "offers pause on a running run" do
+        expect(keys_of_row(run_item)).to eq(%w[P])
+      end
+
+      it "offers nothing to a queue item with no queue owner or a running one with no run" do
+        expect(keys_of(position: 2, queue: {})).to eq([])
+        expect(keys_of_row(item("run:r", state: "running", kind: "run"))).to eq([])
+      end
+
+      it "finds a work row by its row id" do
+        model = described_class.new(nil, work: [item("queue:ws:1")])
+
+        expect(model.work_row("work:queue:ws:1")["id"]).to eq("queue:ws:1")
+        expect(model.work_row("work:nope")).to be_nil
+      end
     end
   end
 end

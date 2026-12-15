@@ -147,6 +147,61 @@ RSpec.describe Workspace::WorkItems do
     end
   end
 
+  describe "queue and position" do
+    def queued_item(id, state = "queued")
+      {"id" => id, "kind" => "workflow", "spec" => {"workflow" => "rpiv", "ref" => id}, "state" => state, "reason" => nil,
+       "added_at" => "2026-12-06T08:00:00Z", "started_at" => nil, "result" => {"run_id" => nil}}
+    end
+
+    it "gives a workspace's queue item its queue, 1-based position (the current item counted) and the revision" do
+      items = build(queue_items: [queued_item("a1", "active"), queued_item("b2")], queue_revision: 7)
+      expect(items.map { |i| i.values_at("id", "position") }).to eq([["queue:alpha:a1", 1], ["queue:alpha:b2", 2]])
+      expect(items.last).to include("queue" => {"workspace" => "alpha"}, "queue_revision" => 7)
+    end
+
+    it "counts the queued items ahead of each queue item, not the active ones" do
+      items = build(queue_items: [queued_item("a1", "active"), queued_item("b2"), queued_item("c3")])
+      expect(items.map { |i| i["queued_ahead"] }).to eq([0, 0, 1])
+      project = builder.project_items(project: "proj", queue_items: [queued_item("a1", "held"), queued_item("b2"), queued_item("c3")])
+      expect(project.map { |i| i["queued_ahead"] }).to eq([0, 0, 1])
+    end
+
+    it "keeps a position after an item left out because its run is listed" do
+      active = queued_item("a1", "active").merge("result" => {"run_id" => "wr_1"})
+      items = build(runs: [run("wr_1")], queue_items: [active, queued_item("b2")])
+      expect(items.select { |i| i["kind"] == "queue" }.map { |i| i["position"] }).to eq([2])
+    end
+
+    it "gives a project queue item a project id, no workspace, --project actions and its position" do
+      items = builder.project_items(project: "proj", queue_items: [queued_item("a1"), queued_item("b2")], queue_revision: 3)
+      second = items.last
+      expect(second).to include("id" => "queue:@proj:b2", "kind" => "queue", "project" => "proj", "workspace" => nil, "position" => 2,
+        "queue" => {"project" => "proj"}, "queue_revision" => 3)
+      expect(second["actions"].map { |a| a["argv"] }).to eq([%w[workspace work-queue rm b2 --project proj], %w[workspace work-queue hold b2 --project proj]])
+    end
+
+    it "gives a starting project item a --project status action and a held one skip and cancel" do
+      starting = queued_item("a1", "starting").merge("result" => {"run_id" => "wr_9"})
+      held = queued_item("b2", "held").merge("reason" => "gate", "result" => {"run_id" => "wr_8"})
+      items = builder.project_items(project: "proj", queue_items: [starting, held])
+      argvs = items.map { |i| i["actions"].map { |a| a["argv"] } }
+      expect(argvs[0]).to eq([%w[workspace work-queue status --project proj]])
+      expect(argvs[1]).to include(%w[workspace work-queue skip b2 --project proj], %w[workspace work-queue cancel b2 --project proj])
+    end
+
+    it "keeps a held project item whose run is listed" do
+      held = queued_item("b2", "held").merge("reason" => "gate", "result" => {"run_id" => "wr_8"})
+      items = builder.project_items(project: "proj", queue_items: [held], listed_runs: ["wr_8"])
+      expect(items.map { |i| i["id"] }).to eq(["queue:@proj:b2"])
+      expect(items.first["state"]).to eq("needs_you")
+    end
+
+    it "leaves out a project item whose run is already listed" do
+      active = queued_item("a1", "active").merge("result" => {"run_id" => "wr_1"})
+      expect(builder.project_items(project: "proj", queue_items: [active], listed_runs: ["wr_1"])).to eq([])
+    end
+  end
+
   describe "a queued item on hold" do
     it "keeps the state queued, with the reason code on_hold, its text and release as the first action" do
       held = {"id" => "aa11", "state" => "queued", "kind" => "workflow", "spec" => {"workflow" => "rpiv"}, "added_at" => "2026-12-06T10:00:00Z", "on_hold" => {"at" => "2026-12-06T11:00:00Z"}}
