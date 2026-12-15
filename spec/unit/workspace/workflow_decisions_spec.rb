@@ -77,7 +77,7 @@ RSpec.describe Workspace::WorkflowDecisions do
           attempt_record: attempt_record, gate_note: gate_note, panes: panes, guard: guard, protected: protector, clock: -> { now }).approve("wr_1", actor: "person")
 
         sha = Digest::SHA256.hexdigest("edited at the gate\n")
-        expect(approved.to_h["protected"]).to eq("plan" => {"files" => {"plan.md" => sha}, "committed" => {}})
+        expect(approved.to_h["protected"]).to eq("plan" => {"files" => {"plan.md" => sha}, "committed" => {}, "attempt" => 1})
         expect(change.events).to eq([["wr_1", "gate_approved", {"step" => "plan"}],
           ["wr_1", "protected_recorded", {"step" => "plan", "attempt" => 1, "files" => [{"path" => "plan.md", "sha256" => sha, "kind" => "artifact"}]}]])
         expect(progress.calls).to eq([[:advance, "plan"]])

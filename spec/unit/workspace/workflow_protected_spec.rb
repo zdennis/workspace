@@ -322,6 +322,36 @@ RSpec.describe Workspace::WorkflowProtected do
       expect(changed(except: "tests_first")).to eq([])
     end
 
+    context "when the owner step runs again after the pass its entry records" do
+      def reopened(owner_attempts)
+        stored["goals"]["attempt"] = 1
+        run("protected" => stored, "steps" => {"goals" => {"state" => "failed", "attempts" => owner_attempts}})
+      end
+
+      it "does not check the owner's files while it has a later attempt and has not passed again" do
+        write(@artifacts, "acceptance.md", "rewritten\n")
+        steps = [attempt(1, before: a, after: a), attempt(2, before: a, after: a, outcome: "failed")]
+
+        expect(protected.changed(reopened(steps), except_step: "implement")).to eq([])
+      end
+
+      it "still checks the owner's files when it has no attempt after the recorded one" do
+        write(@artifacts, "acceptance.md", "rewritten\n")
+
+        expect(protected.changed(reopened([attempt(1, before: a, after: a)]), except_step: "implement"))
+          .to eq([{"path" => "acceptance.md", "step" => "goals", "kind" => "artifact"}])
+      end
+
+      it "still checks an entry with no recorded attempt, as an older run file has" do
+        write(@artifacts, "acceptance.md", "rewritten\n")
+        steps = [attempt(1, before: a, after: a), attempt(2, before: a, after: a, outcome: "failed")]
+        legacy = run("protected" => stored, "steps" => {"goals" => {"attempts" => steps}})
+
+        expect(protected.changed(legacy, except_step: "implement"))
+          .to eq([{"path" => "acceptance.md", "step" => "goals", "kind" => "artifact"}])
+      end
+    end
+
     it "sorts by path and caps the list at WorkflowGuard::MAX_PATHS, unless limit is nil" do
       many = (1..25).to_h { |i| [format("f%02d.md", i), sha] }
       big = {"bulk" => {"files" => many, "committed" => {}}}
@@ -332,6 +362,18 @@ RSpec.describe Workspace::WorkflowProtected do
       expect(found.size).to eq(Workspace::WorkflowGuard::MAX_PATHS)
       expect(found.first["path"]).to eq("f01.md")
       expect(all.size).to eq(25)
+    end
+  end
+
+  describe ".record" do
+    it "stores the owner's pass attempt with the hashes, and leaves the unprotected rows out" do
+      stored = run
+      found = {"files" => {"acceptance.md" => sha}, "committed" => {}, "unprotected" => [{"kind" => "committed", "reason" => "range_unread"}]}
+
+      data = described_class.record(stored, "goals", found, attempt: 3)
+
+      expect(stored["protected"]["goals"]).to eq("files" => {"acceptance.md" => sha}, "committed" => {}, "attempt" => 3)
+      expect(data["files"]).to eq([{"path" => "acceptance.md", "sha256" => sha, "kind" => "artifact"}])
     end
   end
 

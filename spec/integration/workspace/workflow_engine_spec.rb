@@ -5064,6 +5064,43 @@ steps:
       expect(run["steps"]["build"]["attempts"].map { |attempt| attempt["outcome"] }).to eq(%w[failed passed])
       expect(history_lines.count { |line| line["type"] == "protected_recorded" }).to eq(2)
     end
+
+    it "does not blame the step before the owner when the owner ran again, rewrote its file and failed" do
+      [0, 1, 1].each { |code| check_results << {exit_code: code, timed_out: false} }
+      start(definition(<<~YAML), inputs: {})
+        steps:
+          research:
+            prompt: Research it.
+            produces: [research.md]
+          goals:
+            prompt: Write the acceptance criteria.
+            produces: [acceptance.md]
+            protect: [acceptance.md]
+            status: bin/check
+          build:
+            prompt: Build it.
+            produces: [build.md]
+            status: bin/check
+            on_fail: {goto: goals, max: 1}
+      YAML
+      write_artifact("research.md", "found\n")
+      engine.turn_ended("wr_1", actor: "agent", pane: "%5")
+      write_artifact("acceptance.md", "first\n")
+      engine.turn_ended("wr_1", actor: "agent", pane: "%5")
+      write_artifact("build.md", "built\n")
+      engine.turn_ended("wr_1", actor: "agent", pane: "%5")
+      now[0] += 60
+      write_artifact("acceptance.md", "rewritten\n")
+      engine.turn_ended("wr_1", actor: "agent", pane: "%5")
+      expect(stored_run(store, "wr_1")).to include("current" => "research")
+
+      now[0] += 60
+      write_artifact("research.md", "found more\n")
+      run = engine.turn_ended("wr_1", actor: "agent", pane: "%5")
+
+      expect(run).to include("state" => "running", "current" => "goals")
+      expect(run["steps"]["research"]["attempts"].map { |attempt| attempt["outcome"] }).to eq(%w[passed passed])
+    end
   end
 
   describe "#resume" do

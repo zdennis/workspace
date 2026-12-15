@@ -185,7 +185,7 @@ RSpec.describe Workspace::WorkflowProgress do
     it "stores the entry without its unprotected rows and records protected_recorded before step_passed" do
       run = progress.pass_step(run_hash(definition_steps: steps("protect" => protect)), ctx: ctx)
 
-      expect(run.protected).to eq("plan" => {"files" => {"plan.md" => "aa"}, "committed" => {"t_spec.rb" => "bb"}})
+      expect(run.protected).to eq("plan" => {"files" => {"plan.md" => "aa"}, "committed" => {"t_spec.rb" => "bb"}, "attempt" => 1})
       expect(change.events.map { |event| event[1] }).to eq(%w[protected_recorded step_passed])
       expect(change.events.first.last).to eq("step" => "plan", "attempt" => 1,
         "files" => [{"path" => "plan.md", "sha256" => "aa", "kind" => "artifact"}, {"path" => "t_spec.rb", "sha256" => "bb", "kind" => "committed"}],
@@ -198,7 +198,7 @@ RSpec.describe Workspace::WorkflowProgress do
 
       run = progress.pass_step(given, ctx: ctx)
 
-      expect(run.protected["plan"]).to eq(first.except("unprotected"))
+      expect(run.protected["plan"]).to eq(first.except("unprotected").merge("attempt" => 1))
       expect(run.protected["other"]).to eq("files" => {"o.md" => "oo"}, "committed" => {})
     end
 

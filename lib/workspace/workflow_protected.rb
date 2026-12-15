@@ -31,8 +31,9 @@ module Workspace
       @max_hash_bytes = max_hash_bytes
     end
 
-    # Stores +found+ (an {#entry}) as `run["protected"][step]`, its "unprotected" rows left out, and answers the data of
-    # the `protected_recorded` event: each stored path's sha256 and kind, and "unprotected" when there were any.
+    # Stores +found+ (an {#entry}) as `run["protected"][step]`, its "unprotected" rows left out and +attempt+ added as
+    # "attempt", and answers the data of the `protected_recorded` event: each stored path's sha256 and kind, and
+    # "unprotected" when there were any.
     #
     # @param run [Hash{String=>Object}] the run being changed; its `"protected"` is set in place
     # @param step [String] the owner step
@@ -43,7 +44,7 @@ module Workspace
       unprotected = found["unprotected"]
       stored = found.except("unprotected")
       run["protected"] = {} unless run["protected"].is_a?(Hash)
-      run["protected"][step] = stored
+      run["protected"][step] = stored.merge("attempt" => attempt)
       files = stored.flat_map { |key, hashes| hashes.map { |path, sha| {"path" => path, "sha256" => sha, "kind" => KINDS.fetch(key).first} } }
       {"step" => step, "attempt" => attempt, "files" => files}.merge(unprotected ? {"unprotected" => unprotected} : {})
     end
@@ -98,6 +99,10 @@ module Workspace
     # The protected files whose content no longer matches the hash stored for them in `run["protected"]`
     # (`{owner_step => entry}`), a file that is gone, a link or past the size cap included.
     #
+    # An owner step that is running again (it has an attempt after the one its entry's "attempt" names and has not
+    # passed since) is not checked against its old hashes: it may rewrite its own files, and its next pass replaces the
+    # entry. An entry with no "attempt" (a run file from before it was stored) is always checked.
+    #
     # @param run [WorkflowRun, Hash{String=>Object}]
     # @param except_step [String, nil] the step whose own entry is not checked (the step being judged)
     # @param limit [Integer, nil] at most this many are returned; nil returns all
@@ -107,7 +112,7 @@ module Workspace
       stored = run.to_h["protected"]
       return [] unless stored.is_a?(Hash)
       found = stored.flat_map do |step, entry|
-        next [] if step == except_step || !entry.is_a?(Hash)
+        next [] if step == except_step || !entry.is_a?(Hash) || reopened?(run, step, entry)
         KINDS.flat_map do |key, (kind, root_reader)|
           next [] unless entry[key].is_a?(Hash)
           root = run.public_send(root_reader)
@@ -141,6 +146,12 @@ module Workspace
     end
 
     private
+
+    def reopened?(run, step, entry)
+      passed_at = entry["attempt"]
+      return false unless passed_at.is_a?(Integer)
+      Array(run.step(step)&.attempts).any? { |attempt| attempt.n.is_a?(Integer) && attempt.n > passed_at }
+    end
 
     def committed_globs(run, entries, unprotected)
       entries.flat_map do |entry|
