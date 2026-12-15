@@ -10,7 +10,9 @@ module Workspace
   # While the workspace has a going run, its tick also starts
   # `workspace workflow sweep --name WORKSPACE` the same way, at most once
   # every {SWEEP_INTERVAL} seconds, so stalled and timed-out steps are
-  # recovered without the opt-in launchd sweep. A going run whose budget has `action: interrupt` and whose step is
+  # recovered without the opt-in launchd sweep. With no going run it starts that sweep only when a run of the workspace
+  # that ended within {WorkflowOwed::OWED_MAX_AGE} still owes a follow-up (an alert a crash lost), reading the archive at
+  # most once every {SWEEP_INTERVAL} seconds. A going run whose budget has `action: interrupt` and whose step is
   # running also gets `workflow sweep --budget-only` at most every {BUDGET_SWEEP_INTERVAL} seconds, so a runaway step is
   # pressed within about a minute; it is left out on a tick that starts the full sweep, which covers it.
   #
@@ -152,23 +154,33 @@ module Workspace
       []
     end
 
+    # With no going run the sweep starts only for ended runs that owe something; the throttle is checked before the
+    # archive is read, and a tick that finds nothing owed still counts, so the archive is read once per interval.
+    #
     # @return [Boolean] whether a full sweep was started on this tick
     def sweep(workspace, runs, now, hook_log)
-      return false if runs.empty?
       due = @lock.synchronize do
         last = @last_sweep[workspace]
         # Recorded before the spawn, so a spawn that raises is not retried on every tick.
         (@last_sweep[workspace] = now) unless last && now - last < SWEEP_INTERVAL
       end
       return false unless due
-      record(hook_log, "workflow_sweep_started", nil, "run_ids" => runs.map(&:id))
+      swept = runs.empty? ? owing_ended(workspace, now) : runs
+      return false if swept.empty?
+      ids = swept.map(&:id)
+      record(hook_log, "workflow_sweep_started", nil, "run_ids" => ids)
       started = @clock.call
       thread = @spawner.call([RbConfig.ruby, @executable, "workflow", "sweep", "--name", workspace], @log_path.call(workspace))
-      record_exit(thread, hook_log, started, {"kind" => "sweep", "run_ids" => runs.map(&:id)})
+      record_exit(thread, hook_log, started, {"kind" => "sweep", "run_ids" => ids})
       true
     rescue => e
       @logger.debug { "workflow: could not start the sweep for #{workspace} (#{e.class}: #{e.message})" }
       true
+    end
+
+    # The workspace's runs that ended within {WorkflowOwed::OWED_MAX_AGE} and still hold an owed entry.
+    def owing_ended(workspace, now)
+      @store.finished_since(now - WorkflowOwed::OWED_MAX_AGE).select { |run| run.workspace == workspace && run.owed.any? }
     end
 
     # Starts `workflow sweep --budget-only` when this workspace's budget throttle has run out and a going run has a

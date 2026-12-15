@@ -1,7 +1,7 @@
 require "spec_helper"
 
 RSpec.describe Workspace::WorkflowNudger, "heartbeat" do
-  let(:store) { instance_double(Workspace::WorkflowRunStore, going: []) }
+  let(:store) { instance_double(Workspace::WorkflowRunStore, going: [], finished_since: []) }
   let(:panes) { instance_double(Workspace::WorkflowPanes) }
   let(:downtime) { double("downtime", beat: nil, spans: []) }
   let(:spawned) { [] }
