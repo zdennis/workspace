@@ -123,7 +123,7 @@ In text mode, it names each workspace before checking its socket and process, th
 
 ## log
 
-Prints the last lines of the daemon log, `~/.local/workspace/run/workspace-<name>.log` (the path is computed by workspace, including the truncation applied to long names, so use `path` rather than rebuilding it). Only a daemon started in the background (`agentd --ensure`, `daemon restart`, `launch`) writes this file; one run in a terminal writes to that terminal. The log rotates at 10 MB to `workspace-<name>.log.1` (see [Log size](README.agentd.md#replacing-an-old-agent)); `log` reads only the current file. Only the last megabyte is read, and invalid UTF-8 is replaced with `?`.
+Prints the last lines of the daemon log, `~/.local/workspace/run/workspace-<name>.log` (the path is computed by workspace, including the truncation applied to long names, so use `path` rather than rebuilding it). Only a daemon started in the background (`agentd --ensure`, `daemon restart`, `launch`) writes this file; one run in a terminal writes to that terminal. The log rotates at 10 MB to `workspace-<name>.log.1` (see [Log size](README.agentd.md#log-size)); `log` reads only the current file. Only the last megabyte is read, and invalid UTF-8 is replaced with `?`.
 
 ```json
 {"schema_version":1,"ok":true,"workspace":"api","path":"/Users/me/.local/workspace/run/workspace-api.log",
