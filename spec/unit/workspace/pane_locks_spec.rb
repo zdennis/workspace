@@ -19,6 +19,14 @@ RSpec.describe Workspace::PaneLocks do
     expect(found.uniq(&:object_id).size).to eq(1)
   end
 
+  it "says whether any pane's lock is held" do
+    expect(locks.any_locked?).to be(false)
+    lock = locks.for("%1")
+    locks.for("%2")
+    lock.synchronize { expect(Thread.new { locks.any_locked? }.value).to be(true) }
+    expect(locks.any_locked?).to be(false)
+  end
+
   it "does not share locks between instances" do
     expect(locks.for("%1")).not_to equal(described_class.new.for("%1"))
   end

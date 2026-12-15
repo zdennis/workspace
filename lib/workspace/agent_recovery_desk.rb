@@ -127,6 +127,11 @@ module Workspace
       @store.holding?(pane_id)
     end
 
+    # @return [Boolean] whether any pane's queued prompts must wait for a recovery
+    def any_holding?
+      @store.any_holding?
+    end
+
     # Reads the pane as it is now and answers what may happen to the entry. It
     # costs no attempt, and it changes nothing but a missing pid or missing flags.
     #

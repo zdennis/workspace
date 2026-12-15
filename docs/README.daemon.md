@@ -69,11 +69,11 @@ The table's columns may change between versions; scripts should read `list --jso
 
 ```json
 {"schema_version":1,"ok":true,"daemons":[{"workspace":"api","pid":4242,"started_at":"2026-09-24T09:12:03Z","version":"0.37.1","answering":true,
- "socket":"/Users/me/.local/workspace/run/workspace-api.sock","log":"/Users/me/.local/workspace/run/workspace-api.log","wc_socket":null}],
+ "socket":"/Users/me/.local/workspace/run/workspace-api.sock","log":"/Users/me/.local/workspace/run/workspace-api.log","wc_socket":null,"installed_version":"0.37.1","stale":false}],
  "warnings":[]}
 ```
 
-`pid` and `started_at` (UTC, from the process table) are `null` when they can't be read: more than one process has the socket open, `lsof` doesn't answer within 2 seconds, or the process table can't be read. `answering` is `false` for a hung daemon. `wc_socket` is the `--wc-socket` the daemon was started with, read from its command line; `null` when it has none or the path can't be read back. `version` is the workspace version the daemon is running, which it reports when asked over its socket; it differs from `workspace --version` when the daemon was started before an upgrade. It is `null` (`-` in the table) for a hung daemon, one that doesn't answer within 2 seconds, or one started before daemons reported their version: compare `started_at` with when you installed.
+`pid` and `started_at` (UTC, from the process table) are `null` when they can't be read: more than one process has the socket open, `lsof` doesn't answer within 2 seconds, or the process table can't be read. `answering` is `false` for a hung daemon. `wc_socket` is the `--wc-socket` the daemon was started with, read from its command line; `null` when it has none or the path can't be read back. `version` is the workspace version the daemon is running, which it reports when asked over its socket; it differs from `workspace --version` when the daemon was started before an upgrade. It is `null` (`-` in the table) for a hung daemon, one that doesn't answer within 2 seconds, or one started before daemons reported their version: compare `started_at` with when you installed. `installed_version` is the version the stable install holds now, read from its `version.rb` (`null` when unreadable). `stale` is `true` when the daemon answers, `installed_version` is known and they differ (a daemon too old to report a version counts as differing), and `false` otherwise. In the table, a stale daemon's VERSION reads like `0.229.0 (installed 0.255.0)`.
 
 ## status
 
@@ -115,7 +115,7 @@ Once the old daemon has stopped, its command line is gone. So when a restart fai
 
 ### restart --all
 
-Restarts every daemon `list` finds, one after another, each the way a single `restart` does: stopped with `SIGTERM` only after its command line is confirmed to be an `agentd`, waited for (up to 5 seconds) until it lets go of its socket, then started again by the currently installed `workspace` with the same work-coordinator socket. Run it after installing a new version, so every daemon runs the new code. One workspace failing doesn't stop the rest (an error raised for one, such as the process table being unreadable, is its row too, with the error's code as `reason`, or `restart_failed` when it has none): each gets its own row, with the failure `reason` and `message` as for a single restart. The exit status is 1 if any row failed (with `--json`, 3 when only some did and 1 when all did, as for other actions). With none running it says so and exits 0. `restart --all` takes no workspace and no `--wc-socket`; each daemon keeps its own.
+Restarts every daemon `list` finds, one after another, each the way a single `restart` does: stopped with `SIGTERM` only after its command line is confirmed to be an `agentd`, waited for (up to 5 seconds) until it lets go of its socket, then started again by the currently installed `workspace` with the same work-coordinator socket. Run it after installing a new version, so every daemon runs the new code. Unlike `launch`, `start` and `agentd --ensure`, which replace an idle daemon of another version on their own (see [Replacing an old agent](README.agentd.md#replacing-an-old-agent)), it restarts busy daemons too. One workspace failing doesn't stop the rest (an error raised for one, such as the process table being unreadable, is its row too, with the error's code as `reason`, or `restart_failed` when it has none): each gets its own row, with the failure `reason` and `message` as for a single restart. The exit status is 1 if any row failed (with `--json`, 3 when only some did and 1 when all did, as for other actions). With none running it says so and exits 0. `restart --all` takes no workspace and no `--wc-socket`; each daemon keeps its own.
 
 With `--json` it prints the same action document with one row per workspace; `status` is `partial` when some rows failed.
 
@@ -123,7 +123,7 @@ In text mode, it names each workspace before checking its socket and process, th
 
 ## log
 
-Prints the last lines of the daemon log, `~/.local/workspace/run/workspace-<name>.log` (the path is computed by workspace, including the truncation applied to long names, so use `path` rather than rebuilding it). Only a daemon started in the background (`agentd --ensure`, `daemon restart`, `launch`) writes this file; one run in a terminal writes to that terminal. Only the last megabyte is read, and invalid UTF-8 is replaced with `?`.
+Prints the last lines of the daemon log, `~/.local/workspace/run/workspace-<name>.log` (the path is computed by workspace, including the truncation applied to long names, so use `path` rather than rebuilding it). Only a daemon started in the background (`agentd --ensure`, `daemon restart`, `launch`) writes this file; one run in a terminal writes to that terminal. The log rotates at 10 MB to `workspace-<name>.log.1` (see [Log size](README.agentd.md#log-size)); `log` reads only the current file. Only the last megabyte is read, and invalid UTF-8 is replaced with `?`.
 
 ```json
 {"schema_version":1,"ok":true,"workspace":"api","path":"/Users/me/.local/workspace/run/workspace-api.log",

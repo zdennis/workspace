@@ -325,13 +325,13 @@ module Workspace
           opts.on("--name NAME", "Workspace name (defaults to the detected project or PROJECT)") { |v| name = v }
           opts.on("--wc-socket PATH", "Path to the work-coordinator socket") { |v| wc_socket = v }
           opts.on("-f", "--force", "Kill any running agent for this workspace before starting") { force = true }
-          opts.on("--ensure", "Start the agent in the background unless one is already running (safe to repeat)") { ensure_running = true }
+          opts.on("--ensure", "Start the agent in the background unless one is running; replace an idle one of another version (safe to repeat)") { ensure_running = true }
           opts.separator ""
           opts.separator "Examples:"
           opts.separator "  workspace agentd    # run for the project detected from the current directory"
           opts.separator "  workspace agentd scooter --wc-socket /tmp/wc-dev.sock    # named project, non-default coordinator"
           opts.separator "  workspace agentd --force    # replace the agent already running for this workspace"
-          opts.separator "  workspace agentd --ensure   # make sure one is running; exits 0 if it already was"
+          opts.separator "  workspace agentd --ensure   # make sure one is running; exits 0 if it already was, restarting an idle old one"
           opts.separator "  workspace agentd restart    # stop the running agent and start a new one in the background"
         end
         parser.parse!(args)
@@ -343,7 +343,7 @@ module Workspace
         @names.require_known_workspace!(name)
 
         if ensure_running
-          raise UsageError, "--ensure and --force can't be combined: --ensure never replaces a running agent.\n\n#{parser.help}" if force
+          raise UsageError, "--ensure and --force can't be combined: --ensure replaces a running agent only when it runs another version than the install and is idle.\n\n#{parser.help}" if force
           return ensure_agent(name, wc_socket, invocation)
         end
 
@@ -403,9 +403,10 @@ module Workspace
       def ensure_agent(name, wc_socket, invocation)
         raise Error, "workspace agentd --ensure is not available in this build" unless @ensure_agent_command
 
-        result = @ensure_agent_command.call(name: name, wc_socket: wc_socket)
+        result = @ensure_agent_command.call(name: name, wc_socket: wc_socket, replace_stale: true)
         case result.status
-        when :running then invocation.output.puts "agentd for #{name} is already running"
+        when :running then invocation.output.puts(result.notice(name) || "agentd for #{name} is already running")
+        when :replaced then invocation.output.puts result.notice(name)
         when :started then invocation.output.puts "Started agentd for #{name}"
         when :invalid_config then invocation.exit_handler.exit(1)
         else

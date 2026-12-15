@@ -323,3 +323,52 @@ RSpec.describe Workspace::AgentDaemonStopper, ".served_name" do
     expect(described_class.served_name("vim notes")).to be_nil
   end
 end
+
+RSpec.describe Workspace::AgentDaemonStopper, "#wc_socket_of" do
+  let(:stopper) { described_class.new(config: instance_double(Workspace::Config)) }
+  let(:base) { %w[ruby /opt/bin/workspace agentd --name api] }
+
+  def read(line, name = "api")
+    stopper.wc_socket_of(line.split, name)
+  end
+
+  it "is nil when the daemon named no socket" do
+    expect(read("ruby /opt/bin/workspace agentd --name api")).to be_nil
+  end
+
+  it "reads the path after the flag, in the --wc-socket=PATH form, and before another flag" do
+    expect(read("ruby /opt/bin/workspace agentd --wc-socket /tmp/wc-dev.sock --name api")).to eq("/tmp/wc-dev.sock")
+    expect(read("ruby /opt/bin/workspace agentd --wc-socket=/tmp/wc-dev.sock --name api")).to eq("/tmp/wc-dev.sock")
+    expect(read("ruby /opt/bin/workspace agentd --wc-socket /tmp/wc-dev.sock --force --name api")).to eq("/tmp/wc-dev.sock")
+  end
+
+  it "does not take a positional workspace name after the path for part of it" do
+    expect(read("ruby /opt/bin/workspace agentd --wc-socket /tmp/wc-dev.sock api")).to eq("/tmp/wc-dev.sock")
+  end
+
+  it "reads the flag in the abbreviations the daemon's own parser takes" do
+    ["--wc /tmp/wc-dev.sock", "--wc-sock=/tmp/wc-dev.sock", "--w /tmp/wc-dev.sock"].each do |flag|
+      expect(read("ruby /opt/bin/workspace agentd --name api #{flag}")).to eq("/tmp/wc-dev.sock"), flag
+    end
+  end
+
+  it "reads the last --wc-socket when the flag was given twice" do
+    expect(read("ruby /opt/bin/workspace agentd --name api --wc-socket /tmp/first.sock --wc-socket /tmp/last.sock")).to eq("/tmp/last.sock")
+  end
+
+  it "is :unknown for a path with a space, a relative path, or no value" do
+    expect(read("ruby /opt/bin/workspace agentd --name api --wc-socket /tmp/my sockets/wc.sock")).to eq(:unknown)
+    expect(read("ruby /opt/bin/workspace agentd --name api --wc-socket wc.sock")).to eq(:unknown)
+    expect(read("ruby /opt/bin/workspace agentd --name api --wc-socket")).to eq(:unknown)
+  end
+
+  # ps joins argv with spaces, so these can't be told from the shapes they look like.
+  it "misreads a path with a space whose tail looks like the workspace name or a flag" do
+    expect(read("ruby /opt/bin/workspace agentd api --wc-socket /tmp/wc api")).to eq("/tmp/wc")
+    expect(read("ruby /opt/bin/workspace agentd --name api --wc-socket /a -b/wc.sock")).to eq("/a")
+  end
+
+  it "keeps a trailing word that equals the name as part of the path when --name gave the name" do
+    expect(read("ruby /opt/bin/workspace agentd --name api --wc-socket /tmp/wc api")).to eq(:unknown)
+  end
+end

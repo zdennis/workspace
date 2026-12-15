@@ -23,7 +23,7 @@ module Workspace
       # @param tmux [Workspace::Tmux] names the workspace's session and lists its panes for a handoff watch
       # @param pipeline_config [Workspace::PipelineConfig] per-project pipeline configuration, checked at startup
       # @param parts [#call] given +workspace:+, +session_name:+, +delivery_lock:+, +registry:+, +recovering:+ and
-      #   +pipeline_desk:+ (or +pipeline_only: true+), builds the {Workspace::AgentdParts} of the workspace served,
+      #   +pipeline_desk:+ and +busy_reasons:+ (a lambda over {#busy_reasons}) (or +pipeline_only: true+), builds the {Workspace::AgentdParts} of the workspace served,
       #   none of them started ({Workspace.build_agentd_parts} returns it)
       # @param socket_server [Workspace::AgentdSocketServer] claims, binds, serves and watches the daemon's socket
       # @param router_for [#call] given the workspace served (nil before one is) and the handlers by message type,
@@ -60,6 +60,9 @@ module Workspace
         # seconds to check, so it keeps a work item from moving between
         # deciding where text goes and typing it.
         @delivery_lock = Mutex.new
+        # Worker threads answering a message, so a version reply can say the daemon is busy.
+        @workers_in_flight = 0
+        @workers_lock = Mutex.new
         @logger = logger
         @output = output
         @error_output = error_output
@@ -111,7 +114,7 @@ module Workspace
         @socket_server.install_signal_handlers(on_signal: -> { begin_shutdown })
 
         # Built here, before any worker thread can ask for it.
-        parts = build_parts(pipeline_desk: @pipeline_desk)
+        parts = build_parts(pipeline_desk: @pipeline_desk, busy_reasons: -> { busy_reasons })
         @session_monitor = parts.monitor
         @restart_desk = parts.restart_desk
         @ai_restart_desk = parts.ai_restart_desk
@@ -151,6 +154,23 @@ module Workspace
         shutdown(socket_path) if @socket_server.listening?
         log_activity("daemon_stopped", "workspace" => name, "daemon" => "agent", "pid" => Process.pid) if @daemon_started
         @daemon_started = false
+      end
+
+      # Why the daemon should not be stopped now, empty when it is idle: a restart claim on a pane
+      # (`restarting_agent`), a delivery or pane lock held (`typing`) or a worker thread still
+      # answering a message (`answering`) or an agent recovery in flight (`recovering`: between
+      # stopping the agent and typing its resume line no lock is held). The nudger and queue desks keep their running flag under
+      # their own locks, so a pass in flight is not listed; the next tick or scan recovers it.
+      # A `version` request is answered on the accept thread, so it never counts itself.
+      #
+      # @return [Array<String>]
+      def busy_reasons
+        reasons = []
+        reasons << "restarting_agent" if @restarts.any?
+        reasons << "typing" if @delivery_lock.locked? || @prompt_queue_desk&.pane_locks&.any_locked?
+        reasons << "answering" if @workers_lock.synchronize { @workers_in_flight.positive? }
+        reasons << "recovering" if @agent_recovery_desk&.any_holding?
+        reasons
       end
 
       # Routes one parsed socket message as the accept loop does, answering on
@@ -241,7 +261,10 @@ module Workspace
             @session_monitor&.rescan_unclassified if message["rescan"] == true
             @router.reply(client, @session_monitor&.snapshot || {"workspace" => @current_name, "panes" => []})
           end,
-          AgentProtocol::VERSION_REQUEST => ->(_message, client) { @router.reply(client, AgentProtocol.ok(version: Workspace::VERSION)) }
+          AgentProtocol::VERSION_REQUEST => ->(_message, client) do
+            reasons = busy_reasons
+            @router.reply(client, AgentProtocol.ok(version: Workspace::VERSION, busy: reasons.any?, busy_reasons: reasons))
+          end
         }
       end
 
@@ -251,7 +274,7 @@ module Workspace
       #
       # @return [Symbol] :handed_off
       def answer_on_worker(client)
-        Thread.new do
+        count_worker do
           reply = begin
             yield
           rescue => e
@@ -266,6 +289,16 @@ module Workspace
           end
         end
         :handed_off
+      end
+
+      # Starts a worker thread that is counted as in flight from before it starts until it ends.
+      def count_worker(&work)
+        @workers_lock.synchronize { @workers_in_flight += 1 }
+        Thread.new do
+          work.call
+        ensure
+          @workers_lock.synchronize { @workers_in_flight -= 1 }
+        end
       end
 
       # Longest follow-up or save-state text a handoff_watch may carry. A longer one
@@ -322,7 +355,7 @@ module Workspace
       #
       # @return [Symbol] :handed_off
       def handle_prompt_send(message, client, handler = :send_prompt)
-        Thread.new do
+        count_worker do
           reply = begin
             @prompt_queue_desk.public_send(handler, message)
           rescue => e

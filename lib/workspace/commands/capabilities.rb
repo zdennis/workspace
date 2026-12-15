@@ -38,7 +38,7 @@ module Workspace
         "focus_chain" => 1,
         "state_done" => 1,
         "doctor_json" => 1,
-        "daemon_control" => 4,
+        "daemon_control" => 5,
         "daemon_watch" => 1,
         "config_json" => 2,
         "config_scopes" => 2,

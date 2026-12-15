@@ -1174,6 +1174,7 @@ RSpec.describe Workspace::Commands::Agent do
             raise "recovery broke" if raises
           end
           define_method(:holding?) { |_pane_id| holds }
+          define_method(:any_holding?) { holds || false }
         end.new
       end
       let(:queue_desk) do
@@ -1181,6 +1182,7 @@ RSpec.describe Workspace::Commands::Agent do
         raising = -> { @queue_raises }
         Class.new do
           define_method(:session_event) { |_message| }
+          define_method(:pane_locks) { nil }
           define_method(:scan) do
             scan_log << :queue
             raise "queue broke" if raising.call
@@ -1188,6 +1190,13 @@ RSpec.describe Workspace::Commands::Agent do
         end.new
       end
       let(:factory) { ->(**args) { built << args && recovery_desk } }
+
+      def version_reply
+        UNIXSocket.open(agent_socket_path) do |socket|
+          socket.puts({"type" => "version", "workspace" => "myapp"}.to_json)
+          JSON.parse(socket.gets)
+        end
+      end
 
       subject(:agent) do
         build_agentd(
@@ -1222,6 +1231,16 @@ RSpec.describe Workspace::Commands::Agent do
         end
       end
 
+      it "says recovering in the version reply while the desk holds a pane, and nothing once it lets go" do
+        run_agent do
+          expect(version_reply).to include("busy" => false, "busy_reasons" => [])
+          recovery_desk.holds = true
+          expect(version_reply).to include("busy" => true, "busy_reasons" => ["recovering"])
+          recovery_desk.holds = nil
+          expect(version_reply).to include("busy" => false, "busy_reasons" => [])
+        end
+      end
+
       it "answers false to the recovering check with no desk" do
         queue = []
         no_desk = build_agentd(
@@ -1241,6 +1260,33 @@ RSpec.describe Workspace::Commands::Agent do
 
         expect(queue.first[:recovering].call("%5")).to be(false)
         expect(send_event("stop")).to eq("ok" => true)
+      ensure
+        signal_trapper.handlers["TERM"]&.call
+        thread&.join(2)
+      end
+
+      it "hands the parts builder a busy_reasons check that says restarting_agent while a restart claim is held" do
+        recorded = []
+        given = {config: config, restart_registry: restart_registry, tmux: tmux, work_coordinator_client: client,
+                 pipeline_config: pipeline_config, pipeline_state: pipeline_state, epoch_generator: -> { "wa-TESTEPOCH" },
+                 signal_trapper: signal_trapper, clock: -> { now }, retry_backoff: 0, session_monitor_factory: ->(_name) { monitor },
+                 agent_recovery_desk_factory: ->(**) {}, output: output, error_output: error_output}
+        real = Workspace.build_agentd_parts(**given.slice(*AgentdPartsHelper::PARTS_KEYWORDS))
+        parts = ->(**kw) { real.call(**kw).tap { recorded << kw[:busy_reasons] } }
+        agent_given = given.reject { |key, _| AgentdPartsHelper::PARTS_KEYWORDS.include?(key) && !AgentdPartsHelper::SHARED_KEYWORDS.include?(key) }
+        daemon = Workspace.build_agent_daemon(parts: parts, **agent_given)
+        thread = Thread.new do
+          daemon.call(name: "myapp")
+        ensure
+          output.announce
+        end
+        output.wait_ready
+
+        busy_reasons = recorded.compact.last
+        expect(busy_reasons).to respond_to(:call)
+        expect(busy_reasons.call).to eq([])
+        restart_registry.claim_for_queue("%5")
+        expect(busy_reasons.call).to eq(["restarting_agent"])
       ensure
         signal_trapper.handlers["TERM"]&.call
         thread&.join(2)
@@ -1809,6 +1855,30 @@ RSpec.describe Workspace::Commands::Agent do
         end
       end
 
+      def version_reply = send_message("type" => "version")
+
+      it "says answering in the version reply while a worker runs, and idle once it ends" do
+        run_agent do
+          reply = Thread.new { send_message("type" => "status_request", "pane_id" => "%5") }
+          Thread.pass until version_reply["busy_reasons"] == ["answering"]
+
+          release << :go
+          reply.value
+          Thread.pass until version_reply["busy_reasons"].empty?
+          expect(version_reply).to include("busy" => false, "busy_reasons" => [])
+        end
+      end
+
+      it "drops back to idle after a worker that raised" do
+        allow(desk).to receive(:request).and_raise(IOError, "tmux went away")
+
+        run_agent do
+          expect(send_message("type" => "status_request", "pane_id" => "%5")).to include("error" => "internal_error")
+          Thread.pass until version_reply["busy_reasons"].empty?
+          expect(version_reply).to include("busy" => false, "busy_reasons" => [])
+        end
+      end
+
       it "answers a status post on the accept loop" do
         run_agent do
           expect(send_message("type" => "status_post", "pane_id" => "%5", "summary" => "hi")).to eq("ok" => true, "summary" => "hi")
@@ -1869,6 +1939,8 @@ RSpec.describe Workspace::Commands::Agent do
           def scan = nil
 
           def interrupt_send(message) = {"ok" => true, "interrupted" => true, "pane_id" => message["pane_id"]}
+
+          def pane_locks = @pane_locks ||= Workspace::PaneLocks.new
 
           def send_prompt(message)
             @release.pop
@@ -1932,6 +2004,15 @@ RSpec.describe Workspace::Commands::Agent do
           expect(desk.events.pop).to eq("stop")
           release << :go
           expect(reply.value).to include("queued" => true, "id" => "q1", "pane_id" => "%5")
+        end
+      end
+
+      it "says typing in the version reply while a pane lock is held" do
+        run_agent do
+          desk.pane_locks.for("%5").synchronize do
+            expect(send_message("type" => "version")).to include("busy" => true, "busy_reasons" => ["typing"])
+          end
+          expect(send_message("type" => "version")).to include("busy" => false, "busy_reasons" => [])
         end
       end
 

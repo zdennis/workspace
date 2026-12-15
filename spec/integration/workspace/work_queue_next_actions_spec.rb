@@ -38,15 +38,13 @@ module WorkQueueNextActionsSpec
 
   # `agentd --ensure`'s command.
   class RecordingEnsure
-    Result = Struct.new(:status, :detail)
-
     attr_reader :calls
 
     def initialize = @calls = []
 
-    def call(name:, wc_socket:)
+    def call(name:, wc_socket:, replace_stale: false)
       @calls << name
-      Result.new(:running, nil)
+      Workspace::Commands::EnsureAgent::Result.new(:running)
     end
   end
 

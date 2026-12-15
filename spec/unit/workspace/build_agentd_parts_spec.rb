@@ -321,6 +321,42 @@ RSpec.describe "Workspace.build_agentd_parts" do
     expect(order).to eq([[:work_queue_desk, :scan], [:goal_watch, :scan], [:work_watch, :scan]])
   end
 
+  it "rotates the daemon's own log on each tick, as the last subscriber" do
+    seen = []
+    log = Class.new {
+      define_method(:initialize) { |seen| @seen = seen }
+      define_method(:rotate_open) { |path, **| @seen << path }
+    }.new(seen)
+    parts = build(agentd_log: log, work_queue_desk_factory: ->(**) { RecordingWorkQueueDesk.new })
+
+    parts.hook_fanout.tick
+
+    expect(seen).to eq([Workspace::Config.new.agent_log_path("ws")])
+  end
+
+  it "ticks the self-replace subscriber over the daemon's busy reasons, after the log rotation" do
+    order = []
+    busy = -> { ["typing"] }
+    given = nil
+    log = Class.new { define_method(:rotate_open) { |*, **| order << :rotate } }.new
+    replace = Class.new { define_method(:tick) { order << :self_replace } }.new
+    factory = ->(**kw) { (given = kw) && replace }
+    parts = Workspace.build_agentd_parts(**options, agentd_log: log, self_replace_factory: factory,
+      work_queue_desk_factory: ->(**) { RecordingWorkQueueDesk.new }).call(**per_workspace, busy_reasons: busy)
+
+    parts.hook_fanout.tick
+
+    expect(given).to eq(workspace: "ws", busy_reasons: busy)
+    expect(order).to eq([:rotate, :self_replace])
+  end
+
+  it "builds no self-replace subscriber without busy reasons" do
+    factory = ->(**) { raise "not built" }
+
+    expect { build(self_replace_factory: factory, work_queue_desk_factory: ->(**) { RecordingWorkQueueDesk.new }).hook_fanout.tick }
+      .not_to raise_error
+  end
+
   it "has no work watch subscriber without a factory" do
     order = []
     parts = build(work_queue_desk_factory: ->(**) { RecordingWorkQueueDesk.new(order: order) })

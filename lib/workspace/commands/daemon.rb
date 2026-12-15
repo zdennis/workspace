@@ -64,6 +64,7 @@ module Workspace
       # @param ensure_agent [Workspace::Commands::EnsureAgent] starts the new daemon, detached, under its lock
       # @param process_tree [Workspace::ProcessTree] confirms a pid is an `agentd` process before it is signalled
       # @param version_client [Workspace::AgentSnapshotClient] asks an answering daemon which version it runs
+      # @param installed_version [Workspace::InstalledVersion, nil] the version the stable install holds, for `list`'s staleness; nil reports none
       # @param stopper [Workspace::AgentDaemonStopper, nil] stops and finds the daemon; nil builds one from the
       #   +process_tree+, +pid_finder+, +signaller+, +clock+, +stop_timeout+, +lsof_command+ and +lsof_timeout+ given here
       # @param pid_finder [#call] `(socket_path)` returns the pids with the socket open,
@@ -77,7 +78,7 @@ module Workspace
       # @param watch_factory [#call, nil] `(workspace:, run:)` builds the {Workspace::DaemonWatch} that `watch` follows; nil refuses `watch`
       # @param wall_clock [#now] time source, for the watch's first and last lines
       # @param output [IO]
-      def initialize(config:, project_config:, ensure_agent:, version_client:, watch_factory: nil, wall_clock: Time, process_tree: ProcessTree.new, stopper: nil, pid_finder: nil, signaller: Process.method(:kill),
+      def initialize(config:, project_config:, ensure_agent:, version_client:, installed_version: nil, watch_factory: nil, wall_clock: Time, process_tree: ProcessTree.new, stopper: nil, pid_finder: nil, signaller: Process.method(:kill),
         sleeper: ->(seconds) { sleep(seconds) }, clock: -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) },
         stop_timeout: DEFAULT_STOP_TIMEOUT, lsof_command: nil, lsof_timeout: LSOF_TIMEOUT, output: $stdout)
         @config = config
@@ -85,6 +86,7 @@ module Workspace
         @ensure_agent = ensure_agent
         @process_tree = process_tree
         @version_client = version_client
+        @installed_version = installed_version
         @watch_factory = watch_factory
         @wall_clock = wall_clock
         @sleeper = sleeper
@@ -105,13 +107,14 @@ module Workspace
       # @return [Hash] `{exit_code: 0}`; none running is an answer, not a failure
       def list(json: false)
         entries = running_daemons
+        installed = @installed_version&.call
         if json
-          @output.puts JSON.generate({"schema_version" => JSON_SCHEMA_VERSION, "ok" => true, "daemons" => entries.map { |e| entry_hash(e) }, "warnings" => []})
+          @output.puts JSON.generate({"schema_version" => JSON_SCHEMA_VERSION, "ok" => true, "daemons" => entries.map { |e| entry_hash(e, installed) }, "warnings" => []})
         elsif entries.empty?
           @output.puts "No agentd processes are running."
         else
           rows = entries.map do |e|
-            [e.workspace, e.pid.to_s, e.started_at.to_s, e.version || "-", e.answering ? "yes" : "no (hung)", e.socket]
+            [e.workspace, e.pid.to_s, e.started_at.to_s, version_cell(e, installed), e.answering ? "yes" : "no (hung)", e.socket]
           end
           table = [%w[WORKSPACE PID STARTED VERSION ANSWERING SOCKET]] + rows
           widths = table.transpose.map { |column| column.map(&:length).max }
@@ -272,7 +275,7 @@ module Workspace
           holder = @stopper.holder(name, old_pid)
           return holder_refusal(name, old_pid, holder) if holder.refusal
 
-          wc_socket ||= old_wc_socket(holder.words, name)
+          wc_socket ||= @stopper.wc_socket_of(holder.words, name)
           if wc_socket == :unknown
             return failed("wc_socket_unknown", old_pid, "the daemon for #{name} (pid #{old_pid}) was started with a --wc-socket " \
               "whose path can't be read back from its command line (a relative path, or one with a space); nothing was stopped. " \
@@ -315,7 +318,7 @@ module Workspace
         agentd = process && process[:args].to_s.split.drop(1).include?("agentd")
         return nil unless answering || agentd || pids&.size.to_i > 1
 
-        wc_socket = agentd ? old_wc_socket(process[:args].to_s.split, name) : nil
+        wc_socket = agentd ? @stopper.wc_socket_of(process[:args].to_s.split, name) : nil
         on_found&.call(name)
         Entry.new(name, pid, socket, @config.agent_log_path(name), started_at(process), wc_socket.is_a?(String) ? wc_socket : nil, answering,
           answering ? daemon_version(name) : nil)
@@ -336,9 +339,21 @@ module Workspace
         ProcessTree.started_at(process)&.iso8601
       end
 
-      def entry_hash(entry)
+      # Stale only when the daemon answers and the install is known and differs from what it
+      # reports (a daemon too old to report a version counts as differing).
+      def stale?(entry, installed)
+        entry.answering && !installed.nil? && installed != entry.version
+      end
+
+      def version_cell(entry, installed)
+        return entry.version || "-" unless entry.version && stale?(entry, installed)
+
+        "#{entry.version} (installed #{installed})"
+      end
+
+      def entry_hash(entry, installed)
         {"workspace" => entry.workspace, "pid" => entry.pid, "started_at" => entry.started_at, "version" => entry.version, "answering" => entry.answering,
-         "socket" => entry.socket, "log" => entry.log, "wc_socket" => entry.wc_socket}
+         "socket" => entry.socket, "log" => entry.log, "wc_socket" => entry.wc_socket, "installed_version" => installed, "stale" => stale?(entry, installed)}
       end
 
       def watch_line(type, workspace, run, cursor)
@@ -402,31 +417,6 @@ module Workspace
         return if @project_config.exists?(name)
 
         raise Workspace::Error.new("Unknown workspace '#{name}'", code: "unknown_workspace", details: {"name" => name})
-      end
-
-      # The `--wc-socket` a daemon was started with, from its command line as
-      # `ps` prints it: words joined by spaces, so a path with a space in it
-      # can't always be told from a path followed by a workspace name or
-      # another flag. The last one given is read, as the daemon's own parser
-      # does, in any spelling that parser takes (`--wc`, `--wc-socket=PATH`).
-      #
-      # @return [String, Symbol, nil] the path, nil when the daemon named
-      #   none, :unknown when it named one that can't be read back
-      def old_wc_socket(words, name)
-        index = words.rindex { |word| flag?(word, "--wc-socket") }
-        return nil unless index
-
-        value = words[(index + 1)..].take_while { |word| !word.start_with?("-") }
-        value.unshift(words[index].split("=", 2).last) if words[index].include?("=")
-        value.pop if value.size > 1 && WorkspaceName.same?(value.last, name) && words.none? { |word| flag?(word, "--name") }
-        (value.size == 1 && value.first.start_with?("/")) ? value.first : :unknown
-      end
-
-      # Whether +word+ is +flag+ as OptionParser would take it: the flag or an
-      # abbreviation of it down to its first letter, with or without `=VALUE`.
-      def flag?(word, flag)
-        given = word.split("=", 2).first
-        given.length >= 3 && flag.start_with?(given)
       end
 
       # What to add to a failure after the old daemon was signalled: once it

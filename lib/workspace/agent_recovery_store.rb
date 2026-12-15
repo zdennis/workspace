@@ -127,14 +127,24 @@ module Workspace
     # @return [Boolean]
     def holding?(pane_id)
       entry = get(pane_id)
-      return false unless entry
+      !entry.nil? && held_entry?(entry)
+    end
+
+    # Reads the file once, so every pane is judged on the same snapshot.
+    #
+    # @return [Boolean] whether {#holding?} is true for any pane
+    def any_holding?
+      entries.each_value.any? { |entry| held_entry?(entry) }
+    end
+
+    private
+
+    def held_entry?(entry)
       return false if entry["phase"] == "gave_up"
       return true if entry["phase"] == "attempting" || entry["stopped"] == true
       signalled = parse_time(entry["last_signal_at"])
       !signalled.nil? && @clock.now - signalled < SIGNAL_HOLD
     end
-
-    private
 
     def stringify(entry)
       entry.to_h { |key, value| [key.to_s, value] }

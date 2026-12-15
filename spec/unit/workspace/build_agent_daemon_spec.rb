@@ -21,7 +21,7 @@ RSpec.describe "Workspace.build_agent_daemon" do
   it "serves the current_name it is given, routing its messages" do
     build(current_name: "myapp").handle(Workspace::AgentProtocol.version(workspace: "myapp"), reply)
 
-    expect(replied).to eq("ok" => true, "version" => Workspace::VERSION)
+    expect(replied).to eq("ok" => true, "version" => Workspace::VERSION, "busy" => false, "busy_reasons" => [])
   end
 
   it "serves no workspace without a current_name, refusing an addressed message" do

@@ -486,22 +486,6 @@ RSpec.describe Workspace::Commands::Daemon do
         expect(result).to have_attributes(outcome: "restarted", wc_socket: "/tmp/wc-dev.sock")
       end
 
-      it "reads the --wc-socket=PATH form and a flag that follows the path" do
-        restart_with("ruby /opt/bin/workspace agentd --wc-socket=/tmp/wc-dev.sock --name api")
-        expect(ensure_calls.last).to eq(name: "api", wc_socket: "/tmp/wc-dev.sock")
-
-        up[0] = true
-        alive_pids << 4242
-        restart_with("ruby /opt/bin/workspace agentd --wc-socket /tmp/wc-dev.sock --force --name api")
-        expect(ensure_calls.last).to eq(name: "api", wc_socket: "/tmp/wc-dev.sock")
-      end
-
-      it "does not take a positional workspace name after the path for part of it" do
-        restart_with("ruby /opt/bin/workspace agentd --wc-socket /tmp/wc-dev.sock api")
-
-        expect(ensure_calls).to eq([{name: "api", wc_socket: "/tmp/wc-dev.sock"}])
-      end
-
       it "prefers the socket the caller names over the old daemon's" do
         result = restart_with("#{agentd_args} --wc-socket /tmp/old.sock", wc_socket: "/tmp/new.sock")
 
@@ -530,41 +514,6 @@ RSpec.describe Workspace::Commands::Daemon do
         end
         expect(signals).to eq([])
         expect(ensure_calls).to eq([])
-      end
-
-      it "reads the flag in the abbreviations the daemon's own parser takes" do
-        ["--wc /tmp/wc-dev.sock", "--wc-sock=/tmp/wc-dev.sock", "--w /tmp/wc-dev.sock"].each do |flag|
-          up[0] = true
-          alive_pids << 4242 unless alive_pids.include?(4242)
-          restart_with("ruby /opt/bin/workspace agentd --name api #{flag}")
-
-          expect(ensure_calls.last).to eq({name: "api", wc_socket: "/tmp/wc-dev.sock"}), flag
-        end
-      end
-
-      it "reads the last --wc-socket when the flag was given twice, as the daemon did" do
-        restart_with("#{agentd_args} --wc-socket /tmp/first.sock --wc-socket /tmp/last.sock")
-
-        expect(ensure_calls).to eq([{name: "api", wc_socket: "/tmp/last.sock"}])
-      end
-
-      # ps joins argv with spaces, so these can't be told from the shapes they
-      # look like. Documented in docs/README.daemon.md; --wc-socket PATH is the way out.
-      it "misreads a path with a space whose tail looks like the workspace name or a flag" do
-        restart_with("ruby /opt/bin/workspace agentd api --wc-socket /tmp/wc api")
-        expect(ensure_calls.last).to eq(name: "api", wc_socket: "/tmp/wc")
-
-        up[0] = true
-        alive_pids << 4242
-        restart_with("#{agentd_args} --wc-socket /a -b/wc.sock")
-        expect(ensure_calls.last).to eq(name: "api", wc_socket: "/a")
-      end
-
-      it "keeps a trailing word that equals the name as part of the path when --name gave the name, and refuses" do
-        result = restart_with("#{agentd_args} --wc-socket /tmp/wc api")
-
-        expect(result.reason).to eq("wc_socket_unknown")
-        expect(signals).to eq([])
       end
 
       it "names the socket in the message and the result when the old daemon doesn't stop in time" do

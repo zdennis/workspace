@@ -60,7 +60,7 @@ RSpec.describe Workspace::Commands::Start, "with --queue and --enable-queue" do
     snapshot = stores.fetch(name).snapshot
     expect(snapshot["enabled"]).to be(true)
     expect(snapshot["items"].map { |i| i["spec"] }).to eq([{"workflow" => "rpiv", "inputs" => {"task" => "t"}}])
-    expect(ensurer).to have_received(:call).with(name: name)
+    expect(ensurer).to have_received(:call).with(name: name, replace_stale: true)
   end
 
   it "records the person who ran start as the queued item's adder" do

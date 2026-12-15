@@ -11,6 +11,9 @@ module Workspace
   # Shared by `workspace sessions` and `workspace projects show`, so a hung
   # daemon costs a caller at most the timeout instead of blocking forever.
   class AgentSnapshotClient
+    # The `error` {#version_info} reports for a reply that isn't a JSON object.
+    MALFORMED_REPLY = "malformed_reply"
+
     # Seconds to wait for a reply when the caller gives no timeout.
     DEFAULT_TIMEOUT = 5.0
 
@@ -64,6 +67,25 @@ module Workspace
       reply = exchange(name, AgentProtocol.version, timeout || @timeout)
       version = reply.is_a?(Hash) && reply["version"]
       version.is_a?(String) ? version : nil
+    end
+
+    # Asks the daemon which version it runs and whether it is busy. A daemon from before the
+    # busy fields reads as not busy.
+    #
+    # @param name [String] workspace name
+    # @param timeout [Numeric, nil] seconds to wait for the reply; nil uses the default
+    # @return [Hash] `{version:, busy:, busy_reasons:, error:}`; `version` is nil when the daemon doesn't say; `error` is
+    #   the reply's error code (`unknown_type` from a daemon too old for `version`) or nil;
+    #   `malformed_reply` when the reply wasn't a JSON object
+    # @raise [Unavailable] if no daemon is listening or it doesn't answer in time
+    # @raise [Workspace::Error] if the daemon closes the connection
+    def version_info(name, timeout: nil)
+      reply = exchange(name, AgentProtocol.version, timeout || @timeout)
+      return {version: nil, busy: false, busy_reasons: [], error: MALFORMED_REPLY} unless reply.is_a?(Hash)
+
+      reasons = reply["busy_reasons"].is_a?(Array) ? reply["busy_reasons"].grep(String) : []
+      {version: reply["version"].is_a?(String) ? reply["version"] : nil, busy: reply["busy"] == true, busy_reasons: reasons,
+       error: reply["error"].is_a?(String) ? reply["error"] : nil}
     end
 
     # Sends one message to the daemon and reads its one-line reply.

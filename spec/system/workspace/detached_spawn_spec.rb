@@ -41,6 +41,20 @@ RSpec.describe Workspace::DetachedSpawn do
     end
   end
 
+  it "runs the command in the given working directory" do
+    Dir.mktmpdir do |dir|
+      waits = []
+      work = File.realpath(Dir.mktmpdir("detached-cwd", dir))
+      log = File.join(dir, "run.log")
+
+      described_class.new(reaper: ->(pid) { waits << Process.detach(pid) })
+        .call([RbConfig.ruby, "-e", "puts \"cwd=\#{Dir.pwd}\""], log_path: log, chdir: work)
+      waits.first.value
+
+      expect(File.read(log)).to include("cwd=#{work}")
+    end
+  end
+
   it "logs a command that can't start" do
     Dir.mktmpdir do |dir|
       waits = []

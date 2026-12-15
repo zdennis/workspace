@@ -89,6 +89,9 @@ RSpec.describe Workspace::Commands::Agent, "restart_agent" do
       allow(c).to receive(:prompt_queue_path).and_return(File.join(tmpdir, "prompt-queue.json"))
       allow(c).to receive(:work_queue_path) { |name| File.join(tmpdir, "#{name}-work-queue.json") }
       allow(c).to receive(:work_queue_history_path) { |name| File.join(tmpdir, "#{name}-work-queue-history.jsonl") }
+      allow(c).to receive(:agent_log_path) { |name| File.join(tmpdir, "workspace-#{name}.log") }
+      allow(c).to receive(:workspace_dir).and_return(PROJECT_ROOT)
+      allow(c).to receive(:run_dir).and_return(File.join(tmpdir, "run"))
       allow(c).to receive(:workflow_runs_dir).and_return(File.join(tmpdir, "workflow-runs"))
       allow(c).to receive(:workflow_archive_dir).and_return(File.join(tmpdir, "workflow-archive"))
     end
@@ -250,7 +253,7 @@ RSpec.describe Workspace::Commands::Agent, "restart_agent" do
         socket.puts({"type" => "version", "workspace" => "myapp"}.to_json)
         JSON.parse(socket.gets)
       end
-      expect(reply).to eq("ok" => true, "version" => Workspace::VERSION)
+      expect(reply).to eq("ok" => true, "version" => Workspace::VERSION, "busy" => false, "busy_reasons" => [])
     end
   end
 

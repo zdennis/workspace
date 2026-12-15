@@ -174,6 +174,7 @@ New per-file detail goes there, never here.
 - `lib/workspace/agent_recovery_config.rb` — Reads `agent.recovery.enabled`.
 - `lib/workspace/claude_trust_config.rb` — Reads `agent.claude.trust_checkout`.
 - `lib/workspace/agent_daemon_stopper.rb` — Stops one workspace's `agentd` from its name alone: finds the socket's holder, checks it is that workspace's `agentd`, sends TERM and waits.
+- `lib/workspace/installed_version.rb` — Reads the stable install's version from its `version.rb` text, so a daemon can tell it runs older code.
 - `lib/workspace/agent_stopper.rb` — Finds the Claude Code process in a pane and sends it SIGINT, nothing else.
 - `lib/workspace/agent_resume_command.rb` — The one builder of the shell line that resumes a Claude Code session.
 - `lib/workspace/recovery_stop_marker.rb` — A file marking that the daemon is about to stop an agent for recovery.
@@ -208,6 +209,8 @@ New per-file detail goes there, never here.
 - `lib/workspace/hooks_config.rb` — Reads the global `codex.hooks.install` key: whether `start` installs workspace's hooks into Codex's `hooks.json`.
 - `lib/workspace/tool_input_summary.rb` — The short, safe summary of a tool call's input that `tool_started` and `tool_finished` lines carry.
 - `lib/workspace/commands/daemon.rb` — Reads and controls a workspace's agent daemon from outside: status, log tail and restart.
+- `lib/workspace/agentd_log.rb` — Keeps a daemon's log file from growing without end by renaming it to `.1` at 10 MB.
+- `lib/workspace/agentd_self_replace.rb` — The daemon's tick subscriber that starts a detached `agentd --ensure` that replaces it, rate-limited, once the installed version differs and it is idle.
 - `lib/workspace/commands/ensure_agent.rb` — Makes sure a workspace has an agent daemon (`agentd`) answering on its socket, starting one detached when it doesn't.
 - `lib/workspace/daemon_watch.rb` — One stream of a workspace's workflow decision lines and its runs' events, oldest first, with one cursor that resumes both.
 - `lib/workspace/permission_policy.rb` — Decides allow, ask or deny for an agent tool call from layered rules, deny first, matching each piece of a Bash command.
@@ -722,6 +725,7 @@ Do not run the whole suite while working or before a commit. GitHub Actions runs
    - A verb's changed exit code, output or flags: the specs that run it by name, not by class (`grep -rl 'expect-fail' spec` for `step expect-fail`).
    - A file the fast hook path loads (the lists in `lib/workspace/cli/session_event_entry.rb`), or a constant moved out of one into a new file: `spec/system/workspace/session_event_parity_spec.rb`, since that path loads only the files it lists.
    - A file in `spec/support/`: every spec that uses the helper (grep its name).
+   - A collaborator `build_agentd_parts` or `build_agent_daemon` builds that calls a new `config` method: the specs that build a real daemon over a config double (`grep -rlE 'an agent daemon over a fake coordinator|receive\(:prompt_queue_path\)' spec`), whose doubles answer only the methods they stub.
    - A changed public method signature: `spec/unit/fake_contract_spec.rb`, which holds the spec fakes to the real classes' parameters.
    - A new or changed spec file: add `spec/unit/no_peeking_spec.rb`, which reads every spec as text.
    - A new `code` literal in `lib/`, a warning's included: `spec/unit/workspace/core/error_codes_spec.rb`, which reads every `lib/` file as text.
