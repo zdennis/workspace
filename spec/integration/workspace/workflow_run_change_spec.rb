@@ -868,12 +868,12 @@ RSpec.describe Workspace::WorkflowRunChange do
         owe(item)
         clock_at[0] = now + window + 1
         ended = false
-        store.on(:change_owed) do |original, *args, &block|
+        store.on(:change_owed) do |original, *args, **options, &block|
           unless ended
             ended = true
             finish
           end
-          original.call(*args, &block)
+          original.call(*args, **options, &block)
         end
 
         expect(change.settle_owed(run_id)).to eq([{"kind" => "inbox", "key" => "review:#{run_id}:a", "outcome" => "dropped"}])

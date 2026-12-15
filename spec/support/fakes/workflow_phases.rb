@@ -54,9 +54,9 @@ end
 # +events+ (as +event+ does, with no from_state or to_state), and returns the run;
 # a +nonblocking+ call on a run it was told is busy answers nil without yielding.
 class RecordingRunChange
-  CONTROL_METHODS = %i[calls events deliveries reviews review_ends closes owes].freeze
+  CONTROL_METHODS = %i[calls events deliveries reviews review_ends closes owes nonblocking_settles].freeze
 
-  attr_reader :calls, :events, :deliveries, :reviews, :review_ends, :closes, :owes
+  attr_reader :calls, :events, :deliveries, :reviews, :review_ends, :closes, :owes, :nonblocking_settles
 
   # @param runs [Hash{String=>Hash}] the stored runs by id
   # @param finished [Array<String>] ids whose change raises `run_not_active`, as for a run cancelled meanwhile
@@ -81,6 +81,7 @@ class RecordingRunChange
     @review_ends = []
     @closes = []
     @owes = []
+    @nonblocking_settles = []
   end
 
   def call(run_id, actor:, cause:, via: Workspace::WorkflowRunChange::UNSET, nonblocking: false)
@@ -111,8 +112,10 @@ class RecordingRunChange
 
   # Records the settle and answers the rows scripted for the run in +settled+ (none by default); a run whose rows are
   # given loses its `owed` key, as the real settle clears what it settles.
-  def settle_owed(run_id, dry_run: false)
+  def settle_owed(run_id, dry_run: false, nonblocking: false)
     @calls << [:settle_owed, run_id, {dry_run: dry_run}]
+    @nonblocking_settles << run_id if nonblocking
+    return [] if nonblocking && @busy.include?(run_id)
     rows = @settled.fetch(run_id, [])
     @runs[run_id]&.delete("owed") unless dry_run || rows.empty?
     rows

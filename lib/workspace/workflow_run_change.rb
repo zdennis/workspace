@@ -222,10 +222,11 @@ module Workspace
     #
     # @param run_id [String]
     # @param dry_run [Boolean] say what would be settled; change and send nothing
+    # @param nonblocking [Boolean] settle nothing, and answer none, when another process holds the run's lock (the tick's)
     # @return [Array<Hash{String=>Object}>] one per entry settled: "kind", "key" and "outcome" (`sent`, `expired`
     #   or `dropped`)
     # @raise [Workspace::Error] code `unknown_run`, or the store's error when the run file can't be written
-    def settle_owed(run_id, dry_run: false)
+    def settle_owed(run_id, dry_run: false, nonblocking: false)
       now = @clock.call
       read = @store.run(run_id)
       ended = RunLiveness::TERMINAL_STATES.include?(read.state)
@@ -235,7 +236,7 @@ module Workspace
       cleared = []
       claimed = []
       stamp = now.utc.iso8601(3)
-      run = @store.change_owed(run_id) do |owed, stored|
+      run = @store.change_owed(run_id, nonblocking: nonblocking) do |owed, stored|
         # Read again under the lock: a run that ended since the first read drops its line and inbox entries.
         found = WorkflowOwed.settling(owed, ended: RunLiveness::TERMINAL_STATES.include?(stored.state), now: now)
         next nil if found.empty?
@@ -244,6 +245,7 @@ module Workspace
         gone = found.map(&:first)
         owed.reject { |entry| gone.include?(entry) } + claimed
       end
+      return [] if run.nil?
       sent = send_now(run_id, claimed, run)
       cleared.map { |entry, outcome| settled_row(entry, outcome) } + sent.map { |entry| settled_row(entry, "sent") }
     end

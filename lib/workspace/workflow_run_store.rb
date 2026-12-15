@@ -236,15 +236,16 @@ module Workspace
     # archive move or keeper call follows, so settling a follow-up changes nothing a reader of the run sees.
     #
     # @param id [String] a run id
+    # @param nonblocking [Boolean] return nil at once, yielding nothing, when another process holds the run's lock
     # @yieldparam owed [Array<Hash>] the entries stored now (empty for a file with none)
     # @yieldparam run [WorkflowRun] the run as stored now, read under the lock
     # @yieldreturn [Array<Hash>, nil] the entries to store; empty removes the `owed` key; nil changes nothing
-    # @return [WorkflowRun] the run as stored
+    # @return [WorkflowRun, nil] the run as stored; nil when `nonblocking` and the run is busy
     # @raise [Workspace::Error] code `unknown_run`, or the store error when the file can't be written
-    def change_owed(id)
+    def change_owed(id, nonblocking: false)
       raise_unknown(id) unless valid_id?(id)
       lock_path = File.join(@dir, "#{id}.lock")
-      FileLock.new(lock_path).hold do
+      FileLock.new(lock_path).hold(nonblocking: nonblocking) do
         path = path_for(@dir, id)
         hash = read(path)
         unless hash

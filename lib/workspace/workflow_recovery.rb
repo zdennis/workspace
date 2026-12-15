@@ -106,7 +106,7 @@ module Workspace
     end
 
     # Settles what a run, going or ended, still owes past the delivery window, as the sweep's act; the tick sends a due
-    # alert or inbox item the same way. See {WorkflowRunChange#settle_owed}.
+    # alert or inbox item the same way, without waiting for a run another process holds. See {WorkflowRunChange#settle_owed}.
     #
     # @param run_id [String]
     # @param dry_run [Boolean] say what would be settled; change and send nothing
@@ -117,7 +117,7 @@ module Workspace
     # keeps the tick from the run's own wake.
     def settle_due_owed(run_id)
       return nil unless WorkflowTransitions.owed_due?(@store.run(run_id).to_h, @clock.call)
-      @change.settle_owed(run_id).any? ? @store.run(run_id) : nil
+      @change.settle_owed(run_id, nonblocking: true).any? ? @store.run(run_id) : nil
     rescue
       nil
     end
