@@ -215,6 +215,8 @@ module Workspace
         work_thread = start_work(feed, work_wake)
         @work_thread = work_thread
         @work_wake = work_wake
+        @feed = feed
+        @only = only
         drawn = nil
         loop do
           drain(feed, model, only, work_thread&.alive? ? work_wake : nil)
@@ -302,6 +304,7 @@ module Workspace
       # Runs a confirmed action only when the live situation still offers the key and its key and refs are the
       # ones the overlay named, and what it shows is read in full; else nothing is done.
       def confirm_still_holds(model, confirmed)
+        drain(@feed, model, @only, @work_thread&.alive? ? @work_wake : nil)
         key = confirmed.fetch(:key)
         was = confirmed.fetch(:situation)
         return @status = gated_status(was) if still_reading?(key, was)
@@ -358,9 +361,10 @@ module Workspace
         when "s" then "Skip #{item_name(model_held(situation) || situation)}"
         when "t" then "Move #{item_name(situation)} to the top of its queue"
         when "a" then "Approve step #{gate_step(situation)} of run #{run}"
-        else
+        when "d"
           count = inbox_ids(situation).size
           "Mark #{count} inbox #{(count == 1) ? "item" : "items"} done"
+        else raise ArgumentError, "cockpit key #{key.inspect} has no confirm label"
         end
         @overlay = {type: :confirm, text: "#{label}? (y/N)", label: label, key: key, situation: situation}
       end

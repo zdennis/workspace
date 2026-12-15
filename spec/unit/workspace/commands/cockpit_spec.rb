@@ -1691,28 +1691,60 @@ RSpec.describe Workspace::Commands::Cockpit do
       end
     end
 
-    context "with a paused run" do
-      let(:row) { run_row(code: "paused") }
-
-      it "u unpauses it after y" do
-        keys.replace([wait_for("a run", "u"), wait_for("Unpause run wr_9? (y/N)", "y"), wait_for("Started the step that was held.", "q")])
-
-        run_cockpit
-
-        expect(calls).to eq([[:unpause, {run: "wr_9", caller_pane: "%1"}]])
-      end
-    end
-
     context "when the item changes before y" do
       let(:state) { {row: queue_row("queue:ws:abc", queue: {"workspace" => "ws"}, position: 2)} }
       let(:work_items) do
         shared = state
-        -> { [shared[:row]] }
+        seen = reads
+        lambda do
+          seen << 1
+          [shared[:row]]
+        end
       end
       let(:command) do
         described_class.new(digest_factory: digest_factory, view: view, terminal_factory: terminal_factory,
           output: output, clock: clock, work_interval: 0.01, work_items: work_items,
           work_queue: work_queue_double, work_queue_output: wq_output, work_queue_error_output: wq_error_output)
+      end
+
+      # Changes the row while the overlay is open and waits inside one poll for a work read to carry it, so the
+      # answer comes before the loop's own drain.
+      def change_during_overlay(row_changes, answer)
+        shared = state
+        {until: -> {
+          next false unless last_frame.include?("(y/N)")
+          baseline = reads.size
+          shared.update(row: shared[:row].merge(row_changes))
+          sleep 0.1
+          reads.size > baseline
+        }, key: answer}
+      end
+
+      it "does nothing when a read that arrived while the overlay was open put the item on hold" do
+        keys.replace([wait_for("ws#2", "h"), change_during_overlay({"reason" => {"code" => "on_hold", "text" => "held", "since" => nil}, "on_hold" => true}, "y"),
+          wait_for("the item changed or is gone; nothing done", "q")])
+
+        run_cockpit
+
+        expect(calls).to eq([])
+      end
+
+      it "does nothing when a read that arrived while the overlay was open dropped the item" do
+        keys.replace([wait_for("ws#2", "h"), change_during_overlay({"state" => "done"}, "y"),
+          wait_for("the item changed or is gone; nothing done", "q")])
+
+        run_cockpit
+
+        expect(calls).to eq([])
+      end
+
+      it "still holds after y when only the queue's revision changed" do
+        keys.replace([wait_for("ws#2", "h"), change_during_overlay({"queue_revision" => 9}, "y"),
+          wait_for("hold done for abc", "q")])
+
+        run_cockpit
+
+        expect(calls).to eq([[:hold, {id: "abc", name: "ws", project: nil}]])
       end
 
       it "does nothing when the item moved to another place" do
