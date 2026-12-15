@@ -148,7 +148,7 @@ module Workspace
       run = @change.call(run_id, actor: actor, cause: "tick", nonblocking: true) do |read, ctx|
         stored = read.thawed
         cursor = stored["current"]
-        cause = wake_cause(stored, alive, stops, skip)
+        cause = wake_cause(stored, alive, stops, skip, owed)
         step = stored["current"]
         case cause
         when :continue
@@ -888,14 +888,16 @@ module Workspace
 
     # Before the lock, for the tick: the first step under way (the cursor's first, steps in +skip+ left out) whose line
     # {WorkflowTransitions.retype} owes, as {#owed_line} reads it; its pane is read only when no refusal was recorded.
-    # Nil when none, when its pane is not settled or hung, or when the run or the daemon can't be read.
+    # A step whose pane is not settled or hung is passed over for the next sibling that is ready. Nil when none is, or when
+    # the run or the daemon can't be read.
     def owed_line_ready(run_id, skip)
       run = @store.run(run_id).to_h
-      view = WorkflowTransitions.step_views(run).find { |each| !skip.include?(each["current"]) && WorkflowTransitions.retype(each, @clock.call) }
-      return nil unless view
-      owed = owed_line(run, view["current"])
-      return owed if owed.nil? || owed[:refusal]
-      pane_settled?(WorkflowRun.from_h(view)) ? owed : nil
+      WorkflowTransitions.step_views(run).each do |view|
+        next if skip.include?(view["current"]) || !WorkflowTransitions.retype(view, @clock.call)
+        owed = owed_line(run, view["current"])
+        return owed if owed.nil? || owed[:refusal] || pane_settled?(WorkflowRun.from_h(view))
+      end
+      nil
     rescue Workspace::Error, SystemCallError
       nil
     end
@@ -969,20 +971,37 @@ module Workspace
     # What wakes the tick ({WorkflowTransitions.step_wake}): the cursor's step's cause, else the first other fan_out
     # sibling under way that wakes for one of {WorkflowTransitions::SIBLING_WAKES}, whose step the run Hash's cursor
     # is moved to. A sibling's infra retry is `workflow advance`'s to restart, so it moves nothing here.
-    def wake_cause(stored, alive, stops, skip = [])
+    def wake_cause(stored, alive, stops, skip = [], owed = nil)
       unless skip.empty?
         # A later act of one tick: only the siblings not acted on yet, each for its own sibling causes.
         view = WorkflowTransitions.step_views(stored).reject { |each| skip.include?(each["current"]) }.find do |each|
-          (WorkflowTransitions::SIBLING_WAKES - [:infra_retry]).include?(WorkflowTransitions.wakeable?(each, @clock.call, alive: alive, stops: stops))
+          sibling_cause(each, alive, stops, owed, WorkflowTransitions::SIBLING_WAKES - [:infra_retry])
         end
         return nil unless view
         stored["current"] = view["current"]
         return WorkflowTransitions.wakeable?(view, @clock.call, alive: alive, stops: stops)
       end
-      cause, view = WorkflowTransitions.step_wake(stored, @clock.call, alive: alive, stops: stops)
-      stored["current"] = view["current"] if view && !view.equal?(stored) && cause != :infra_retry
-      cause
+      cause = WorkflowTransitions.wakeable?(stored, @clock.call, alive: alive, stops: stops)
+      # A line owed on another step wakes that step's turn, not this one's, which waits for its pane.
+      return cause if cause && !(cause == :retype && owed && owed[:step] != stored["current"])
+      WorkflowTransitions.step_views(stored).drop(1).each do |view|
+        found = sibling_cause(view, alive, stops, owed, WorkflowTransitions::SIBLING_WAKES)
+        next unless found
+        stored["current"] = view["current"] unless found == :infra_retry
+        return found
+      end
+      nil
     end
+
+    # The cause a fan_out sibling's own view wakes for, when it is one of +allowed+; a `:retype` only for the step whose
+    # line {#owed_line_ready} chose, once one was.
+    def sibling_cause(view, alive, stops, owed, allowed)
+      found = WorkflowTransitions.wakeable?(view, @clock.call, alive: alive, stops: stops)
+      return nil unless allowed.include?(found)
+      return nil if found == :retype && owed && owed[:step] != view["current"]
+      found
+    end
+    private :sibling_cause
 
     # {#holder_alive} asked at most once per holder in one tick, so deciding to wake and then what to do reads the
     # process table once.
