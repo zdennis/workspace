@@ -956,7 +956,7 @@ module Workspace
     # still paused types nothing: when it is still on that attempt and `delivering`, the mark is taken off, the
     # attempt stays open and `running` (it was not refused, so it is not `not_delivered`), and `pause_hold` keeps the
     # line ("kind" `delivery`, "step", "attempt", "delivery") for the unpause to type. Nil when the pause has ended
-    # meanwhile, so the line is typed.
+    # meanwhile, so the line is typed. A kick that lost its claim, or whose attempt is marked `typing_at`, holds nothing.
     def hold_delivery(run_id, delivery)
       held = false
       paused = false
@@ -964,6 +964,8 @@ module Workspace
         next unless (paused = !!stored.paused)
         attempt = stored.step(delivery["step"])&.last_attempt
         next unless on_step?(stored.to_h, delivery["step"]) && attempt&.n == delivery["attempt"] && attempt.to_h["delivery"] == "delivering"
+        # A kick that lost its claim, or an attempt another kick is typing, is not this line's to hold: the holder owns it.
+        next if attempt.to_h["typing_at"] || (delivery["claim"] && WorkflowOwed.line_entry(stored.to_h, delivery)&.fetch("claim", nil) != delivery["claim"])
         # The first hold is kept; this line's mark lapses, and the tick after the unpause sees to it.
         next if stored.pause_hold_for(delivery["step"])
         held = true
