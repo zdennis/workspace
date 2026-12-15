@@ -81,6 +81,27 @@ module Workspace
       limit ? found.first(limit) : found
     end
 
+    # Takes every protected file that {#changed} finds as it is now, for `resume --accept-guard` on a `protected_changed`
+    # stop: each one's stored hash is replaced by its hash now, and the entry of a file that is gone (or past the size
+    # cap, or no longer a regular file) is dropped. All of them, not only the capped few a stop names.
+    #
+    # @param run [Hash{String=>Object}] the stored run; its `"protected"` is changed in place
+    # @param except_step [String, nil] the step whose own entry is left alone, as in {#changed}
+    # @return [Array<Hash{String=>String, nil}>] per file `{"path", "step", "kind", "old_sha256", "new_sha256"}` (new nil
+    #   when dropped), sorted as {#changed} sorts
+    def accept(run, except_step:)
+      rows = changed(run, except_step: except_step, limit: nil)
+      roots = {"artifact" => ["files", WorkflowRun.from_h(run).artifacts_dir], "committed" => ["committed", WorkflowRun.from_h(run).worktree]}
+      rows.map do |row|
+        key, root = roots.fetch(row["kind"])
+        files = run["protected"][row["step"]][key]
+        old = files[row["path"]]
+        current = live(root, row["path"])
+        current ? files[row["path"]] = current : files.delete(row["path"])
+        row.merge("old_sha256" => old, "new_sha256" => current)
+      end
+    end
+
     private
 
     def committed_globs(run, entries, unprotected)

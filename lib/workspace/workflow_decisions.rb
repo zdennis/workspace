@@ -38,6 +38,7 @@ module Workspace
     # @param gate_note [Workspace::WorkflowGateNote] finds and hashes the note a gate names
     # @param panes [Workspace::WorkflowPanes] finds, binds and unbinds the run's pane
     # @param guard [Workspace::WorkflowGuard] takes the checkout as it is now as the run's base, for `resume --accept-guard`
+    # @param protected [Workspace::WorkflowProtected, nil] takes the protected files as they are now, for `resume --accept-guard` on a `protected_changed` stop; nil refuses that stop
     # @param holder_alive [#call, nil] given a review round's delivery `holder` ("pid", "started"), whether that process
     #   still runs: a round whose mark lapsed is delivered again by a resume only once its holder is gone; nil takes
     #   every holder as alive
@@ -47,7 +48,7 @@ module Workspace
     # @param downtime [Workspace::WorkflowDowntime, nil] its spans are cut from the run's timeout clock (nil: none)
     # @param clock [#call] returns the current Time
     def initialize(change:, store:, progress:, dispatch:, evaluation:, attempt_record:, gate_note:, panes:, guard:, interrupter:, recovery: nil, holder_alive: nil,
-      downtime: nil, clock: -> { Time.now })
+      downtime: nil, protected: nil, clock: -> { Time.now })
       @downtime = downtime
       @recovery = recovery
       @change = change
@@ -59,6 +60,7 @@ module Workspace
       @gate_note = gate_note
       @panes = panes
       @guard = guard
+      @protected = protected
       @holder_alive = holder_alive
       @interrupter = interrupter
       @clock = clock
@@ -810,16 +812,23 @@ module Workspace
         refuse_spent(stored, extra_attempts, target: step)
         refuse_over_limits(stored, extra_tokens, extra_seconds)
       end
-      base = @guard.base(stored["worktree"], accept_tree: true)
-      refuse_unusable_base(stored, guard, base)
-      refuse_hopeless_retry(stored, guard, base) if guard_retry
+      # A `protected_changed` stop takes the protected files, not the checkout: the guard's base stays as it is.
+      protected_stop = guard == "protected_changed"
+      base = protected_stop ? nil : @guard.base(stored["worktree"], accept_tree: true)
+      unless protected_stop
+        refuse_unusable_base(stored, guard, base)
+        refuse_hopeless_retry(stored, guard, base) if guard_retry
+      end
       if guard_retry
         spend_attempts(stored, extra_attempts, target: step)
         spend_limits(stored, extra_tokens, extra_seconds)
       end
       old_sha = stored["base_sha"]
-      stored["base_sha"] = base["base_sha"]
-      stored["base_guard"] = base["base_guard"]
+      unless protected_stop
+        stored["base_sha"] = base["base_sha"]
+        stored["base_guard"] = base["base_guard"]
+      end
+      accept_protected(stored, step, note) if protected_stop
       # Without a retry the stopped attempt is judged again below, so its new failure is the first that counts.
       restart_counts(stored, judged_again: guard_retry ? nil : step)
       rebind(stored, pane) if pane
@@ -837,6 +846,12 @@ module Workspace
         adopt(stored, @evaluation.evaluate_accepted(stored, ctx: ctx))
       end
       WorkflowRun.from_h(stored)
+    end
+
+    # Takes every protected file as it is now ({WorkflowProtected#accept}) and records `protected_accepted`.
+    def accept_protected(stored, step, note)
+      accepted = @protected ? @protected.accept(stored, except_step: step) : []
+      event(stored, "protected_accepted", "step" => step, "files" => accepted, "note" => note)
     end
 
     # The body of {#resume} with +restart_step+, inside the change. Every refusal comes first, so a refused restart

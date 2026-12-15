@@ -4972,6 +4972,24 @@ steps:
       expect(check_calls).to be_empty
     end
 
+    it "takes the edited file as it is with resume --accept-guard, and the step then passes overridden" do
+      start(protecting("stop"), inputs: {})
+      write_artifact("acceptance.md", "approved\n")
+      engine.turn_ended("wr_1", actor: "agent", pane: "%5")
+      write_artifact("acceptance.md", "reworded on purpose\n")
+      write_artifact("build.md", "built\n")
+      engine.turn_ended("wr_1", actor: "agent", pane: "%5")
+
+      run = engine.resume("wr_1", actor: "person", accept_guard: true, note: "I reworded it.")
+
+      expect(run["state"]).to eq("completed")
+      expect(run["steps"]["build"]["attempts"].last).to include("outcome" => "overridden", "guard_accepted" => "protected_changed")
+      expect(run["protected"]["goals"]["files"]["acceptance.md"]).to eq(Digest::SHA256.hexdigest("reworded on purpose\n"))
+      accepted = history_lines.find { |line| line["type"] == "protected_accepted" }
+      expect(accepted).to include("step" => "build", "note" => "I reworded it.")
+      expect(accepted["files"].map { |file| file["path"] }).to eq(["acceptance.md"])
+    end
+
     it "checks a later step against the hashes the owner stored when a loop brought it back and it passed again" do
       check_results.push({exit_code: 1, timed_out: false})
       start(protecting("{goto: goals, max: 1}"), inputs: {})

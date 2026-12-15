@@ -1,4 +1,7 @@
 require "spec_helper"
+require "tmpdir"
+require "fileutils"
+require "digest"
 
 RSpec.describe Workspace::WorkflowDecisions do
   let(:now) { Time.utc(2026, 11, 10, 12, 0, 0) }
@@ -1004,6 +1007,98 @@ RSpec.describe Workspace::WorkflowDecisions do
         attempt_record: attempt_record, gate_note: gate_note, panes: panes, guard: guard, clock: -> { now }).resume("wr_1", actor: "person", accept_guard: true, note: "mine")
 
       expect(evaluation.calls).to eq([[:evaluate_accepted, "plan"], [:finish_check, "wr_1", {"step" => "plan", "attempt" => 1, "command" => "rake"}]])
+    end
+
+    context "with a protected_changed stop" do
+      let(:dir) { Dir.mktmpdir("decisions-protected") }
+
+      after { FileUtils.rm_rf(dir) }
+
+      def sha(text) = Digest::SHA256.hexdigest(text)
+
+      def write(root, path, text)
+        File.write(File.join(root, path), text)
+        sha(text)
+      end
+
+      def protecting_decisions
+        protector = Workspace::WorkflowProtected.new(guard: guard, commands_config: nil)
+        described_class.new(interrupter: interrupter, change: change, store: store, progress: progress, dispatch: dispatch, evaluation: evaluation,
+          attempt_record: attempt_record, gate_note: gate_note, panes: panes, guard: guard, protected: protector, clock: -> { now })
+      end
+
+      # The failed step plan stopped on protected_changed; step "spec" owns `count` artifacts a.md.. and a committed t.rb.
+      def protected_stopped(count: 2)
+        artifacts = File.join(dir, "artifacts")
+        tree = File.join(dir, "tree")
+        FileUtils.mkdir_p([artifacts, tree])
+        files = (1..count).to_h { |n| ["a#{format("%02d", n)}.md", write(artifacts, "a#{format("%02d", n)}.md", "old #{n}")] }
+        committed = {"t.rb" => write(tree, "t.rb", "old test")}
+        run = run_hash(state: "failed", reason: guard_stop("protected_changed"), extra: {"state" => "waiting", "base_sha" => "a" * 40, "base_guard" => {"config_sha256" => "old"},
+                                                                                         "artifacts_dir" => artifacts, "worktree" => tree,
+                                                                                         "protected" => {"spec" => {"files" => files, "committed" => committed}}})
+        run["steps"]["plan"]["attempts"][0].merge!("ended_at" => "2026-11-10T11:55:00Z", "outcome" => "failed", "code" => "protected_changed")
+        stored(run)
+        [artifacts, tree]
+      end
+
+      it "stores the hash of every changed protected file, not only the capped paths, and leaves the base alone" do
+        artifacts, tree = protected_stopped(count: 25)
+        25.times { |n| File.write(File.join(artifacts, "a#{format("%02d", n + 1)}.md"), "new #{n + 1}") }
+        File.write(File.join(tree, "t.rb"), "new test")
+
+        run = protecting_decisions.resume("wr_1", actor: "person", accept_guard: true, note: "I meant to.", caller_pane: "%1").run
+
+        files = run.to_h["protected"]["spec"]["files"]
+        expect(files["a01.md"]).to eq(sha("new 1"))
+        expect(files["a25.md"]).to eq(sha("new 25"))
+        expect(run.to_h["protected"]["spec"]["committed"]).to eq("t.rb" => sha("new test"))
+        expect(Workspace::WorkflowProtected.new(guard: guard, commands_config: nil).changed(run, except_step: "plan", limit: nil)).to be_empty
+        expect(run.base_sha).to eq("a" * 40)
+        expect(run.to_h["base_guard"]).to eq("config_sha256" => "old")
+        expect(guard.calls).to be_empty
+        expect(evaluation.calls).to eq([[:evaluate_accepted, "plan"]])
+        accepted = change.events.find { |event| event[1] == "protected_accepted" }[2]
+        expect(accepted).to include("step" => "plan", "note" => "I meant to.")
+        expect(accepted["files"].size).to eq(26)
+        expect(accepted["files"].first).to eq("path" => "a01.md", "step" => "spec", "kind" => "artifact", "old_sha256" => sha("old 1"), "new_sha256" => sha("new 1"))
+        expect(change.events.map { |event| event[1] }).to eq(%w[protected_accepted guard_overridden run_resumed])
+        expect(change.events[1][2]).to include("guard" => "protected_changed", "old_base_sha" => "a" * 40, "new_base_sha" => "a" * 40)
+        expect(run.pending_context.first).to include("`protected_changed` stop on `plan`")
+      end
+
+      it "drops the entry of a deleted file" do
+        artifacts, = protected_stopped
+        File.delete(File.join(artifacts, "a01.md"))
+
+        run = protecting_decisions.resume("wr_1", actor: "person", accept_guard: true, note: "removed on purpose").run
+
+        expect(run.to_h["protected"]["spec"]["files"].keys).to eq(["a02.md"])
+        expect(change.events.first[2]["files"]).to eq([{"path" => "a01.md", "step" => "spec", "kind" => "artifact", "old_sha256" => sha("old 1"), "new_sha256" => nil}])
+      end
+
+      it "runs the step again with --retry, no base read and no hopeless-retry check" do
+        artifacts, = protected_stopped
+        File.write(File.join(artifacts, "a02.md"), "edited")
+
+        run = protecting_decisions.resume("wr_1", actor: "person", accept_guard: true, guard_retry: true, note: "ok").run
+
+        expect(run.to_h["protected"]["spec"]["files"]["a02.md"]).to eq(sha("edited"))
+        expect(guard.calls).to be_empty
+        expect(dispatch.calls).to eq([[:dispatch, "wr_1", {cause: "resume", context: nil, budgeted: true, retry_of: nil}]])
+        expect(change.events.map { |event| event[1] }).to eq(%w[protected_accepted guard_overridden run_resumed])
+      end
+
+      it "is not tripped again by the accepted change, and still is by a later one" do
+        artifacts, = protected_stopped
+        File.write(File.join(artifacts, "a01.md"), "edited")
+        run = protecting_decisions.resume("wr_1", actor: "person", accept_guard: true, note: "ok").run
+        protector = Workspace::WorkflowProtected.new(guard: guard, commands_config: nil)
+
+        expect(protector.changed(run, except_step: "build")).to be_empty
+        File.write(File.join(artifacts, "a01.md"), "edited again")
+        expect(protector.changed(run, except_step: "build").map { |row| row["path"] }).to eq(["a01.md"])
+      end
     end
 
     it "refuses with guard_base_unreadable when the tree can't be read, keeping the stored base" do

@@ -1683,7 +1683,7 @@ RSpec.describe Workspace::WorkflowTransitions do
         expect(described_class.acceptable_guard(stopped(guard_stop(guard)))).to eq(guard)
       end
       expect(described_class.acceptable_guard(stopped(guard_stop("no_commit"), base_sha: nil))).to eq("no_commit")
-      expect(described_class::ACCEPTABLE_GUARDS).to match_array(Workspace::WorkflowGuard::CODES)
+      expect(described_class::ACCEPTABLE_GUARDS).to match_array(Workspace::WorkflowGuard::CODES + Workspace::WorkflowProtected::CODES)
       expect(described_class.guard_acceptable?(Workspace::WorkflowRun.from_h(stopped(guard_stop("head_moved"))))).to be true
     end
 

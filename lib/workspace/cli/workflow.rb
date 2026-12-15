@@ -126,7 +126,7 @@ module Workspace
           opts.on("--note TEXT", "run, start: added to every step's instructions; resume, approve, reject: to the next attempt's") { |v| options[:note] = v }
           opts.on("--pane PANE", "run, resume: the pane to run in (%19 or 0.1) instead of the workspace's Claude pane") { |v| options[:pane] = v }
           opts.on("--from STEP", "resume: start again at this step") { |v| options[:from] = v }
-          opts.on("--accept-guard", "resume: accept the guard stop the run waits on (needs --note WHY); the checkout as it is now becomes the run's base and the step's other checks decide it") { options[:accept_guard] = true }
+          opts.on("--accept-guard", "resume: accept the guard stop the run waits on (needs --note WHY); the checkout as it is now becomes the run's base (a protected_changed stop takes the protected files as they are now instead) and the step's other checks decide it") { options[:accept_guard] = true }
           opts.on("--retry", "resume --accept-guard: run the stopped step again instead of passing it (a new attempt)") { options[:guard_retry] = true }
           opts.on("--restart-step", "resume: start a crashed step again in a fresh conversation") { options[:restart_step] = true }
           opts.on("--extra-attempts N", "resume, reject: add N to the run's attempt allowance when it has spent max_attempts (ignored by a resume that starts no attempt)") { |v| options[:extra_attempts] = v }

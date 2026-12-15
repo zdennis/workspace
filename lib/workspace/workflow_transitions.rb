@@ -1924,7 +1924,7 @@ module Workspace
 
     # The guard stops `workflow resume --accept-guard` takes: every guard that fails a step. `config_changed` is
     # only ever a warning, so it is not among them.
-    ACCEPTABLE_GUARDS = %w[head_moved hooks_changed hidden_changed no_commit operation_in_progress tracked_changed].freeze
+    ACCEPTABLE_GUARDS = %w[head_moved hooks_changed hidden_changed no_commit operation_in_progress tracked_changed protected_changed].freeze
 
     # The guard a run is stopped by, when `resume --accept-guard` may take it: reason `failed_check` with a guard
     # cause in {ACCEPTABLE_GUARDS}, `no_commit` with no `base_sha` included.
@@ -1954,6 +1954,7 @@ module Workspace
     # @param base_sha [String, nil] the run's base commit now; nil when the checkout has none
     # @return [String]
     def self.guard_accepted_line(guard, step, base_sha)
+      return "A person accepted the `protected_changed` stop on `#{step}`; the protected files now count as they are, and the guard's base is unchanged." if guard == "protected_changed"
       return "A person accepted the `#{guard}` stop on `#{step}`; the checkout has no commit, so the guard has no HEAD to measure from." if base_sha.to_s.empty?
       "A person accepted the `#{guard}` stop on `#{step}`; the guard now measures from HEAD `#{base_sha[0, 12]}`."
     end
