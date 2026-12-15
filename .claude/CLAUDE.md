@@ -724,6 +724,7 @@ Do not run the whole suite while working or before a commit. GitHub Actions runs
    - A verb's changed exit code, output or flags: the specs that run it by name, not by class (`grep -rl 'expect-fail' spec` for `step expect-fail`).
    - A file the fast hook path loads (the lists in `lib/workspace/cli/session_event_entry.rb`), or a constant moved out of one into a new file: `spec/system/workspace/session_event_parity_spec.rb`, since that path loads only the files it lists.
    - A file in `spec/support/`: every spec that uses the helper (grep its name).
+   - A collaborator `build_agentd_parts` or `build_agent_daemon` builds that calls a new `config` method: the specs that build a real daemon over a config double (`grep -rlE 'agent_daemon_context|receive\(:prompt_queue_path\)' spec`), whose doubles answer only the methods they stub.
    - A changed public method signature: `spec/unit/fake_contract_spec.rb`, which holds the spec fakes to the real classes' parameters.
    - A new or changed spec file: add `spec/unit/no_peeking_spec.rb`, which reads every spec as text.
    - A new `code` literal in `lib/`, a warning's included: `spec/unit/workspace/core/error_codes_spec.rb`, which reads every `lib/` file as text.
