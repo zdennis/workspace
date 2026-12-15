@@ -212,7 +212,8 @@ module Workspace
     # @return [Array<Hash>] one row per run looked at, and one `failed` row (`unreadable_run`) for each run file
     #   that can't be read when no run or workspace is named, and one row for each review window it closes:
     #   "workspace", "outcome" (`nothing`, `recorded`,
-    #   `evaluated`, `interrupted`, `timed_out`, `respawned`, `redelivered`, `retried`, `stopped` (a review round stopped
+    #   `evaluated`, `interrupted`, `timed_out`, `respawned`, `redelivered`, `retried`, `settled` (a step line owed and never
+    #   typed: typed again, reason `owed_line`, or its lost refusal settled, reason `owed_refusal`), `stopped` (a review round stopped
     #   for a person), `closed` (an orphan review window), `inbox_resolved` (an ended run's inbox item, resolved by the one-time
     #   backfill), `failed`, `dry_run`), "reason" (for a retry also `backoff`, `pane_busy`,
     #   `not_delivered`, `waiting_lock`), "message", "run_id",
@@ -664,6 +665,9 @@ module Workspace
       if WorkflowPanes.agent_gone_row?(shown)
         return note(run, pass, "agent_gone", "pane #{pane} shows a shell: the agent has exited, so nothing will end this step. Resume the run to start it again.", {"pane" => pane}, infra: true)
       end
+      # A line whose typing never began is not a turn that ended: it is settled, never decided as idle.
+      owed = owed_line_row(run, pass, pane, shown)
+      return owed if owed
       if shown["state"] == "waiting"
         dialog = WorkflowSweepRows.dialog(shown, @clock.call, pass[:stops])
         return permission_wait(run, attempt, pass, pane, shown, dialog, elapsed, timeout, timed_out && on_timeout == "fail") if dialog
@@ -683,7 +687,8 @@ module Workspace
       live = (budget && budget["action"] == "interrupt") ? @live_usage&.reading(run, now: @clock.call) : nil
       budget_due = live.is_a?(Integer) && budget["used"] + live >= budget["allowance"]
       # A hung turn's row may read `done` or `idle`: it is never taken for a turn that is over.
-      if hung.nil? && WorkflowPanes.turn_over?(shown, @clock.call) && elapsed >= WorkflowSweepRows::IDLE_GRACE && idle_for >= WorkflowSweepRows::IDLE_FLOOR
+      # The grace runs from the line's last start: a line typed again on the same attempt ({#owed_line_row}) or on an unpause starts it again.
+      if hung.nil? && WorkflowPanes.turn_over?(shown, @clock.call) && line_elapsed(run, attempt, elapsed, pass) >= WorkflowSweepRows::IDLE_GRACE && idle_for >= WorkflowSweepRows::IDLE_FLOOR
         marks = WorkflowEngine.sweep_marks(run.to_h)
         cause = if WorkflowTransitions::INTERRUPT_MARK_KEYS.each_value.any? { |key| marks.dig(key, "state") == "sent" } then "interrupted"
         elsif (stall && idle_for >= stall) || (timed_out && on_timeout != "warn") || run_spent || budget_due then "idle_turn_over"
@@ -710,6 +715,42 @@ module Workspace
       return WorkflowSweepRows.row(run, "nothing", reason: "not_working", message: "step #{run.current} is past its timeout, but pane #{pane} does not show the agent working") unless shown["state"] == "working"
       press_and_confirm(run, attempt, pass, shown, pane, elapsed, timeout, then_fail: on_timeout == "fail",
         message: "step #{run.current} is #{elapsed.round} seconds in, past its #{timeout} second timeout")
+    end
+
+    # Seconds since the attempt's line last went out: its `delivering_since` when it has one, else +elapsed+.
+    def line_elapsed(run, attempt, elapsed, pass)
+      since = attempt.to_h["delivering_since"]
+      return elapsed unless since
+      WorkflowTransitions.step_elapsed(run.to_h, attempt.to_h.merge("started_at" => since), @clock.call, stops: pass[:stops]) || elapsed
+    end
+
+    # The step's line was owed past the delivery window and its typing never began ({WorkflowEngine.retype}): settled
+    # through {WorkflowEngine#settle_line} (outcome `settled`): a refusal recorded and not settled is finished (reason
+    # `owed_refusal`), else the line is typed again on the same attempt once the pane reads settled (reason
+    # `owed_line`). Nil when no line is owed that way, so a line that may have been typed is decided as before, and nil
+    # while the pane is not settled or its turn is hung and no refusal was recorded, so the step's dialog, limits and
+    # hang are handled as before (a pane that is not settled is never taken for a turn that ended).
+    def owed_line_row(run, pass, pane, shown)
+      return nil unless WorkflowEngine.retype(run.to_h, @clock.call)
+      ready = WorkflowPanes.settled?(shown, @clock.call) && !@stuck&.hung?(run, shown)
+      what = "step #{run.current}'s line was owed to #{pane_text(run, pane)} and its typing never began"
+      if pass[:dry_run]
+        return ready ? WorkflowSweepRows.row(run, "dry_run", message: "#{what}; settling it", cause: "owed_line", action: "settle") : nil
+      end
+      refusal = pass[:allow]&.call(run)
+      return WorkflowSweepRows.row(run, "nothing", reason: "refused", message: refusal, cause: "owed_line") if refusal
+      outcome = @engine.settle_line(run.id, actor: "sweep", step: run.current, attempt: WorkflowSweepRows.attempt_of(run), ready: ready)
+      case outcome
+      when :retyped
+        WorkflowSweepRows.row(run, "settled", reason: "owed_line", cause: "owed_line", message: "#{what}; typed it again on the same attempt")
+      when :not_delivered
+        WorkflowSweepRows.row(run, "settled", reason: "owed_line", cause: "owed_line", message: "#{what}; it was typed again but refused, so the step waits for the line's retry")
+      when :refusal_settled
+        WorkflowSweepRows.row(run, "settled", reason: "owed_refusal", cause: "owed_line",
+          message: "#{what}; its refusal was recorded but never settled, so the step now waits for the line's retry")
+      when :not_ready then nil
+      else WorkflowSweepRows.engine_row(run, outcome, "settled", cause: "owed_line", message: what)
+      end
     end
 
     # The row of a step held until its agent's next turn ends ({WorkflowTurnStuck::TURN_HOLDS}) whose pane has a hung turn;

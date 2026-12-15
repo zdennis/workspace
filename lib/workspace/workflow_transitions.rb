@@ -909,6 +909,26 @@ module Workspace
       nil
     end
 
+    # The `line` entry ({WorkflowOwed}) of a step line whose typing never began and whose kick's process is gone: the
+    # run is going, not paused or parked, the step it is read on is `running` with no reason, its last attempt is
+    # `delivering` past {DELIVERY_WINDOW} ({.delivery} `:unknown`) with no `typing_at`, and the attempt's entry is due
+    # ({WorkflowOwed.due}) with fewer than {REDELIVER_BACKOFF}`.size` retypes (`tries`) behind it. An attempt marked
+    # `typing_at` may have had its line typed, and an older run file owes no entry: neither is ever typed again here.
+    #
+    # @param run [Hash{String=>Object}] a stored run, read on the step asked about ({.at_step})
+    # @param now [Time]
+    # @return [Hash{String=>Object}, nil] the entry; nil when no line is owed that way
+    def self.retype(run, now)
+      return nil if run["paused"] || run["parked"] || WorkflowRunStore::TERMINAL_STATES.include?(run["state"])
+      state = run.dig("steps", run["current"])
+      return nil unless state.is_a?(Hash) && state["state"] == "running" && slot(run, "reason").nil?
+      last = Array(state["attempts"]).last
+      return nil unless last.is_a?(Hash) && !last.key?("typing_at") && delivery(last, now) == :unknown
+      entry = WorkflowOwed.line_entry(run, {"step" => run["current"], "attempt" => last["n"]})
+      return nil unless entry && entry["line"].is_a?(Hash) && entry["tries"].to_i < REDELIVER_BACKOFF.size && WorkflowOwed.due([entry], now).any?
+      entry
+    end
+
     # The error code of a step's line that could not be typed and that nothing will type again: its reason is
     # `waiting_you` or `pane_gone` with kind `dispatch`, and {.redelivery} answers nothing for it. An exhausted retry is
     # nil too, since the sweep records that stall itself (`redelivery_exhausted`). A person's parked resume does not
@@ -1147,7 +1167,7 @@ module Workspace
     # A fan_out sibling's deferred failure move whose wait is over, in a group at rest ({.join_due}), wakes as :join:
     # the tick runs the group's join, which applies the move; the tick itself never starts it.
     #
-    # @return [Symbol, nil] :parked, :continue, :continue_expired, :backoff (a retry's wait is over), :join, :infra_retry (a running step's infra retry is due or its claim is stale, {.infra_retry}), :lock, :background, :remind (a finished held step is due its message, {.reminder_due}), :round, :unanswered, :review, :redeliver (an undelivered step line's retry is due, {.redelivery}), :check, or nil
+    # @return [Symbol, nil] :parked, :continue, :continue_expired, :backoff (a retry's wait is over), :join, :infra_retry (a running step's infra retry is due or its claim is stale, {.infra_retry}), :lock, :background, :remind (a finished held step is due its message, {.reminder_due}), :round, :unanswered, :review, :redeliver (an undelivered step line's retry is due, {.redelivery}), :retype (a line whose typing never began is owed again, {.retype}), :check, or nil
     def self.wakeable?(run, now, alive: nil, stops: [])
       return nil if run["paused"]
       return :parked if run["parked"]
@@ -1166,13 +1186,14 @@ module Workspace
       return :unanswered if unanswered_round?(run, now, stops: stops)
       return :review if %i[due exhausted].include?(round_redelivery(run, now, alive: alive)&.fetch(:state))
       return :redeliver if redelivery(run, now)&.fetch(:state) == :due
+      return :retype if retype(run, now)
       :check if slot(run, "reason").nil? && lost_check?(run, now)
     end
 
     # The {.wakeable?} causes a fan_out sibling that is not the cursor's step wakes for, read on its own step: a
-    # continue line, its infra retry, a background hold that ran out, the message due to a finished held step, a check
-    # that never reported back. The cursor's step wakes for any cause.
-    SIBLING_WAKES = %i[continue continue_expired infra_retry background remind check].freeze
+    # continue line, its infra retry, a background hold that ran out, the message due to a finished held step, a line
+    # whose typing never began, a check that never reported back. The cursor's step wakes for any cause.
+    SIBLING_WAKES = %i[continue continue_expired infra_retry background remind retype check].freeze
 
     # {.wakeable?} for the cursor's step, else for the first other fan_out sibling under way ({.step_views}) that
     # wakes for one of {SIBLING_WAKES}.

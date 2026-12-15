@@ -113,11 +113,12 @@ end
 # Fake of the Workspace::WorkflowRunStore calls the phases make: +create+ runs the check, gives the next id and keeps
 # the run in +runs+; +on_checkout+, +parked_on+ and +backoff_on+ answer the run Hash scripted for the path or pane, as
 # a WorkflowRun (+backoff_on+ only while its +same_pane+ says so); +going?+ is true for the ids given; +going+ answers every
-# run it holds that has not finished; +record_event+ keeps each history line in +events+.
+# run it holds that has not finished; +record_event+ keeps each history line in +events+, which, given a run id, reads
+# that run's lines back as the real store's history page does.
 class RecordingRunStore
   CONTROL_METHODS = %i[calls runs events].freeze
 
-  attr_reader :calls, :runs, :events
+  attr_reader :calls, :runs
 
   # @param on_checkout [Hash{String=>Hash}] the run going on each checkout path
   # @param ids [Array<String>] the ids +create+ hands out, in order
@@ -170,6 +171,13 @@ class RecordingRunStore
 
   def record_event(id, type, data = {})
     @events << [id, type, data]
+  end
+
+  # With no id, every line recorded as `[id, type, data]`; with one, that run's lines as one whole page.
+  def events(id = nil, since: 0, limit: nil)
+    return @events if id.nil?
+    lines = @events.select { |each| each[0] == id }.map { |_, type, data| {"type" => type}.merge(data) }
+    {"events" => lines.drop(since), "truncated" => false, "next_since" => lines.size, "warnings" => [], "last_n" => lines.size}
   end
 
   def create(run, check = nil)
@@ -323,6 +331,18 @@ class RecordingDispatch
   def type_reminder(run_id, target, at:, actor:, cause:)
     @calls << [:type_reminder, run_id, target, {at: at, actor: actor, cause: cause}]
     {ok: true}
+  end
+
+  # Ends the step's last attempt `not_delivered` with the event's code and takes the line's entry off, as the real
+  # settle does for a line whose entry holds its claim.
+  def settle_refused(run, delivery, event)
+    hash = Workspace::WorkflowRun.from_h(run).thawed
+    @calls << [:settle_refused, hash["id"], delivery, event]
+    attempt = hash["steps"][delivery["step"]]["attempts"].last
+    attempt.delete("delivery")
+    attempt.merge!("outcome" => "not_delivered", "code" => event["code"], "ended_at" => event["ts"])
+    entry = Workspace::WorkflowOwed.line_entry(hash, delivery)
+    Workspace::WorkflowRun.from_h(entry ? Workspace::WorkflowOwed.remove(hash, [entry.slice("kind", "key", "since")]) : hash)
   end
 
   def check_pane(pane, run_id: nil)

@@ -77,6 +77,8 @@ module Workspace
     # {WorkflowTransitions::PARK_SECONDS} (`how: "expired"`). A step whose undelivered line's retry is due
     # ({WorkflowTransitions.redelivery}) has it typed again as the sweep's {#redeliver} does, once its pane reads settled
     # before the lock ({WorkflowPanes.settled?}); a pane not settled yet waits for a later tick, spending no retry.
+    # A step line owed past the delivery window whose typing never began ({WorkflowTransitions.retype}) is settled as
+    # {#settle_line} settles it, its history read before the lock and, unless a refusal was recorded, its pane too.
     # A step that reported done and is held only for background work gets one message per attempt
     # ({WorkflowTransitions.reminder_due}): its pane and files are read before the lock, the message is claimed on the
     # attempt under it, and the line typed after it ({WorkflowDispatch#type_reminder}). A pane that can't take the line
@@ -117,6 +119,7 @@ module Workspace
       typed = typed_pane_over(run_id, alive)
       ready = continue_ready(run_id, skip)
       undelivered = skip.empty? ? undelivered_ready(run_id) : nil
+      owed = owed_line_ready(run_id, skip)
       redelivering = nil
       stops = @downtime&.spans(@clock.call) || []
       reminder = reminder_ready(run_id, skip, alive, stops)
@@ -179,6 +182,12 @@ module Workspace
             redelivering = undelivered
             adopt(stored, started)
           end
+        when :retype
+          # Only the step whose history or pane was read before the lock; a pane not settled yet waits for a later tick.
+          # The line changes no step's place: the cursor goes back first, so a sibling's settled refusal parks nothing.
+          woken = stored["current"]
+          stored["current"] = cursor
+          acted = !owed.nil? && owed[:step] == woken && !take_line(stored, ctx, owed).nil?
         when :check
           acted = true
           evaluate(stored, ctx)
@@ -487,6 +496,39 @@ module Workspace
       return :busy unless run
       return outcome unless outcome == :started
       redelivered(run_id, run, step, attempt, actor, "redelivery")
+    end
+
+    # Settles a step line owed past the delivery window whose typing never began ({WorkflowTransitions.retype}), as
+    # the sweep's act; the tick's `:retype` does the same. Its history is read before the lock: when it holds the
+    # kick's `step_dispatched` with `delivered: false` under the entry's claim, the process died between that line and
+    # its settle, which is finished from it ({WorkflowDispatch#settle_refused}: `not_delivered` with the recorded code),
+    # and `:redeliver` retries the line as for any refusal. Otherwise, once +ready+ (the caller read the pane settled),
+    # the line is typed again on the same attempt: under the lock, while the attempt is still `delivering`, unmarked
+    # and its entry due, the entry's `claim` goes up by one with `claimed_at` and `tries`, the attempt's
+    # `delivering_since` starts again, and the line is typed once the lock is given up holding the new claim, so a
+    # kick of the old one still alive loses the typing mark and types nothing. No attempt is started and nothing is spent.
+    #
+    # @param run_id [String]
+    # @param step [String]
+    # @param attempt [Integer, nil] the attempt the sweep saw
+    # @param ready [Boolean] whether the pane the line goes to read settled ({WorkflowPanes.settled?})
+    # @param actor [String] who makes the change, one of {WorkflowRunChange::ACTORS}
+    # @return [Symbol] :refusal_settled, :retyped, :not_delivered (typed again and refused), :not_ready (the pane is not
+    #   settled and no refusal was recorded),
+    #   :moved_on or :busy
+    def settle_line(run_id, actor:, step:, attempt:, ready:)
+      owed = owed_line(@store.run(run_id).to_h, step)
+      return :moved_on unless owed && owed[:attempt] == attempt
+      return :not_ready unless owed[:refusal] || ready
+      outcome = :moved_on
+      run = @change.call(run_id, actor: actor, cause: "owed_line", nonblocking: true) do |read, ctx|
+        next unless sweep_target?(read.to_h, step, attempt, false)
+        stored = read.thawed
+        outcome = take_line(stored, ctx, owed) || :moved_on
+        WorkflowRun.from_h(stored)
+      end
+      return :busy unless run
+      (outcome == :retyped && run.step(step).last_attempt&.outcome == "not_delivered") ? :not_delivered : outcome
     end
 
     # Acts on a review round the sweep found stalled in its review pane, as the sweep's act. Does nothing unless the
@@ -816,16 +858,84 @@ module Workspace
       return nil unless @panes
       run = @store.run(run_id)
       return nil unless WorkflowTransitions.redelivery(run.to_h, @clock.call)&.fetch(:state) == :due
-      pane = WorkflowTurnStuck.waiting_pane(run)
-      row = pane && @panes.pane_row(run.workspace, pane)
-      return nil if row.nil? || WorkflowTurnStuck.hung?(WorkflowTurnStuck.record(run, pane), row)
-      return nil unless WorkflowPanes.settled?(row, @clock.call)
+      return nil unless pane_settled?(run)
       [run.current, run.step(run.current).last_attempt&.n]
     rescue Workspace::Error, SystemCallError
       nil
     end
 
     def sweep_target?(run, step, attempt, running) = WorkflowTransitions.sweep_target?(run, step, attempt, running, @clock.call)
+
+    # Before the lock, for the tick: the first step under way (the cursor's first, steps in +skip+ left out) whose line
+    # {WorkflowTransitions.retype} owes, as {#owed_line} reads it; its pane is read only when no refusal was recorded.
+    # Nil when none, when its pane is not settled or hung, or when the run or the daemon can't be read.
+    def owed_line_ready(run_id, skip)
+      run = @store.run(run_id).to_h
+      view = WorkflowTransitions.step_views(run).find { |each| !skip.include?(each["current"]) && WorkflowTransitions.retype(each, @clock.call) }
+      return nil unless view
+      owed = owed_line(run, view["current"])
+      return owed if owed.nil? || owed[:refusal]
+      pane_settled?(WorkflowRun.from_h(view)) ? owed : nil
+    rescue Workspace::Error, SystemCallError
+      nil
+    end
+
+    # Whether the pane +run+'s step waits on reads settled and not hung: the one pane read before a line is typed again.
+    def pane_settled?(run)
+      return false unless @panes
+      pane = WorkflowTurnStuck.waiting_pane(run)
+      row = pane && @panes.pane_row(run.workspace, pane)
+      return false if row.nil? || WorkflowTurnStuck.hung?(WorkflowTurnStuck.record(run, pane), row)
+      WorkflowPanes.settled?(row, @clock.call)
+    end
+
+    # The line {WorkflowTransitions.retype} owes for +step+ of the stored run Hash +run+: `{step:, attempt:, claim:,
+    # refusal:}`, +refusal+ the `step_dispatched` line that recorded its kick's refusal under the entry's claim, or nil.
+    # Reads the run's history, never under the lock. Nil when no line is owed that way.
+    def owed_line(run, step)
+      entry = WorkflowTransitions.retype(WorkflowTransitions.at_step(run, step), @clock.call)
+      return nil unless entry
+      line = entry["line"]
+      {step: step, attempt: run.dig("steps", step, "attempts").last["n"], claim: entry["claim"],
+       refusal: refused_dispatch(run["id"], line["step"], line["attempt"], entry["claim"])}
+    end
+
+    # The newest `step_dispatched` line of +step+ and +attempt+ that recorded a refusal (`delivered: false`) under +claim+.
+    def refused_dispatch(run_id, step, attempt, claim)
+      return nil if claim.nil?
+      found = nil
+      since = 0
+      loop do
+        page = @store.events(run_id, since: since)
+        page["events"].each do |event|
+          found = event if event["type"] == "step_dispatched" && event["step"] == step && event["attempt"] == attempt &&
+            event["delivered"] == false && event["claim"] == claim
+        end
+        break unless page["truncated"]
+        since = page["next_since"]
+      end
+      found
+    end
+
+    # Under the lock: the line {#owed_line} read is still owed with the same claim. With a refusal recorded, its settle
+    # is finished; otherwise the line is typed again on the same attempt under a raised claim. The run's cursor is left
+    # where it is: a fan_out sibling's line is read on its own step, and settled as {WorkflowDispatch#deliver} settles it.
+    # @return [Symbol, nil] :refusal_settled, :retyped, or nil when the line is no longer owed as it was read
+    def take_line(stored, ctx, owed)
+      entry = WorkflowTransitions.retype(WorkflowTransitions.at_step(stored, owed[:step]), @clock.call)
+      attempts = stored.dig("steps", owed[:step], "attempts")
+      return nil unless entry && entry["claim"] == owed[:claim] && attempts.last["n"] == owed[:attempt]
+      line = entry["line"]
+      if owed[:refusal]
+        adopt(stored, @dispatch.settle_refused(stored, line.merge("claim" => entry["claim"]), owed[:refusal]))
+        return :refusal_settled
+      end
+      at = @clock.call.utc.iso8601(3)
+      stored.replace(WorkflowOwed.add(stored, entry.merge("claim" => entry["claim"].to_i + 1, "claimed_at" => at, "tries" => entry["tries"].to_i + 1)))
+      attempts.last["delivering_since"] = at
+      ctx.add_delivery(line)
+      :retyped
+    end
 
     # The mutable run Hash being changed, with its cursor on +step+ when +step+ is a fan_out sibling that is not the
     # cursor's ({WorkflowTransitions.at_step}), so every mark, stall and decision below is that sibling's own; the

@@ -11,17 +11,12 @@ require "stringio"
 module RunChangeCrash
   STALL = 600
 
-  # Why a step line never typed is a failing crash point.
-  NEVER_TYPED = "no tick types again the line of a `delivering` attempt that was never typed: WorkflowTransitions.redelivery " \
-    "needs the attempt's outcome `not_delivered` (lib/workspace/workflow_transitions.rb:816-835), so the sweep's " \
-    "idle_turn_over at the stall (lib/workspace/workflow_sweep.rb:565) ends the plan step `turn_ended_incomplete`"
-
   # Not a StandardError, so no bare `rescue` in the engine can swallow it, as a killed process is not swallowed.
   class Crash < Exception # standard:disable Lint/InheritException
   end
 
   # One armed crash point at a time; it fires once, on the nth call whose info the match accepts, then disarms.
-  # Points: :before_kick and :after_kick (info: the typed text), :record_event (the event type), :recorded (the
+  # Points: :before_kick, :after_mark (the kick won the typing mark, before its first key) and :after_kick (info: the typed text), :record_event (the event type), :recorded (the
   # event type and data, once written), :stored (the run, once a change has written it), :event_log (the
   # `workflow_changed` data), :alerts_marks and :alerts_fire (the run), :inbox (the item's dedupe key), :review_round
   # (the round a change registered, before the simulator's stand-in delivers it).
@@ -60,7 +55,7 @@ module RunChangeCrash
     end
 
     # A refusal comes before the crash point and the typing mark, as the real kick's refusals come before its mark; the
-    # +typing:+ in +rest+ goes on to the shared kick, which asks it before it types.
+    # +typing:+ in +rest+ goes on to the shared kick, which asks it before it types, with the :after_mark point after a won mark.
     def kick(text: nil, **rest)
       refusal = @refusals.find { |each| each[:match].call(text) }
       if refusal
@@ -68,6 +63,8 @@ module RunChangeCrash
         return {ok: false, code: refusal[:code], message: "refused by the crash spec"}
       end
       @points.check!(:before_kick, text)
+      typing = rest[:typing]
+      rest = rest.merge(typing: -> { typing.call.tap { |won| @points.check!(:after_mark, text) if won } }) if typing
       result = __getobj__.kick(text: text, **rest)
       @points.check!(:after_kick, text)
       result
@@ -143,21 +140,24 @@ module RunChangeCrash
   end
 
   # One workspace's inbox, kept in memory and shared between the engines; its points belong to whichever engine
-  # posts, so `points=` hands it to the fresh one.
+  # posts, so `points=` hands it to the fresh one. +posted+ keeps every upsert as `[dedupe key, attempt, round]`, since
+  # a later round's upsert of the same key replaces the item.
   class Inbox
     Upsert = Struct.new(:item, :outcome)
-    attr_reader :items
+    attr_reader :items, :posted
     attr_accessor :points
 
     def initialize(points)
       @points = points
       @items = {}
+      @posted = []
     end
 
     def upsert(record, reopen: false)
       @points.check!(:inbox, record["dedupe_key"])
       outcome = @items.key?(record["dedupe_key"]) ? "updated" : "created"
       @items[record["dedupe_key"]] = record
+      @posted << [record["dedupe_key"], record.dig("links", "attempt"), record.dig("links", "round")]
       Upsert.new(record, outcome)
     end
 
@@ -413,12 +413,14 @@ RSpec.describe Workspace::WorkflowRunChange, "when the engine dies mid-change" d
   # on (a turn's end reaches a fresh engine, as the daemon's nudge starts one), the daemon restarts and the sweep
   # runs ({#recover}), and the run is driven on to its end.
   # @return [Hash] :left (the plan step's last attempt as the crash left it), :store, :passes
+  # A block given the store after the crash changes the run file as a reader of it would find it (an older file, say).
   def crash_and_recover
     parts = build(points)
     expect {
       start(parts)
       drive(parts)
     }.to raise_error(RunChangeCrash::Crash)
+    yield parts[:store] if block_given?
     left = plan_attempt(parts[:store].run(run_id))
     dispatched = plan_dispatched_events(parts[:store])
     drive(build)
@@ -450,9 +452,8 @@ RSpec.describe Workspace::WorkflowRunChange, "when the engine dies mid-change" d
     expect(typed_lines.values.max).to eq(1)
   end
 
-  # What the never-typed line leaves, asserted before the pending Measure so the Measure is pending for that reason
-  # alone: the plan's first attempt is stuck `delivering` with no line typed, recovery types none, and the sweep holds
-  # the run for a person.
+  # What a line recovery may not type again leaves: the plan's first attempt is stuck `delivering` with no line typed,
+  # recovery types none, and the sweep holds the run for a person.
   def expect_never_typed(result)
     expect(result[:left].slice("n", "delivery")).to eq("n" => 1, "delivery" => "delivering")
     expect(typed_lines["plan.1.prompt.md"]).to eq(0)
@@ -462,26 +463,27 @@ RSpec.describe Workspace::WorkflowRunChange, "when the engine dies mid-change" d
     expect(final["steps"].find { |each| each["id"] == "plan" }["attempts"]).to eq([{"n" => 1}])
   end
 
-  # The tail B5, B6 and B8 share: one pass, the line never typed, and the pending Measure for that reason alone.
-  def expect_untyped_then_pending(result, baseline)
+  # The tail B5, B6 and B8 share: the crash leaves the plan's first attempt `delivering` with its typing never begun,
+  # one recovery pass settles its owed line (typed again, or its recorded refusal settled), and the run ends at +baseline+.
+  def expect_untyped_then_settled(result, baseline)
+    expect(result[:left].slice("n", "delivery")).to eq("n" => 1, "delivery" => "delivering")
+    expect(result[:left]).not_to have_key("typing_at")
     expect(result[:passes]).to eq(1)
-    expect_never_typed(result)
-    pending RunChangeCrash::NEVER_TYPED
     expect_baseline(result[:store], baseline)
   end
 
-  it "B5: a crash after the store that started the plan step, before its line is delivered, leaves it untyped (1 pass)" do
+  it "B5: a crash after the store that started the plan step, before its line is delivered, ends at the golden state through the line typed again (1 pass)" do
     points.arm(:stored) { |run| plan_attempt(run).slice("n", "delivery") == {"n" => 1, "delivery" => "delivering"} }
     result = crash_and_recover
 
-    expect_untyped_then_pending(result, golden_state)
+    expect_untyped_then_settled(result, golden_state)
   end
 
-  it "B6: a crash inside the kick, before the plan line is typed, leaves it untyped (1 pass)" do
+  it "B6: a crash inside the kick, before the typing mark, ends at the golden state through the line typed again (1 pass)" do
     points.arm(:before_kick) { |text| plan_line?(text) }
     result = crash_and_recover
 
-    expect_untyped_then_pending(result, golden_state)
+    expect_untyped_then_settled(result, golden_state)
   end
 
   it "B7: a crash after the plan line is typed, before step_dispatched and the settle, ends at the golden state through the turn's end (0 passes)" do
@@ -494,13 +496,32 @@ RSpec.describe Workspace::WorkflowRunChange, "when the engine dies mid-change" d
     expect_baseline(result[:store], golden_state)
   end
 
-  it "B8: a crash after step_dispatched records the refused plan line, before the settle, loses the pane_busy retry (1 pass)" do
+  it "B7b: a crash after the typing mark, before the first key, never types the line and stops for the person (1 pass)" do
+    points.arm(:after_mark) { |text| plan_line?(text) }
+    result = crash_and_recover
+
+    expect(points.fired.first).to eq(:after_mark)
+    expect(result[:left]).to include("typing_at" => a_kind_of(String))
+    expect(result[:passes]).to eq(1)
+    expect_never_typed(result)
+  end
+
+  it "an older run file: a delivering attempt with no owed entry and no typing_at is not typed again and stops for the person (1 pass)" do
+    points.arm(:stored) { |run| plan_attempt(run).slice("n", "delivery") == {"n" => 1, "delivery" => "delivering"} }
+    result = crash_and_recover { |store| edit_run(store, run_id) { |run| run.delete("owed") } }
+
+    expect(result[:left]).not_to have_key("typing_at")
+    expect(result[:passes]).to eq(1)
+    expect_never_typed(result)
+  end
+
+  it "B8: a crash after step_dispatched records the refused plan line, before the settle, ends where the refusal alone does: the settle is finished, then :redeliver (1 pass)" do
     baseline = refused_baseline("pane_busy")
     refuse_plan_line("pane_busy")
     points.arm(:recorded) { |(type, data)| type == "step_dispatched" && data["step"] == "plan" && data["delivered"] == false }
     result = crash_and_recover
 
-    expect_untyped_then_pending(result, baseline)
+    expect_untyped_then_settled(result, baseline)
   end
 
   it "B10: a crash after the settle stored the refused plan line as not_delivered ends where the refusal alone does, through tick :redeliver (1 pass)" do
@@ -576,7 +597,9 @@ RSpec.describe Workspace::WorkflowRunChange, "when the engine dies mid-change" d
 
   # Every decided round of the golden script is decided in the change that starts the next line (plan.2 after round
   # 1's rejection), and the after-lock blocks run before the deliveries (lib/workspace/workflow_run_change.rb:168-170).
-  # The B4 crash and what it leaves, asserted before each pending Measure so each is pending for its own reason alone.
+  # The B4 crash and what it leaves: plan.2's line, owed in the change's own write, is typed again by recovery, so the
+  # run goes on to the golden end. Round 1's item is lost; plan.2's round posts the plan item again under the same key,
+  # so only +posted+ shows the loss.
   def crash_round_one_notify
     points.arm(:inbox) { |key| key == "review:#{run_id}:plan" }
     result = crash_and_recover
@@ -585,14 +608,8 @@ RSpec.describe Workspace::WorkflowRunChange, "when the engine dies mid-change" d
     expect(File.file?(Workspace::WorkflowReviewSummary.path(result[:store].run(run_id).artifacts_dir, "plan", 1, 1))).to be(true)
     expect(result[:left].slice("n", "delivery")).to eq("n" => 2, "delivery" => "delivering")
     expect(result[:passes]).to eq(1)
-    expect(typed_lines["plan.2.prompt.md"]).to eq(0)
-    expect(typed_lines.values.max).to eq(1)
-    final = final_state(result[:store])
-    expect(final["run"].slice("state", "current", "reason")).to eq("state" => "waiting", "current" => "plan", "reason" => "turn_ended_incomplete")
-    expect(final["steps"].find { |each| each["id"] == "plan" }["attempts"].map { |each| each["n"] }).to eq([1, 2])
-    # turn_ended_incomplete counts as `failed` (WorkflowAlerts::FAILED_CODES), so the run left waiting on it alerts too.
-    expect(alerts_sent).to eq([%w[failed plan], %w[stalled plan]])
-    expect(inbox.items).to eq({})
+    expect(inbox.items.keys).to eq(["review:#{run_id}:plan", "review:#{run_id}:code_review"])
+    expect(inbox.posted).not_to include(["review:#{run_id}:plan", 1, 1])
     result
   end
 
@@ -600,13 +617,15 @@ RSpec.describe Workspace::WorkflowRunChange, "when the engine dies mid-change" d
     crash_round_one_notify
     pending "WorkflowReviewSummary#notify posts the review_request item once, after the lock, and nothing posts it " \
       "again (lib/workspace/workflow_review_summary.rb:92-114)"
-    expect(inbox.items.keys).to eq(["review:#{run_id}:plan"])
+    expect(inbox.posted).to include(["review:#{run_id}:plan", 1, 1])
   end
 
-  it "B4: the round 1 inbox notify raising leaves plan.2 untyped (1 pass)" do
+  it "B4: the round 1 inbox notify raising leaves plan.2 untyped, and recovery types it once and ends at the golden state (1 pass)" do
     result = crash_round_one_notify
-    pending "the crash skips plan.2's delivery, and #{RunChangeCrash::NEVER_TYPED}"
+
+    expect(typed_lines["plan.2.prompt.md"]).to eq(1)
     expect_baseline(result[:store], golden_state)
+    expect(alerts_sent).to eq([%w[finished code_review]])
   end
 
   # The simulator's round stand-in types no line, so a review round adds no kick: the counts are the step lines'.

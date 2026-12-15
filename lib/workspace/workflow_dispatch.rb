@@ -192,6 +192,8 @@ module Workspace
                **kick.slice(:warning, :proof_missing).transform_keys(&:to_s),
                **self.class.refusal_event_keys(self.class.refusal(kick))}
       event["steps"] = delivery["steps"] if delivery["steps"].is_a?(Array)
+      # A refused line's code, claim and tmux's answer let a later tick finish this settle if the process dies first ({#settle_refused}).
+      event.merge!(refused_keys(kick, delivery)) unless kick[:ok]
       @store.record_event(run_id, "step_dispatched", event)
       @change.call(run_id, actor: "engine", cause: "delivery") { |run| settle(run, delivery, kick, won) }
     rescue Workspace::Error => e
@@ -386,7 +388,29 @@ module Workspace
       dropped
     end
 
+    # Finishes the settle of a refused line whose process died after it wrote `step_dispatched` (`delivered: false`,
+    # with the refusal's `code` and the line's `claim`) and before it settled: the attempts the line names end
+    # `not_delivered` with that code, at the line's own time, as {#deliver}'s settle would have ended them, and the
+    # line's `line` entry is taken off. Under the caller's run lock; the line still holds the entry's claim.
+    #
+    # @param run [WorkflowRun, Hash{String=>Object}] the stored run being changed
+    # @param delivery [Hash{String=>Object}] the owed line, stamped with its entry's `claim`
+    # @param event [Hash{String=>Object}] the `step_dispatched` line that recorded the refusal
+    # @return [WorkflowRun] the run afterwards; as given when the entry no longer holds the line's claim
+    def settle_refused(run, delivery, event)
+      seen = event.select { |key, _| key.start_with?("seen_") }.transform_keys { |key| key.delete_prefix("seen_") }
+      kick = {ok: false, code: (event["code"] || event["error"]).to_s, message: event["message"], reason: event["reason"],
+              pane_listed: event["pane_listed"], seen: (seen unless seen.empty?)}.compact
+      settle(WorkflowRun.from_h(run), delivery, kick, ended_at: event["ts"])
+    end
+
     private
+
+    # The keys a refused line's `step_dispatched` adds: its `code`, the `claim` it held, and `pane_listed` when tmux
+    # still lists a pane the daemon called gone.
+    def refused_keys(kick, delivery)
+      {"code" => kick[:code].to_s, "claim" => delivery["claim"], "pane_listed" => (true if kick[:pane_listed])}.compact
+    end
 
     # Puts the phase answer +changed+ (a WorkflowRun) into the run Hash being changed in place.
     def adopt(run, changed) = run.replace(changed.thawed)
@@ -746,7 +770,9 @@ module Workspace
     # A line owed with a claim is settled only by the kick that won it (+won+) or, before any kick marked it, while its
     # `line` entry still holds that claim; the entry is taken off then. Otherwise the run is left as it is, so a slow
     # kick's late refusal can't undo an attempt another kick owns. A line with no claim was never owed and settles as it is.
-    def settle(run, delivery, kick, won = false)
+    #
+    # +ended_at+ is the time a refused attempt ends at: now, or the refusal's own time for one {#settle_refused} finishes.
+    def settle(run, delivery, kick, won = false, ended_at: nil)
       work = run.thawed
       claim = delivery["claim"]
       unless claim.nil?
@@ -767,7 +793,7 @@ module Workspace
       end
       return WorkflowRun.from_h(work) if settled.empty?
       return WorkflowRun.from_h(work) if kick[:ok]
-      settled.each { |state, attempt, id| not_delivered(work, state, attempt, kick, id) }
+      settled.each { |state, attempt, id| not_delivered(work, state, attempt, kick, id, ended_at: ended_at) }
       return WorkflowRun.from_h(work) unless ids.include?(work["current"])
       park_again(WorkflowRun.from_h(work), after, kick)
     end
@@ -840,9 +866,9 @@ module Workspace
     end
 
     # +step_id+ is the step that was not started: the cursor's, or a fan_out sibling's whose line was typed after another's.
-    def not_delivered(run, state, attempt, kick, step_id = run["current"])
+    def not_delivered(run, state, attempt, kick, step_id = run["current"], ended_at: nil)
       attempt&.delete("delivery")
-      attempt&.merge!("ended_at" => ended_iso, "outcome" => "not_delivered")
+      attempt&.merge!("ended_at" => ended_at || ended_iso, "outcome" => "not_delivered")
       refusal = self.class.refusal(kick)
       attempt["refusal"] = refusal if attempt && refusal
       attempt["code"] = kick[:code].to_s if attempt && kick[:code]
