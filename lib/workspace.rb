@@ -136,6 +136,7 @@ require_relative "workspace/gateway_window_closer"
 require_relative "workspace/workspace_checkout"
 require_relative "workspace/ticket_source"
 require_relative "workspace/project_catalog"
+require_relative "workspace/project_of_lookup"
 require_relative "workspace/worktree_names"
 require_relative "workspace/status_scope"
 require_relative "workspace/template_selection"
@@ -1763,23 +1764,10 @@ module Workspace
       )
     end
     digest_command = digest_factory.call(output: output)
-    # A one-shot command reads the catalog once. The cockpit lives on and rereads work, so its lookup (`fresh`) is
-    # reread once the last read is older than `max_age`, and a worktree started meanwhile gets its project.
-    work_project_lookup = lambda do |max_age: nil|
-      by_workspace = nil
-      read_at = nil
-      lambda do |workspace|
-        now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-        if by_workspace.nil? || (max_age && now - read_at > max_age)
-          by_workspace = project_catalog.all.each_with_object({}) do |project, found|
-            project.members.each { |member| found[member.workspace] = project.name if member.workspace }
-          end
-          read_at = now
-        end
-        by_workspace[workspace]
-      end
-    end
-    work_project_of = work_project_lookup.call
+    # A one-shot command reads the catalog once. The cockpit lives on and rereads work, so its lookup reads again
+    # once the last read is older than `max_age`, from a catalog built anew (`ProjectCatalog#all` keeps its first
+    # answer), and a worktree started meanwhile gets its project.
+    work_project_of = ProjectOfLookup.new(catalog_factory: -> { project_catalog })
     # The CLI's readers: over each workspace's daemon (up to 0.25 s each), or over none at all, with empty panes.
     daemon_monitor_for = ->(workspace) { WorkReader::DaemonMonitor.new(workspace: workspace, client: agent_snapshot_client) }
     cli_work_reader = lambda do |marks: true, daemons: true, own_status: false, project_of: work_project_of|
@@ -1821,7 +1809,7 @@ module Workspace
       cockpit_work_queue_error_output = StringIO.new
       # The cockpit's own readers build no run marks (dots, loops), which its rows never show, so a reread stays
       # light; its first frame reads over no daemon, so a daemon that does not answer can't hold it up.
-      cockpit_work = build_work_command.call(reader: cli_work_reader.call(marks: false, own_status: true, project_of: work_project_lookup.call(max_age: 2)))
+      cockpit_work = build_work_command.call(reader: cli_work_reader.call(marks: false, own_status: true, project_of: ProjectOfLookup.new(catalog_factory: -> { ProjectCatalog.new(project_config: project_config, git: git) }, max_age: 2)))
       cockpit_first_work = build_work_command.call(reader: cli_work_reader.call(marks: false, daemons: false))
       Commands::Cockpit.new(
         digest_factory: digest_factory,
