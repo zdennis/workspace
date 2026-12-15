@@ -1,0 +1,8 @@
+# The script the deliver code-review-new-test golden plays: code_review commits a new test file, which no step
+# protects, and all three reviewers approve, so the run finishes.
+steps:
+  plan:
+    - reviews: {supportive: approve, skeptical: approve, implementer: approve}
+  code_review:
+    - commits: [spec/review_added_spec.rb]
+      reviews: {correctness: approve, tests: approve, maintainability: approve}

@@ -1,0 +1,9 @@
+# The script the deliver protected-changed golden plays: tests_first commits a test file, which its protect: names,
+# then implement rewrites that committed test. The run stops on implement as protected_changed.
+steps:
+  plan:
+    - reviews: {supportive: approve, skeptical: approve, implementer: approve}
+  tests_first:
+    - commits: [spec/protected_spec.rb]
+  implement:
+    - edits_committed: [spec/protected_spec.rb]
