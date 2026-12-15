@@ -835,13 +835,13 @@ RSpec.describe Workspace::WorkflowRecovery do
         expect(progress.calls).to eq([[:fail_step, "build", changed.merge("replaced" => {"cause" => "timeout", "timeout" => 600, "elapsed" => 700, "code" => "step_timed_out", "code_source" => "engine"})]])
       end
 
-      it "fails a step past its permission wait with protected_changed, the wait kept under replaced" do
+      it "keeps permission_wait_timeout for a step past its permission wait, so the stop can't be accepted as a guard stop" do
         stored(run_hash)
         data = {"pane" => "%3", "since" => "2026-10-04T11:00:00Z", "waited" => 3700, "limit" => 3600}
 
         recovery.permission_wait_out("wr_1", actor: "sweep", step: "build", attempt: 1, data: data)
 
-        expect(progress.calls.last[2]).to include("code" => "protected_changed", "replaced" => include("code" => "permission_wait_timeout"))
+        expect(progress.calls).to eq([[:fail_step, "build", {"cause" => "permission_wait"}.merge(data).merge("code" => "permission_wait_timeout", "code_source" => "engine")]])
       end
     end
   end

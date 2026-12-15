@@ -459,7 +459,7 @@ module Workspace
         mark_stall(stored, "permission_wait", data)
         mark_recovery(stored, "permission_wait", "failed")
         failure = {"cause" => "permission_wait"}.merge(data).merge(WorkflowTransitions.code_for("permission_wait_timeout", nil))
-        adopt(stored, @progress.fail_step(stored, @evaluation.protected_failure(stored, failure), ctx: ctx))
+        adopt(stored, @progress.fail_step(stored, failure, ctx: ctx))
         :timed_out
       end
     end

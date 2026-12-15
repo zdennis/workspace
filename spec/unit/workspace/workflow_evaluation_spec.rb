@@ -1688,6 +1688,12 @@ RSpec.describe Workspace::WorkflowEvaluation do
       expect(evaluation(protected: protected).protected_failure(changed_run, guarded)).to eq(guarded)
     end
 
+    it "leaves a failure whose code always stops the run as it is, so it can't become an acceptable guard stop" do
+      waited = {"cause" => "permission_wait", "pane" => "%3", "code" => "permission_wait_timeout", "code_source" => "engine"}
+
+      expect(evaluation(protected: protected).protected_failure(changed_run, waited)).to eq(waited)
+    end
+
     it "leaves the failure of an attempt whose protected_changed stop a person accepted as it is" do
       run = changed_run
       run["steps"]["plan"]["attempts"].last["guard_accepted"] = "protected_changed"

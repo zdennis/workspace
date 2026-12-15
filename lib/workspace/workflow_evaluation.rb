@@ -293,13 +293,15 @@ module Workspace
     # `protected_changed` failure in its place with +failure+ kept whole under "replaced" (the agent's own summary and
     # code included), so its `on_fail` can't send the run on or back to the files' owner, which would store the change
     # as its own. A guard failure stays as it is, and so does any failure of an attempt whose `protected_changed` stop
-    # a person accepted.
+    # a person accepted. So does a failure whose code always stops the run ({WorkflowTransitions::STOP_CODES}): a
+    # `permission_wait_timeout` stop must not become a guard stop a person can accept, which would type into the pane
+    # that still shows the dialog.
     #
     # @param run [Hash{String=>Object}] the stored run, on the failing step
     # @param failure [Hash{String=>Object}] the failure as `WorkflowProgress#fail_step` would be given it
     # @return [Hash{String=>Object}]
     def protected_failure(run, failure)
-      return failure if failure["cause"] == "guard" || !protect?(run)
+      return failure if failure["cause"] == "guard" || WorkflowTransitions::STOP_CODES.include?(failure["code"]) || !protect?(run)
       found = protected_check(run)
       found ? found.merge("replaced" => failure) : failure
     end
