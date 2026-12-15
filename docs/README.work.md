@@ -15,14 +15,14 @@ workspace work [--since WINDOW] [--project NAME] [--json]
 | Option | Description |
 |--------|-------------|
 | `--since WINDOW` | Keep the items whose `reason.since` is at or after the cutoff; items with no timestamp are kept. `WINDOW` is a look-back (`90s`, `5m`, `2h`, `3d`, `1w`) or an ISO-8601 time (`2026-12-06T09:00:00Z`). A digest cursor (`d1.4`) is not accepted |
-| `--project NAME` | Only the workspaces of this project: its members and the workspaces of going runs that belong to it |
+| `--project NAME` | Only the workspaces of this project: its members and the workspaces of going runs that belong to it, plus the project's own work queue (`work-queue --project`) |
 | `--json` | One document (below) |
 
 A bad `--since`, an empty `--project` or a leftover argument is a usage error (exit 1, code `usage`). An unknown project is `unknown_workspace`.
 
 ## Default scope
 
-Without `--project`, every workspace that has a going workflow run, a work queue file, an active task or a plan file. The list is not narrowed to the current workspace.
+Without `--project`, every workspace that has a going workflow run, a work queue file, an active task or a plan file. The list is not narrowed to the current workspace. Every project's own work queue (the one `work-queue --project` reads) is read as well, and its items are listed with a null `workspace`.
 
 ## JSON
 
@@ -102,13 +102,17 @@ Each action is `{label, argv, needs}`. `argv` is `["workspace", ...words, ...arg
 
 `--since` filters the listed items by `reason.since`: an item is kept when that time is at or after the cutoff. An item with no `reason.since` (a goal with no run takes its plan file's modification time, and has none without a plan) or one whose time can't be read is kept, so work is never hidden for lack of a timestamp. `dormant` is not affected.
 
+### `tmux`
+
+A project queue item (`queue:@<project>:<id>`) belongs to no workspace, so its `tmux` block is all null: `socket`, `session` and `pane`.
+
 ### `digest`
 
 `digest.cursor` and `digest.counts` are the digest's own, read from its saved file without the lock (see [`digest`](README.digest.md)). Use the cursor with `digest --since` to read what changed. Every count is zero and the cursor is `d1.0` until `workspace digest` has run once.
 
 ### `warnings` and `complete`
 
-A source that could not be read is skipped and the rest kept. `warnings` names each one: `{"workspace", "source"}` for one workspace's `goal`, `queue`, `queue_history`, `tmux` or `project`, `{"source"}` alone for a read every workspace shares (`runs`, `marks`), and `{"source": "digest"}` for an unreadable digest file. `complete` is false when there is any warning. A caller that acts on the list should check it.
+A source that could not be read is skipped and the rest kept. `warnings` names each one: `{"workspace", "source"}` for one workspace's `goal`, `queue`, `queue_history`, `tmux` or `project`, `{"project", "source": "queue"}` for a project queue that could not be read (or `"queue_history"` when its history could not be, which leaves the needs of its items unjudged), `{"source"}` alone for a read every workspace shares (`runs`, `marks`), and `{"source": "digest"}` for an unreadable digest file. `complete` is false when there is any warning. A caller that acts on the list should check it.
 
 ### Following changes
 

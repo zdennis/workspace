@@ -59,7 +59,7 @@ Without a scope flag, the current workspace's project: its members' workspaces p
 
 A workspace with nothing in flight is still listed, with `items: []` — it is not dropped.
 
-Items have the same shape as in [`work`](README.work.md), so a queue item also carries `queue`, `position`, `queued_ahead` and `queue_revision`. A project's queue item (`queue:@<project>:<id>`) has a null `workspace`.
+Items have the same shape as in [`work`](README.work.md), so a queue item also carries `queue`, `position`, `queued_ahead` and `queue_revision`. `next` leaves out project queues, since they belong to no workspace; [`work`](README.work.md) shows them (`queue:@<project>:<id>`, null `workspace`).
 
 ### `warnings` and `complete`
 
