@@ -77,6 +77,13 @@ RSpec.describe Workspace::WorkflowSimulator do
     expect(result["steps"].first["attempts"].size).to eq(2)
   end
 
+  it "passes a step's before: checks, running nothing" do
+    result = play("steps: {}\n", definition: definition(build_extra: "before: [{exec: bin/ready}]"))
+
+    expect(result).to include("outcome" => "completed")
+    expect(types(result)).not_to include("before_failed")
+  end
+
   describe "a step that fails the same way again" do
     let(:same_logs) { Array.new(15) { {"check" => "fail", "log" => "push refused\n"} } }
 

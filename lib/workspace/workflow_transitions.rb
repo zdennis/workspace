@@ -1801,6 +1801,29 @@ module Workspace
         .compact.merge(code_for(unmet["code"], nil))
     end
 
+    # The failure a step's `before:` check records when it does not exit 0: cause `before`, code `before_failed`.
+    #
+    # @param result [Hash{String=>Object}] what `WorkflowRequire#run_before` answered for the entry
+    # @return [Hash{String=>Object}] "cause", "entry", "program", "exit_code", "timed_out", "error", "log" (those present),
+    #   "code" and "code_source"
+    def self.before_failure(result)
+      {"cause" => "before"}.merge(result.slice("entry", "program", "exit_code", "timed_out", "error", "log")).merge(code_for("before_failed", nil))
+    end
+
+    # Where a step goes when its `before:` check failed, so no attempt started: the step's `on_fail` route for
+    # `before_failed` ({.route_move}) while it has loops left, else a stop. Unlike {.after_failure} it never falls to the
+    # plain `on_fail` or the implicit move (the step did no work for the step before to fix), and never asks whether
+    # the failure repeats (it has no attempt, so no signature).
+    #
+    # @param run [Hash{String=>Object}] a stored run at the step
+    # @param failure [Hash{String=>Object}] {.before_failure}'s answer
+    # @param step [String] the step whose check failed
+    # @return [Hash{Symbol=>Object}] a route move ({.route_move}) or `{kind: :stop}`
+    def self.before_failure_move(run, failure, step: run["current"])
+      definition = run["definition"]["steps"].find { |each| each["id"] == step }
+      route_move(run, definition, failure) || {kind: :stop}
+    end
+
     # Whether a run stopped on a guard that no resume can get past: `no_commit` with no `base_sha` recorded at the
     # run's start (an unborn branch), so every guarded step compares to a nil base. Any other guard stop (a moved
     # HEAD, changed hooks, hidden files, a `no_commit` with a base) passes again once the checkout is put back;

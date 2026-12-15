@@ -150,7 +150,53 @@ module Workspace
       {"record" => {"error" => "#{e.class}: #{e.message}"[0, 300]}, "unmet" => unknown(e)}
     end
 
+    # Runs one entry of a step's `before:` list, with the run's lock held and before the step's attempt exists, so it
+    # fills in only the placeholders a run has without an attempt (`checkout`, `artifacts`, `workspace`, `run`,
+    # `run.base_sha`, `branch`, `inputs.<name>`). It runs with no shell in the checkout, as an `exec` proof does, for at
+    # most its `timeout` (seconds), logging to `steps/STEP.before-ENTRY.TOKEN.log` under the run's artifacts directory.
+    #
+    # @param run [WorkflowRun, Hash{String=>Object}] the stored run, at the step about to start
+    # @param entry [Hash{String=>Object}] one parsed `before` entry: "exec" (the argv template) and "timeout"
+    # @param index [Integer] the entry's place in the list, from 0
+    # @return [Hash{String=>Object}] "entry" (its number, from 1), "program" (as written), "log", "timed_out", and
+    #   "exit_code" when it exited or "error" (why it did not run or finish); it passed only on "exit_code" 0
+    def run_before(run:, entry:, index:)
+      run = WorkflowRun.from_h(run)
+      argv = entry["exec"]
+      number = index + 1
+      log = File.join(run.artifacts_dir.to_s, "steps", "#{run.current}.before-#{number}.#{SecureRandom.hex(4)}.log")
+      found = {"entry" => number, "program" => argv.first, "log" => log, "timed_out" => false}
+      return found.merge("error" => "no checker is available") unless @checker
+      scalars = with_branch(run_scalars(run), argv, run.worktree)
+      return found.merge("error" => "git could not say which branch is checked out") unless scalars
+      rendered = begin
+        WorkflowArgv.render(argv, scalars: scalars, lists: {})
+      rescue ArgumentError => e
+        return found.merge("error" => "its program's path could not be expanded (#{e.message})")
+      end
+      result = @checker.call(argv: rendered, cwd: run.worktree, timeout: entry["timeout"] || WorkflowDefinition::BEFORE_DEFAULT_TIMEOUT, log: log,
+        env: WorkflowCheck.env_for(run).merge(EXEC_LISTS.values.to_h { |_, var| [var, nil] }))
+      found.merge("exit_code" => result[:exit_code], "timed_out" => !!result[:timed_out], "error" => result[:error]).compact
+    rescue SystemCallError => e
+      found.merge("error" => "#{e.class}: #{e.message}"[0, 300])
+    end
+
     private
+
+    # The placeholders every `exec` template may use with no attempt: the run's checkout, artifacts directory,
+    # workspace, id, starting commit and inputs.
+    def run_scalars(run)
+      {"checkout" => run.worktree.to_s, "artifacts" => run.artifacts_dir.to_s, "workspace" => run.workspace.to_s,
+       "run" => run.id.to_s, "run.base_sha" => present(run.base_sha).to_s}
+        .merge(run.inputs.to_h.to_h { |name, value| ["inputs.#{name}", value.to_s] })
+    end
+
+    # +scalars+ with `branch` added when the template names it, read from git in +cwd+; nil when git can't say.
+    def with_branch(scalars, argv, cwd)
+      return scalars unless argv.any? { |arg| arg.scan(WorkflowArgv::PLACEHOLDER).flatten.include?("branch") }
+      branch = @guard.branch(cwd)
+      branch && scalars.merge("branch" => branch)
+    end
 
     def prove(name, value, run, attempt, optional: false)
       case name
@@ -270,9 +316,7 @@ module Workspace
       end
       token = SecureRandom.hex(4)
       log = File.join(run.artifacts_dir.to_s, "steps", "#{run.current}.#{attempt.n}.require-exec-#{index}.#{token}.log")
-      scalars = {"checkout" => run.worktree.to_s, "artifacts" => run.artifacts_dir.to_s, "workspace" => run.workspace.to_s,
-                 "run" => run.id.to_s, "run.base_sha" => base_sha.to_s, "attempt.head_before" => head_before.to_s}
-        .merge(run.inputs.to_h.to_h { |name, value| ["inputs.#{name}", value.to_s] })
+      scalars = run_scalars(run).merge("attempt.head_before" => head_before.to_s)
       {"outside" => {"proof" => "exec", "token" => token, "program" => argv.first, "log" => log,
                      "timeout" => entry["timeout"] || WorkflowDefinition::EXEC_DEFAULT_TIMEOUT,
                      FACTS_KEY => {"argv" => argv, "head_before" => head_before, "base_sha" => base_sha,
@@ -291,12 +335,8 @@ module Workspace
       lists = changed_lists(cwd, facts)
       missing = used - lists.keys
       return [{}, unproven("#{wanted}, but git could not list the files for {{#{missing.first}}}").merge("program" => program)] if missing.any?
-      scalars = facts["scalars"]
-      if facts["argv"].any? { |arg| arg.scan(WorkflowArgv::PLACEHOLDER).flatten.include?("branch") }
-        branch = @guard.branch(cwd)
-        return [{}, unproven("#{wanted}, but git could not say which branch is checked out").merge("program" => program)] if branch.nil?
-        scalars = scalars.merge("branch" => branch)
-      end
+      scalars = with_branch(facts["scalars"], facts["argv"], cwd)
+      return [{}, unproven("#{wanted}, but git could not say which branch is checked out").merge("program" => program)] unless scalars
       argv = begin
         WorkflowArgv.render(facts["argv"], scalars: scalars, lists: lists)
       rescue ArgumentError => e

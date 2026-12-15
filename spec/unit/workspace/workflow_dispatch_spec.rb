@@ -655,6 +655,134 @@ RSpec.describe Workspace::WorkflowDispatch do
       expect(run.state).to eq("running")
     end
 
+    describe "a step with before: checks" do
+      let(:checks) { [{"exec" => ["script/ready", "{{branch}}"], "timeout" => 60}, {"exec" => ["script/also"], "timeout" => 30}] }
+      let(:before_check) { RecordingRequire.new(before: before_codes) }
+      let(:before_codes) { [] }
+
+      def checked(**overrides)
+        step = {"id" => "plan", "prompt" => "Plan.", "produces" => ["plan.md"], "uses" => ["devenv"], "before" => checks}
+        run_hash("definition" => {"id" => "flow", "steps" => [step]}, **overrides)
+      end
+
+      def over(resources = self.resources)
+        described_class.new(change: change, store: store, resources: resources, panes: panes, prompt: prompt, attempt_record: attempt_record,
+          guard: guard, event_log: event_log, before_check: before_check, clock: -> { now })
+      end
+
+      it "runs each entry in order, then starts the attempt as before when every one exits 0" do
+        context = ctx
+
+        run = over.dispatch(checked, ctx: context, cause: "first")
+
+        expect(before_check.calls).to eq([[:run_before, "plan", 0, {argv: ["script/ready", "{{branch}}"], timeout: 60}],
+          [:run_before, "plan", 1, {argv: ["script/also"], timeout: 30}]])
+        expect(run.step("plan").attempts.size).to eq(1)
+        expect(context.delivery).to include("step" => "plan", "attempt" => 1)
+        expect(run.to_h).not_to have_key("before_failure")
+      end
+
+      context "when an entry fails" do
+        let(:before_codes) { [0, 3] }
+
+        it "starts nothing: no lock, binding, attempt, prompt, event or line, and leaves the failure for progress" do
+          given = checked("steps" => {"plan" => {"state" => "pending", "attempts" => []}})
+          context = ctx
+
+          run = over.dispatch(given, ctx: context, cause: "next_step")
+
+          expect(run.to_h["before_failure"]).to eq("cause" => "before", "entry" => 2, "program" => "script/also", "exit_code" => 3, "timed_out" => false,
+            "log" => File.join(@dir, ".workflow", "wr_1", "steps", "plan.before-2.log"), "code" => "before_failed", "code_source" => "engine")
+          expect(run.step("plan").attempts).to be_empty
+          expect(run.step("plan").state).to eq("pending")
+          expect(run.to_h["pending_context"]).to eq(["from before"])
+          expect(context.delivery).to be_nil
+          expect(resources.calls).to be_empty
+          expect(panes.calls.map(&:first)).not_to include(:bind)
+          expect(prompt.calls).to be_empty
+          expect(attempt_record.calls).to be_empty
+          expect(change.events).to be_empty
+        end
+
+        it "fails with no exit code when no before check was given" do
+          bare = described_class.new(change: change, store: store, resources: resources, panes: panes, prompt: prompt, attempt_record: attempt_record,
+            guard: guard, clock: -> { now })
+
+          run = bare.dispatch(checked, ctx: ctx, cause: "first")
+
+          expect(run.to_h["before_failure"]).to include("entry" => 1, "program" => "script/ready", "error" => "no before check is available", "code" => "before_failed")
+          expect(run.step("plan").attempts).to be_empty
+        end
+      end
+
+      it "takes a timed-out entry as failed" do
+        timing_out = RecordingRequire.new(before: [nil])
+        dispatch = described_class.new(change: change, store: store, resources: resources, panes: panes, prompt: prompt, attempt_record: attempt_record,
+          guard: guard, before_check: timing_out, clock: -> { now })
+
+        run = dispatch.dispatch(checked, ctx: ctx, cause: "first")
+
+        expect(run.to_h["before_failure"]).to include("entry" => 1, "timed_out" => true, "code" => "before_failed")
+        expect(run.to_h["before_failure"]).not_to have_key("exit_code")
+      end
+
+      it "drops a rejected gate's mark before it runs the checks, so a failure leaves no stale gate" do
+        before_check = RecordingRequire.new(before: [1])
+        dispatch = described_class.new(change: change, store: store, resources: resources, panes: panes, prompt: prompt, attempt_record: attempt_record,
+          guard: guard, before_check: before_check, clock: -> { now })
+        gated = checked("steps" => {"plan" => {"state" => "failed", "gate" => {"state" => "rejected", "attempt" => 7}, "attempts" => [{"n" => 1, "outcome" => "passed"}]}})
+
+        run = dispatch.dispatch(gated, ctx: ctx, cause: "gate_rejected")
+
+        expect(run.step("plan").to_h).not_to have_key("gate")
+        expect(run.to_h["before_failure"]).to include("code" => "before_failed")
+      end
+
+      it "runs nothing for a redelivery or when told not to (a restart of the same work)" do
+        over.dispatch(checked, ctx: ctx, cause: "redelivery", budgeted: false)
+        over.dispatch(checked, ctx: ctx, cause: "resume", before: false)
+
+        expect(before_check.calls).to be_empty
+      end
+
+      it "runs for every other cause" do
+        %w[first next_step loop backoff_ended resume gate_rejected review_rejected].each { |cause| over.dispatch(checked, ctx: ctx, cause: cause) }
+
+        expect(before_check.calls.size).to eq(14)
+      end
+
+      it "runs nothing for a step without before:" do
+        over.dispatch(run_hash, ctx: ctx, cause: "first")
+
+        expect(before_check.calls).to be_empty
+      end
+
+      it "does not run the checks again for the dispatch that ends a lock wait it passed them before, and does for any other" do
+        waiting = RecordingRunResources.new(acquired: {waiting: {name: "devenv", position: 1, total: 1, holder: {"run_id" => "wr_9", "kind" => "run"}}})
+
+        held = over(waiting).dispatch(checked, ctx: ctx, cause: "next_step")
+
+        expect(held.to_h["before_passed"]).to eq("step" => "plan")
+        expect(before_check.calls.size).to eq(2)
+        run = over.dispatch(held, ctx: ctx, cause: "lock_ended")
+        expect(before_check.calls.size).to eq(2)
+        expect(run.step("plan").attempts.size).to eq(1)
+        expect(run.to_h).not_to have_key("before_passed")
+
+        over.dispatch(held, ctx: ctx, cause: "resume")
+        expect(before_check.calls.size).to eq(4)
+        over.dispatch(held.thawed.merge("before_passed" => {"step" => "elsewhere"}), ctx: ctx, cause: "lock_ended")
+        expect(before_check.calls.size).to eq(6)
+      end
+
+      it "holds a paused run before it runs the checks" do
+        run = over.dispatch(checked("paused" => {"since" => "2026-11-10T11:55:00Z", "by" => "person"}), ctx: ctx, cause: "next_step")
+
+        expect(before_check.calls).to be_empty
+        expect(run.to_h["pause_hold"]).to include("kind" => "attempt", "cause" => "next_step")
+      end
+    end
+
     context "with a run timeout" do
       let(:timed) do
         run_hash("definition" => run_hash["definition"].merge("timeout" => 3600),

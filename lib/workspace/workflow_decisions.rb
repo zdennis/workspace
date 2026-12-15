@@ -870,7 +870,8 @@ module Workspace
     # another run's +pane+, then the attempt allowance, budget and timeout. The open attempt is then closed as
     # `interrupted` against the run as it is, so its usage is read from the old pane's session, before the run moves
     # to +pane+. Its stalls end (`restarted`), and the new attempt (`retry_of` the closed one) starts in a fresh
-    # conversation with {WorkflowPrompt.interrupted_brief} first in its instructions, then the note.
+    # conversation with {WorkflowPrompt.interrupted_brief} first in its instructions, then the note; it resends the
+    # closed attempt's work, so the step's `before:` list is not run again.
     def restart_in(read, ctx, note:, pane:, bound:, extra_attempts:, extra_tokens:, extra_seconds:, infra_retry: nil, reboot_recovery: nil)
       stored = read.thawed
       retry_n = infra_retry && claimed_retry(stored, infra_retry)
@@ -905,7 +906,7 @@ module Workspace
       WorkflowRun.add_context(stored, stored["current"], WorkflowRun.resume_note(note)) if note
       count_reboot_recovery(stored, reboot_recovery) if reboot_recovery
       event(stored, "run_resumed", {"step" => step, "state" => "running", "restart_step" => true}.merge(retry_n ? {"infra_retry" => retry_n} : {}).merge(reboot_recovery ? {"reboot_recovery" => true} : {}))
-      dispatch(stored, ctx, "resume", context: "fresh", budgeted: true, retry_of: {"attempt" => n})
+      dispatch(stored, ctx, "resume", context: "fresh", budgeted: true, retry_of: {"attempt" => n}, before: false)
       WorkflowRun.from_h(stored)
     end
 

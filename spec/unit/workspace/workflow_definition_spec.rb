@@ -972,6 +972,11 @@ RSpec.describe Workspace::WorkflowDefinition do
       expect(parse(two_steps("{routes: {flaky: {retry: step}}}")).warnings).to eq([])
     end
 
+    it "does not warn on a before_failed route, a code the engine sets itself" do
+      warned = parse(two_steps("{routes: {before_failed: {retry: step}}}", status: "    status: \"true\"\n")).warnings
+      expect(warned).to eq([])
+    end
+
     it "warns as for no on_fail at all when an on_fail holds routes alone" do
       body = ->(on_fail) { "max_attempts: 2\nsteps:\n  a:\n    prompt: P\n    produces: [a.md]\n    guard: unchanged\n  b:\n    prompt: P\n    require:\n      - commits: 1\n    max_attempts: 5\n#{on_fail}  c:\n    prompt: P\n    produces: [c.md]\n    max_attempts: 1\n" }
       routed = parse(body.call("    on_fail: {routes: {check_failed: {retry: step, max: 3}}}\n")).warnings

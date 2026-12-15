@@ -679,6 +679,11 @@ module Workspace
         end
         nil
       end
+
+      # A step's `before:` entry runs nothing and passes, until scripts can say otherwise.
+      def run_before(entry:, index:, **)
+        {"entry" => index + 1, "program" => entry["exec"].first, "timed_out" => false, "exit_code" => 0}
+      end
     end
   end
 end
