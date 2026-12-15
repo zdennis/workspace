@@ -80,6 +80,7 @@ RSpec.describe Workspace::AgentdLog do
       expect(File.read("#{path}.1")).to eq(("o" * 120) + ("e" * 80))
       expect(File.read(path)).to eq("new-out\nnew-err\n")
       expect(out.sync).to be(true)
+      expect(err.sync).to be(true)
     end
 
     it "replaces an older .1" do

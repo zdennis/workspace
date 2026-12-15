@@ -1265,6 +1265,33 @@ RSpec.describe Workspace::Commands::Agent do
         thread&.join(2)
       end
 
+      it "hands the parts builder a busy_reasons check that says restarting_agent while a restart claim is held" do
+        recorded = []
+        given = {config: config, restart_registry: restart_registry, tmux: tmux, work_coordinator_client: client,
+                 pipeline_config: pipeline_config, pipeline_state: pipeline_state, epoch_generator: -> { "wa-TESTEPOCH" },
+                 signal_trapper: signal_trapper, clock: -> { now }, retry_backoff: 0, session_monitor_factory: ->(_name) { monitor },
+                 agent_recovery_desk_factory: ->(**) {}, output: output, error_output: error_output}
+        real = Workspace.build_agentd_parts(**given.slice(*AgentdPartsHelper::PARTS_KEYWORDS))
+        parts = ->(**kw) { real.call(**kw).tap { recorded << kw[:busy_reasons] } }
+        agent_given = given.reject { |key, _| AgentdPartsHelper::PARTS_KEYWORDS.include?(key) && !AgentdPartsHelper::SHARED_KEYWORDS.include?(key) }
+        daemon = Workspace.build_agent_daemon(parts: parts, **agent_given)
+        thread = Thread.new do
+          daemon.call(name: "myapp")
+        ensure
+          output.announce
+        end
+        output.wait_ready
+
+        busy_reasons = recorded.compact.last
+        expect(busy_reasons).to respond_to(:call)
+        expect(busy_reasons.call).to eq([])
+        restart_registry.claim_for_queue("%5")
+        expect(busy_reasons.call).to eq(["restarting_agent"])
+      ensure
+        signal_trapper.handlers["TERM"]&.call
+        thread&.join(2)
+      end
+
       it "ends a bound step on the typed message's stop and not on its turn_failed" do
         run_agent do
           send_event("user_prompt")

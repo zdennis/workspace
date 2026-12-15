@@ -221,6 +221,21 @@ RSpec.describe Workspace::Commands::Daemon, "list and restart_all" do
       expect(JSON.parse(output.string)["daemons"].first).to include("installed_version" => "0.255.0", "stale" => false)
     end
 
+    it "marks a daemon that reports no version stale when the installed version is known, with a plain dash cell" do
+      run_daemon("api", 4242)
+      old = described_class.new(config: config, project_config: project_config, ensure_agent: ensure_agent, process_tree: process_tree,
+        version_client: version_client, installed_version: double(call: "0.255.0"), pid_finder: ->(_) { [4242] }, output: output)
+
+      old.list
+      expect(output.string.lines.last).to include("2026-09-24T09:12:03Z  -        yes")
+      expect(output.string.lines.last).not_to include("installed")
+
+      output.truncate(0)
+      output.rewind
+      old.list(json: true)
+      expect(JSON.parse(output.string)["daemons"].first).to include("version" => nil, "installed_version" => "0.255.0", "stale" => true)
+    end
+
     it "is not stale when the install can't be read, or the daemon is hung" do
       run_daemon("api", 4242)
       versions["api"] = "0.229.0"
