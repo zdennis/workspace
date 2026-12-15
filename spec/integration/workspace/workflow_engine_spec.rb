@@ -4983,6 +4983,22 @@ steps:
 
       expect(run).to include("state" => "waiting", "current" => "build", "loops" => {})
       expect(run["reason"]["details"]).to include("guard" => "protected_changed", "paths" => ["acceptance.md"])
+      expect(run["reason"]["details"]["replaced"]).to include("cause" => "reported", "summary" => "the criteria are wrong", "code" => "reported")
+    end
+
+    it "stops a later step that edited a protected file and timed out with protected_changed, not its loop back to the owner" do
+      start(protecting("{goto: goals, max: 2}"), inputs: {})
+      write_artifact("acceptance.md", "approved\n")
+      engine.turn_ended("wr_1", actor: "agent", pane: "%5")
+      write_artifact("acceptance.md", "weakened\n")
+
+      engine.time_out("wr_1", actor: "sweep", step: "build", attempt: 1, elapsed: 700, timeout: 600)
+
+      run = stored_run(store, "wr_1")
+      expect(run).to include("state" => "waiting", "current" => "build", "loops" => {})
+      expect(run["reason"]["details"]).to include("guard" => "protected_changed", "paths" => ["acceptance.md"])
+      expect(run["reason"]["details"]["replaced"]).to include("cause" => "timeout", "code" => "step_timed_out")
+      expect(run["protected"]["goals"]["files"]["acceptance.md"]).to eq(Digest::SHA256.hexdigest("approved\n"))
     end
 
     it "holds later steps to the protected file as the person approved it at the gate" do

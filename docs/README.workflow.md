@@ -100,7 +100,7 @@ workspace step check-ids --prefix P[,P...] --defined FILE (--covered FILE [--eac
 | `--note TEXT` | `run`, `start`: added to every step's instructions. `resume`, `approve`, `reject`: added to the next attempt's |
 | `--pane PANE` | `run`, `resume`: the pane to run in (`%19` or `0.1`), instead of the workspace's Claude pane |
 | `--from STEP` | `resume`: start again at this step |
-| `--accept-guard` | `resume`: accept a guard stop, taking the checkout as it is now as the run's base (needs `--note`; see [Accepting a guard stop](#accepting-a-guard-stop)) |
+| `--accept-guard` | `resume`: accept a guard stop, taking the checkout as it is now as the run's base, or for `protected_changed` the protected files as they are now, a deleted one no longer protected (needs `--note`; see [Accepting a guard stop](#accepting-a-guard-stop)) |
 | `--restart-step` | `resume`: end the step's unfinished attempt as `interrupted` and start the step again in a fresh conversation; not with `--from`, `--accept-guard`, `--retry` or `--extra-rounds` (`usage`) |
 | `--retry` | `resume --accept-guard`: run the stopped step again instead of moving on |
 | `--to STEP` | `reject`: the step to run again (the gated step, or one before it) |
@@ -2373,11 +2373,18 @@ A step with `protect:` says which of its files the later steps must leave alone.
 
 A pass that runs again (a retry, a loop back, a rejected gate) replaces `files` and merges `committed`: a committed file the new pass did not touch stays protected, unless it is gone from the checkout.
 
-After each later agent step's turn, before its own `require:` proofs and `status:` check (and before a reported failure is taken), the engine hashes the protected files again. A file whose content changed, or that is gone, fails that step with the guard code `protected_changed`, and the run stops for a person (no `on_fail` loop retries it). The step needs no `guard:` for this. The reason's `recovery` says what to do: put the files back and `workflow resume RUN`; `workflow resume RUN --from OWNER` to run the owner again, which stores the files anew; or `workflow resume RUN --accept-guard --note WHY` to accept the files as they are now (see [Accepting a guard stop](#accepting-a-guard-stop)).
+After each later agent step's turn, before its own `require:` proofs and `status:` check (and before a reported failure is taken), the engine hashes the protected files again; a step that fails another way (a failed proof or check, a timeout, a permission wait) is checked the same way before its failure is taken. A file whose content changed, or that is gone, fails that step with the guard code `protected_changed`, and the run stops for a person (no `on_fail` loop retries it). The failure it replaced is kept under the reason's `details.replaced` (`cause`, `summary`, `code`, `code_source`), so a reported failure's summary is not lost. Accepting a different guard stop on the step does not skip this check. The step needs no `guard:` for this. The reason's `recovery` says what to do: put the files back and `workflow resume RUN`; `workflow resume RUN --from OWNER` to run the owner again, which stores the files anew; or `workflow resume RUN --accept-guard --note WHY` to accept the files as they are now (see [Accepting a guard stop](#accepting-a-guard-stop)).
 
 This is a check after the turn, not a block on the write: the agent can change the file, and the step fails once its turn ends. A `deny:` list or a review pane's write guard is the tool for stopping a write.
 
 Only content is hashed, never commit ids or times, so a rebase that leaves a file's content alone trips nothing. One caveat: the committed files are the ones a plain `git diff` lists over the owner's pass. If the owner rebases onto an updated main during its pass, main's changed files that match the globs become protected too. A file larger than the hash limit is left unprotected, and the `protected_recorded` event lists it as `unprotected`.
+
+Some limits to know:
+
+- `committed: [tests]` protects nothing when `commands.test_files` is unset; only the `protected_recorded` event shows it, under `unprotected` with the reason `no_test_files`.
+- Globs are matched with `File.fnmatch` without `FNM_DOTMATCH`, so `**` does not match a hidden directory.
+- Committed files are hashed from the working tree when the step passes, not from the commit.
+- Every later turn hashes every protected file again, so a `tests` glob over a large suite costs one read of each file per turn.
 
 The `deliver` preset protects `acceptance.md` (goals), `requirements.md` (research) and the tests that `tests_first` committed. The `rpiv` presets protect `requirements.md`. `workflow simulate` plays a step changing a protected file with the script keys `edits`, `commits` and `edits_committed` (see [Simulating a workflow](#simulating-a-workflow)).
 
@@ -2410,7 +2417,7 @@ When the change is wanted (a commit the person made, a hook they edited), `workf
 
 Only the guard is accepted. By default the rest of the stopped step's evaluation runs now, the guard left out: its `produces` files, its `require:` proofs and its `status:` check. When they pass, the attempt is marked `overridden` (never `passed`, also when a review round approves it later) and the run moves on as a passed step would: its review round, its gate, else the next step. When they don't, the step stops with their own reason, as after any turn: `turn_ended_incomplete` for a missing file (write it, then `workflow resume RUN`), or `failed_check` with the proof's or check's code. With `--retry` (only with `--accept-guard`, not with `--from`) the step runs again as a new attempt, counted against `max_attempts` (`--extra-attempts` as usual). A retry that would stop the same way is refused with `guard_cannot_pass`: `no_commit` while the branch still has no commit, `operation_in_progress` while the rebase, merge or other operation is still under way; fix that first, or accept without `--retry`. The note is recorded on a `guard_overridden` event (`guard`, old and new base, `note`, the caller's pane) and put at the top of the next attempt's instructions, after one generated line: "A person accepted the `GUARD` stop on `STEP`; the guard now measures from HEAD `SHA12`."
 
-A `protected_changed` stop is accepted differently: `--accept-guard` takes every protected file as it is now (stores new hashes, and records `protected_accepted` with the step, the files and the note) and leaves `base_sha` and `base_guard` alone. The rest of the step's evaluation and `--retry` work as above.
+A `protected_changed` stop is accepted differently: `--accept-guard` takes every protected file as it is now (stores new hashes, and records `protected_accepted` with the step, the files and the note; a deleted file stops being protected for the rest of the run) and leaves `base_sha` and `base_guard` alone. The rest of the step's evaluation and `--retry` work as above.
 
 ### A changed config
 

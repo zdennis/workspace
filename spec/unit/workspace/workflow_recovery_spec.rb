@@ -822,6 +822,28 @@ RSpec.describe Workspace::WorkflowRecovery do
       expect(recovered["cause"]).to eq(stalled["cause"])
       expect(store.runs["wr_1"]["steps"]["build"]["state"]).to eq("failed")
     end
+
+    context "when the step changed a file another step protects" do
+      let(:changed) { {"cause" => "guard", "guard" => "protected_changed", "code" => "protected_changed", "code_source" => "engine", "paths" => ["acceptance.md"]} }
+      let(:evaluation) { RecordingEvaluation.new(store.runs, protected_changed: changed) }
+
+      it "fails the step with protected_changed, the timeout kept under replaced" do
+        stored(run_hash(reason: {"code" => "turn_ended_incomplete", "details" => {}}))
+
+        expect(recovery.time_out("wr_1", actor: "sweep", step: "build", attempt: 1, elapsed: 700, timeout: 600)).to eq(:timed_out)
+
+        expect(progress.calls).to eq([[:fail_step, "build", changed.merge("replaced" => {"cause" => "timeout", "timeout" => 600, "elapsed" => 700, "code" => "step_timed_out", "code_source" => "engine"})]])
+      end
+
+      it "fails a step past its permission wait with protected_changed, the wait kept under replaced" do
+        stored(run_hash)
+        data = {"pane" => "%3", "since" => "2026-10-04T11:00:00Z", "waited" => 3700, "limit" => 3600}
+
+        recovery.permission_wait_out("wr_1", actor: "sweep", step: "build", attempt: 1, data: data)
+
+        expect(progress.calls.last[2]).to include("code" => "protected_changed", "replaced" => include("code" => "permission_wait_timeout"))
+      end
+    end
   end
 
   describe "#permission_wait_out" do

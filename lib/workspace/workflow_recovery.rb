@@ -459,7 +459,7 @@ module Workspace
         mark_stall(stored, "permission_wait", data)
         mark_recovery(stored, "permission_wait", "failed")
         failure = {"cause" => "permission_wait"}.merge(data).merge(WorkflowTransitions.code_for("permission_wait_timeout", nil))
-        adopt(stored, @progress.fail_step(stored, failure, ctx: ctx))
+        adopt(stored, @progress.fail_step(stored, @evaluation.protected_failure(stored, failure), ctx: ctx))
         :timed_out
       end
     end
@@ -1296,7 +1296,7 @@ module Workspace
       mark_stall(run, "timed_out", {"elapsed" => elapsed.round, "timeout" => timeout})
       mark_recovery(run, "timed_out", "failed")
       failure = {"cause" => "timeout", "timeout" => timeout, "elapsed" => elapsed.round}.merge(WorkflowTransitions.code_for("step_timed_out", nil))
-      adopt(run, @progress.fail_step(run, failure, ctx: ctx))
+      adopt(run, @progress.fail_step(run, @evaluation.protected_failure(run, failure), ctx: ctx))
     end
 
     def sweep_event(run, data)

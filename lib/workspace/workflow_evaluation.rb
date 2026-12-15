@@ -198,8 +198,9 @@ module Workspace
       WorkflowRun.from_h(work)
     end
 
-    # Decides the step a person's `resume --accept-guard` took a guard stop on, as {#evaluate} would with the guard
-    # and the protected-file check left out: its `produces` files, its `require:` proofs (one run outside the lock registered on +ctx+) and its
+    # Decides the step a person's `resume --accept-guard` took a guard stop on, as {#evaluate} would with the step's
+    # `guard:` left out, and the protected-file check too when the accepted stop was `protected_changed` (any other
+    # accepted stop leaves the check in, so a protected file this step changed stops it here): its `produces` files, its `require:` proofs (one run outside the lock registered on +ctx+) and its
     # `status:` check (registered on +ctx+, run by {#finish_check}). The stopped attempt already ended, so it is marked
     # `guard_accepted` (the guard's code) and is never finished again: when the rest passes, now or once
     # {#finish_check} applies a result, it reads `overridden` ({WorkflowProgress#pass_overridden}); when it does not,
@@ -286,6 +287,21 @@ module Workspace
       # Cancelled while the check ran: there is nothing left to decide.
       raise unless e.code == "run_not_active"
       @store.run(run_id)
+    end
+
+    # The failure the current step fails with: +failure+, or, when the step changed a file another step protects, the
+    # `protected_changed` failure in its place with +failure+ kept whole under "replaced" (the agent's own summary and
+    # code included), so its `on_fail` can't send the run on or back to the files' owner, which would store the change
+    # as its own. A guard failure stays as it is, and so does any failure of an attempt whose `protected_changed` stop
+    # a person accepted.
+    #
+    # @param run [Hash{String=>Object}] the stored run, on the failing step
+    # @param failure [Hash{String=>Object}] the failure as `WorkflowProgress#fail_step` would be given it
+    # @return [Hash{String=>Object}]
+    def protected_failure(run, failure)
+      return failure if failure["cause"] == "guard" || !protect?(run)
+      found = protected_check(run)
+      found ? found.merge("replaced" => failure) : failure
     end
 
     private
@@ -466,10 +482,8 @@ module Workspace
       attempt.delete("proofs")
       reported = attempt["reported"]
       if reported && reported["status"] == "fail"
-        # A changed protected file takes over the step's own failure: else its on_fail would send the run on, blaming
-        # the next step for the change or looping back to the owner, which would take the change as its own.
-        found = guard && protected_check(run)
-        fail_step(run, found || {"cause" => "reported", "summary" => reported["summary"]}.merge(code_for("reported", reported["code"])), ctx)
+        # A changed protected file takes over the step's own failure ({#protected_failure}).
+        fail_step(run, {"cause" => "reported", "summary" => reported["summary"]}.merge(code_for("reported", reported["code"])), ctx)
         return
       end
       return if status_hold(run, step, state, attempt, turn_started, status_report)
@@ -512,7 +526,7 @@ module Workspace
       end
       # After its own files, so a step that left one unwritten hears that first; before its proofs and check, which a
       # changed protected file (an approved acceptance file, a committed test) would make pass for the wrong reason.
-      found = guard && protected_check(run)
+      found = protect?(run) && protected_check(run)
       if found
         fail_step(run, found, ctx)
         return
@@ -703,7 +717,7 @@ module Workspace
         if code == "check_failed"
           failure = failure.merge(reported_check_code(step_def(stored)["status"], check["log"]) || {})
         end
-        judged = @progress.fail_step(stored, failure, ctx: ctx)
+        judged = @progress.fail_step(stored, protected_failure(stored, failure), ctx: ctx)
         # A failed sibling's group move is deferred to its join; the turn's other siblings are still judged, so
         # their outcomes stand for the person the run waits for.
         work = WorkflowRun.from_h(judged).thawed
@@ -733,7 +747,13 @@ module Workspace
     end
 
     def fail_step(run, failure, ctx)
-      adopt(run, @progress.fail_step(run, failure, ctx: ctx))
+      adopt(run, @progress.fail_step(run, protected_failure(run, failure), ctx: ctx))
+    end
+
+    # A person who accepted a `protected_changed` stop let the changed files stand for this attempt; any other accepted
+    # stop leaves them checked, so a protected file this step changed is not blamed on the next one.
+    def protect?(run)
+      step_state(run)["attempts"].last&.dig("guard_accepted") != "protected_changed"
     end
 
     # An attempt whose guard stop a person accepted ended already: it passes `overridden`, with no second finish.
