@@ -820,7 +820,7 @@ module Workspace
       hang_guard = hang_guard_from(raw)
       needs = needs_from(raw["needs"])
       reviewers = review_spec.reviewers(raw["reviewers"], inputs)
-      @top_require = require_from(raw["require"], "the workflow", inputs)
+      @top_require = require_from(raw["require"], "the workflow", inputs).uniq
       steps = with_top_require(steps_from(raw["steps"], inputs))
       steps.each { |step| for_step(step["id"]) { review_spec.check([step], reviewers) } }
       WorkflowFanOutSpec.new(report: method(:problem)).check(steps, @groups)
