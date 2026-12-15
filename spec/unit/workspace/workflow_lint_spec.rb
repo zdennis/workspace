@@ -210,6 +210,43 @@ RSpec.describe Workspace::WorkflowLint do
     end
   end
 
+  describe "protect: committed: [tests]" do
+    let(:text) { "steps:\n  a:\n    prompt: P\n    require:\n      - commits: 1\n    protect:\n      committed: [tests]\n" }
+
+    before { allow(commands_config).to receive(:test_files).with("proj").and_return([]) }
+
+    it "warns when commands.test_files is unset, naming the step and the workspace" do
+      found = lint.call(definition(text), cwd: "/repo")
+      expect(found["warnings"]).to match([include("code" => "protect_test_files_unset", "step" => "a", "message" => /protects committed tests.*proj has no commands\.test_files.*protects none.*--name proj/)])
+    end
+
+    it "is silent when commands.test_files is set" do
+      allow(commands_config).to receive(:test_files).with("proj").and_return(["spec/**/*_spec.rb"])
+      expect(lint.call(definition(text), cwd: "/repo")["warnings"]).to eq([])
+    end
+
+    it "does not read test_files for a step that protects no tests" do
+      lint.call(definition(text.sub("[tests]", "[\"lib/**/*.rb\"]")), cwd: "/repo")
+      expect(commands_config).not_to have_received(:test_files)
+    end
+
+    it "lists test_files as not checked when commands.test_files cannot be parsed" do
+      allow(commands_config).to receive(:test_files).and_raise(Workspace::ConfigParseError.new("/c.yml", "bad yaml"))
+      found = lint.call(definition(text), cwd: "/repo")
+      expect(found["not_checked"]).to match([include("code" => "test_files_not_checked", "step" => nil, "message" => /bad yaml/)])
+    end
+
+    context "outside a git checkout" do
+      let(:git_common_dir) { nil }
+
+      it "lists the step as not checked" do
+        found = lint.call(definition(text), cwd: "/tmp/x")
+        expect(found["not_checked"]).to include(include("code" => "test_files_not_checked", "step" => "a"))
+        expect(commands_config).not_to have_received(:test_files)
+      end
+    end
+  end
+
   it "lists an unreadable config as not checked" do
     allow(commands_config).to receive(:for_project).and_raise(Workspace::ConfigParseError.new("/c.yml", "bad yaml"))
     found = lint.call(definition(yaml), cwd: "/repo")
