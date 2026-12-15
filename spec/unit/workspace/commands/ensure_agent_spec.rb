@@ -215,9 +215,10 @@ RSpec.describe Workspace::Commands::EnsureAgent do
     end
     let(:installed_version) { Workspace::InstalledVersion.new(root: install_root) }
     let(:version_reply) { {version: "0.229.0", busy: false, busy_reasons: []} }
+    let(:new_daemon_reply) { {version: "0.255.0", busy: false, busy_reasons: []} }
     let(:version_client) do
       double("version_client").tap do |client|
-        allow(client).to receive(:version_info) { version_reply }
+        allow(client).to receive(:version_info) { (events.any? { |event| event.first == :spawn }) ? new_daemon_reply : version_reply }
       end
     end
     let(:holder_args) { "ruby /opt/workspace/bin/workspace agentd --name myapp --wc-socket /tmp/wc.sock" }
@@ -275,13 +276,56 @@ RSpec.describe Workspace::Commands::EnsureAgent do
       expect(result).to be_ok
       expect(result.detail).to eq("0.229.0 -> 0.255.0")
       expect(result.notice("myapp")).to eq("Restarted the agent daemon for myapp (0.229.0 -> 0.255.0)")
-      expect(version_client).to have_received(:version_info).with("myapp", timeout: described_class::VERSION_TIMEOUT)
+      expect(version_client).to have_received(:version_info).with("myapp", timeout: described_class::VERSION_TIMEOUT).twice
     end
 
     it "starts the new daemon on the --wc-socket it was given instead of the old one's" do
       ensurer.call(name: "myapp", wc_socket: "/tmp/other.sock", replace_stale: true)
 
       expect(events.last).to eq([:spawn, "myapp", "/tmp/other.sock", log_path])
+    end
+
+    it "reports the version the new daemon says it runs, not the installed one" do
+      allow(version_client).to receive(:version_info) { (events.any? { |event| event.first == :spawn }) ? {version: "0.256.1", busy: false, busy_reasons: []} : version_reply }
+
+      result = ensurer.call(name: "myapp", replace_stale: true)
+
+      expect(result.new_version).to eq("0.256.1")
+      expect(result.detail).to eq("0.229.0 -> 0.256.1")
+      expect(result.notice("myapp")).to eq("Restarted the agent daemon for myapp (0.229.0 -> 0.256.1)")
+    end
+
+    it "falls back to the installed version when the new daemon does not answer its version" do
+      allow(version_client).to receive(:version_info) do
+        raise Workspace::AgentSnapshotClient::Unavailable.new("no answer", reason: :timeout) if events.any? { |event| event.first == :spawn }
+
+        version_reply
+      end
+
+      result = ensurer.call(name: "myapp", replace_stale: true)
+
+      expect(result.status).to eq(:replaced)
+      expect(result.detail).to eq("0.229.0 -> 0.255.0")
+    end
+
+    it "leaves a daemon that answers its version request with an error other than unknown_type" do
+      allow(version_client).to receive(:version_info).and_return({version: nil, busy: false, busy_reasons: [], error: "wrong_workspace"})
+
+      result = ensurer.call(name: "myapp", replace_stale: true)
+
+      expect(result.status).to eq(:running)
+      expect(result.notice("myapp")).to be_nil
+      expect(events).to be_empty
+    end
+
+    it "leaves a stale daemon when the stopper refuses to stop it" do
+      allow(stopper).to receive(:terminate).and_return(Struct.new(:status, :message).new(:refused, "pid 4242 changed owner"))
+
+      result = ensurer.call(name: "myapp", replace_stale: true)
+
+      expect(result.status).to eq(:running)
+      expect(result.notice("myapp")).to eq("Left the agent daemon for myapp on 0.229.0: pid 4242 changed owner")
+      expect(events).to be_empty
     end
 
     it "leaves a stale daemon that says it is busy" do
@@ -296,7 +340,7 @@ RSpec.describe Workspace::Commands::EnsureAgent do
     end
 
     it "replaces a daemon too old to answer version, as stale and not busy" do
-      allow(version_client).to receive(:version_info).and_return({version: nil, busy: false, busy_reasons: []})
+      allow(version_client).to receive(:version_info).and_return({version: nil, busy: false, busy_reasons: [], error: "unknown_type"})
 
       result = ensurer.call(name: "myapp", replace_stale: true)
 

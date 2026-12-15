@@ -123,7 +123,8 @@ module Workspace
           next stopped_without_successor(replacement, started) unless started.status == :started
 
           old = replacement.old_version || "an unknown version"
-          Result.new(:replaced, "#{old} -> #{replacement.new_version}", replacement.old_version, replacement.new_version)
+          new_version = running_version(name) || replacement.new_version
+          Result.new(:replaced, "#{old} -> #{new_version}", replacement.old_version, new_version)
         end
       rescue SystemCallError, Workspace::Error => e
         Result.new(:failed, e.message)
@@ -160,6 +161,9 @@ module Workspace
         rescue Workspace::Error
           return Result.new(:running)
         end
+        # Only a daemon too old to know `version` answers unknown_type; any other error reply says nothing about its version.
+        return Result.new(:running) if info[:error] && info[:error] != AgentProtocol::UNKNOWN_TYPE
+
         old = info[:version]
         return Result.new(:running) unless @installed_version.stale?(old)
         if info[:busy]
@@ -187,6 +191,13 @@ module Workspace
         return Result.new(:failed, stopped.message, old) unless stopped.status == :stopped
 
         Replacement.new(old, @installed_version.call, wc_socket)
+      end
+
+      # The version the new daemon says it runs, nil when it does not answer or does not say.
+      def running_version(name)
+        @version_client.version_info(name, timeout: VERSION_TIMEOUT)[:version]
+      rescue Workspace::Error
+        nil
       end
 
       def left(old_version, reason, detail = "left running: #{reason}")

@@ -82,20 +82,26 @@ RSpec.describe Workspace::AgentSnapshotClient do
     it "returns the version and busy state the daemon reports" do
       outcome = with_daemon { |conn| conn.puts(JSON.generate("ok" => true, "version" => "1.2.3", "busy" => true, "busy_reasons" => ["typing"])) }
 
-      expect(outcome).to eq([:ok, {version: "1.2.3", busy: true, busy_reasons: ["typing"]}])
+      expect(outcome).to eq([:ok, {version: "1.2.3", busy: true, busy_reasons: ["typing"], error: nil}])
       expect(@request).to eq("type" => "version", "workspace" => "proj")
     end
 
     it "reads a reply without busy as not busy" do
       outcome = with_daemon { |conn| conn.puts(JSON.generate("ok" => true, "version" => "1.2.3")) }
 
-      expect(outcome).to eq([:ok, {version: "1.2.3", busy: false, busy_reasons: []}])
+      expect(outcome).to eq([:ok, {version: "1.2.3", busy: false, busy_reasons: [], error: nil}])
     end
 
     it "reads an unknown_type reply as no version and not busy" do
       outcome = with_daemon { |conn| conn.puts(JSON.generate("ok" => false, "error" => "unknown_type")) }
 
-      expect(outcome).to eq([:ok, {version: nil, busy: false, busy_reasons: []}])
+      expect(outcome).to eq([:ok, {version: nil, busy: false, busy_reasons: [], error: "unknown_type"}])
+    end
+
+    it "carries any other error reply as its error code" do
+      outcome = with_daemon { |conn| conn.puts(JSON.generate("ok" => false, "error" => "wrong_workspace")) }
+
+      expect(outcome).to eq([:ok, {version: nil, busy: false, busy_reasons: [], error: "wrong_workspace"}])
     end
 
     it "raises Unavailable when nothing listens on the socket path" do

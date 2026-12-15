@@ -71,14 +71,16 @@ module Workspace
     #
     # @param name [String] workspace name
     # @param timeout [Numeric, nil] seconds to wait for the reply; nil uses the default
-    # @return [Hash] `{version:, busy:, busy_reasons:}`; `version` is nil when the daemon doesn't say
+    # @return [Hash] `{version:, busy:, busy_reasons:, error:}`; `version` is nil when the daemon doesn't say; `error` is
+    #   the reply's error code (`unknown_type` from a daemon too old for `version`) or nil
     # @raise [Unavailable] if no daemon is listening or it doesn't answer in time
     # @raise [Workspace::Error] if the daemon closes the connection
     def version_info(name, timeout: nil)
       reply = exchange(name, AgentProtocol.version, timeout || @timeout)
       reply = {} unless reply.is_a?(Hash)
       reasons = reply["busy_reasons"].is_a?(Array) ? reply["busy_reasons"].grep(String) : []
-      {version: reply["version"].is_a?(String) ? reply["version"] : nil, busy: reply["busy"] == true, busy_reasons: reasons}
+      {version: reply["version"].is_a?(String) ? reply["version"] : nil, busy: reply["busy"] == true, busy_reasons: reasons,
+       error: reply["error"].is_a?(String) ? reply["error"] : nil}
     end
 
     # Sends one message to the daemon and reads its one-line reply.

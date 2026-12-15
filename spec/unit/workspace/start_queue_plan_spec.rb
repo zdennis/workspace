@@ -311,6 +311,14 @@ RSpec.describe Workspace::Commands::Start, "queue step" do
     expect(output.string).to include("Restarted the agent daemon for #{name} (0.229.0 -> 0.255.0)\n")
   end
 
+  it "says when it left a busy stale daemon" do
+    allow(ensurer).to receive(:call).and_return(Workspace::Commands::EnsureAgent::Result.new(:running, "left running: busy (typing)", "0.229.0", nil, "it is busy (typing)"))
+
+    command.call("PROJ-123", no_launch: true, enable_queue: true)
+
+    expect(output.string).to include("Left the agent daemon for #{name} on 0.229.0: it is busy (typing)\n")
+  end
+
   context "when the daemon cannot start" do
     let(:ensurer_result) { Workspace::Commands::EnsureAgent::Result.new(:failed, "no socket") }
 
