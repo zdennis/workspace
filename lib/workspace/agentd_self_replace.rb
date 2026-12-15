@@ -116,8 +116,7 @@ module Workspace
     def recent_in_memory?(installed)
       return false unless @last_attempt && @last_attempt[0] == installed
 
-      age = @now.call - @last_attempt[1]
-      age >= 0 && age < RETRY_AFTER
+      !age_allows?(@now.call - @last_attempt[1])
     end
 
     # A negative age (clock skew, a hand-edited file) allows the attempt.
