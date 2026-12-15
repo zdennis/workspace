@@ -16,6 +16,8 @@ class ScheduledSweepFakeEngine
 
   def unreadable = []
 
+  def finished_since(_time) = []
+
   def redeliver(run_id, **kw)
     @calls << [:redeliver, run_id, kw]
     :redelivered

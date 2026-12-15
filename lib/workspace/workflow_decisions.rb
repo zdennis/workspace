@@ -83,7 +83,9 @@ module Workspace
     # @return [WorkflowRun] the run afterwards
     # @raise [Workspace::Error] code `gate_not_waiting`, `stale_revision`, `gate_note_unreadable`, and what +guard+ raises
     def approve(run_id, actor:, via: WorkflowRunChange::UNSET, note: nil, step: nil, attempt: nil, note_sha256: nil, guard: nil)
-      @change.call(run_id, actor: actor, cause: "approve", via: via) do |read, ctx|
+      follow = nil
+      run = @change.call(run_id, actor: actor, cause: "approve", via: via) do |read, ctx|
+        follow = ctx
         stored = WorkflowTransitions.at_step(read.thawed, step)
         gate = waiting_gate(stored, step: step, attempt: attempt)
         guard&.call(stored)
@@ -96,6 +98,7 @@ module Workspace
         record_protected(stored)
         @progress.advance(stored, ctx: ctx)
       end
+      @evaluation.finish_follow_ups(run_id, follow, run)
     end
 
     # Turns a gate down: the gated step, or an earlier one, runs again with the note. A +step+ that is a fan_out
@@ -114,7 +117,9 @@ module Workspace
     # @raise [Workspace::Error] code `gate_not_waiting`, `attempts_spent`, `budget_spent`, `run_timed_out`, and what +guard+ raises
     # @raise [Workspace::UsageError] when +to+ is not the gated step or one before it
     def reject(run_id, actor:, note:, via: WorkflowRunChange::UNSET, to: nil, step: nil, attempt: nil, guard: nil, extra_attempts: nil, extra_tokens: nil, extra_seconds: nil)
-      @change.call(run_id, actor: actor, cause: "reject", via: via) do |read, ctx|
+      follow = nil
+      run = @change.call(run_id, actor: actor, cause: "reject", via: via) do |read, ctx|
+        follow = ctx
         stored = WorkflowTransitions.at_step(read.thawed, step)
         gate = waiting_gate(stored, step: step, attempt: attempt)
         guard&.call(stored)
@@ -139,6 +144,7 @@ module Workspace
         # A gate outside a group sent back into one runs the whole group again; a sibling's own gate, only itself.
         @progress.dispatch(stored, ctx: ctx, cause: "gate_rejected", entering: !WorkflowRun.step_scoped?(stored, gated))
       end
+      @evaluation.finish_follow_ups(run_id, follow, run)
     end
 
     # Gets a run that is not moving going again: asks for its lock again, runs a failed or undelivered step

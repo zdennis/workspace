@@ -48,6 +48,7 @@ module Workspace
     def self.starts_attempt?(run, from:, pane:) = WorkflowTransitions.starts_attempt?(run, from: from, pane: pane)
     def self.delivery(attempt, now) = WorkflowTransitions.delivery(attempt, now)
     def self.redelivery(run, now) = WorkflowTransitions.redelivery(run, now)
+    def self.retype(run, now) = WorkflowTransitions.retype(run, now)
     def self.backoff(run, now) = WorkflowTransitions.backoff(run, now)
     def self.parked(run, now) = WorkflowTransitions.parked(run, now)
     def self.park_timeout_message(pane, checking: false) = WorkflowTransitions.park_timeout_message(pane, checking: checking)
@@ -278,6 +279,14 @@ module Workspace
     # Types a step's line again after a failed delivery. See {WorkflowRecovery#redeliver}.
     # @return [Symbol] :redelivered, :waiting_lock, :not_delivered, :moved_on or :busy
     def redeliver(run_id, actor:, step:, attempt:) = @recovery.redeliver(run_id, actor: actor, step: step, attempt: attempt)
+
+    # Settles a step line owed past the delivery window whose typing never began. See {WorkflowRecovery#settle_line}.
+    # @return [Symbol] :refusal_settled, :retyped, :not_delivered, :not_ready, :moved_on or :busy
+    def settle_line(run_id, actor:, step:, attempt:, ready:) = @recovery.settle_line(run_id, actor: actor, step: step, attempt: attempt, ready: ready)
+
+    # Settles what a run, going or ended, still owes past the delivery window. See {WorkflowRunChange#settle_owed}.
+    # @return [Array<Hash{String=>Object}>] "kind", "key" and "outcome" (`sent`, `expired` or `dropped`) per entry
+    def settle_owed(run_id, dry_run: false) = @recovery.settle_owed_entries(run_id, dry_run: dry_run)
 
     # Starts an `on_fail` retry whose backoff is over. See {WorkflowRecovery#retry_backoff}.
     # @return [Symbol] :retried, :blocked, :held, :moved_on or :busy

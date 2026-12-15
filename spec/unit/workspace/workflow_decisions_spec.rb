@@ -136,6 +136,46 @@ RSpec.describe Workspace::WorkflowDecisions do
       expect(error.details).to eq("run_id" => "wr_1", "step" => "plan", "attempt" => 1, "state" => "passed", "expected_step" => "build", "expected_attempt" => nil)
       expect(asked).to be_empty
     end
+
+    context "when the advance registers follow-ups on the change" do
+      let(:registering) do
+        Class.new(RecordingProgress) do
+          def initialize(check: nil, close_review: nil, **rest)
+            super(**rest)
+            @check = check
+            @close_review = close_review
+          end
+
+          def advance(run, ctx:)
+            ctx.check(@check) if @check
+            ctx.close_review(@close_review) if @close_review
+            super
+          end
+        end
+      end
+
+      it "runs a check the advance registers, once the change is done" do
+        stored(run_hash(state: "passed", gate: waiting_gate))
+        check = {"step" => "build", "attempt" => 1, "command" => "rake"}
+        progress = registering.new(check: check, dispatch: dispatch)
+
+        described_class.new(interrupter: interrupter, change: change, store: store, progress: progress, dispatch: dispatch, evaluation: evaluation,
+          attempt_record: attempt_record, gate_note: gate_note, panes: panes, guard: guard, clock: -> { now }).approve("wr_1", actor: "person")
+
+        expect(evaluation.calls).to eq([[:finish_check, "wr_1", check]])
+      end
+
+      it "closes the review window an approval that ends the run registered" do
+        stored(run_hash(state: "passed", gate: waiting_gate))
+        window = {"window" => "@5"}
+        progress = registering.new(close_review: window, dispatch: dispatch)
+
+        described_class.new(interrupter: interrupter, change: change, store: store, progress: progress, dispatch: dispatch, evaluation: evaluation,
+          attempt_record: attempt_record, gate_note: gate_note, panes: panes, guard: guard, clock: -> { now }).approve("wr_1", actor: "person")
+
+        expect(evaluation.calls).to eq([[:close_review, "wr_1", window]])
+      end
+    end
   end
 
   describe "#reject" do
@@ -159,6 +199,15 @@ RSpec.describe Workspace::WorkflowDecisions do
       expect(dispatch.calls).to eq([[:dispatch, "wr_1", {cause: "gate_rejected", context: nil, budgeted: true, retry_of: nil}]])
       expect(dispatch.entered).to eq(["plan"])
       expect(change.deliveries).to eq([{"step" => "plan"}])
+    end
+
+    it "delivers the line once and runs no follow-up when the rejection registers none" do
+      stored(run_hash(current: "build", state: "passed", gate: waiting_gate))
+
+      decisions.reject("wr_1", actor: "person", note: "no", to: "plan")
+
+      expect(change.deliveries.size).to eq(1)
+      expect(evaluation.calls).to be_empty
     end
 
     it "sends a fan_out sibling's rejected gate back to that sibling alone, not entering its group again" do

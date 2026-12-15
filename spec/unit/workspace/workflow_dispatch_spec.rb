@@ -1421,6 +1421,132 @@ RSpec.describe Workspace::WorkflowDispatch do
 
       expect(dispatch.deliver("wr_1", delivery).state).to eq("cancelled")
     end
+
+    describe "an owed line and its typing mark" do
+      let(:entry) { {"kind" => "line", "key" => "plan.1", "since" => "2026-11-10T11:59:00.000Z", "claimed_at" => nil, "claim" => 1, "line" => delivery} }
+      let(:owed) { delivery.merge("claim" => 1) }
+      let(:kick) { {ok: true} }
+      let(:panes) { RecordingWorkflowPanes.new(mark: true, kick: kick) }
+
+      def owing(entries = [entry], **attempt) = delivering(**attempt).merge("owed" => entries)
+
+      def kicked? = panes.calls.any? { |call| call.first == :kick }
+
+      it "wins the mark before typing: typing_at on the attempt and the entry taken off, as the engine, with no history line" do
+        store.runs["wr_1"] = owing
+
+        run = dispatch.deliver("wr_1", owed)
+
+        expect(change.calls).to eq([[:call, "wr_1", {nonblocking: false, actor: "engine", cause: "typing"}], [:call, "wr_1", {nonblocking: false, actor: "engine", cause: "delivery"}]])
+        expect(run.step("plan").last_attempt.to_h).to eq("n" => 1, "context" => ["told"], "typing_at" => "2026-11-10T12:00:00Z")
+        expect(run.to_h).not_to have_key("owed")
+        expect(change.events).to be_empty
+        expect(store.events.map { |_id, type, data| [type, data["delivered"]] }).to eq([["step_dispatched", true]])
+      end
+
+      {
+        "an attempt that moved on" => ->(spec) { spec.owing.tap { |run| run["steps"]["plan"]["attempts"] << {"n" => 2, "delivery" => "delivering"} } },
+        "a run that has ended" => ->(spec) { spec.owing.merge("state" => "cancelled") },
+        "an attempt already marked" => ->(spec) { spec.owing("typing_at" => "2026-11-10T11:59:30Z") },
+        "an attempt no longer delivering" => ->(spec) { spec.owing.tap { |run| run["steps"]["plan"]["attempts"].last.delete("delivery") } },
+        "a line no longer owed" => ->(spec) { spec.owing([]) },
+        "an entry another kick holds (a higher claim)" => ->(spec) { spec.owing([spec.entry.merge("claim" => 2)]) }
+      }.each do |what, stored|
+        it "loses the mark for #{what}: types nothing, writes no step_dispatched and settles nothing" do
+          store.runs["wr_1"] = stored.call(self)
+          before = deep_copy(store.runs["wr_1"])
+
+          run = dispatch.deliver("wr_1", owed)
+
+          expect(change.calls.map(&:last).map { |call| call[:cause] }).to eq(["typing"])
+          expect(store.events).to be_empty
+          expect(run.to_h).to eq(before)
+        end
+      end
+
+      it "loses the mark for a line with no claim" do
+        store.runs["wr_1"] = owing
+
+        dispatch.deliver("wr_1", delivery)
+
+        expect(store.events).to be_empty
+        expect(store.runs["wr_1"]["owed"]).to eq([entry])
+      end
+
+      it "types nothing into a run cancelled between the change and the kick" do
+        store.runs["wr_1"] = owing.merge("state" => "cancelled")
+        finished << "wr_1"
+
+        expect(dispatch.deliver("wr_1", owed).state).to eq("cancelled")
+        expect(store.events).to be_empty
+      end
+
+      context "when the kick is refused after the mark (tmux did not paste)" do
+        let(:kick) { {ok: false, code: "not_delivered", message: "tmux could not paste"} }
+
+        it "settles the refusal: this kick's claim won" do
+          store.runs["wr_1"] = owing
+
+          run = dispatch.deliver("wr_1", owed)
+
+          expect(run.step("plan").last_attempt.to_h).to include("outcome" => "not_delivered", "code" => "not_delivered", "typing_at" => "2026-11-10T12:00:00Z")
+          expect(run.to_h).not_to have_key("owed")
+        end
+      end
+
+      context "when the kick is refused before the mark" do
+        let(:panes) { RecordingWorkflowPanes.new(kick: {ok: false, code: "pane_busy", message: "busy"}) }
+
+        it "settles the refusal and takes the entry off while it still holds this claim" do
+          store.runs["wr_1"] = owing
+
+          run = dispatch.deliver("wr_1", owed)
+
+          expect(run.step("plan").last_attempt.to_h).to include("outcome" => "not_delivered", "code" => "pane_busy")
+          expect(run.to_h).not_to have_key("owed")
+          expect(store.events.first.last).to include("delivered" => false, "error" => "pane_busy")
+        end
+
+        it "settles nothing when another claim owns the attempt: a slow kick's late refusal leaves a retyped attempt alone" do
+          retyped = entry.merge("claim" => 2, "claimed_at" => "2026-11-10T11:59:50.000Z")
+          store.runs["wr_1"] = owing([retyped])
+
+          run = dispatch.deliver("wr_1", owed)
+
+          expect(run.step("plan").last_attempt.to_h).to eq("n" => 1, "context" => ["told"], "delivery" => "delivering")
+          expect(run.to_h["owed"]).to eq([retyped])
+        end
+
+        it "settles nothing once another kick marked the attempt and took the entry off" do
+          store.runs["wr_1"] = owing([], "typing_at" => "2026-11-10T11:59:55Z")
+
+          run = dispatch.deliver("wr_1", owed)
+
+          expect(run.step("plan").last_attempt.to_h).to eq("n" => 1, "context" => ["told"], "delivery" => "delivering", "typing_at" => "2026-11-10T11:59:55Z")
+        end
+      end
+
+      it "settles a kick that typed without asking (a fake), taking off the entry that still holds its claim" do
+        panes = RecordingWorkflowPanes.new
+        dispatch = described_class.new(change: change, store: store, resources: resources, panes: panes, prompt: prompt, attempt_record: attempt_record, guard: guard, clock: -> { now })
+        store.runs["wr_1"] = owing
+
+        run = dispatch.deliver("wr_1", owed)
+
+        expect(run.step("plan").last_attempt.to_h).to eq("n" => 1, "context" => ["told"])
+        expect(run.to_h).not_to have_key("owed")
+      end
+
+      it "takes the entry off when a paused run holds the line, keeping the line without its claim" do
+        store.runs["wr_1"] = owing.merge("paused" => {"since" => "2026-11-10T12:00:00Z", "by" => "person"})
+
+        run = dispatch.deliver("wr_1", owed)
+
+        expect(kicked?).to be(false)
+        expect(run.to_h).not_to have_key("owed")
+        expect(run.to_h["pause_hold"]).to eq("kind" => "delivery", "step" => "plan", "attempt" => 1, "delivery" => delivery)
+      end
+    end
   end
 
   describe "#check_pane" do

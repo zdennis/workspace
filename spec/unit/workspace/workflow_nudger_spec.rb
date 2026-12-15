@@ -2,7 +2,7 @@ require "spec_helper"
 require "rbconfig"
 
 RSpec.describe Workspace::WorkflowNudger do
-  let(:store) { instance_double(Workspace::WorkflowRunStore) }
+  let(:store) { instance_double(Workspace::WorkflowRunStore, finished_since: []) }
   let(:panes) { instance_double(Workspace::WorkflowPanes) }
   let(:spawned) { [] }
   let(:now) { Time.utc(2026, 10, 4, 12, 30, 0) }

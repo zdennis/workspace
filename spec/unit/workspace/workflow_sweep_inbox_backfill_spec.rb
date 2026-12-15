@@ -7,7 +7,7 @@ RSpec.describe Workspace::WorkflowSweep, "inbox backfill" do
   let(:last_path) { File.join(dir, ".workflows", "sweep-last.json") }
   let(:now) { Time.utc(2026, 1, 2, 3, 4, 5) }
   let(:going_run) { instance_double(Workspace::WorkflowRun, id: "r_going", workspace: "app", state: "going") }
-  let(:store) { instance_double(Workspace::WorkflowRunStore, going: [], unreadable: []) }
+  let(:store) { instance_double(Workspace::WorkflowRunStore, going: [], unreadable: [], finished_since: []) }
   let(:reviews) { instance_double(Workspace::WorkflowReviewSweep, orphan_rows: []) }
   let(:run_inbox) { instance_double(Workspace::WorkflowRunInbox) }
   let(:error_output) { StringIO.new }
@@ -65,7 +65,7 @@ RSpec.describe Workspace::WorkflowSweep, "inbox backfill" do
   end
 
   it "skips run-scoped, workspace-scoped and budget-only passes" do
-    allow(store).to receive(:run).and_return(instance_double(Workspace::WorkflowRun, id: "r1", workspace: "app", state: "completed", current: nil, step: nil))
+    allow(store).to receive(:run).and_return(instance_double(Workspace::WorkflowRun, id: "r1", workspace: "app", state: "completed", current: nil, step: nil, owed: []))
 
     build.call(run: "r1")
     build.call(workspace: "app")

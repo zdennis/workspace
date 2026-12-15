@@ -7211,7 +7211,7 @@ steps:
 
           run = engine.turn_ended("wr_1", actor: "agent", pane: "%9")
 
-          expect(summary.calls.map(&:first)).to eq(%i[write notify])
+          expect(summary.calls.map(&:first)).to eq(%i[write post_owed])
           expect(run["reason"]["details"]).not_to have_key("summary")
         end
       end

@@ -61,6 +61,22 @@ RSpec.describe Workspace::Commands::Workflow, "#sweep next_actions" do
       expect(text).not_to include("step")
     end
 
+    it "prints the owed lines a pass settled, and leaves out one whose pane is not idle yet" do
+      text = print_rows([{"outcome" => "settled", "reason" => "owed_line", "run_id" => "r1", "workspace" => "app", "step" => "plan", "message" => "typed it again"},
+        {"outcome" => "settled", "reason" => "owed_refusal", "run_id" => "r2", "workspace" => "app", "step" => "plan", "message" => "finished its settle"},
+        {"outcome" => "nothing", "reason" => "pane_busy", "cause" => "owed_line", "run_id" => "r3", "workspace" => "app", "step" => "plan", "message" => "not idle"}])
+
+      expect(text).to include("r1  app  step plan  settled: typed it again", "r2  app  step plan  settled: finished its settle", "2 reported above")
+      expect(text).not_to include("r3")
+    end
+
+    it "prints the owed alerts and expired entries a pass settled" do
+      text = print_rows([{"outcome" => "settled", "reason" => "owed_alert", "run_id" => "r1", "workspace" => "app", "step" => "plan", "message" => "the alert r1/plan/finished was owed and never sent; sent it"},
+        {"outcome" => "settled", "reason" => "owed_expired", "run_id" => "r2", "workspace" => "app", "step" => "plan", "message" => "cleared it unsent"}])
+
+      expect(text).to include("r1  app  step plan  settled: the alert r1/plan/finished was owed and never sent; sent it", "r2  app  step plan  settled: cleared it unsent", "2 reported above")
+    end
+
     it "keeps the step segment of a row with a step" do
       text = print_rows([{"outcome" => "recorded", "run_id" => "r1", "workspace" => "app", "step" => "plan"}])
 

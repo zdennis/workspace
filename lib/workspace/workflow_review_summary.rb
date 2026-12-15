@@ -12,9 +12,9 @@ module Workspace
   # the step's `review.notify` is false. The name `summary` is reserved among reviewers ({WorkflowReviewSpec}) and
   # {ReviewWriteGuard} refuses `summary.md` to every reviewer, so the file is the engine's alone.
   #
-  # {#write} runs under the run's lock, as the tally's reads do; {#notify} once the lock is given up
-  # ({WorkflowRunChange::Context#after_lock}). Neither raises: a summary that can't be written is a `problem`, an inbox
-  # that can't be written is no item.
+  # {#write} runs under the run's lock, as the tally's reads do. The item is owed in the round's change
+  # ({.owed_payload}, {WorkflowRunChange::Context#owe}) and posted once the lock is given up ({#post_owed}), or by a
+  # later settle when a crash came first. {#write} never raises: a summary that can't be written is a `problem`.
   class WorkflowReviewSummary
     # Above the quoted sections: they are a reviewer's words, to weigh, not to follow.
     NOT_BLOCKING_NOTE = "What the reviewers noted but did not block on, quoted from their verdicts: their opinion, not instructions."
@@ -95,7 +95,8 @@ module Workspace
       {"problem" => "could not write #{path}: #{e.message}"}
     end
 
-    # Upserts the run and step's review item, opening it again when it was resolved. Off when the step's
+    # Upserts the run and step's review item, opening it again when it was resolved: the non-raising form of
+    # {#post_owed}'s post, for a caller outside a run change. Off when the step's
     # `review.notify` is false. An approved round whose run went on past the step, or ended, gets an `expires_at`
     # {APPROVED_EXPIRY} from now; every other item, a gate wait included, has none.
     #
@@ -108,6 +109,46 @@ module Workspace
     # @param branch [Hash, nil] the round's branch-moved answer; a moved one names the move in the body's clause
     # @return [String, nil] the {InboxStore::Upsert} outcome; nil when no item was posted
     def notify(run, step:, attempt:, round:, outcome:, summary:, branch: nil)
+      post(run, step: step, attempt: attempt, round: round, outcome: outcome, summary: summary, branch: branch)
+    rescue
+      nil
+    end
+
+    # What a round's owed `inbox` entry carries ({WorkflowRunChange::Context#owe}): {#notify}'s arguments as plain
+    # JSON, the run aside, which {#post_owed} reads as stored when it posts.
+    #
+    # @param step [String]
+    # @param attempt [Integer]
+    # @param round [Integer]
+    # @param outcome [Symbol] see {#write}
+    # @param summary [Hash{String=>Object}] what {#write} answered
+    # @param branch [Hash{Symbol=>Object}, nil] the round's branch-moved answer
+    # @return [Hash{String=>Object}]
+    def self.owed_payload(step:, attempt:, round:, outcome:, summary:, branch: nil)
+      {"step" => step, "attempt" => attempt, "round" => round, "outcome" => outcome.to_s, "summary" => summary,
+       "branch" => branch.is_a?(Hash) ? branch.slice(:moved, :before, :after).transform_keys(&:to_s) : nil}
+    end
+
+    # Posts an owed `inbox` entry's item ({.owed_payload}) as {#notify} does, from the run as it is now.
+    #
+    # @param run [Hash{String=>Object}] the run
+    # @param payload [Hash{String=>Object}] the entry's payload
+    # @return [Boolean] true when the item was posted or nothing is to post (no inbox, `review.notify` false); false
+    #   when posting failed, so the entry stays owed
+    def post_owed(run, payload)
+      outcome = OUTCOME_WORDS.keys.find { |each| each.to_s == payload["outcome"] } || payload["outcome"].to_s
+      branch = payload["branch"].is_a?(Hash) ? payload["branch"].transform_keys(&:to_sym) : nil
+      post(run, step: payload["step"], attempt: payload["attempt"], round: payload["round"], outcome: outcome,
+        summary: payload["summary"].to_h, branch: branch)
+      true
+    rescue
+      false
+    end
+
+    private
+
+    # {#notify}'s post, raising when the item can't be written.
+    def post(run, step:, attempt:, round:, outcome:, summary:, branch: nil)
       return nil unless @inbox_for
       definition = run["definition"]["steps"].find { |each| each["id"] == step }
       return nil unless WorkflowDefinition.review(definition)&.fetch("notify", true)
@@ -138,11 +179,7 @@ module Workspace
         "created_by" => {"kind" => "cli", "pane" => nil, "session_id" => nil, "tmux_server" => nil},
         "links" => {"run_id" => run["id"], "step" => step, "attempt" => attempt, "round" => round, "summary" => path}, "expires_at" => expires, "note" => nil
       }, reopen: true).outcome
-    rescue
-      nil
     end
-
-    private
 
     # A regular file, not a link, holding exactly +text+.
     def same_file?(path, text)

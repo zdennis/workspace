@@ -16,6 +16,8 @@ class InfraRetryFakeEngine
 
   def unreadable = []
 
+  def finished_since(_time) = []
+
   # Marks the stall once per attempt and, with +infra_retry+, schedules a restart or gives it up as the real engine does.
   def note_stall(run_id, actor:, step:, attempt:, cause:, data: {}, infra_retry: nil)
     @calls << [:note_stall, run_id, {cause: cause, infra_retry: infra_retry}]

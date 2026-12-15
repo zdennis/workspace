@@ -6,7 +6,7 @@ RSpec.describe Workspace::WorkflowSweep, "unreadable_run alerts" do
   let(:last_path) { File.join(dir, ".workflows", "sweep-last.json") }
   let(:bad) { "/state/.workflows/wr_bad.json" }
   let(:unreadable) { [bad] }
-  let(:store) { instance_double(Workspace::WorkflowRunStore, going: []) }
+  let(:store) { instance_double(Workspace::WorkflowRunStore, going: [], finished_since: []) }
   let(:reviews) { instance_double(Workspace::WorkflowReviewSweep, orphan_rows: []) }
   let(:told) { [] }
   let(:alerts) { instance_double(Workspace::WorkflowAlerts) }
@@ -14,7 +14,7 @@ RSpec.describe Workspace::WorkflowSweep, "unreadable_run alerts" do
 
   before do
     allow(store).to receive(:unreadable) { unreadable }
-    allow(store).to receive(:run).and_return(instance_double(Workspace::WorkflowRun, workspace: "app", id: "r"))
+    allow(store).to receive(:run).and_return(instance_double(Workspace::WorkflowRun, workspace: "app", id: "r", owed: []))
     allow(sweep).to receive(:sweep_run).and_return(nil)
     allow(alerts).to receive(:unreadable) { |path| (told << path) && true }
   end

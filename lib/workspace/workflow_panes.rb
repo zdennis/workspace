@@ -16,6 +16,9 @@ module Workspace
     # over the two minutes the daemon itself waits for a busy pane.
     REPLY_TIMEOUT = AgentProtocol::RESTART_REPLY_TIMEOUT
 
+    # A kick's answer when its caller's `typing:` said no: nothing was typed and nothing sent to the daemon.
+    NOT_TYPED = {ok: false, code: "not_typed", message: "the line was not typed: its run no longer owes it to this kick"}.freeze
+
     # Seconds to wait for the daemon's answer to a snapshot that asks it to rescan its unnamed panes.
     RESCAN_TIMEOUT = 15
 
@@ -576,10 +579,13 @@ module Workspace
     # @return [Hash] :ok, :warning when the daemon gave one, and for a fresh line :cleared_at (when the daemon confirmed
     #   the new conversation, ISO 8601, when it says); when false, :code
     #   (an error code) and :message, with :reason and :proof_missing when the daemon gave them; a `pane_busy` pane
-    #   whose turn is marked as hung has :reason `turn_stuck`
-    def kick(workspace:, pane:, text:, fresh:, run_id: nil, opened: false)
+    #   whose turn is marked as hung has :reason `turn_stuck`; code `not_typed` when +typing+ said no
+    # @param typing [#call, nil] asked once, after every refusal and just before the first key (a line typed here) or
+    #   just before the request goes to the daemon (a fresh line); a false answer or a raise types nothing and sends
+    #   nothing, answering `not_typed`. Nil types as before
+    def kick(workspace:, pane:, text:, fresh:, run_id: nil, opened: false, typing: nil)
       ensure_daemon!(workspace)
-      fresh ? restart(workspace, pane, text, run_id) : type(workspace, pane, text, opened: opened)
+      fresh ? restart(workspace, pane, text, run_id, typing: typing) : type(workspace, pane, text, opened: opened, typing: typing)
     rescue Workspace::Error => e
       {ok: false, code: e.code, message: e.message.lines.first.to_s.strip}
     end
@@ -816,7 +822,7 @@ module Workspace
       }.compact
     end
 
-    def type(workspace, pane, text, opened: false)
+    def type(workspace, pane, text, opened: false, typing: nil)
       session = @tmux.session_name_for_pane(pane)
       unless session
         # The non-strict lookup can miss a pane tmux still lists, so the strict one decides.
@@ -839,6 +845,7 @@ module Workspace
                 message: TerminalText.escape("pane #{pane} can't take the step's line: #{refused[:message]}"),
                 seen: seen_of(row, reason: refused[:reason].to_s)}.compact
       end
+      return not_typed unless may_type?(typing)
       delivery = @tmux.deliver(session, pane, text)
       return {ok: true} if delivery.landed?
       {ok: false, code: "not_delivered", message: delivery.message}
@@ -848,9 +855,10 @@ module Workspace
       {ok: false, code: "pane_busy", reason: "turn_stuck", message: hung_message(pane, row), seen: seen_of(row, reason: "turn_stuck")}
     end
 
-    def restart(workspace, pane, text, run_id)
+    def restart(workspace, pane, text, run_id, typing: nil)
       message = AgentProtocol.restart_agent(workspace: workspace, pane: pane, prompt: text, force: false, wait: true, run_id: run_id)
-      reply = request(workspace, message)
+      reply = request(workspace, message, typing: typing)
+      return not_typed if reply.equal?(NOT_TYPED)
       return {ok: true, warning: reply["warning"], cleared_at: reply["cleared_at"]}.compact if reply["ok"]
       {ok: false, code: reply["error"].to_s, message: [reply["message"], reply["fix"]].compact.join(" "), reason: reply["reason"],
        proof_missing: reply.dig("details", "proof_missing"), warning: reply["warning"],
@@ -867,7 +875,18 @@ module Workspace
 
     # `no_daemon` means nothing was sent (no socket to open); once the request is on the wire, a failure is
     # `connection_failed`, which does not say whether the daemon typed the line.
-    def request(workspace, message)
+    def not_typed = NOT_TYPED.dup
+
+    # Whether the kick's caller lets the line go; nil asks no one.
+    def may_type?(typing)
+      return true unless typing
+      typing.call == true
+    rescue
+      false
+    end
+
+    # With +typing+, the request goes out only when it says yes; otherwise nothing is written and {NOT_TYPED} is answered.
+    def request(workspace, message, typing: nil)
       socket = begin
         @connector.call(@config.agent_socket_path(workspace))
       rescue SystemCallError, IOError
@@ -875,6 +894,7 @@ module Workspace
       end
       begin
         begin
+          return NOT_TYPED unless may_type?(typing)
           socket.puts(JSON.generate(message))
           # A step's dispatch waits for this, so it never waits for good.
           unless socket.wait_readable(@reply_timeout)

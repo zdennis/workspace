@@ -475,9 +475,20 @@ module Workspace
         kicks.reverse_each.find { |each| each[:text] == format(WorkflowDispatch::KICK, prompt_file) }&.fetch(:fresh)
       end
 
-      def kick(run_id: nil, text: nil, fresh: false, **)
+      # Types only once +typing+ (the line's claim) says yes, as the real kick does; answers `not_typed` when it says no.
+      def kick(run_id: nil, text: nil, fresh: false, typing: nil, **)
+        return WorkflowPanes::NOT_TYPED.dup unless may_type?(typing)
         kicks << {run_id: run_id, text: text, fresh: fresh}
         {ok: true}
+      end
+
+      private
+
+      def may_type?(typing)
+        return true unless typing
+        typing.call == true
+      rescue
+        false
       end
     end
 

@@ -122,23 +122,23 @@ RSpec.describe Workspace::WorkflowArchiveKeeper do
       File.utime(time, time, path)
     end
     opened = []
-    allow(File).to receive(:open).and_wrap_original do |original, *args, &block|
+    allow(File).to receive(:open).and_wrap_original do |original, *args, **options, &block|
       opened << args.first.to_s
-      original.call(*args, &block)
+      original.call(*args, **options, &block)
     end
-    allow(File).to receive(:read).and_wrap_original do |original, *args, &block|
+    allow(File).to receive(:read).and_wrap_original do |original, *args, **options, &block|
       opened << args.first.to_s
-      original.call(*args, &block)
+      original.call(*args, **options, &block)
     end
-    allow(File).to receive(:binread).and_wrap_original do |original, *args, &block|
+    allow(File).to receive(:binread).and_wrap_original do |original, *args, **options, &block|
       opened << args.first.to_s
-      original.call(*args, &block)
+      original.call(*args, **options, &block)
     end
 
     keeper.call(run_hash("wr_2001", "2026-10-04T12:00:00Z"))
 
-    # the finishing run's own file is read for its resumes; no other archived run or history is
-    expect(opened.select { |path| path.start_with?(archive_dir) && path.end_with?(".json", ".jsonl") } - [File.join(archive_dir, "wr_2001.json"), File.join(archive_dir, "wr_2001.events.jsonl")]).to eq([])
+    # the finishing run's own file is read for its resumes, and the one run pruned has its file read for owed entries; no other archived run or history is
+    expect(opened.select { |path| path.start_with?(archive_dir) && path.end_with?(".json", ".jsonl") } - [File.join(archive_dir, "wr_2001.json"), File.join(archive_dir, "wr_2001.events.jsonl"), File.join(archive_dir, "wr_0001.json")]).to eq([])
     expect(events.size).to eq(1)
     expect(File.exist?(File.join(archive_dir, "wr_0001.json"))).to be(false)
   end

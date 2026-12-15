@@ -1480,18 +1480,18 @@ RSpec.describe Workspace::WorkflowProgress do
       end
       let(:approved) { {outcome: :approved, reviews: [], approvals: 2, need: 2, must: []} }
 
-      # Decides with a context of its own and runs what it registered to follow the lock, as WorkflowRunChange#call does.
-      def decide(given, tally, subject = progress)
+      # Decides with a context of its own and posts what it owed once the lock is given up, as WorkflowRunChange#call does.
+      def decide(given, tally, subject = progress, poster = summary)
         context = ctx
         run = subject.decide_review(given, tally, ctx: context)
-        @registered = context.after_locks.size
-        context.after_locks.each { |each| each.call(run) }
+        @owed = context.owes
+        context.owes.each { |owe| poster.post_owed(run.to_h, owe["payload"]) if owe["kind"] == "inbox" }
         run
       end
 
       def gated_hash = reviewing_hash.tap { |hash| hash["definition"]["steps"].find { |step| step["id"] == "plan" }["gate"] = "approve" }
 
-      it "writes the round's summary before the decision and posts the item after it, naming the summary in the outcome and the round's record" do
+      it "writes the round's summary before the decision and owes the item after it, naming the summary in the outcome and the round's record" do
         given = reviewing_hash
         given["steps"]["plan"]["review"]["revision"] = "rev1"
 
@@ -1500,10 +1500,12 @@ RSpec.describe Workspace::WorkflowProgress do
         attempt = run.step("plan").attempts.first.to_h
         expect(attempt["review_outcome"]).to include("summary" => "/runs/wr_1/reviews/plan.1.r1/summary.md")
         expect(attempt["rounds"].last["summary"]).to eq("path" => "/runs/wr_1/reviews/plan.1.r1/summary.md", "sha256" => "s" * 64)
-        expect(summary.calls.map(&:first)).to eq(%i[write notify])
-        expect(@registered).to eq(1)
+        expect(summary.calls.map(&:first)).to eq(%i[write post_owed])
+        expect(@owed.map { |owe| owe.slice("kind", "key") }).to eq([{"kind" => "inbox", "key" => "review:wr_1:plan"}])
         expect(summary.calls.first[2]).to include(round: 1, outcome: :approved, decided: include("revision" => "rev1", "need" => 2))
-        expect(summary.calls.last).to eq([:notify, "plan", {attempt: 1, round: 1, outcome: :approved, summary: {"path" => "/runs/wr_1/reviews/plan.1.r1/summary.md", "sha256" => "s" * 64}, branch: nil, reason: nil}])
+        payload = {"step" => "plan", "attempt" => 1, "round" => 1, "outcome" => "approved", "summary" => {"path" => "/runs/wr_1/reviews/plan.1.r1/summary.md", "sha256" => "s" * 64}, "branch" => nil}
+        expect(summary.calls.last).to eq([:post_owed, "plan", {payload: payload, reason: nil}])
+        expect(JSON.parse(JSON.generate(payload))).to eq(payload)
       end
 
       it "names the summary on the gate a passing round waits at, and the item sees the gate" do
@@ -1522,18 +1524,27 @@ RSpec.describe Workspace::WorkflowProgress do
 
         run = decide(reviewing_hash, {outcome: :incomplete, reviews: rows, problem: "x"})
         expect(run.reason).to include("code" => "review_incomplete")
-        expect(summary.calls.map(&:first)).to eq(%i[write notify])
+        expect(summary.calls.map(&:first)).to eq(%i[write post_owed])
         expect(summary.calls.first[2]).to include(outcome: :incomplete, problem: "x")
         expect(run.step("plan").last_attempt.to_h["rounds"].last).to have_key("summary")
       end
 
-      it "posts nothing under the run's lock: the item waits on the context until the lock is given up" do
+      it "posts nothing under the run's lock: the item is owed on the context until the lock is given up" do
         context = ctx
 
         progress.decide_review(reviewing_hash, approved, ctx: context)
 
         expect(summary.calls.map(&:first)).to eq(%i[write])
-        expect(context.after_locks.size).to eq(1)
+        expect(context.owes.map { |owe| owe["key"] }).to eq(["review:wr_1:plan"])
+      end
+
+      it "owes the round's moved-branch answer as plain JSON, keeping what the item names" do
+        context = ctx
+        branch = {moved: true, before: "a" * 40, after: "b" * 40, remote: "origin", ref: "refs/heads/x", problem: nil}
+
+        progress.decide_review(reviewing_hash, approved.merge(branch: branch), ctx: context)
+
+        expect(context.owes.last["payload"]["branch"]).to eq("moved" => true, "before" => "a" * 40, "after" => "b" * 40)
       end
 
       it "names no summary on the outcome when it could not be written, and still posts" do
@@ -1541,11 +1552,11 @@ RSpec.describe Workspace::WorkflowProgress do
         subject = described_class.new(change: change, store: store, dispatch: dispatch, attempt_record: attempt_record, panes: panes, log_tail: log_tail, failure_signature: Workspace::WorkflowFailureSignature.new,
           review_summary: unwritten, clock: -> { now })
 
-        run = decide(gated_hash, approved, subject)
+        run = decide(gated_hash, approved, subject, unwritten)
 
         expect(run.step("plan").last_attempt.to_h["review_outcome"]).not_to have_key("summary")
         expect(run.reason["details"]).not_to have_key("summary")
-        expect(unwritten.calls.map(&:first)).to eq(%i[write notify])
+        expect(unwritten.calls.map(&:first)).to eq(%i[write post_owed])
       end
     end
 

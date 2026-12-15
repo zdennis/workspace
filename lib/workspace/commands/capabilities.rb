@@ -55,7 +55,7 @@ module Workspace
         "library_installed" => 1,
         "instructions" => 1,
         "restore" => 1,
-        "workflow" => 79,
+        "workflow" => 80,
         "workflow_trace" => 2,
         "workflow_events_follow" => 2,
         "window_state" => 1,

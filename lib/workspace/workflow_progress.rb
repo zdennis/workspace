@@ -450,7 +450,8 @@ module Workspace
     end
 
     # A round that ends here (not a rerun of its missing reviewers) has its summary written before its decision, and
-    # the run and step's inbox item registered on +ctx+ to post once the lock is given up.
+    # the run and step's inbox item owed on +ctx+ ({WorkflowRunChange::Context#owe}): stored in the change's write and
+    # posted once the lock is given up, or settled later when a crash came first.
     def decide_in(run, tally, ctx)
       state = step_state(run)
       round = state["review"] || {}
@@ -472,7 +473,7 @@ module Workspace
       decide_round(run, tally, ctx, decided, summary)
       return unless summary
       # Posted once the run's lock is given up, from the run as stored: the item says what the run does now.
-      ctx.after_lock { |stored| @review_summary.notify(stored.to_h, step: step, attempt: attempt, round: round["round"], outcome: tally[:outcome], summary: summary, branch: tally[:branch]) }
+      ctx.owe("inbox", "review:#{run["id"]}:#{step}", WorkflowReviewSummary.owed_payload(step: step, attempt: attempt, round: round["round"], outcome: tally[:outcome], summary: summary, branch: tally[:branch]))
     end
 
     def decide_round(run, tally, ctx, decided, summary)

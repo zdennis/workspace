@@ -668,4 +668,14 @@ RSpec.describe Workspace::WorkflowRun do
       expect(step("reviewing", nil)).to have_attributes(review_live?: false, review_held?: false, review_stopped?: false)
     end
   end
+
+  describe "#owed" do
+    it "reads the stored list, and is empty for a run stored before it" do
+      entry = {"kind" => "alert", "key" => "k", "since" => "2026-10-04T11:00:00Z", "claimed_at" => nil}
+
+      expect(described_class.from_h("id" => "wr_1", "owed" => [entry]).owed).to eq([entry])
+      expect(described_class.from_h("id" => "wr_1").owed).to eq([])
+      expect(run("legacy_minimal").owed).to eq([])
+    end
+  end
 end

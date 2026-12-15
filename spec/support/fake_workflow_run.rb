@@ -137,7 +137,9 @@ class FakeWorkflowPanes
   # Answers the next kick with each result given, in order, then with +kick_result+ again.
   def queue_kicks(*results) = @kick_queue.concat(results)
 
-  def kick(**args)
+  # +typing+ (the line's claim) is left out of +kicks+ and never asked: the line's owed entry stays until the settle
+  # takes it off, so the run files the golden specs record keep no `typing_at`.
+  def kick(typing: nil, **args)
     @kicks << args
     @kick_queue.shift || @kick_result
   end

@@ -49,13 +49,14 @@ end
 # Fake of Workspace::WorkflowRunChange over the run Hashes a RecordingRunStore holds: +call+ yields the stored run
 # as a frozen WorkflowRun and a real Context, writes the run the block returns (the one read for nil) back into the Hash,
 # keeps the line a block registered in +deliveries+ (it types nothing), the review round in +reviews+, the ended round whose
-# revision is computed again in +review_ends+, the window to close in +closes+ and the lines queued with Context#event in
+# revision is computed again in +review_ends+, the window to close in +closes+, the follow-ups owed with Context#owe in
+# +owes+ (it sends none) and the lines queued with Context#event in
 # +events+ (as +event+ does, with no from_state or to_state), and returns the run;
 # a +nonblocking+ call on a run it was told is busy answers nil without yielding.
 class RecordingRunChange
-  CONTROL_METHODS = %i[calls events deliveries reviews review_ends closes].freeze
+  CONTROL_METHODS = %i[calls events deliveries reviews review_ends closes owes nonblocking_settles].freeze
 
-  attr_reader :calls, :events, :deliveries, :reviews, :review_ends, :closes
+  attr_reader :calls, :events, :deliveries, :reviews, :review_ends, :closes, :owes, :nonblocking_settles
 
   # @param runs [Hash{String=>Hash}] the stored runs by id
   # @param finished [Array<String>] ids whose change raises `run_not_active`, as for a run cancelled meanwhile
@@ -65,7 +66,9 @@ class RecordingRunChange
   # @param raises_after [Hash{Integer=>Exception}] the error the Nth +call+ raises once its run is stored, as for a
   #   signal that comes just after a change commits
   # A block that raises leaves the stored run as it was, as the real store writes only when the block returns.
-  def initialize(runs, finished: [], busy: [], raises: {}, raises_after: {})
+  # @param settled [Hash{String=>Array<Hash>}] the rows {#settle_owed} answers for each run id
+  def initialize(runs, finished: [], busy: [], raises: {}, raises_after: {}, settled: {})
+    @settled = settled
     @runs = runs
     @finished = finished
     @busy = busy
@@ -77,6 +80,8 @@ class RecordingRunChange
     @reviews = []
     @review_ends = []
     @closes = []
+    @owes = []
+    @nonblocking_settles = []
   end
 
   def call(run_id, actor:, cause:, via: Workspace::WorkflowRunChange::UNSET, nonblocking: false)
@@ -96,11 +101,7 @@ class RecordingRunChange
     @reviews << ctx.review if ctx.review
     @review_ends << ctx.review_end if ctx.review_end
     @closes << ctx.close_review if ctx.close_review
-    ctx.after_locks.each do |each|
-      each.call(changed)
-    rescue
-      nil
-    end
+    @owes.concat(ctx.owes)
     raise @raises_after[@calls.size] if @raises_after.key?(@calls.size)
     changed
   end
@@ -108,16 +109,28 @@ class RecordingRunChange
   def event(run, type, data = {})
     @events << [Workspace::WorkflowRun.from_h(run).id, type, data]
   end
+
+  # Records the settle and answers the rows scripted for the run in +settled+ (none by default); a run whose rows are
+  # given loses its `owed` key, as the real settle clears what it settles.
+  def settle_owed(run_id, dry_run: false, nonblocking: false)
+    @calls << [:settle_owed, run_id, {dry_run: dry_run}]
+    @nonblocking_settles << run_id if nonblocking
+    return [] if nonblocking && @busy.include?(run_id)
+    rows = @settled.fetch(run_id, [])
+    @runs[run_id]&.delete("owed") unless dry_run || rows.empty?
+    rows
+  end
 end
 
 # Fake of the Workspace::WorkflowRunStore calls the phases make: +create+ runs the check, gives the next id and keeps
 # the run in +runs+; +on_checkout+, +parked_on+ and +backoff_on+ answer the run Hash scripted for the path or pane, as
 # a WorkflowRun (+backoff_on+ only while its +same_pane+ says so); +going?+ is true for the ids given; +going+ answers every
-# run it holds that has not finished; +record_event+ keeps each history line in +events+.
+# run it holds that has not finished; +record_event+ keeps each history line in +events+, which, given a run id, reads
+# that run's lines back as the real store's history page does.
 class RecordingRunStore
   CONTROL_METHODS = %i[calls runs events].freeze
 
-  attr_reader :calls, :runs, :events
+  attr_reader :calls, :runs
 
   # @param on_checkout [Hash{String=>Hash}] the run going on each checkout path
   # @param ids [Array<String>] the ids +create+ hands out, in order
@@ -170,6 +183,13 @@ class RecordingRunStore
 
   def record_event(id, type, data = {})
     @events << [id, type, data]
+  end
+
+  # With no id, every line recorded as `[id, type, data]`; with one, that run's lines as one whole page.
+  def events(id = nil, since: 0, limit: nil)
+    return @events if id.nil?
+    lines = @events.select { |each| each[0] == id }.map { |_, type, data| {"type" => type}.merge(data) }
+    {"events" => lines.drop(since), "truncated" => false, "next_since" => lines.size, "warnings" => [], "last_n" => lines.size}
   end
 
   def create(run, check = nil)
@@ -325,6 +345,18 @@ class RecordingDispatch
     {ok: true}
   end
 
+  # Ends the step's last attempt `not_delivered` with the event's code and takes the line's entry off, as the real
+  # settle does for a line whose entry holds its claim.
+  def settle_refused(run, delivery, event)
+    hash = Workspace::WorkflowRun.from_h(run).thawed
+    @calls << [:settle_refused, hash["id"], delivery, event]
+    attempt = hash["steps"][delivery["step"]]["attempts"].last
+    attempt.delete("delivery")
+    attempt.merge!("outcome" => "not_delivered", "code" => event["code"], "ended_at" => event["ts"])
+    entry = Workspace::WorkflowOwed.line_entry(hash, delivery)
+    Workspace::WorkflowRun.from_h(entry ? Workspace::WorkflowOwed.remove(hash, [entry.slice("kind", "key", "since")]) : hash)
+  end
+
   def check_pane(pane, run_id: nil)
     @calls << [:check_pane, pane, {run_id: run_id}]
     raise Workspace::Error.new("Pane #{pane} is busy.", code: "pane_has_run", details: {"pane" => pane}) if @busy.include?(pane)
@@ -380,9 +412,12 @@ end
 # Fake of the Workspace::WorkflowPanes calls the phases make: bindings, pane runs and gone panes as scripted, a +kick+
 # that answers what it was given, and the calls that change or ask about a pane kept in +calls+.
 class RecordingWorkflowPanes
-  CONTROL_METHODS = %i[calls gone_checks].freeze
+  CONTROL_METHODS = %i[calls gone_checks typing].freeze
 
   attr_reader :calls
+
+  # @return [#call, nil] the +typing:+ the last +kick+ was given
+  attr_reader :typing
 
   # @return [Array<Array>] each +pane_gone?+ asked: the pane and the workspace it named
   attr_reader :gone_checks
@@ -403,7 +438,10 @@ class RecordingWorkflowPanes
   # @param pids [Hash{String=>Integer}] the process tmux started in each pane; nil for one it does not list
   # @param spawned [Array<Hash>] what each +spawn_author+ answers, in order
   # @param typed [Hash] what +type_if_idle+ answers
-  def initialize(bound: {}, runs_on: {}, dead: [], kick: {ok: true}, typed: {ok: true}, same: true, gone: [], restarted: [], reviewing: {}, no_daemon: false, on_kick: nil, turn_over: [], rows: {}, idle: [], pids: {}, spawned: [])
+  # @param mark [Boolean] +kick+ asks its +typing:+ before it answers, as the real kick does before its first key, and
+  #   answers `not_typed` when it says no or raises
+  def initialize(bound: {}, runs_on: {}, dead: [], kick: {ok: true}, typed: {ok: true}, same: true, gone: [], restarted: [], reviewing: {}, no_daemon: false, on_kick: nil, turn_over: [], rows: {}, idle: [], pids: {}, spawned: [], mark: false)
+    @mark = mark
     @typed = typed
     @spawned = spawned.dup
     @pids = pids
@@ -511,10 +549,19 @@ class RecordingWorkflowPanes
     true
   end
 
-  def kick(workspace:, pane:, text:, fresh:, run_id: nil, opened: false)
+  # +typing+ is kept as the last one given (+typing+), not recorded in +calls+; it is asked only with +mark:+.
+  def kick(workspace:, pane:, text:, fresh:, run_id: nil, opened: false, typing: nil)
+    @typing = typing
     @calls << [:kick, {workspace: workspace, pane: pane, text: text, fresh: fresh, run_id: run_id, opened: opened}]
     @on_kick&.call(workspace: workspace, pane: pane, text: text, fresh: fresh, run_id: run_id)
+    return Workspace::WorkflowPanes::NOT_TYPED.dup if @mark && typing && !may_type?(typing)
     @kick
+  end
+
+  private def may_type?(typing)
+    typing.call == true
+  rescue
+    false
   end
 
   def type_if_idle(workspace:, pane:, text:)
@@ -782,7 +829,7 @@ class RecordingReviewRevision
 end
 
 # Fake of Workspace::WorkflowReviewSummary: answers the summary it was given for each +write+, and records each
-# +write+ and +notify+ with the run's reason code as it was when notified.
+# +write+, +notify+ and +post_owed+ with the run's reason code as it was when posted.
 class RecordingReviewSummary
   CONTROL_METHODS = %i[calls].freeze
 
@@ -802,6 +849,11 @@ class RecordingReviewSummary
   def notify(run, step:, attempt:, round:, outcome:, summary:, branch: nil)
     @calls << [:notify, step, {attempt: attempt, round: round, outcome: outcome, summary: summary, branch: branch, reason: run.dig("reason", "code")}]
     "created"
+  end
+
+  def post_owed(run, payload)
+    @calls << [:post_owed, payload["step"], {payload: payload, reason: run.dig("reason", "code")}]
+    true
   end
 end
 

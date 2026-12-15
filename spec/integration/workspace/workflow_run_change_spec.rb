@@ -11,7 +11,7 @@ RSpec.describe Workspace::WorkflowRunChange do
 
   let(:now) { Time.utc(2026, 10, 4, 12, 0, 0) }
   let(:store) do
-    Interceptable.subclass(Workspace::WorkflowRunStore, :record_event)
+    Interceptable.subclass(Workspace::WorkflowRunStore, :record_event, :change_owed)
       .new(dir: File.join(@dir, "runs"), archive_dir: File.join(@dir, "archive"), clock: -> { now }, id_generator: -> { "wr_1" })
   end
   let(:attempt_record) { Workspace::WorkflowAttemptRecord.new(guard: nil, clock: -> { now }) }
@@ -19,7 +19,7 @@ RSpec.describe Workspace::WorkflowRunChange do
   let(:spawned) { [] }
   let(:alert_config) { instance_double(Workspace::AlertConfig, for_workspace: {notify: "notify-me", workflow: ["gate"]}) }
   let(:alerts) do
-    Interceptable.subclass(Workspace::WorkflowAlerts, :marks, :fire)
+    Interceptable.subclass(Workspace::WorkflowAlerts, :marks, :episodes, :send_episode)
       .new(alert_config: alert_config, spawner: ->(argv, env, _log) { spawned << [argv, env] }, error_output: StringIO.new)
   end
   let(:delivered) { [] }
@@ -41,6 +41,11 @@ RSpec.describe Workspace::WorkflowRunChange do
     work = run.thawed
     yield work
     Workspace::WorkflowRun.from_h(work)
+  end
+
+  # Stands in for WorkflowReviewSummary#post_owed: runs the block given the run and the payload, answering what it answers.
+  def poster(&on_post)
+    Struct.new(:on_post) { def post_owed(run, payload) = on_post.call(run, payload) }.new(on_post)
   end
 
   # Whether another change of the run would have to wait: the run's lock is held.
@@ -120,7 +125,62 @@ RSpec.describe Workspace::WorkflowRunChange do
       end
 
       expect(result).to eq(:typed)
-      expect(delivered).to eq([[run_id, {"step" => "a", "pane" => "%1"}, false]])
+      expect(delivered).to eq([[run_id, {"step" => "a", "pane" => "%1", "claim" => 1}, false]])
+    end
+
+    describe "owed lines" do
+      let(:change) { described_class.new(store: store, attempt_record: attempt_record, deliver: deliver, alerts: alerts, event_log: event_log, clock: -> { now }) }
+      let(:line) { {"step" => "a", "attempt" => 1, "workspace" => "app", "pane" => "%1", "text" => "Read it.", "fresh" => false, "cause" => "first"} }
+
+      it "owes each registered line in the change's own write, claim 1, and hands the line on with that claim" do
+        file = nil
+        deliver = lambda do |id, delivery|
+          file = stored_run(store, id)
+          delivered << [id, delivery]
+          :typed
+        end
+        owing = described_class.new(store: store, attempt_record: attempt_record, deliver: deliver, clock: -> { now })
+
+        owing.call(run_id, actor: "engine", cause: "test") do |run, ctx|
+          ctx.deliver(line)
+          edited(run) { |work| work["steps"]["a"]["attempts"].last["delivery"] = "delivering" }
+        end
+
+        expect(file["owed"]).to eq([{"kind" => "line", "key" => "a.1", "since" => "2026-10-04T12:00:00.000Z", "claimed_at" => nil, "claim" => 1, "line" => line}])
+        expect(file.dig("steps", "a", "attempts", 0, "delivery")).to eq("delivering")
+        expect(delivered).to eq([[run_id, line.merge("claim" => 1)]])
+      end
+
+      it "keys a composed line by its first step and that step's attempt" do
+        composed = {"step" => "a", "steps" => ["a", "b"], "attempts" => {"a" => 1, "b" => 2}, "pane" => "%1", "text" => "x", "fresh" => true}
+        change.call(run_id, actor: "engine", cause: "test") do |_run, ctx|
+          ctx.deliver(composed)
+          nil
+        end
+
+        expect(stored_run(store, run_id)["owed"].map { |entry| [entry["key"], entry["claim"]] }).to eq([["a.1", 1]])
+      end
+
+      it "keeps the higher claim, the since and the claim stamp of an entry already owed under the key, and drops an old claim the line carried" do
+        edit_run(store, run_id) do |run|
+          run["owed"] = [{"kind" => "line", "key" => "a.1", "since" => "2026-10-04T11:00:00.000Z", "claimed_at" => "2026-10-04T11:30:00.000Z", "claim" => 3, "tries" => 1, "line" => line}]
+        end
+
+        change.call(run_id, actor: "engine", cause: "test") do |_run, ctx|
+          ctx.deliver(line.merge("claim" => 1))
+          nil
+        end
+
+        expect(stored_run(store, run_id)["owed"]).to eq([{"kind" => "line", "key" => "a.1", "since" => "2026-10-04T11:00:00.000Z", "claimed_at" => "2026-10-04T11:30:00.000Z",
+                                                          "claim" => 3, "tries" => 1, "line" => line}])
+        expect(delivered.map { |_id, delivery, _locked| delivery["claim"] }).to eq([3])
+      end
+
+      it "owes nothing for a change that registers no line, leaving the run with no owed key" do
+        change.call(run_id, actor: "engine", cause: "test") { |_run, _ctx| nil }
+
+        expect(stored_run(store, run_id)).not_to have_key("owed")
+      end
     end
 
     it "lets deliver make a change of its own after the first one is written" do
@@ -150,28 +210,99 @@ RSpec.describe Workspace::WorkflowRunChange do
       expect(delivered).to be_empty
     end
 
-    it "runs what the block registered to follow the lock once it is given up, with the run as stored, dropping one that raises" do
-      seen = []
-      result = change.call(run_id, actor: "engine", cause: "test") do |run, ctx|
-        ctx.after_lock { |_stored| raise ArgumentError, "a notice that fails" }
-        ctx.after_lock { |stored| seen << [stored.note, locked?(run_id)] }
-        edited(run) { |work| work["note"] = "changed" }
+    describe "owed follow-ups" do
+      let(:seen) { [] }
+      let(:posts) do
+        poster do |stored, payload|
+          seen << [stored["note"], locked?(run_id), stored_run(store, run_id)["owed"]&.map { |each| each["key"] }, payload]
+          payload["ok"]
+        end
+      end
+      let(:change) { described_class.new(store: store, attempt_record: attempt_record, deliver: deliver, alerts: alerts, event_log: event_log, review_summary: posts, clock: -> { now }) }
+
+      it "stores each in the change's own write and posts it once the lock is given up, with the run as stored, keeping one whose post fails" do
+        result = change.call(run_id, actor: "engine", cause: "test") do |run, ctx|
+          ctx.owe("inbox", "review:#{run_id}:a", {"ok" => false})
+          ctx.owe("inbox", "review:#{run_id}:b", {"ok" => true})
+          edited(run) { |work| work["note"] = "changed" }
+        end
+
+        keys = ["review:#{run_id}:a", "review:#{run_id}:b"]
+        expect(seen).to eq([["changed", false, keys, {"ok" => false}], ["changed", false, keys, {"ok" => true}]])
+        expect(result.note).to eq("changed")
+        expect(stored_run(store, run_id)["owed"]).to eq([{"kind" => "inbox", "key" => "review:#{run_id}:a", "payload" => {"ok" => false}, "since" => now.utc.iso8601(3), "claimed_at" => nil}])
+        expect(store.calls_to(:change_owed).size).to eq(1)
       end
 
-      expect(seen).to eq([["changed", false]])
-      expect(result.note).to eq("changed")
-    end
-
-    it "runs nothing registered to follow the lock when the block raises" do
-      seen = []
-
-      expect do
+      it "keeps the last of two owed under one key" do
         change.call(run_id, actor: "engine", cause: "test") do |_run, ctx|
-          ctx.after_lock { |_stored| seen << :ran }
-          raise Workspace::Error.new("refused", code: "refused")
+          ctx.owe("inbox", "review:#{run_id}:a", {"ok" => true, "round" => 1})
+          ctx.owe("inbox", "review:#{run_id}:a", {"ok" => true, "round" => 2})
+          nil
         end
-      end.to raise_error(Workspace::Error)
-      expect(seen).to be_empty
+
+        expect(seen.map(&:last)).to eq([{"ok" => true, "round" => 2}])
+        expect(stored_run(store, run_id)).not_to have_key("owed")
+      end
+
+      it "sends the change's alerts before what it owed" do
+        order = []
+        alerts.on(:send_episode) do |original, episode, run|
+          order << :alert
+          original.call(episode, run)
+        end
+        posting = described_class.new(store: store, attempt_record: attempt_record, deliver: deliver, alerts: alerts, review_summary: poster { |*| order << :inbox }, clock: -> { now })
+
+        posting.call(run_id, actor: "engine", cause: "test") do |run, ctx|
+          ctx.owe("inbox", "review:#{run_id}:a", {})
+          edited(run) { |work| work["steps"]["a"]["gate"] = {"state" => "waiting"} }
+        end
+
+        expect(order).to eq(%i[alert inbox])
+        expect(stored_run(store, run_id)).not_to have_key("owed")
+      end
+
+      it "keeps the entry when the process dies posting it" do
+        dying = described_class.new(store: store, attempt_record: attempt_record, deliver: deliver, review_summary: poster { |*| raise NoMemoryError, "killed" }, clock: -> { now })
+
+        expect {
+          dying.call(run_id, actor: "engine", cause: "test") do |_run, ctx|
+            ctx.owe("inbox", "review:#{run_id}:a", {})
+            nil
+          end
+        }.to raise_error(NoMemoryError)
+        expect(stored_run(store, run_id)["owed"].map { |each| each["key"] }).to eq(["review:#{run_id}:a"])
+      end
+
+      it "keeps the entry with no poster, for a settle" do
+        plain = described_class.new(store: store, attempt_record: attempt_record, deliver: deliver, clock: -> { now })
+
+        plain.call(run_id, actor: "engine", cause: "test") do |_run, ctx|
+          ctx.owe("inbox", "review:#{run_id}:a", {})
+          nil
+        end
+
+        expect(stored_run(store, run_id)["owed"].map { |each| each["key"] }).to eq(["review:#{run_id}:a"])
+      end
+
+      it "refuses a kind no send knows, and an alert, which the change owes itself" do
+        context = described_class::Context.new("engine", "test")
+
+        expect { context.owe("alert", "k", {}) }.to raise_error(ArgumentError, /can't owe "alert"/)
+        expect { context.owe("note", "k", {}) }.to raise_error(ArgumentError)
+        expect(context.owes).to eq([])
+      end
+
+      it "stores and posts nothing when the block raises" do
+        expect do
+          change.call(run_id, actor: "engine", cause: "test") do |_run, ctx|
+            ctx.owe("inbox", "review:#{run_id}:a", {"ok" => true})
+            raise Workspace::Error.new("refused", code: "refused")
+          end
+        end.to raise_error(Workspace::Error)
+        expect(seen).to be_empty
+        expect(stored_run(store, run_id)).not_to have_key("owed")
+      end
     end
 
     it "returns nil and runs no block when nonblocking finds the run busy" do
@@ -194,22 +325,98 @@ RSpec.describe Workspace::WorkflowRunChange do
                                        "data" => {"run_id" => run_id, "workflow" => "wf", "workspace" => "app", "state" => "waiting", "step" => "a", "reason" => nil}}])
     end
 
-    it "reads the alert marks inside the lock before the change and fires them once the lock is given up" do
+    it "reads the alert marks and episodes inside the lock and sends each once the lock is given up" do
       seen = []
       alerts.on(:marks) do |original, run|
         seen << [:marks, locked?(run_id)]
         original.call(run)
       end
-      alerts.on(:fire) do |original, before, run|
-        seen << [:fire, locked?(run_id), before[:gate]]
+      alerts.on(:episodes) do |original, before, run|
+        seen << [:episodes, locked?(run_id), before[:gate]]
         original.call(before, run)
+      end
+      alerts.on(:send_episode) do |original, episode, run|
+        seen << [:send_episode, locked?(run_id), episode["event"]]
+        original.call(episode, run)
       end
 
       change.call(run_id, actor: "engine", cause: "test") { |run, _ctx| edited(run) { |work| work["steps"]["a"]["gate"] = {"state" => "waiting"} } }
 
-      expect(seen.first(2)).to eq([[:marks, true], [:fire, false, nil]])
+      # The second marks is the changed run's, read by episodes.
+      expect(seen).to eq([[:marks, true], [:episodes, true, nil], [:marks, true], [:send_episode, false, "gate"]])
       expect(spawned.size).to eq(1)
       expect(spawned.first[1]).to include("WORKSPACE_ALERT_EVENT" => "gate")
+    end
+
+    describe "owed alerts" do
+      let(:change) { described_class.new(store: store, attempt_record: attempt_record, deliver: deliver, alerts: alerts, event_log: event_log, clock: -> { now }) }
+      let(:gate) { ->(run, _ctx) { edited(run) { |work| work["steps"]["a"]["gate"] = {"state" => "waiting"} } } }
+      let(:owed_entry) do
+        {"kind" => "alert", "key" => "#{run_id}/a/gate", "since" => now.utc.iso8601(3), "claimed_at" => nil,
+         "episode" => {"event" => "gate", "step" => "a", "causes" => [], "undelivered" => false, "key" => "#{run_id}/a/gate"}}
+      end
+
+      it "owes each episode in the change's own write and clears it once sent, in one more write" do
+        stored = nil
+        alerts.on(:send_episode) do |original, episode, run|
+          stored = stored_run(store, run_id)["owed"]
+          original.call(episode, run)
+        end
+
+        change.call(run_id, actor: "engine", cause: "test", &gate)
+
+        expect(stored).to eq([owed_entry])
+        expect(spawned.size).to eq(1)
+        expect(stored_run(store, run_id)).not_to have_key("owed")
+        expect(store.calls_to(:change_owed).size).to eq(1)
+      end
+
+      it "keeps the entry when the process dies sending it" do
+        alerts.on(:send_episode) { |*| raise NoMemoryError, "killed" }
+
+        expect { change.call(run_id, actor: "engine", cause: "test", &gate) }.to raise_error(NoMemoryError)
+        expect(stored_run(store, run_id)["owed"]).to eq([owed_entry])
+        expect(stored_run(store, run_id)["steps"]["a"]["gate"]).to eq("state" => "waiting")
+      end
+
+      it "owes nothing and still makes the change when the alerts raise" do
+        alerts.on(:episodes) { |*| raise "alerts broke" }
+
+        result = change.call(run_id, actor: "engine", cause: "test", &gate)
+
+        expect(result.step("a").gate).to eq("state" => "waiting")
+        expect(stored_run(store, run_id)).not_to have_key("owed")
+        expect(spawned).to eq([])
+        expect(store.calls_to(:change_owed)).to eq([])
+      end
+
+      it "owes and writes nothing more for a change that starts no episode" do
+        change.call(run_id, actor: "engine", cause: "test") { |run, _ctx| edited(run) { |work| work["note"] = "quiet" } }
+
+        expect(stored_run(store, run_id)).not_to have_key("owed")
+        expect(store.calls_to(:change_owed)).to eq([])
+      end
+
+      it "keeps an entry a later change owed under the same key while the first was being sent" do
+        later = owed_entry.merge("since" => (now + 1).utc.iso8601(3))
+        alerts.on(:send_episode) do |original, episode, run|
+          store.change_owed(run_id) { |owed| Workspace::WorkflowOwed.entries(Workspace::WorkflowOwed.add({"owed" => owed}, later)) }
+          original.call(episode, run)
+        end
+
+        change.call(run_id, actor: "engine", cause: "test", &gate)
+
+        expect(stored_run(store, run_id)["owed"]).to eq([later])
+      end
+
+      it "sends the alerts even when workflow_changed raises" do
+        allow(event_log).to receive(:record).and_raise("event log broke")
+
+        change.call(run_id, actor: "engine", cause: "test") { |run, _ctx| edited(run) { |work| work.merge!("state" => "waiting") && work["steps"]["a"]["gate"] = {"state" => "waiting"} } }
+
+        expect(spawned.size).to eq(1)
+        expect(stored_run(store, run_id)).not_to have_key("owed")
+      end
     end
 
     it "keeps the attempt's reasons: a reason the block sets opens on the attempt that is open" do
@@ -268,12 +475,14 @@ RSpec.describe Workspace::WorkflowRunChange do
       expect(inbox_changes).to be_empty
     end
 
-    it "resolves after an after-lock block that reopens the review request" do
+    it "resolves after an owed inbox post that reopens the review request" do
       raise_item
       inbox.resolve_all(by: {"kind" => "person"}, done_reason: "approved") { |_| true }
+      change = described_class.new(store: store, attempt_record: attempt_record, deliver: deliver, event_log: event_log, run_inbox: run_inbox,
+        review_summary: poster { |*| raise_item })
 
       change.call(run_id, actor: "engine", cause: "test") do |run, ctx|
-        ctx.after_lock { |_stored| raise_item }
+        ctx.owe("inbox", "review:wr_1:a", {})
         edited(run) { |work| work["state"] = "completed" }
       end
 
@@ -447,15 +656,18 @@ RSpec.describe Workspace::WorkflowRunChange do
       expect(lines.map { |line| line["type"] }).to eq(%w[step_dispatching step_dispatched])
     end
 
-    it "writes a line from an after-lock block at once, and keeps the outer queue past a nested change of the same run" do
+    it "writes a line from an owed post at once, and keeps the outer queue past a nested change of the same run" do
       after = nil
-      change.call(run_id, actor: "engine", cause: "test") do |run, ctx|
-        change.call(run_id, actor: "engine", cause: "test", nonblocking: true) { nil }
-        change.event(run, "late")
-        ctx.after_lock do |stored|
-          change.event(stored, "noticed")
-          after = lines.map { |line| line["type"] }
-        end
+      noticing = nil
+      notice = poster do |stored, _|
+        noticing.event(stored, "noticed")
+        after = lines.map { |line| line["type"] }
+      end
+      noticing = described_class.new(store: store, attempt_record: attempt_record, deliver: deliver, event_log: event_log, review_summary: notice)
+      noticing.call(run_id, actor: "engine", cause: "test") do |run, ctx|
+        noticing.call(run_id, actor: "engine", cause: "test", nonblocking: true) { nil }
+        noticing.event(run, "late")
+        ctx.owe("inbox", "review:wr_1:a", {})
         nil
       end
 
@@ -510,6 +722,177 @@ RSpec.describe Workspace::WorkflowRunChange do
       end
 
       expect(lines.map { |line| line.values_at("type", "from_state") }).to eq([%w[step_reported running]])
+    end
+  end
+  describe "#settle_owed" do
+    let(:clock_at) { [now] }
+    let(:change) { described_class.new(store: store, attempt_record: attempt_record, deliver: deliver, alerts: alerts, event_log: event_log, clock: -> { clock_at.first }) }
+    let(:window) { Workspace::WorkflowTransitions::DELIVERY_WINDOW }
+
+    def entry(kind, key, since: now, **rest)
+      {"kind" => kind, "key" => key, "since" => since.utc.iso8601(3), "claimed_at" => nil}.merge(rest.transform_keys(&:to_s))
+    end
+
+    def alert(key = "#{run_id}/a/finished", **rest)
+      entry("alert", key, **rest).merge("episode" => {"event" => "finished", "step" => "a", "causes" => [], "undelivered" => false, "key" => key})
+    end
+
+    def owe(*entries)
+      store.change_owed(run_id) { |_| entries }
+    end
+
+    def finish
+      change.call(run_id, actor: "engine", cause: "test") { |run, _ctx| edited(run) { |work| work.merge!("state" => "completed", "ended_at" => now.iso8601) } }
+      spawned.clear
+      store.calls_to(:change_owed).clear
+    end
+
+    before { allow(alert_config).to receive(:for_workspace).and_return({notify: "notify-me", workflow: %w[gate finished]}) }
+
+    it "sends a due alert, claimed under the lock first, and clears it after" do
+      owe(alert)
+      clock_at[0] = now + window + 1
+      claimed = nil
+      alerts.on(:send_episode) do |original, episode, run|
+        claimed = stored_run(store, run_id)["owed"]
+        original.call(episode, run)
+      end
+
+      expect(change.settle_owed(run_id)).to eq([{"kind" => "alert", "key" => "#{run_id}/a/finished", "outcome" => "sent"}])
+      expect(claimed).to eq([alert.merge("claimed_at" => (now + window + 1).utc.iso8601(3))])
+      expect(spawned.map { |(_, env)| env["WORKSPACE_ALERT_EVENT"] }).to eq(["finished"])
+      expect(stored_run(store, run_id)).not_to have_key("owed")
+    end
+
+    it "leaves an alert inside the delivery window, and one another settler claimed, taking no lock" do
+      owe(alert, alert("#{run_id}/a/gate", since: now - window - 5, claimed_at: now.utc.iso8601(3)))
+      store.calls_to(:change_owed).clear
+
+      expect(change.settle_owed(run_id)).to eq([])
+      expect(store.calls_to(:change_owed)).to eq([])
+      expect(spawned).to eq([])
+    end
+
+    it "sends an alert once when a second settler looks while the first is sending" do
+      owe(alert)
+      clock_at[0] = now + window + 1
+      inner = nil
+      alerts.on(:send_episode) do |original, episode, run|
+        inner ||= change.settle_owed(run_id)
+        original.call(episode, run)
+      end
+
+      change.settle_owed(run_id)
+
+      expect(inner).to eq([])
+      expect(spawned.size).to eq(1)
+    end
+
+    it "clears an entry older than the owed age unsent" do
+      owe(alert)
+      clock_at[0] = now + Workspace::WorkflowOwed::OWED_MAX_AGE + 1
+
+      expect(change.settle_owed(run_id)).to eq([{"kind" => "alert", "key" => "#{run_id}/a/finished", "outcome" => "expired"}])
+      expect(spawned).to eq([])
+      expect(stored_run(store, run_id)).not_to have_key("owed")
+    end
+
+    it "settles an ended run in its archived file: sends its alert and drops its line, leaving a going run's line" do
+      line = entry("line", "a.1", claim: 1, line: {"step" => "a", "attempt" => 1})
+      owe(line)
+      clock_at[0] = now + window + 1
+      expect(change.settle_owed(run_id)).to eq([])
+      expect(stored_run(store, run_id)["owed"]).to eq([line])
+
+      finish
+      owe(line, alert)
+
+      expect(store.going).to eq([])
+      expect(change.settle_owed(run_id)).to eq([{"kind" => "line", "key" => "a.1", "outcome" => "dropped"}, {"kind" => "alert", "key" => "#{run_id}/a/finished", "outcome" => "sent"}])
+      expect(spawned.size).to eq(1)
+      expect(stored_run(store, run_id)).not_to have_key("owed")
+      expect(stored_run(store, run_id)["state"]).to eq("completed")
+    end
+
+    it "says what it would settle on a dry run and changes and sends nothing" do
+      owe(alert)
+      clock_at[0] = now + window + 1
+      store.calls_to(:change_owed).clear
+
+      expect(change.settle_owed(run_id, dry_run: true)).to eq([{"kind" => "alert", "key" => "#{run_id}/a/finished", "outcome" => "sent"}])
+      expect(store.calls_to(:change_owed)).to eq([])
+      expect(spawned).to eq([])
+    end
+
+    describe "an owed inbox item" do
+      let(:posted) { [] }
+      let(:answer) { [true] }
+      let(:change) do
+        described_class.new(store: store, attempt_record: attempt_record, deliver: deliver, alerts: alerts, event_log: event_log, clock: -> { clock_at.first },
+          review_summary: poster { |run, payload| (posted << [run["state"], payload]) && answer.first })
+      end
+      let(:item) { entry("inbox", "review:#{run_id}:a", payload: {"step" => "a", "round" => 1}) }
+
+      it "posts a due one of a going run from the run as it is now, claimed first, and clears it" do
+        owe(item)
+        clock_at[0] = now + window + 1
+
+        expect(change.settle_owed(run_id)).to eq([{"kind" => "inbox", "key" => "review:#{run_id}:a", "outcome" => "sent"}])
+        expect(posted).to eq([["running", {"step" => "a", "round" => 1}]])
+        expect(stored_run(store, run_id)).not_to have_key("owed")
+      end
+
+      it "keeps one whose post fails for a later settle" do
+        owe(item)
+        clock_at[0] = now + window + 1
+        answer[0] = false
+
+        expect(change.settle_owed(run_id)).to eq([])
+        expect(stored_run(store, run_id)["owed"].map { |each| each["key"] }).to eq(["review:#{run_id}:a"])
+        answer[0] = true
+        clock_at[0] = now + 2 * window + 2
+        expect(change.settle_owed(run_id).map { |each| each["outcome"] }).to eq(["sent"])
+        expect(posted.size).to eq(2)
+      end
+
+      it "clears one of an ended run without posting it, so the review request its end resolved stays resolved" do
+        finish
+        owe(item)
+
+        expect(change.settle_owed(run_id)).to eq([{"kind" => "inbox", "key" => "review:#{run_id}:a", "outcome" => "dropped"}])
+        expect(posted).to eq([])
+        expect(stored_run(store, run_id)).not_to have_key("owed")
+      end
+
+      it "drops one of a run that ended after the first read, judging the run again under the lock" do
+        owe(item)
+        clock_at[0] = now + window + 1
+        ended = false
+        store.on(:change_owed) do |original, *args, **options, &block|
+          unless ended
+            ended = true
+            finish
+          end
+          original.call(*args, **options, &block)
+        end
+
+        expect(change.settle_owed(run_id)).to eq([{"kind" => "inbox", "key" => "review:#{run_id}:a", "outcome" => "dropped"}])
+        expect(posted).to eq([])
+        expect(stored_run(store, run_id)).not_to have_key("owed")
+      end
+    end
+
+    it "keeps a claimed alert when the process dies sending it, and sends it once its claim lapses" do
+      owe(alert)
+      clock_at[0] = now + window + 1
+      alerts.on(:send_episode) { |*| raise NoMemoryError, "killed" }
+      expect { change.settle_owed(run_id) }.to raise_error(NoMemoryError)
+      alerts.on(:send_episode) { |original, episode, run| original.call(episode, run) }
+
+      expect(change.settle_owed(run_id)).to eq([])
+      clock_at[0] = now + 2 * window + 2
+      expect(change.settle_owed(run_id).map { |each| each["outcome"] }).to eq(["sent"])
+      expect(spawned.size).to eq(1)
     end
   end
 end

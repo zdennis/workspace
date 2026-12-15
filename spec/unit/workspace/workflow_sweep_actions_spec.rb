@@ -23,6 +23,12 @@ RSpec.describe Workspace::WorkflowSweepActions do
     expect(call([row("healthy"), row("backoff"), row("already_recorded"), row("daemon_owns")])).to eq([])
   end
 
+  it "gives no action for an owed line the pass settled, or one whose pane is not idle yet" do
+    settled = [row("owed_line", "outcome" => "settled", "cause" => "owed_line"), row("owed_refusal", "outcome" => "settled", "cause" => "owed_line")]
+
+    expect(call(settled + [row("pane_busy", "cause" => "owed_line")])).to eq([])
+  end
+
   it "resumes a held run" do
     expect(call([row("held")])).to eq([{"action" => "workflow resume", "args" => ["wr_1"], "needs" => [], "why" => "held"}])
   end
