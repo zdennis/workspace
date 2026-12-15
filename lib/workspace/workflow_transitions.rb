@@ -1912,12 +1912,14 @@ module Workspace
 
     # Whether the definition says a person decides this failure: the step's `on_fail: stop`, a `stop` route for the
     # failure's code, or an `except:` of its goto, or of its group's when it has none, that names the failure's code or cause.
+    # A `before:` failure reads only its route, since the plain `on_fail` never applies to it ({.before_failure_move}).
     def self.left_to_person?(run, id, failure)
       step = run["definition"]["steps"].find { |each| each["id"] == id }
-      on_fail = step["on_fail"]
-      return true if on_fail == "stop"
       routes = step["on_fail_routes"]
       return true if routes.is_a?(Hash) && failure.is_a?(Hash) && routes[failure["code"]] == "stop"
+      return false if failure.is_a?(Hash) && failure["cause"] == "before"
+      on_fail = step["on_fail"]
+      return true if on_fail == "stop"
       on_fail = WorkflowDefinition.group_on_fail(run["definition"], step["group"]) if on_fail.nil? && grouped?(step)
       on_fail.is_a?(Hash) && goto_excepted?(on_fail, failure)
     end
