@@ -223,6 +223,13 @@ RSpec.describe Workspace::Commands::Work do
       expect(lines.last).to eq("1 dormant. Digest d1.0: all clear.")
     end
 
+    it "prints a warning for a project queue that could not be read, naming the project" do
+      allow(reader).to receive(:project_items_for).and_return({"proj" => result(skipped: ["queue"])})
+      allow(scope).to receive(:resolve).and_return(Struct.new(:project).new(nil))
+      command.call
+      expect(output.string.lines.map(&:chomp)).to include("Warning: project proj: could not read queue; its work may be missing or partial.")
+    end
+
     it "escapes terminal control text in a row" do
       results["alpha"] = result(item("a", "running").merge("title" => "x\e[2Jy"))
       command.call

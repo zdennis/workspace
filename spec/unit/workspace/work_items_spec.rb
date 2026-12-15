@@ -180,6 +180,22 @@ RSpec.describe Workspace::WorkItems do
       expect(second["actions"].map { |a| a["argv"] }).to eq([%w[workspace work-queue rm b2 --project proj], %w[workspace work-queue hold b2 --project proj]])
     end
 
+    it "gives a starting project item a --project status action and a held one skip and cancel" do
+      starting = queued_item("a1", "starting").merge("result" => {"run_id" => "wr_9"})
+      held = queued_item("b2", "held").merge("reason" => "gate", "result" => {"run_id" => "wr_8"})
+      items = builder.project_items(project: "proj", queue_items: [starting, held])
+      argvs = items.map { |i| i["actions"].map { |a| a["argv"] } }
+      expect(argvs[0]).to eq([%w[workspace work-queue status --project proj]])
+      expect(argvs[1]).to include(%w[workspace work-queue skip b2 --project proj], %w[workspace work-queue cancel b2 --project proj])
+    end
+
+    it "keeps a held project item whose run is listed" do
+      held = queued_item("b2", "held").merge("reason" => "gate", "result" => {"run_id" => "wr_8"})
+      items = builder.project_items(project: "proj", queue_items: [held], listed_runs: ["wr_8"])
+      expect(items.map { |i| i["id"] }).to eq(["queue:@proj:b2"])
+      expect(items.first["state"]).to eq("needs_you")
+    end
+
     it "leaves out a project item whose run is already listed" do
       active = queued_item("a1", "active").merge("result" => {"run_id" => "wr_1"})
       expect(builder.project_items(project: "proj", queue_items: [active], listed_runs: ["wr_1"])).to eq([])

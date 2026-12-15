@@ -37,6 +37,16 @@ RSpec.describe "Workspace.build_cli work" do
         expect(waiting).to include("state" => "queued")
         expect(waiting["reason"]).to include("code" => "need_waiting")
         expect(waiting["blocked_by"]).to match([include("kind" => "queue_item", "id" => needed, "state" => "queued", "until" => "completed")])
+        FileUtils.mkdir_p(File.dirname(config.project_work_queue_path("proj")))
+        project_store = Workspace::WorkQueueStore.new(path: config.project_work_queue_path("proj"), project: "proj",
+          history: Workspace::WorkQueueHistory.new(path: config.project_work_queue_history_path("proj")))
+        project_store.add(kind: "workflow", spec: {"workflow" => "rpiv", "inputs" => {}})
+        project_id = project_store.snapshot["items"].first["id"]
+
+        doc = JSON.parse(run.call("work", "--json"))
+
+        project_item = doc["items"].find { |item| item["id"] == "queue:@proj:#{project_id}" }
+        expect(project_item).to include("workspace" => nil, "project" => "proj", "position" => 1, "queue" => {"project" => "proj"})
         goal = doc["items"].find { |item| item["workspace"] == "planned" }
         expect(goal).to include("id" => "goal:planned", "title" => "Ship it", "state" => "done")
         expect(goal["reason"]["since"]).to match(/\A\d{4}-\d\d-\d\dT/)
