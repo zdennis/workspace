@@ -57,9 +57,12 @@ module Workspace
     # @param items [#items] {WorkItems}
     # @param project_queue_names [#call, nil] gives the names of the projects that have a work queue file; nil reads none
     # @param project_queue_store_for [#call, nil] given a project name, gives its {WorkQueueStore} (`#peek`)
+    # @param project_queue_history_for [#call, nil] given a project name, gives its {WorkQueueHistory}; read only when a
+    #   queued item of the project has needs. nil leaves such an item without a verdict
     # @param marks [Boolean] when false, no run marks (dots, loops) are built and the going runs are not read for
     #   them; the daemon's `work_changed` watch compares only state and reason code
-    def initialize(status:, goal_reader_for:, queue_store_for:, run_store:, socket_block:, project_of: nil, items: WorkItems.new, marks: true, queue_history_for: nil, project_queue_names: nil, project_queue_store_for: nil)
+    def initialize(status:, goal_reader_for:, queue_store_for:, run_store:, socket_block:, project_of: nil, items: WorkItems.new, marks: true, queue_history_for: nil, project_queue_names: nil, project_queue_store_for: nil, project_queue_history_for: nil)
+      @project_queue_history_for = project_queue_history_for
       @project_queue_names = project_queue_names
       @project_queue_store_for = project_queue_store_for
       @queue_history_for = queue_history_for
@@ -109,8 +112,10 @@ module Workspace
       names = projects ? projects.uniq : Array(@project_queue_names.call)
       names.sort.to_h do |project|
         queue = guarded("queue") { @project_queue_store_for.call(project).peek }
-        built = queue.failed ? [] : @items.project_items(project: project, queue_items: Array(queue.value["items"]), queue_revision: queue.value["revision"], listed_runs: listed)
-        [project, Result.new(items: built, skipped: [queue.failed].compact)]
+        queued = queue.failed ? nil : Array(queue.value["items"])
+        history = needs_history(queued, @project_queue_history_for && -> { @project_queue_history_for.call(project) })
+        built = queue.failed ? [] : @items.project_items(project: project, queue_items: queued, queue_revision: queue.value["revision"], listed_runs: listed, needs: needs_for(Read.new(queued, nil), history))
+        [project, Result.new(items: built, skipped: [queue.failed, history.failed].compact)]
       end
     end
 
@@ -140,7 +145,7 @@ module Workspace
       queue = Read.new(queue_snapshot.failed ? nil : Array(queue_snapshot.value["items"]), queue_snapshot.failed)
       tmux = guarded("tmux") { @socket_block.for(workspace) }
       project = guarded("project") { @project_of&.call(workspace) }
-      history = needs_history(workspace, queue)
+      history = needs_history(queue.value, @queue_history_for && -> { @queue_history_for.call(workspace) })
       failed += [goal, queue, tmux, project, history].filter_map(&:failed)
       marks = marks(stored.value || [])
       built = @items.items(workspace: workspace, project: project.value, tmux: tmux.value || {}, runs: rows.value || [], goal: goal.value,
@@ -149,9 +154,9 @@ module Workspace
     end
 
     # The history is read after the queue, so an item that finishes in between is in at least one of them.
-    def needs_history(workspace, queue)
-      return Read.new(nil, nil) unless @queue_history_for && Array(queue.value).any? { |item| item["state"] == "queued" && item["needs"].to_a.any? }
-      guarded("queue_history") { @queue_history_for.call(workspace).entries(prune: false) }
+    def needs_history(items, history_of)
+      return Read.new(nil, nil) unless history_of && Array(items).any? { |item| item["state"] == "queued" && item["needs"].to_a.any? }
+      guarded("queue_history") { history_of.call.entries(prune: false) }
     end
 
     def needs_for(queue, history)

@@ -140,6 +140,41 @@ RSpec.describe Workspace::WorkReader do
       expect(project_reader("a" => project_store, "b" => project_store).project_items_for(["b"]).keys).to eq(["b"])
     end
 
+    it "judges a project item's needs from the project's history, as a workspace item's" do
+      store = instance_double(Workspace::WorkQueueStore, peek: {"revision" => 2, "items" => [
+        {"id" => "bb22", "state" => "queued", "kind" => "go", "spec" => {"text" => "x"}, "needs" => [{"item" => "aa11", "until" => "completed"}]}
+      ]})
+      history = instance_double(Workspace::WorkQueueHistory, entries: [{"id" => "aa11", "outcome" => "failed"}])
+      asked = []
+      reader = described_class.new(status: status, goal_reader_for: ->(_) { goal_reader }, queue_store_for: ->(_) { queue_store },
+        run_store: run_store, socket_block: socket_block, project_queue_names: -> { ["proj"] }, project_queue_store_for: ->(_) { store },
+        project_queue_history_for: ->(name) { asked << name && history })
+
+      result = reader.project_items_for["proj"]
+
+      expect(asked).to eq(["proj"])
+      expect(history).to have_received(:entries).with(prune: false)
+      expect(result.items.first["reason"]["code"]).to eq("need_failed")
+      expect(result.items.first["blocked_by"]).not_to be_empty
+      expect(result.skipped).to eq([])
+    end
+
+    it "names queue_history when a project's history can't be read" do
+      store = instance_double(Workspace::WorkQueueStore, peek: {"revision" => 2, "items" => [
+        {"id" => "bb22", "state" => "queued", "kind" => "go", "spec" => {"text" => "x"}, "needs" => [{"item" => "aa11", "until" => "completed"}]}
+      ]})
+      history = instance_double(Workspace::WorkQueueHistory)
+      allow(history).to receive(:entries).and_raise(JSON::ParserError.new("bad"))
+      reader = described_class.new(status: status, goal_reader_for: ->(_) { goal_reader }, queue_store_for: ->(_) { queue_store },
+        run_store: run_store, socket_block: socket_block, project_queue_names: -> { ["proj"] }, project_queue_store_for: ->(_) { store },
+        project_queue_history_for: ->(_) { history })
+
+      result = reader.project_items_for["proj"]
+
+      expect(result.skipped).to eq(["queue_history"])
+      expect(result.items.first["reason"]["code"]).to eq("queued")
+    end
+
     it "reads nothing when no project queues are wired" do
       expect(reader.project_items_for).to eq({})
     end

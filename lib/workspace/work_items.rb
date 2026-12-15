@@ -81,13 +81,14 @@ module Workspace
     # @param queue_items [Array<Hash>] the project's {WorkQueueStore} items
     # @param queue_revision [Integer, nil] the revision of the project's queue
     # @param listed_runs [Array<String>] ids of runs the same list shows, so an item whose run is listed is not shown twice
+    # @param needs [WorkQueueNeeds, nil] judges the needs of queued items; nil says nothing about them
     # @return [Array<Hash>] one item per queue item, id `queue:@<project>:<item id>`, `workspace` nil
-    def project_items(project:, queue_items: [], queue_revision: nil, listed_runs: [])
+    def project_items(project:, queue_items: [], queue_revision: nil, listed_runs: [], needs: nil)
       found = []
       queue_items.each_with_index do |item, index|
         run_id = item.dig("result", "run_id")
         next if %w[starting active].include?(item["state"]) && run_id && listed_runs.include?(run_id)
-        found << queue_item(item, nil, project, {"socket" => nil, "session" => nil}, nil, {"project" => project}, index + 1, queue_revision, queued_ahead(queue_items, index))
+        found << queue_item(item, nil, project, {"socket" => nil, "session" => nil}, needs, {"project" => project}, index + 1, queue_revision, queued_ahead(queue_items, index))
       end
       found
     end
