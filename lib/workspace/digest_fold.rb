@@ -287,6 +287,7 @@ module Workspace
         upsert(pass, "done:#{run_id}", "done", workspace, reason: "completed", refs: refs, bump: false) if view["state"] == "completed"
         return
       end
+      view = apply_park(view, pass)
       paused = view["paused"] ? "run-paused:#{run_id}" : nil
       stuck = (!paused && stuck_run?(view, pass)) ? "run-stuck:#{run_id}:#{view["reason"]}" : nil
       resolve_prefix(pass, "run-stuck:#{run_id}:", except: stuck)
@@ -295,6 +296,17 @@ module Workspace
       upsert(pass, paused, "need", workspace, reason: "paused", refs: refs, bump: bump) if paused
       gate(pass, run_id, workspace, view, bump: bump)
       run_progress(pass, run_id, workspace, view) if progress
+    end
+
+    # A parked resume hides the stored reason while it waits, as `workflow status` does; past its limit the run
+    # reads `waiting_you` (dispatch), unless a gate is what waits.
+    def apply_park(view, pass)
+      return view unless view["parked"]
+      expires = parse_time(view["parked_expires_at"])
+      now = parse_time(pass.at)
+      return view.merge("reason" => nil, "reason_kind" => nil, "reason_since" => nil) if expires && now && now <= expires
+      return view if view["gate_waiting"]
+      view.merge("reason" => "waiting_you", "reason_kind" => "dispatch", "reason_since" => view["parked_expires_at"])
     end
 
     def stuck_run?(view, pass)

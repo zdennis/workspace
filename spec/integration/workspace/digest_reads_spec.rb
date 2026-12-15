@@ -37,13 +37,14 @@ RSpec.describe Workspace::DigestReads do
 
   after { FileUtils.remove_entry(dir) }
 
-  def make_run(workspace: "api", state: "running", step: "fix", gate: nil, reason: nil, paused: nil)
+  def make_run(workspace: "api", state: "running", step: "fix", gate: nil, reason: nil, paused: nil, parked: nil)
     steps = {step => {"attempts" => []}}
     steps[step]["gate"] = {"state" => gate} if gate
     run = {"workspace" => workspace, "workflow" => "w", "state" => state, "current" => step, "steps" => steps,
            "definition" => {"steps" => [{"id" => step}]}}
     run["steps"][step]["reason"] = reason.is_a?(Hash) ? reason : {"code" => reason} if reason
     run["paused"] = paused if paused
+    run["parked"] = parked if parked
     run_store.create(run)["id"]
   end
 
@@ -69,6 +70,13 @@ RSpec.describe Workspace::DigestReads do
         paused: {"since" => "2026-12-05T11:30:00Z", "by" => "me"})
       fact = reads.for_line({"type" => "workflow_changed", "data" => {"run_id" => id}})["run"]
       expect(fact).to include("reason_kind" => "review", "reason_since" => "2026-12-05T11:00:00Z", "paused" => {"since" => "2026-12-05T11:30:00Z", "by" => "me"})
+    end
+
+    it "shapes a parked resume with its limit, and none for a run that is not parked" do
+      id = make_run(reason: "failed_check")
+      expect(reads.for_line({"type" => "workflow_changed", "data" => {"run_id" => id}})["run"]).to include("parked" => false, "parked_expires_at" => nil)
+      parked = make_run(reason: "failed_check", parked: {"id" => "p1", "pane" => "%1", "expires_at" => "2026-12-05T12:00:00Z"})
+      expect(reads.for_line({"type" => "workflow_changed", "data" => {"run_id" => parked}})["run"]).to include("parked" => true, "parked_expires_at" => "2026-12-05T12:00:00Z")
     end
 
     it "shapes no kind, since or pause for a run without them" do

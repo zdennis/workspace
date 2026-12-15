@@ -239,6 +239,16 @@ RSpec.describe Workspace::DigestFold do
         expect(keys).to eq(["run-stuck:r1:failed_check"])
       end
 
+      it "opens nothing while a resume is parked and waiting, though the stored reason stays" do
+        fold.reconcile(state, {"runs" => [going("failed_check").merge("parked" => true, "parked_expires_at" => "2026-12-05T12:30:00Z")]}, now: now)
+        expect(keys).to be_empty
+      end
+
+      it "opens run-stuck as waiting_you once a parked resume is past its limit" do
+        fold.reconcile(state, {"runs" => [going("failed_check").merge("parked" => true, "parked_expires_at" => "2026-12-05T11:00:00Z")]}, now: now)
+        expect(keys).to eq(["run-stuck:r1:waiting_you"])
+      end
+
       it "opens only the gate for a waiting_you gate" do
         fold.reconcile(state, {"runs" => [going("waiting_you", kind: "gate", gate: true)]}, now: now)
         expect(keys).to eq(["gate:r1:plan"])
