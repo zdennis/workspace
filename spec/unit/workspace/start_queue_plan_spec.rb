@@ -138,7 +138,7 @@ RSpec.describe Workspace::Commands::Start, "queue step" do
     queue = start(queue: %w[rpiv], enable_queue: true)["queue"]
 
     expect(calls.map(&:first)).to eq(%i[store_for transaction add store_for transaction set_enabled ensure])
-    expect(calls.last).to eq([:ensure, {name: name}])
+    expect(calls.last).to eq([:ensure, {name: name, replace_stale: true}])
     expect(queue["enabled"]).to be(true)
   end
 
@@ -146,7 +146,7 @@ RSpec.describe Workspace::Commands::Start, "queue step" do
     queue = start(enable_queue: true)["queue"]
 
     expect(added_calls).to be_empty
-    expect(calls).to include([:set_enabled, true], [:ensure, {name: name}])
+    expect(calls).to include([:set_enabled, true], [:ensure, {name: name, replace_stale: true}])
     expect(queue).to include("items" => [], "enabled" => true)
   end
 
@@ -301,6 +301,14 @@ RSpec.describe Workspace::Commands::Start, "queue step" do
 
       expect(json["warnings"]).to be_nil
     end
+  end
+
+  it "says when it restarted a stale daemon" do
+    allow(ensurer).to receive(:call).and_return(Workspace::Commands::EnsureAgent::Result.new(:replaced, "0.229.0 -> 0.255.0", "0.229.0", "0.255.0"))
+
+    command.call("PROJ-123", no_launch: true, enable_queue: true)
+
+    expect(output.string).to include("Restarted the agent daemon for #{name} (0.229.0 -> 0.255.0)\n")
   end
 
   context "when the daemon cannot start" do

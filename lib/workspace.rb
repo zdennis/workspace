@@ -1027,7 +1027,8 @@ module Workspace
       project_catalog_factory: -> { ProjectCatalog.new(project_config: project_config, git: git) }, writer: tmuxinator_config_writer)
     installed_version = InstalledVersion.new(root: SkillSource.stable_dir(config.workspace_dir))
     ensure_agent_command = Commands::EnsureAgent.new(config: config, pipeline_config: pipeline_config, error_output: error_output,
-      name_migration: name_migration, agentd_log: AgentdLog.new)
+      name_migration: name_migration, agentd_log: AgentdLog.new,
+      installed_version: installed_version, version_client: AgentSnapshotClient.new(config: config), stopper: agent_daemon_stopper)
     pane_locator = PaneLocator.new(tmux: tmux)
     pane_bindings = PaneBindings.new(path: config.pane_bindings_path, logger: logger, error_output: error_output)
     workflow_evidence = WorkflowEvidence.new(dir: config.workflow_evidence_dir)

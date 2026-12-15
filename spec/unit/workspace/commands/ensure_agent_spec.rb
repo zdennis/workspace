@@ -204,6 +204,214 @@ RSpec.describe Workspace::Commands::EnsureAgent do
     end
   end
 
+  describe "replacing a stale daemon" do
+    let(:events) { [] }
+    let(:lock_free_at_stop) { [] }
+    let(:install_root) do
+      File.join(tmpdir, "install").tap do |root|
+        FileUtils.mkdir_p(File.join(root, "lib", "workspace"))
+        File.write(File.join(root, "lib", "workspace", "version.rb"), "module Workspace\n  VERSION = \"0.255.0\"\nend\n")
+      end
+    end
+    let(:installed_version) { Workspace::InstalledVersion.new(root: install_root) }
+    let(:version_reply) { {version: "0.229.0", busy: false, busy_reasons: []} }
+    let(:version_client) do
+      double("version_client").tap do |client|
+        allow(client).to receive(:version_info) { version_reply }
+      end
+    end
+    let(:holder_args) { "ruby /opt/workspace/bin/workspace agentd --name myapp --wc-socket /tmp/wc.sock" }
+    let(:process_tree) do
+      double("process_tree").tap do |tree|
+        allow(tree).to receive(:snapshot) { double("snapshot", find: {pid: 4242, args: holder_args}) }
+      end
+    end
+    let(:signaller) do
+      lambda do |signal, pid|
+        raise Errno::ESRCH if signal == 0 && !daemon_up[0]
+        next if signal == 0
+
+        events << [:signal, signal, pid]
+        lock_free_at_stop << File.open(lock_path, File::RDWR) { |file| file.flock(File::LOCK_EX | File::LOCK_NB) }
+        daemon_up[0] = false
+      end
+    end
+    let(:stopper) do
+      Workspace::AgentDaemonStopper.new(config: config, process_tree: process_tree, pid_finder: ->(_path) { [4242] },
+        signaller: signaller, sleeper: sleeper, clock: -> { now[0] })
+    end
+    let(:recording_spawner) do
+      lambda do |name, wc_socket, path|
+        events << [:spawn, name, wc_socket, path]
+        spawner.call(name, wc_socket, path)
+      end
+    end
+
+    before do
+      daemon_up[0] = true
+      allow(config).to receive(:agent_socket_path).with("myapp").and_return(File.join(tmpdir, "workspace-myapp.sock"))
+    end
+
+    def ensurer(**overrides)
+      build(spawner: recording_spawner, installed_version: installed_version, version_client: version_client, stopper: stopper, **overrides)
+    end
+
+    it "leaves a daemon on the installed version alone" do
+      allow(version_client).to receive(:version_info).and_return({version: "0.255.0", busy: false, busy_reasons: []})
+
+      result = ensurer.call(name: "myapp", replace_stale: true)
+
+      expect(result.status).to eq(:running)
+      expect(result.notice("myapp")).to be_nil
+      expect(events).to be_empty
+    end
+
+    it "stops a stale, idle daemon and starts one on its --wc-socket under the same lock" do
+      result = ensurer.call(name: "myapp", replace_stale: true)
+
+      expect(events).to eq([[:signal, "TERM", 4242], [:spawn, "myapp", "/tmp/wc.sock", log_path]])
+      expect(lock_free_at_stop).to eq([false])
+      expect(result.status).to eq(:replaced)
+      expect(result).to be_ok
+      expect(result.detail).to eq("0.229.0 -> 0.255.0")
+      expect(result.notice("myapp")).to eq("Restarted the agent daemon for myapp (0.229.0 -> 0.255.0)")
+      expect(version_client).to have_received(:version_info).with("myapp", timeout: described_class::VERSION_TIMEOUT)
+    end
+
+    it "starts the new daemon on the --wc-socket it was given instead of the old one's" do
+      ensurer.call(name: "myapp", wc_socket: "/tmp/other.sock", replace_stale: true)
+
+      expect(events.last).to eq([:spawn, "myapp", "/tmp/other.sock", log_path])
+    end
+
+    it "leaves a stale daemon that says it is busy" do
+      allow(version_client).to receive(:version_info).and_return({version: "0.229.0", busy: true, busy_reasons: ["restarting_agent"]})
+
+      result = ensurer.call(name: "myapp", replace_stale: true)
+
+      expect(result.status).to eq(:running)
+      expect(result.detail).to eq("left running: busy (restarting_agent)")
+      expect(result.notice("myapp")).to eq("Left the agent daemon for myapp on 0.229.0: it is busy (restarting_agent)")
+      expect(events).to be_empty
+    end
+
+    it "replaces a daemon too old to answer version, as stale and not busy" do
+      allow(version_client).to receive(:version_info).and_return({version: nil, busy: false, busy_reasons: []})
+
+      result = ensurer.call(name: "myapp", replace_stale: true)
+
+      expect(result.status).to eq(:replaced)
+      expect(result.notice("myapp")).to eq("Restarted the agent daemon for myapp (an unknown version -> 0.255.0)")
+      expect(events.map(&:first)).to eq(%i[signal spawn])
+    end
+
+    it "never asks the version without replace_stale" do
+      result = ensurer.call(name: "myapp")
+
+      expect(result.status).to eq(:running)
+      expect(version_client).not_to have_received(:version_info)
+      expect(events).to be_empty
+    end
+
+    it "never asks the version when replacement is not wired" do
+      result = build(spawner: recording_spawner).call(name: "myapp", replace_stale: true)
+
+      expect(result.status).to eq(:running)
+      expect(events).to be_empty
+    end
+
+    it "leaves the daemon when the install's version can't be read" do
+      FileUtils.rm(File.join(install_root, "lib", "workspace", "version.rb"))
+
+      expect(ensurer.call(name: "myapp", replace_stale: true).status).to eq(:running)
+      expect(events).to be_empty
+    end
+
+    it "leaves the daemon when its version reply does not come" do
+      allow(version_client).to receive(:version_info).and_raise(Workspace::AgentSnapshotClient::Unavailable.new("no answer", reason: :timeout))
+
+      result = ensurer.call(name: "myapp", replace_stale: true)
+
+      expect(result.status).to eq(:running)
+      expect(events).to be_empty
+    end
+
+    it "leaves the daemon when the socket's holder is not its agentd" do
+      allow(process_tree).to receive(:snapshot).and_return(double("snapshot", find: {pid: 4242, args: "vim notes.md"}))
+
+      result = ensurer.call(name: "myapp", replace_stale: true)
+
+      expect(result.status).to eq(:running)
+      expect(result.notice("myapp")).to start_with("Left the agent daemon for myapp on 0.229.0: pid 4242 could not be confirmed")
+      expect(events).to be_empty
+    end
+
+    it "leaves the daemon when no one process holds its socket" do
+      stopper = Workspace::AgentDaemonStopper.new(config: config, process_tree: process_tree, pid_finder: ->(_path) { [4242, 4343] },
+        signaller: signaller, sleeper: sleeper, clock: -> { now[0] })
+
+      result = ensurer(stopper: stopper).call(name: "myapp", replace_stale: true)
+
+      expect(result.notice("myapp")).to eq("Left the agent daemon for myapp on 0.229.0: can't tell which process holds its socket")
+      expect(events).to be_empty
+    end
+
+    it "leaves the daemon when its --wc-socket can't be read back" do
+      allow(process_tree).to receive(:snapshot).and_return(double("snapshot", find: {pid: 4242, args: "ruby workspace agentd --name myapp --wc-socket relative.sock"}))
+
+      result = ensurer.call(name: "myapp", replace_stale: true)
+
+      expect(result.status).to eq(:running)
+      expect(result.left_reason).to include("--wc-socket can't be read back")
+      expect(events).to be_empty
+    end
+
+    it "fails without spawning when the stale daemon does not stop in time" do
+      stubborn = ->(signal, pid) { events << [:signal, signal, pid] unless signal == 0 }
+      stopper = Workspace::AgentDaemonStopper.new(config: config, process_tree: process_tree, pid_finder: ->(_path) { [4242] },
+        signaller: stubborn, sleeper: sleeper, clock: -> { now[0] }, stop_timeout: 1)
+
+      result = ensurer(stopper: stopper).call(name: "myapp", replace_stale: true)
+
+      expect(result.status).to eq(:failed)
+      expect(result.detail).to include("still running 1s after SIGTERM")
+      expect(events.map(&:first)).to eq([:signal])
+    end
+
+    it "leaves a stale daemon running when its pipeline config is now invalid" do
+      allow(pipeline_config).to receive(:stages_for).and_raise(Workspace::Error, "stage x is broken")
+
+      result = ensurer.call(name: "myapp", replace_stale: true)
+
+      expect(result.status).to eq(:running)
+      expect(result.left_reason).to eq("its pipeline config is invalid (stage x is broken)")
+      expect(events).to be_empty
+      expect(spawns).to be_empty
+    end
+
+    it "fails and says the old daemon is gone when the new one does not answer in time" do
+      silent = lambda do |name, wc_socket, path|
+        events << [:spawn, name, wc_socket, path]
+      end
+
+      result = ensurer(spawner: silent).call(name: "myapp", replace_stale: true)
+
+      expect(result.status).to eq(:failed)
+      expect(result.detail).to start_with("stopped the old daemon (0.229.0) but the new one did not start: ")
+      expect(events.map(&:first)).to eq(%i[signal spawn])
+    end
+
+    it "fails and says the old daemon is gone when the spawner raises" do
+      broken = ->(_name, _wc_socket, _path) { raise Errno::ENOENT, "ruby" }
+
+      result = ensurer(spawner: broken).call(name: "myapp", replace_stale: true)
+
+      expect(result.status).to eq(:failed)
+      expect(result.detail).to start_with("stopped the old daemon (0.229.0) but the new one did not start: ")
+      expect(result.detail).to include("ruby")
+    end
+  end
+
   describe "default spawner" do
     it "starts the CLI's agentd detached, appending its output to the log file" do
       ensurer = described_class.new(config: config, pipeline_config: pipeline_config, sleeper: sleeper, clock: -> { now[0] }, error_output: error_output)

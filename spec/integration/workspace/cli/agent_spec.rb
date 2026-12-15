@@ -194,7 +194,7 @@ RSpec.describe Workspace::CLI do
             @result = Workspace::Commands::EnsureAgent::Result.new(:started)
           end
 
-          def call(name:, wc_socket: nil)
+          def call(name:, wc_socket: nil, replace_stale: false)
             @calls << {name: name, wc_socket: wc_socket}
             @result
           end

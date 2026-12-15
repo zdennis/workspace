@@ -200,7 +200,7 @@ RSpec.describe "T3 delivery: concurrency and liveness defects" do
     end.new
     project_config = instance_double(Workspace::ProjectConfig, exists?: true)
     config = instance_double(Workspace::Config, state_dir: tmpdir)
-    agent_ensurer = double("ensurer", call: double(ok?: true))
+    agent_ensurer = double("ensurer", call: Workspace::Commands::EnsureAgent::Result.new(:started))
     launch = Workspace::Commands::Launch.new(state: state, iterm: double, window_manager: double, tmux: tmux,
       project_config: project_config, window_layout: double, config: config, pipeline_config: double,
       agent_ensurer: agent_ensurer, agent_readiness: readiness, prompt_timeout: 3,

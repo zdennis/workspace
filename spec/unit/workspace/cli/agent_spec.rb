@@ -168,8 +168,8 @@ RSpec.describe Workspace::CLI::Agent do
             @result = Workspace::Commands::EnsureAgent::Result.new(:started)
           end
 
-          def call(name:, wc_socket: nil)
-            @calls << {name: name, wc_socket: wc_socket}
+          def call(name:, wc_socket: nil, replace_stale: false)
+            @calls << {name: name, wc_socket: wc_socket, replace_stale: replace_stale}
             @result
           end
         end.new
@@ -181,7 +181,7 @@ RSpec.describe Workspace::CLI::Agent do
 
         cli.run(["agentd", "--ensure", "myapp", "--wc-socket", "/tmp/wc.sock"])
 
-        expect(ensure_command.calls).to eq([{name: "myapp", wc_socket: "/tmp/wc.sock"}])
+        expect(ensure_command.calls).to eq([{name: "myapp", wc_socket: "/tmp/wc.sock", replace_stale: true}])
         expect(agent_command.calls).to be_empty
         expect(output.string).to eq("Started agentd for myapp\n")
       end
@@ -193,6 +193,24 @@ RSpec.describe Workspace::CLI::Agent do
         cli.run(["agentd", "--ensure", "--name", "myapp"])
 
         expect(output.string).to eq("agentd for myapp is already running\n")
+      end
+
+      it "says it restarted a stale daemon and exits 0" do
+        ensure_command.result = Workspace::Commands::EnsureAgent::Result.new(:replaced, "0.229.0 -> 0.255.0", "0.229.0", "0.255.0")
+        cli, output, _ = build_test_cli(ensure_agent_command: ensure_command)
+
+        cli.run(["agentd", "--ensure", "myapp"])
+
+        expect(output.string).to eq("Restarted the agent daemon for myapp (0.229.0 -> 0.255.0)\n")
+      end
+
+      it "says it left a busy stale daemon running and exits 0" do
+        ensure_command.result = Workspace::Commands::EnsureAgent::Result.new(:running, "left running: busy (typing)", "0.229.0", nil, "it is busy (typing)")
+        cli, output, _ = build_test_cli(ensure_agent_command: ensure_command)
+
+        cli.run(["agentd", "--ensure", "myapp"])
+
+        expect(output.string).to eq("Left the agent daemon for myapp on 0.229.0: it is busy (typing)\n")
       end
 
       it "exits 1 with the reason when the daemon can't be started" do
@@ -307,7 +325,7 @@ RSpec.describe Workspace::CLI::Agent do
         cli.run(["agentd", "-f", "restart"])
         cli.run(["agentd", "restart", "--force"])
 
-        expect(ensure_command).to have_received(:call).with(name: "restart", wc_socket: nil).twice
+        expect(ensure_command).to have_received(:call).with(name: "restart", wc_socket: nil, replace_stale: true).twice
         expect(output.string).to eq("Started agentd for restart\n" * 2)
         expect(agent_command.calls).to eq([{name: "restart", wc_socket: nil}] * 2)
         expect(daemon_command.calls).to eq([])

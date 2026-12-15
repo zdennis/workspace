@@ -556,10 +556,12 @@ module Workspace
         log(quiet, "Enabled the queue of #{config_name}")
         queue_limits_warn(config_name, dropped, result, quiet) if dropped
         ensured = begin
-          @queue_adapter.agent_ensurer.call(name: config_name)
+          @queue_adapter.agent_ensurer.call(name: config_name, replace_stale: true)
         rescue Workspace::Error, SystemCallError => e
           EnsureAgent::Result.new(:failed, e.message.lines.first.to_s.strip)
         end
+        notice = ensured.notice(config_name)
+        log(quiet, notice) if notice
         return if ensured.ok?
         detail = (ensured.status == :invalid_config) ? "its pipeline config can't be used" : ensured.detail
         message = "Could not start the agent daemon of '#{config_name}' (#{detail}); the queue moves only on " \

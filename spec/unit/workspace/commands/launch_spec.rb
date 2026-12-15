@@ -28,16 +28,18 @@ RSpec.describe Workspace::Commands::Launch do
 
   let(:agent_ensurer) do
     Class.new do
-      attr_reader :calls
+      attr_reader :calls, :replace_stale
       attr_accessor :result
 
       def initialize
         @calls = []
+        @replace_stale = []
         @result = Workspace::Commands::EnsureAgent::Result.new(:started)
       end
 
-      def call(name:, wc_socket: nil)
+      def call(name:, wc_socket: nil, replace_stale: false)
         @calls << name
+        @replace_stale << replace_stale
         @result
       end
     end.new
@@ -117,10 +119,28 @@ RSpec.describe Workspace::Commands::Launch do
         expect(output.string).to eq("")
       end
 
-      it "ensures a session monitor daemon for the project" do
+      it "ensures a session monitor daemon for the project, replacing a stale one" do
         command.call(["proj1"])
 
         expect(agent_ensurer.calls).to eq(["proj1"])
+        expect(agent_ensurer.replace_stale).to eq([true])
+      end
+
+      it "says when it restarted a stale daemon" do
+        agent_ensurer.result = Workspace::Commands::EnsureAgent::Result.new(:replaced, "0.229.0 -> 0.255.0", "0.229.0", "0.255.0")
+
+        command.call(["proj1"])
+
+        expect(output.string).to include("Restarted the agent daemon for proj1 (0.229.0 -> 0.255.0)\n")
+        expect(error_output.string).not_to include("Could not start session monitor")
+      end
+
+      it "says when it left a stale daemon that is busy" do
+        agent_ensurer.result = Workspace::Commands::EnsureAgent::Result.new(:running, "left running: busy (typing)", "0.229.0", nil, "it is busy (typing)")
+
+        command.call(["proj1"])
+
+        expect(output.string).to include("Left the agent daemon for proj1 on 0.229.0: it is busy (typing)\n")
       end
 
       it "builds a real EnsureAgent when none is given, and calls it for the project" do

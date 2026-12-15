@@ -519,10 +519,13 @@ module Workspace
       # Ensures each project has a session-monitor agent daemon, so
       # `workspace sessions` has something to show without a separate
       # `workspace agentd` invocation. A daemon that can't be started is a
-      # warning, never a failed launch.
+      # warning, never a failed launch. A running daemon on another version
+      # than the install is replaced unless it is busy.
       def start_session_monitors(projects)
         projects.each do |project|
-          result = @agent_ensurer.call(name: project)
+          result = @agent_ensurer.call(name: project, replace_stale: true)
+          notice = result.notice(project)
+          log(notice) if notice
           next if result.ok? || result.status == :invalid_config
 
           @error_output.puts "Warning: Could not start session monitor for #{project}: #{result.detail}"

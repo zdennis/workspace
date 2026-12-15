@@ -86,7 +86,7 @@ RSpec.describe "Workspace.build_cli wiring" do
       def sessions(**) = [@started].compact
     end.new
     ensurer = Class.new do
-      def call(name:, wc_socket: nil) = Struct.new(:status, :detail) { def ok? = true }.new(:ok, nil)
+      def call(name:, wc_socket: nil, replace_stale: false) = Workspace::Commands::EnsureAgent::Result.new(:started)
     end.new
     allow(Workspace::Commands::EnsureAgent).to receive(:new).and_return(ensurer)
     build(tmux: tmux).run(["launch", "--json", "--headless", checkout])
@@ -112,7 +112,7 @@ RSpec.describe "Workspace.build_cli wiring" do
       def sessions(**) = [@started].compact
     end.new
     ensurer = Class.new do
-      def call(name:, wc_socket: nil) = Struct.new(:status, :detail) { def ok? = true }.new(:ok, nil)
+      def call(name:, wc_socket: nil, replace_stale: false) = Workspace::Commands::EnsureAgent::Result.new(:started)
     end.new
     allow(Workspace::Commands::EnsureAgent).to receive(:new).and_return(ensurer)
 
