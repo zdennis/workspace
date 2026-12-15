@@ -298,15 +298,15 @@ module Workspace
       run_progress(pass, run_id, workspace, view) if progress
     end
 
-    # A parked resume hides the stored reason while it waits, as `workflow status` does; past its limit the run
-    # reads `waiting_you` (dispatch), unless a gate is what waits.
+    # A parked resume hides the stored reason while it waits, as `workflow status` does (the one rule is
+    # {WorkflowEngine.parked}); past its limit, or with an unreadable one, the run reads `waiting_you`
+    # (dispatch), unless a gate is what waits. With no pass time (the fold never reads the clock) a park counts as waiting.
     def apply_park(view, pass)
       return view unless view["parked"]
-      expires = parse_time(view["parked_expires_at"])
       now = parse_time(pass.at)
-      return view.merge("reason" => nil, "reason_kind" => nil, "reason_since" => nil) if expires && now && now <= expires
+      return view.merge("reason" => nil, "reason_kind" => nil, "reason_since" => nil) if now.nil? || WorkflowEngine.parked({"parked" => view["parked"]}, now) == :waiting
       return view if view["gate_waiting"]
-      view.merge("reason" => "waiting_you", "reason_kind" => "dispatch", "reason_since" => view["parked_expires_at"])
+      view.merge("reason" => "waiting_you", "reason_kind" => "dispatch", "reason_since" => view["parked"].is_a?(Hash) ? view["parked"]["expires_at"] : nil)
     end
 
     def stuck_run?(view, pass)

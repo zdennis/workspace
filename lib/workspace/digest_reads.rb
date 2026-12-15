@@ -102,7 +102,7 @@ module Workspace
       details = reason.is_a?(Hash) ? reason["details"] : nil
       {"id" => run.id, "workspace" => run.workspace, "state" => run.state, "step" => run.current,
        "reason" => code, "reason_kind" => details.is_a?(Hash) ? details["kind"] : nil,
-       "reason_since" => reason.is_a?(Hash) ? reason["since"] : nil, "paused" => run.paused, "parked" => !run.parked.nil?, "parked_expires_at" => run.parked&.to_h&.dig("expires_at"), "gate_waiting" => run.current_step&.gate_waiting? || false,
+       "reason_since" => reason.is_a?(Hash) ? reason["since"] : nil, "paused" => run.paused, "parked" => run.parked&.to_h, "gate_waiting" => run.current_step&.gate_waiting? || false,
        "terminal" => TERMINAL_STATES.include?(run.state)}
     end
 

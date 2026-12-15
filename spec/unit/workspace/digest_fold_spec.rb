@@ -239,14 +239,33 @@ RSpec.describe Workspace::DigestFold do
         expect(keys).to eq(["run-stuck:r1:failed_check"])
       end
 
+      def park(expires) = {"id" => "p1", "pane" => "%1", "expires_at" => expires}
+
       it "opens nothing while a resume is parked and waiting, though the stored reason stays" do
-        fold.reconcile(state, {"runs" => [going("failed_check").merge("parked" => true, "parked_expires_at" => "2026-12-05T12:30:00Z")]}, now: now)
+        fold.reconcile(state, {"runs" => [going("failed_check").merge("parked" => park("2026-12-05T12:30:00Z"))]}, now: now)
+        expect(keys).to be_empty
+      end
+
+      it "still hides a park at the very moment it expires" do
+        fold.reconcile(state, {"runs" => [going("failed_check").merge("parked" => park(now.utc.iso8601))]}, now: now)
         expect(keys).to be_empty
       end
 
       it "opens run-stuck as waiting_you once a parked resume is past its limit" do
-        fold.reconcile(state, {"runs" => [going("failed_check").merge("parked" => true, "parked_expires_at" => "2026-12-05T11:00:00Z")]}, now: now)
+        fold.reconcile(state, {"runs" => [going("failed_check").merge("parked" => park("2026-12-05T11:00:00Z"))]}, now: now)
         expect(keys).to eq(["run-stuck:r1:waiting_you"])
+      end
+
+      it "opens only the gate when the park is past its limit and a gate waits" do
+        fold.reconcile(state, {"runs" => [going("waiting_you", kind: "gate", gate: true).merge("parked" => park("2026-12-05T11:00:00Z"))]}, now: now)
+        expect(keys).to eq(["gate:r1:plan"])
+      end
+
+      it "reads a park with no or an unreadable limit as past it, as the shared rule does" do
+        [park(nil), park("soon")].each do |p|
+          fold.reconcile(state, {"runs" => [going("failed_check").merge("parked" => p)]}, now: now)
+          expect(keys).to eq(["run-stuck:r1:waiting_you"])
+        end
       end
 
       describe "one fixture holding a run per stored code" do

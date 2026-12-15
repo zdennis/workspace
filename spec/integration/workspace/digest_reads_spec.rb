@@ -72,11 +72,11 @@ RSpec.describe Workspace::DigestReads do
       expect(fact).to include("reason_kind" => "review", "reason_since" => "2026-12-05T11:00:00Z", "paused" => {"since" => "2026-12-05T11:30:00Z", "by" => "me"})
     end
 
-    it "shapes a parked resume with its limit, and none for a run that is not parked" do
+    it "shapes a parked resume as its park hash, and nil for a run that is not parked" do
       id = make_run(reason: "failed_check")
-      expect(reads.for_line({"type" => "workflow_changed", "data" => {"run_id" => id}})["run"]).to include("parked" => false, "parked_expires_at" => nil)
+      expect(reads.for_line({"type" => "workflow_changed", "data" => {"run_id" => id}})["run"]).to include("parked" => nil)
       parked = make_run(reason: "failed_check", parked: {"id" => "p1", "pane" => "%1", "expires_at" => "2026-12-05T12:00:00Z"})
-      expect(reads.for_line({"type" => "workflow_changed", "data" => {"run_id" => parked}})["run"]).to include("parked" => true, "parked_expires_at" => "2026-12-05T12:00:00Z")
+      expect(reads.for_line({"type" => "workflow_changed", "data" => {"run_id" => parked}})["run"]).to include("parked" => include("expires_at" => "2026-12-05T12:00:00Z"))
     end
 
     it "shapes no kind, since or pause for a run without them" do
