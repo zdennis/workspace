@@ -237,6 +237,7 @@ module Workspace
     #
     # @param id [String] a run id
     # @yieldparam owed [Array<Hash>] the entries stored now (empty for a file with none)
+    # @yieldparam run [WorkflowRun] the run as stored now, read under the lock
     # @yieldreturn [Array<Hash>, nil] the entries to store; empty removes the `owed` key; nil changes nothing
     # @return [WorkflowRun] the run as stored
     # @raise [Workspace::Error] code `unknown_run`, or the store error when the file can't be written
@@ -253,8 +254,9 @@ module Workspace
           FileUtils.rm_f(lock_path) unless File.exist?(path_for(@dir, id))
           raise_unknown(id) unless hash
         end
-        owed = yield(WorkflowRun.from_h(hash).owed)
-        next WorkflowRun.from_h(hash) if owed.nil?
+        current = WorkflowRun.from_h(hash)
+        owed = yield(current.owed, current)
+        next current if owed.nil?
         stored = hash.except("owed")
         stored["owed"] = owed unless owed.empty?
         AtomicFile.write(path, JSON.pretty_generate(stored), encoding: Encoding::UTF_8)

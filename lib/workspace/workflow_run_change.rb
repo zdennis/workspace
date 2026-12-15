@@ -235,8 +235,9 @@ module Workspace
       cleared = []
       claimed = []
       stamp = now.utc.iso8601(3)
-      run = @store.change_owed(run_id) do |owed|
-        found = WorkflowOwed.settling(owed, ended: ended, now: now)
+      run = @store.change_owed(run_id) do |owed, stored|
+        # Read again under the lock: a run that ended since the first read drops its line and inbox entries.
+        found = WorkflowOwed.settling(owed, ended: RunLiveness::TERMINAL_STATES.include?(stored.state), now: now)
         next nil if found.empty?
         cleared = found.reject { |_, outcome| outcome == "sent" }
         claimed = found.filter_map { |entry, outcome| entry.merge("claimed_at" => stamp) if outcome == "sent" }

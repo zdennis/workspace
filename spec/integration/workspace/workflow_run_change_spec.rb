@@ -863,6 +863,23 @@ RSpec.describe Workspace::WorkflowRunChange do
         expect(posted).to eq([])
         expect(stored_run(store, run_id)).not_to have_key("owed")
       end
+
+      it "drops one of a run that ended after the first read, judging the run again under the lock" do
+        owe(item)
+        clock_at[0] = now + window + 1
+        ended = false
+        store.on(:change_owed) do |original, *args, &block|
+          unless ended
+            ended = true
+            finish
+          end
+          original.call(*args, &block)
+        end
+
+        expect(change.settle_owed(run_id)).to eq([{"kind" => "inbox", "key" => "review:#{run_id}:a", "outcome" => "dropped"}])
+        expect(posted).to eq([])
+        expect(stored_run(store, run_id)).not_to have_key("owed")
+      end
     end
 
     it "keeps a claimed alert when the process dies sending it, and sends it once its claim lapses" do
