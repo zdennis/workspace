@@ -210,6 +210,24 @@
     {
       "n": 5,
       "at": 1,
+      "type": "protected_recorded",
+      "step": "research",
+      "attempt": 1,
+      "files": [
+        {
+          "path": "requirements.md",
+          "sha256": "<SHA>",
+          "kind": "artifact"
+        }
+      ],
+      "from_state": "running",
+      "to_state": "running",
+      "actor": "daemon",
+      "cause": "turn_ended"
+    },
+    {
+      "n": 6,
+      "at": 1,
       "type": "step_passed",
       "step": "research",
       "attempt": 1,
@@ -219,7 +237,7 @@
       "cause": "turn_ended"
     },
     {
-      "n": 6,
+      "n": 7,
       "at": 1,
       "type": "step_dispatching",
       "step": "plan",
@@ -232,7 +250,7 @@
       "actor": "daemon"
     },
     {
-      "n": 7,
+      "n": 8,
       "at": 1,
       "type": "step_dispatched",
       "step": "plan",
@@ -245,7 +263,7 @@
       "to_state": null
     },
     {
-      "n": 8,
+      "n": 9,
       "at": 1,
       "type": "simulated_agent",
       "action": "turn",
@@ -256,7 +274,7 @@
       ]
     },
     {
-      "n": 9,
+      "n": 10,
       "at": 2,
       "type": "check_finished",
       "step": "plan",
@@ -268,7 +286,7 @@
       "cause": "turn_ended"
     },
     {
-      "n": 10,
+      "n": 11,
       "at": 2,
       "type": "step_passed",
       "step": "plan",
@@ -279,7 +297,7 @@
       "cause": "turn_ended"
     },
     {
-      "n": 11,
+      "n": 12,
       "at": 2,
       "type": "step_dispatching",
       "step": "review_supportive",
@@ -292,7 +310,7 @@
       "actor": "daemon"
     },
     {
-      "n": 12,
+      "n": 13,
       "at": 2,
       "type": "step_dispatching",
       "step": "review_skeptical",
@@ -305,7 +323,7 @@
       "actor": "daemon"
     },
     {
-      "n": 13,
+      "n": 14,
       "at": 2,
       "type": "step_dispatching",
       "step": "review_implementer",
@@ -318,7 +336,7 @@
       "actor": "daemon"
     },
     {
-      "n": 14,
+      "n": 15,
       "at": 2,
       "type": "step_dispatched",
       "step": "review_supportive",
@@ -336,7 +354,7 @@
       ]
     },
     {
-      "n": 15,
+      "n": 16,
       "at": 2,
       "type": "simulated_agent",
       "action": "turn",
@@ -347,7 +365,7 @@
       ]
     },
     {
-      "n": 16,
+      "n": 17,
       "at": 3,
       "type": "step_passed",
       "step": "review_supportive",
@@ -358,7 +376,7 @@
       "cause": "turn_ended"
     },
     {
-      "n": 17,
+      "n": 18,
       "at": 3,
       "type": "simulated_agent",
       "action": "turn",
@@ -369,7 +387,7 @@
       ]
     },
     {
-      "n": 18,
+      "n": 19,
       "at": 4,
       "type": "step_passed",
       "step": "review_skeptical",
@@ -380,7 +398,7 @@
       "cause": "turn_ended"
     },
     {
-      "n": 19,
+      "n": 20,
       "at": 4,
       "type": "simulated_agent",
       "action": "turn",
@@ -391,7 +409,7 @@
       ]
     },
     {
-      "n": 20,
+      "n": 21,
       "at": 5,
       "type": "step_passed",
       "step": "review_implementer",
@@ -402,7 +420,7 @@
       "cause": "turn_ended"
     },
     {
-      "n": 21,
+      "n": 22,
       "at": 5,
       "type": "step_dispatching",
       "step": "plan_review",
@@ -415,7 +433,7 @@
       "actor": "daemon"
     },
     {
-      "n": 22,
+      "n": 23,
       "at": 5,
       "type": "step_dispatched",
       "step": "plan_review",
@@ -428,7 +446,7 @@
       "to_state": null
     },
     {
-      "n": 23,
+      "n": 24,
       "at": 5,
       "type": "simulated_agent",
       "action": "turn",
@@ -439,7 +457,7 @@
       ]
     },
     {
-      "n": 24,
+      "n": 25,
       "at": 6,
       "type": "check_finished",
       "step": "plan_review",
@@ -451,7 +469,7 @@
       "cause": "turn_ended"
     },
     {
-      "n": 25,
+      "n": 26,
       "at": 6,
       "type": "step_passed",
       "step": "plan_review",
@@ -462,7 +480,7 @@
       "cause": "turn_ended"
     },
     {
-      "n": 26,
+      "n": 27,
       "at": 6,
       "type": "step_dispatching",
       "step": "implement",
@@ -475,7 +493,7 @@
       "actor": "daemon"
     },
     {
-      "n": 27,
+      "n": 28,
       "at": 6,
       "type": "step_dispatched",
       "step": "implement",
@@ -488,7 +506,7 @@
       "to_state": null
     },
     {
-      "n": 28,
+      "n": 29,
       "at": 6,
       "type": "simulated_agent",
       "action": "turn",
@@ -499,7 +517,7 @@
       ]
     },
     {
-      "n": 29,
+      "n": 30,
       "at": 7,
       "type": "step_failed",
       "step": "implement",
@@ -510,7 +528,7 @@
       "actor": "daemon"
     },
     {
-      "n": 30,
+      "n": 31,
       "at": 7,
       "type": "step_looped",
       "from": "implement",
@@ -522,7 +540,7 @@
       "cause": "turn_ended"
     },
     {
-      "n": 31,
+      "n": 32,
       "at": 7,
       "type": "step_dispatching",
       "step": "implement",
@@ -535,7 +553,7 @@
       "actor": "daemon"
     },
     {
-      "n": 32,
+      "n": 33,
       "at": 7,
       "type": "step_dispatched",
       "step": "implement",
@@ -548,7 +566,7 @@
       "to_state": null
     },
     {
-      "n": 33,
+      "n": 34,
       "at": 7,
       "type": "simulated_agent",
       "action": "turn",
@@ -559,7 +577,7 @@
       ]
     },
     {
-      "n": 34,
+      "n": 35,
       "at": 8,
       "type": "step_failed",
       "step": "implement",
@@ -570,7 +588,7 @@
       "actor": "daemon"
     },
     {
-      "n": 35,
+      "n": 36,
       "at": 8,
       "type": "step_looped",
       "from": "implement",
@@ -582,7 +600,7 @@
       "cause": "turn_ended"
     },
     {
-      "n": 36,
+      "n": 37,
       "at": 8,
       "type": "step_dispatching",
       "step": "plan_review",
@@ -595,7 +613,7 @@
       "actor": "daemon"
     },
     {
-      "n": 37,
+      "n": 38,
       "at": 8,
       "type": "step_dispatched",
       "step": "plan_review",
@@ -608,7 +626,7 @@
       "to_state": null
     },
     {
-      "n": 38,
+      "n": 39,
       "at": 8,
       "type": "simulated_agent",
       "action": "turn",
@@ -619,7 +637,7 @@
       ]
     },
     {
-      "n": 39,
+      "n": 40,
       "at": 9,
       "type": "check_finished",
       "step": "plan_review",
@@ -631,7 +649,7 @@
       "cause": "turn_ended"
     },
     {
-      "n": 40,
+      "n": 41,
       "at": 9,
       "type": "step_passed",
       "step": "plan_review",
@@ -642,7 +660,7 @@
       "cause": "turn_ended"
     },
     {
-      "n": 41,
+      "n": 42,
       "at": 9,
       "type": "step_dispatching",
       "step": "implement",
@@ -655,7 +673,7 @@
       "actor": "daemon"
     },
     {
-      "n": 42,
+      "n": 43,
       "at": 9,
       "type": "step_dispatched",
       "step": "implement",
@@ -668,7 +686,7 @@
       "to_state": null
     },
     {
-      "n": 43,
+      "n": 44,
       "at": 9,
       "type": "simulated_agent",
       "action": "turn",
@@ -679,7 +697,7 @@
       ]
     },
     {
-      "n": 44,
+      "n": 45,
       "at": 10,
       "type": "step_passed",
       "step": "implement",
@@ -690,7 +708,7 @@
       "cause": "turn_ended"
     },
     {
-      "n": 45,
+      "n": 46,
       "at": 10,
       "type": "step_dispatching",
       "step": "verify",
@@ -703,7 +721,7 @@
       "actor": "daemon"
     },
     {
-      "n": 46,
+      "n": 47,
       "at": 10,
       "type": "step_dispatched",
       "step": "verify",
@@ -716,7 +734,7 @@
       "to_state": null
     },
     {
-      "n": 47,
+      "n": 48,
       "at": 10,
       "type": "simulated_agent",
       "action": "turn",
@@ -727,7 +745,7 @@
       ]
     },
     {
-      "n": 48,
+      "n": 49,
       "at": 11,
       "type": "check_finished",
       "step": "verify",
@@ -739,7 +757,7 @@
       "cause": "turn_ended"
     },
     {
-      "n": 49,
+      "n": 50,
       "at": 11,
       "type": "step_passed",
       "step": "verify",
@@ -750,7 +768,7 @@
       "cause": "turn_ended"
     },
     {
-      "n": 50,
+      "n": 51,
       "at": 11,
       "type": "step_dispatching",
       "step": "code_review",
@@ -763,7 +781,7 @@
       "actor": "daemon"
     },
     {
-      "n": 51,
+      "n": 52,
       "at": 11,
       "type": "step_dispatched",
       "step": "code_review",
@@ -776,7 +794,7 @@
       "to_state": null
     },
     {
-      "n": 52,
+      "n": 53,
       "at": 11,
       "type": "simulated_agent",
       "action": "turn",
@@ -787,7 +805,7 @@
       ]
     },
     {
-      "n": 53,
+      "n": 54,
       "at": 12,
       "type": "check_finished",
       "step": "code_review",
@@ -799,7 +817,7 @@
       "cause": "turn_ended"
     },
     {
-      "n": 54,
+      "n": 55,
       "at": 12,
       "type": "step_checks_passed",
       "step": "code_review",
@@ -810,7 +828,7 @@
       "cause": "turn_ended"
     },
     {
-      "n": 55,
+      "n": 56,
       "at": 12,
       "type": "review_started",
       "step": "code_review",
@@ -822,7 +840,7 @@
       "cause": "turn_ended"
     },
     {
-      "n": 56,
+      "n": 57,
       "at": 12,
       "type": "review_delivered",
       "step": "code_review",
@@ -833,7 +851,7 @@
       "reused": false
     },
     {
-      "n": 57,
+      "n": 58,
       "at": 12,
       "type": "simulated_reviewers",
       "step": "code_review",
@@ -846,7 +864,7 @@
       }
     },
     {
-      "n": 58,
+      "n": 59,
       "at": 13,
       "type": "review_ended",
       "step": "code_review",
@@ -859,7 +877,7 @@
       "cause": "turn_ended"
     },
     {
-      "n": 59,
+      "n": 60,
       "at": 13,
       "type": "step_passed",
       "step": "code_review",
@@ -870,7 +888,7 @@
       "cause": "turn_ended"
     },
     {
-      "n": 60,
+      "n": 61,
       "at": 13,
       "type": "run_completed",
       "from_state": "running",

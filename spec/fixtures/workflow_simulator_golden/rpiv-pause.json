@@ -133,6 +133,24 @@
     {
       "n": 7,
       "at": 1,
+      "type": "protected_recorded",
+      "step": "research",
+      "attempt": 1,
+      "files": [
+        {
+          "path": "requirements.md",
+          "sha256": "<SHA>",
+          "kind": "artifact"
+        }
+      ],
+      "from_state": "running",
+      "to_state": "waiting",
+      "actor": "daemon",
+      "cause": "turn_ended"
+    },
+    {
+      "n": 8,
+      "at": 1,
       "type": "step_passed",
       "step": "research",
       "attempt": 1,
@@ -142,14 +160,14 @@
       "cause": "turn_ended"
     },
     {
-      "n": 8,
+      "n": 9,
       "at": 1,
       "type": "simulated_person",
       "action": "unpause",
       "step": "plan"
     },
     {
-      "n": 9,
+      "n": 10,
       "at": 1,
       "type": "run_unpaused",
       "step": "plan",
@@ -161,7 +179,7 @@
       "cause": "unpause"
     },
     {
-      "n": 10,
+      "n": 11,
       "at": 1,
       "type": "step_dispatching",
       "step": "plan",
@@ -174,7 +192,7 @@
       "actor": "person"
     },
     {
-      "n": 11,
+      "n": 12,
       "at": 1,
       "type": "step_dispatched",
       "step": "plan",
@@ -187,7 +205,7 @@
       "to_state": null
     },
     {
-      "n": 12,
+      "n": 13,
       "at": 1,
       "type": "simulated_agent",
       "action": "turn",
@@ -198,7 +216,7 @@
       ]
     },
     {
-      "n": 13,
+      "n": 14,
       "at": 2,
       "type": "check_finished",
       "step": "plan",
@@ -210,7 +228,7 @@
       "cause": "turn_ended"
     },
     {
-      "n": 14,
+      "n": 15,
       "at": 2,
       "type": "step_passed",
       "step": "plan",
@@ -221,7 +239,7 @@
       "cause": "turn_ended"
     },
     {
-      "n": 15,
+      "n": 16,
       "at": 2,
       "type": "gate_waiting",
       "step": "plan",
@@ -231,7 +249,7 @@
       "cause": "turn_ended"
     },
     {
-      "n": 16,
+      "n": 17,
       "at": 2,
       "type": "simulated_person",
       "action": "approve",
@@ -239,7 +257,7 @@
       "attempt": 1
     },
     {
-      "n": 17,
+      "n": 18,
       "at": 2,
       "type": "gate_approved",
       "step": "plan",
@@ -249,7 +267,7 @@
       "cause": "approve"
     },
     {
-      "n": 18,
+      "n": 19,
       "at": 2,
       "type": "step_dispatching",
       "step": "implement",
@@ -262,7 +280,7 @@
       "actor": "person"
     },
     {
-      "n": 19,
+      "n": 20,
       "at": 2,
       "type": "step_dispatched",
       "step": "implement",
@@ -275,7 +293,7 @@
       "to_state": null
     },
     {
-      "n": 20,
+      "n": 21,
       "at": 2,
       "type": "simulated_agent",
       "action": "turn",
@@ -286,7 +304,7 @@
       ]
     },
     {
-      "n": 21,
+      "n": 22,
       "at": 3,
       "type": "step_passed",
       "step": "implement",
@@ -297,7 +315,7 @@
       "cause": "turn_ended"
     },
     {
-      "n": 22,
+      "n": 23,
       "at": 3,
       "type": "step_dispatching",
       "step": "verify",
@@ -310,7 +328,7 @@
       "actor": "daemon"
     },
     {
-      "n": 23,
+      "n": 24,
       "at": 3,
       "type": "step_dispatched",
       "step": "verify",
@@ -323,7 +341,7 @@
       "to_state": null
     },
     {
-      "n": 24,
+      "n": 25,
       "at": 3,
       "type": "simulated_agent",
       "action": "turn",
@@ -334,7 +352,7 @@
       ]
     },
     {
-      "n": 25,
+      "n": 26,
       "at": 4,
       "type": "check_finished",
       "step": "verify",
@@ -346,7 +364,7 @@
       "cause": "turn_ended"
     },
     {
-      "n": 26,
+      "n": 27,
       "at": 4,
       "type": "step_passed",
       "step": "verify",
@@ -357,7 +375,7 @@
       "cause": "turn_ended"
     },
     {
-      "n": 27,
+      "n": 28,
       "at": 4,
       "type": "run_completed",
       "from_state": "running",
