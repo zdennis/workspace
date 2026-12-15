@@ -729,13 +729,15 @@ module Workspace
       return defer_failure(run, step, failure, next_move, ctx) if grouped?(run, step["id"])
       if next_move[:kind] == :loop
         run["loops"][next_move[:edge]] = next_move[:count]
-        text = loop_context(run, step, on_fail, failure, next_move[:count], to: next_move[:to])
+        looping = loop_goto(on_fail, next_move)
+        text = loop_context(run, step, looping, failure, next_move[:count], to: next_move[:to])
         wait = next_move[:wait]
-        event(run, "step_looped", {"from" => step["id"], "to" => next_move[:to], "count" => next_move[:count]}.merge(wait ? {"backoff" => wait} : {}))
-        return wait_to_retry(run, step, on_fail, text, wait, attempt) if wait
+        event(run, "step_looped", {"from" => step["id"], "to" => next_move[:to], "count" => next_move[:count]}
+          .merge(wait ? {"backoff" => wait} : {}, next_move[:route] ? {"route" => next_move[:route]} : {}))
+        return wait_to_retry(run, step, looping, text, wait, attempt) if wait
         WorkflowRun.add_context(run, next_move[:to], text)
         run["current"] = next_move[:to]
-        return dispatch_in(run, ctx, "loop", {context: on_fail.is_a?(Hash) ? on_fail["context"] : nil, retry_of: {"text" => text}})
+        return dispatch_in(run, ctx, "loop", {context: looping.is_a?(Hash) ? looping["context"] : nil, retry_of: {"text" => text}})
       end
       @dispatch.release(run)
       run["state"] = "waiting"
@@ -746,7 +748,15 @@ module Workspace
         details["limit_step"] = next_move[:step]
       end
       add_repeat(details, next_move)
+      details["route"] = next_move[:route] if next_move[:route]
       WorkflowRun.slots(run, step["id"])["reason"] = reason("failed_check", details.merge(failure))
+    end
+
+    # The goto a loop move runs under: for a route's move ({WorkflowTransitions.after_failure}) its own target, max,
+    # context and log tail, read from the move; otherwise the step's `on_fail` (nil for an implicit move).
+    def loop_goto(on_fail, move)
+      return on_fail unless move[:route]
+      {"goto" => move[:to], "max" => move[:max], "context" => move[:context], "log_tail" => move[:log_tail], "route" => move[:route]}
     end
 
     # What a stop's details say when the failure repeats ({WorkflowTransitions.repeated_attempts}).
@@ -1103,10 +1113,10 @@ module Workspace
     # The id of the fan_out group +step_id+ is a sibling of.
     def group_id(run, step_id) = run["definition"]["steps"].find { |step| step["id"] == step_id }["group"]
 
-    # The implicit loop to the failed step itself (its first `require:` failure) says this step runs again, not that one
-    # sent it back.
+    # A loop to the failed step itself (the implicit move on its first `require:` failure, or a `retry: step` route) says
+    # this step runs again, not that one sent it back.
     def loop_context(run, step, on_fail, failure, count, to: nil)
-      lead = (on_fail.nil? && to == step["id"]) ? "This step's last attempt failed and it runs again" : "The #{step["id"]} step failed and sent the run back to this step"
+      lead = (to == step["id"] && (on_fail.nil? || on_fail.key?("route"))) ? "This step's last attempt failed and it runs again" : "The #{step["id"]} step failed and sent the run back to this step"
       text = "#{lead} (#{loop_time(on_fail, count)}): #{WorkflowTransitions.failure_text(failure)}. " \
         "Its files are in #{run["artifacts_dir"]}. Fix what it found."
       with_log_tails(text, on_fail, [failure])

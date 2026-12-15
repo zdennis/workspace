@@ -90,6 +90,70 @@ RSpec.describe "engine scenarios on a throwaway definition" do
       expect(stats["unattributed_resumes"]).to eq(1)
     end
 
+    describe "a step whose on_fail routes a failure by its code" do
+      # verify's check reports a code on its log's last line (report_code: true); +on_fail+ holds its routes.
+      def routed(on_fail)
+        Workspace::WorkflowDefinition.parse(<<~YAML, id: "flow", source: "file", path: nil)
+          schema_version: 1
+          id: flow
+          title: Flow
+          max_attempts: 10
+          steps:
+            build:
+              prompt: Build it.
+              produces: [build.md]
+            verify:
+              prompt: Verify it.
+              produces: [verify.md]
+              status: {run: "true", report_code: true}
+              on_fail: #{on_fail}
+        YAML
+      end
+
+      let(:lint_red) { {"check" => "fail", "log" => "lint is red\ncode: lint_red"} }
+
+      def looped(result) = events(result, "step_looped").map { |each| each.slice("from", "to", "count", "route") }
+
+      it "runs the step once more on retry: step, then falls back to the plain on_fail" do
+        # The two failures differ, so the repeated-failure stop does not end the run first.
+        result = play(routed("{goto: build, max: 1, routes: {lint_red: {retry: step, max: 1}}}"), "verify" => [lint_red, lint_red.merge("log" => "lint still red\ncode: lint_red"), {}])
+
+        expect(result["outcome"]).to eq("completed")
+        expect(outcomes(result, "verify")).to eq(%w[failed failed passed])
+        expect(outcomes(result, "build")).to eq(%w[passed passed])
+        expect(looped(result)).to eq([{"from" => "verify", "to" => "verify", "count" => 1, "route" => "lint_red"},
+          {"from" => "verify", "to" => "build", "count" => 1}])
+        expect(result["run"]["loops"]).to eq("verify->verify#lint_red" => 1, "verify->build" => 1)
+        expect(prompt("verify", 2)).to include("This step's last attempt failed and it runs again (time 1 of 1)")
+      end
+
+      it "goes back to a route's goto on a step with no plain goto" do
+        result = play(routed("{routes: {lint_red: {goto: build, max: 1}}}"), "verify" => [lint_red, {}])
+
+        expect(result["outcome"]).to eq("completed")
+        expect(outcomes(result, "build")).to eq(%w[passed passed])
+        expect(looped(result)).to eq([{"from" => "verify", "to" => "build", "count" => 1, "route" => "lint_red"}])
+        expect(result["run"]["loops"]).to eq("verify->build#lint_red" => 1)
+      end
+
+      it "stops for a person on a stop route where the plain goto would loop" do
+        result = play(routed("{goto: build, max: 3, routes: {lint_red: stop}}"), "verify" => [lint_red])
+
+        expect(result["outcome"]).to eq("stopped")
+        expect(result["stopped"]).to eq("step" => "verify", "attempt" => 1, "reason" => "failed_check")
+        expect(events(result, "step_looped")).to be_empty
+        expect(stores.first.run(Workspace::WorkflowSimulator::RUN_ID).reason_for("verify")["details"]).to include("route" => "lint_red", "code" => "lint_red")
+      end
+
+      it "sends a code no route names, on a step with no plain goto, back one step as today" do
+        result = play(routed("{routes: {lint_red: {retry: step, max: 1}}}"), "verify" => [{"check" => "fail"}, {}])
+
+        expect(result["outcome"]).to eq("completed")
+        expect(outcomes(result, "verify")).to eq(%w[failed passed])
+        expect(looped(result)).to eq([{"from" => "verify", "to" => "build", "count" => 1}])
+      end
+    end
+
     it "holds the next attempt when the token budget is spent, and starts it on a resume with extra tokens" do
       answers.push({on: "budget_spent", resume: {extra_tokens: 5000}})
       result = play(definition(top: "budget: {tokens: 1000}"), "build" => [{"tokens" => 1200}])

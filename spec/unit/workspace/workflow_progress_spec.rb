@@ -324,6 +324,47 @@ RSpec.describe Workspace::WorkflowProgress do
       expect(panes.calls).to eq([[:unbind, "wr_1"]])
     end
 
+    describe "a step with on_fail routes" do
+      let(:no_commit) { failure.merge("code" => "no_commit", "code_source" => "check") }
+
+      it "runs the step again on a retry: step route, on the route's own edge, max and context, the event naming the route" do
+        routed = steps("on_fail_routes" => {"no_commit" => {"retry" => "step", "max" => 2}}, "on_fail" => {"goto" => "plan", "max" => 5, "context" => "continue"})
+        context = ctx
+
+        run = progress.fail_step(run_hash(definition_steps: routed), no_commit, ctx: context)
+
+        text = "This step's last attempt failed and it runs again (time 1 of 2): #{Workspace::WorkflowTransitions.failure_text(no_commit)}. " \
+          "Its files are in /work/.workflow/wr_1. Fix what it found."
+        expect(run.to_h["loops"]).to eq("plan->plan#no_commit" => 1)
+        expect(run.pending_context).to eq([text])
+        expect(dispatch.calls).to eq([[:dispatch, "wr_1", {cause: "loop", context: "continue", budgeted: true, retry_of: {"text" => text}}]])
+        expect(change.events.last).to eq(["wr_1", "step_looped", {"from" => "plan", "to" => "plan", "count" => 1, "route" => "no_commit"}])
+      end
+
+      it "waits out the plain goto's backoff before a route loop, the wait naming the route's target" do
+        definition = [{"id" => "plan", "produces" => []},
+          {"id" => "build", "produces" => [], "on_fail_routes" => {"no_commit" => {"retry" => "step", "max" => 1}}, "on_fail" => {"goto" => "plan", "max" => 3, "backoff" => 30, "context" => "fresh"}}]
+        run = run_hash(:definition_steps => definition, "current" => "build")
+        run["steps"]["build"] = {"state" => "checking", "attempts" => [{"n" => 1, "started_at" => "2026-11-10T11:30:00.000Z"}]}
+
+        run = progress.fail_step(run, no_commit, ctx: ctx)
+
+        expect(run.backoff).to include("until" => "2026-11-10T12:00:30Z", "to" => "build", "context" => "fresh")
+        expect(run.reason["details"]).to include("to" => "build", "seconds" => 30)
+        expect(run.to_h["loops"]).to eq("build->build#no_commit" => 1)
+      end
+
+      it "stops on a stop route, the reason naming the route" do
+        routed = steps("on_fail_routes" => {"no_commit" => "stop"}, "on_fail" => {"goto" => "plan", "max" => 5})
+
+        run = progress.fail_step(run_hash(definition_steps: routed), no_commit, ctx: ctx)
+
+        expect(run.reason["code"]).to eq("failed_check")
+        expect(run.reason["details"]).to include("route" => "no_commit", "code" => "no_commit")
+        expect(dispatch.calls).to eq([[:release, "wr_1"]])
+      end
+    end
+
     it "stops with details.limit step when the loop's target step has spent its own cap" do
       definition = [{"id" => "plan", "max_attempts" => 1, "produces" => []}, {"id" => "build", "produces" => [], "on_fail" => {"goto" => "plan", "max" => 3}}]
       run = run_hash(:definition_steps => definition, "current" => "build")

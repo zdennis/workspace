@@ -1393,7 +1393,8 @@ module Workspace
     # `step:` the goto; only that step is checked, though a loop re-runs every step from it to the failing one), the
     # failure's code or cause is one of its `except:`, or the step says `on_fail: stop`
     # (so a run is never sent into a step that cannot pass against the same facts). A failure whose code is one of
-    # {STOP_CODES} stops ahead of all of it, a group's `on_fail` included. A failure that repeats the step's earlier ones
+    # {STOP_CODES} stops ahead of all of it, a group's `on_fail` included. Next, an `on_fail` route for the failure's
+    # code ({.route_move}) decides ahead of the rest, until its `max` is spent. A failure that repeats the step's earlier ones
     # ({.repeated_attempts}) stops whatever move it would have been granted, and a stop says it repeats beside its `limit`.
     #
     # @param run [Hash{String=>Object}] a stored run at the failed step
@@ -1401,8 +1402,8 @@ module Workspace
     # @param step [String] the failed step: the cursor's unless given. A fan_out sibling's failure names its own step,
     #   since the cursor names only the sibling dispatched last. A sibling with no `on_fail` of its own, in a group whose
     #   `on_fail` is a goto, is decided by its group ({.group_failure_move}).
-    # @return [Hash{Symbol=>Object}] `{kind: :loop, edge:, to:, count:, wait:}`, a group move ({.group_failure_move})
-    #   or `{kind: :stop}`, with `repeated:` (what {.repeated_attempts} answers) when the failure repeats
+    # @return [Hash{Symbol=>Object}] `{kind: :loop, edge:, to:, count:, wait:}`, a route move ({.route_move}), a group
+    #   move ({.group_failure_move}) or `{kind: :stop}`, with `repeated:` (what {.repeated_attempts} answers) when the failure repeats
     def self.after_failure(run, failure, step: run["current"])
       move = failure_move(run, failure, step)
       repeated = repeated_attempts(run, step)
@@ -1446,6 +1447,8 @@ module Workspace
     def self.failure_move(run, failure, step_id)
       return {kind: :stop} if STOP_CODES.include?(failure["code"])
       step = run["definition"]["steps"].find { |each| each["id"] == step_id }
+      routed = route_move(run, step, failure)
+      return routed if routed
       on_fail = step["on_fail"]
       if on_fail.nil? && grouped?(step) && WorkflowDefinition.group_on_fail(run["definition"], step["group"]).is_a?(Hash)
         return group_failure_move(run, step["group"], failure)
@@ -1456,6 +1459,38 @@ module Workspace
       goto_stop(run, on_fail, edge) || goto_loop(run, on_fail, edge)
     end
     private_class_method :failure_move
+
+    # The move the step's `on_fail` route for the failure's code calls for: `stop`, or a loop on the edge
+    # `STEP->TARGET#CODE` (TARGET the route's `goto`, or the step itself for `retry: step`), counted per run against the
+    # route's own `max`. The loop takes `backoff`, `context` and `log_tail` from the step's plain `on_fail` goto when it
+    # has one. A route loop stops when the run's attempts or the target's own cap are spent ({.goto_stop}).
+    # A `retry: check` route is never taken here: the evaluation re-runs the check inside the attempt, so a failure that
+    # reaches this point has spent it, and the code is treated as unrouted.
+    #
+    # @param run [Hash{String=>Object}] a stored run at the failed step
+    # @param step [Hash{String=>Object}] the failing step's definition
+    # @param failure [Hash{String=>Object}] its "cause" and "code"
+    # @return [Hash{Symbol=>Object}, nil] `{kind: :stop, route:}` or `{kind: :loop, edge:, to:, count:, wait:, max:,
+    #   context:, log_tail:, route:}` (`route` the code), a limit stop ({.goto_stop}) with `route:`; nil when no route
+    #   names the code, the route is `retry: check`, or its `max` is spent, so the plain `on_fail` decides
+    def self.route_move(run, step, failure)
+      code = failure["code"]
+      routes = step["on_fail_routes"]
+      route = (code.is_a?(String) && routes.is_a?(Hash)) ? routes[code] : nil
+      return {kind: :stop, route: code} if route == "stop"
+      looping = route.is_a?(Hash) && (route["goto"].is_a?(String) || route["retry"] == "step")
+      return nil unless looping
+      to = route["goto"] || step["id"]
+      edge = "#{step["id"]}->#{to}##{code}"
+      # A spent max falls to the plain branches; goto_stop would make it a stop.
+      return nil if run["loops"].fetch(edge, 0) >= route["max"]
+      limit = goto_stop(run, {"goto" => to, "max" => route["max"]}, edge)
+      return limit.merge(route: code) if limit
+      on_fail = step["on_fail"]
+      {kind: :loop, edge: edge, to: to, count: run["loops"].fetch(edge, 0) + 1, wait: WorkflowDefinition.backoff(on_fail),
+       max: route["max"], context: on_fail.is_a?(Hash) ? on_fail["context"] : nil, log_tail: WorkflowDefinition.log_tail(on_fail), route: code}
+    end
+    private_class_method :route_move
 
     # @param on_fail [Hash{String=>Object}] a step's or a group's `on_fail` goto
     # @param failure [Hash{String=>Object}] a failure's "cause" and "code"
@@ -1831,12 +1866,14 @@ module Workspace
     end
     private_class_method :ended_without_person?
 
-    # Whether the definition says a person decides this failure: the step's `on_fail: stop`, or an `except:` of its goto,
-    # or of its group's when it has none, that names the failure's code or cause.
+    # Whether the definition says a person decides this failure: the step's `on_fail: stop`, a `stop` route for the
+    # failure's code, or an `except:` of its goto, or of its group's when it has none, that names the failure's code or cause.
     def self.left_to_person?(run, id, failure)
       step = run["definition"]["steps"].find { |each| each["id"] == id }
       on_fail = step["on_fail"]
       return true if on_fail == "stop"
+      routes = step["on_fail_routes"]
+      return true if routes.is_a?(Hash) && failure.is_a?(Hash) && routes[failure["code"]] == "stop"
       on_fail = WorkflowDefinition.group_on_fail(run["definition"], step["group"]) if on_fail.nil? && grouped?(step)
       on_fail.is_a?(Hash) && goto_excepted?(on_fail, failure)
     end

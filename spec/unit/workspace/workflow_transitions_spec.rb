@@ -1171,6 +1171,103 @@ RSpec.describe Workspace::WorkflowTransitions do
     end
   end
 
+  describe ".after_failure with on_fail routes" do
+    let(:no_commit) { {"cause" => "check", "code" => "no_commit"} }
+
+    def routed_run(routes, on_fail: nil, loops: {}, attempts: 1, current: "verify")
+      steps = {"plan" => step("passed", {"n" => 1}), "implement" => step("passed", {"n" => 1}),
+               "verify" => step("failed", *Array.new(attempts) { |index| {"n" => index + 1} })}
+      run_with(steps: steps, current: current).merge("loops" => loops).tap do |run|
+        run["definition"]["max_attempts"] = 20
+        verify = run["definition"]["steps"].find { |each| each["id"] == current }
+        verify["on_fail_routes"] = routes if routes
+        verify["on_fail"] = on_fail if on_fail
+      end
+    end
+
+    it "loops back to a route's goto on its own edge, with its max and no backoff or context when there is no plain goto" do
+      run = routed_run({"no_commit" => {"goto" => "plan", "max" => 2}})
+
+      expect(described_class.after_failure(run, no_commit))
+        .to eq(kind: :loop, edge: "verify->plan#no_commit", to: "plan", count: 1, wait: nil, max: 2, context: nil, log_tail: nil, route: "no_commit")
+    end
+
+    it "runs the step itself again on retry: step" do
+      run = routed_run({"no_commit" => {"retry" => "step", "max" => 1}})
+
+      expect(described_class.after_failure(run, no_commit)).to include(kind: :loop, edge: "verify->verify#no_commit", to: "verify", count: 1, route: "no_commit")
+    end
+
+    it "stops on a stop route, even where the plain goto would loop" do
+      run = routed_run({"no_commit" => "stop"}, on_fail: {"goto" => "implement", "max" => 5})
+
+      expect(described_class.after_failure(run, no_commit)).to eq(kind: :stop, route: "no_commit")
+    end
+
+    it "takes backoff, context and log_tail from the plain goto" do
+      on_fail = {"goto" => "implement", "max" => 5, "backoff" => 30, "context" => "continue", "log_tail" => 20}
+      run = routed_run({"no_commit" => {"retry" => "step", "max" => 1}}, on_fail: on_fail)
+
+      expect(described_class.after_failure(run, no_commit)).to include(to: "verify", wait: 30, context: "continue", log_tail: 20, max: 1)
+    end
+
+    it "falls back to the plain goto once the route's max is spent" do
+      run = routed_run({"no_commit" => {"retry" => "step", "max" => 1}}, on_fail: {"goto" => "implement", "max" => 5}, loops: {"verify->verify#no_commit" => 1})
+
+      expect(described_class.after_failure(run, no_commit)).to eq(kind: :loop, edge: "verify->implement", to: "implement", count: 1, wait: nil)
+    end
+
+    it "stops a route loop when the run's attempts or the target's own cap are spent" do
+      spent = routed_run({"no_commit" => {"goto" => "plan", "max" => 5}}, attempts: 3).tap { |run| run["definition"]["max_attempts"] = 3 }
+      capped = routed_run({"no_commit" => {"goto" => "plan", "max" => 5}}).tap { |run| run["definition"]["steps"].first["max_attempts"] = 1 }
+
+      expect(described_class.after_failure(spent, no_commit)).to eq(kind: :stop, route: "no_commit")
+      expect(described_class.after_failure(capped, no_commit)).to eq(kind: :stop, limit: :step, step: "plan", route: "no_commit")
+    end
+
+    it "lets STOP_CODES stop ahead of a route" do
+      changed = {"cause" => "guard", "code" => "protected_changed"}
+      run = routed_run({"protected_changed" => {"retry" => "step", "max" => 3}})
+
+      expect(described_class.after_failure(run, changed)).to eq(kind: :stop)
+    end
+
+    it "gives today's answer for a code no route names" do
+      routed = routed_run({"no_commit" => {"retry" => "step", "max" => 1}}, on_fail: {"goto" => "implement", "max" => 5})
+      plain = routed_run(nil, on_fail: {"goto" => "implement", "max" => 5})
+      failure = {"cause" => "check", "code" => "check_failed"}
+
+      expect(described_class.after_failure(routed, failure)).to eq(described_class.after_failure(plain, failure))
+    end
+
+    it "sends an unnamed code of a goto-less routes step through the implicit move, which stops on the first step" do
+      failure = {"cause" => "check", "code" => "check_failed"}
+      routes = {"no_commit" => {"retry" => "step", "max" => 1}}
+
+      expect(described_class.after_failure(routed_run(routes), failure)).to eq(kind: :loop, edge: "verify->implement", to: "implement", count: 1, wait: nil)
+      expect(described_class.after_failure(routed_run(routes, current: "plan"), failure)).to eq(kind: :stop)
+    end
+
+    it "treats a retry: check route as unrouted, whatever its run total, and leaves loops alone" do
+      on_fail = {"goto" => "implement", "max" => 5}
+      [{}, {"verify#no_commit" => 3}].each do |loops|
+        routed = routed_run({"no_commit" => {"retry" => "check", "max" => 2}}, on_fail: on_fail, loops: loops.dup)
+        plain = routed_run(nil, on_fail: on_fail, loops: loops.dup)
+
+        expect(described_class.after_failure(routed, no_commit)).to eq(described_class.after_failure(plain, no_commit))
+        expect(routed["loops"]).to eq(loops)
+      end
+    end
+
+    it "stops a route loop whose failure repeats" do
+      signed = ->(n) { {"n" => n, "outcome" => "failed", "failure_signature" => {"digest" => "same", "log" => "/logs/verify.#{n}.check.log"}} }
+      run = routed_run({"no_commit" => {"retry" => "step", "max" => 5}})
+      run["steps"]["verify"]["attempts"] = [signed.call(1), signed.call(2)]
+
+      expect(described_class.after_failure(run, no_commit)).to include(kind: :stop, repeated: an_instance_of(Array))
+    end
+  end
+
   describe "a failure that repeats" do
     let(:failure) { {"cause" => "check", "code" => "check_failed"} }
 
@@ -1612,6 +1709,14 @@ RSpec.describe Workspace::WorkflowTransitions do
         expect(described_class.gave_up?(with_on_fail(goto.merge("except" => ["reported"])))).to be(false)
         expect(described_class.gave_up?(with_on_fail(goto.merge("except" => ["no_note"])))).to be(true)
         expect(described_class.gave_up?(with_on_fail(goto))).to be(true)
+      end
+
+      it "is false for a code a stop route names, and true for a code another route or none names" do
+        routed = ->(routes) { stopped(failure("reported", code: "note_changed")).tap { |run| run["definition"]["steps"].find { |each| each["id"] == "plan" }["on_fail_routes"] = routes } }
+
+        expect(described_class.gave_up?(routed.call("note_changed" => "stop"))).to be(false)
+        expect(described_class.gave_up?(routed.call("other" => "stop"))).to be(true)
+        expect(described_class.gave_up?(routed.call("note_changed" => {"retry" => "step", "max" => 1}))).to be(true)
       end
 
       it "is false for a group with one sibling that says stop, or whose group's goto excepts its failure" do
