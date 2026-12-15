@@ -9,6 +9,9 @@ module Workspace
     # How long an entry may stay owed before it is cleared unsent.
     OWED_MAX_AGE = 86_400
 
+    # The kinds a settle sends once due ({WorkflowRunChange#settle_owed}); a `line` is typed again by its own wake.
+    SENT_KINDS = %w[alert].freeze
+
     # @param run_hash [Hash, #to_h] a stored run
     # @return [Array<Hash>] its entries; an older file with no `owed` has none
     def self.entries(run_hash)
@@ -50,6 +53,22 @@ module Workspace
     # @return [Array<Hash>] the entries older than {OWED_MAX_AGE}
     def self.expired(entries, now)
       entries.select { |entry| older_than?(entry["since"], now, OWED_MAX_AGE) }
+    end
+
+    # What a settle ({WorkflowRunChange#settle_owed}) acts on now, each entry with its outcome: `expired` past
+    # {OWED_MAX_AGE} (cleared unsent), `dropped` for a `line` entry of a run that has ended (nothing types it now),
+    # `sent` for a due entry ({.due}) of {SENT_KINDS}. A going run's `line` entry is left to its own wake.
+    #
+    # @param entries [Array<Hash>]
+    # @param ended [Boolean] whether the run has ended
+    # @param now [Time]
+    # @return [Array<Array(Hash, String)>]
+    def self.settling(entries, ended:, now:)
+      expired = expired(entries, now)
+      rest = entries - expired
+      dropped = ended ? rest.select { |entry| entry["kind"] == "line" } : []
+      due = due(rest.select { |entry| SENT_KINDS.include?(entry["kind"]) }, now)
+      expired.map { |entry| [entry, "expired"] } + dropped.map { |entry| [entry, "dropped"] } + due.map { |entry| [entry, "sent"] }
     end
 
     # @param run_hash [Hash, #to_h] a stored run

@@ -83,12 +83,14 @@ module Workspace
     # ({WorkflowTransitions.reminder_due}): its pane and files are read before the lock, the message is claimed on the
     # attempt under it, and the line typed after it ({WorkflowDispatch#type_reminder}). A pane that can't take the line
     # is noted as tried and asked again {WorkflowTransitions::REMIND_RETRY} later. The run's cursor stays where it was.
-    # Does nothing while another process is changing the run.
+    # Does nothing while another process is changing the run. First, an alert the run owes past the delivery window
+    # (`:owed`, {WorkflowTransitions.owed_due?}) is sent ({WorkflowRunChange#settle_owed}), whatever else wakes it.
     #
     # @param run_id [String]
     # @param actor [String] who makes the change, one of {WorkflowRunChange::ACTORS}
     # @return [WorkflowRun, nil] the run afterwards; nil when nothing was done
     def tick(run_id, actor:)
+      settled = settle_due_alert(run_id)
       acted_on = []
       result = nil
       # While a fan_out group is under way each sibling that wakes gets its own act in this tick, one change each and
@@ -100,8 +102,26 @@ module Workspace
         break unless steps.first && WorkflowRun.step_scoped?(run.to_h, steps.first) && acted_on.size < MAX_SIBLING_TICKS
         acted_on.concat(steps)
       end
-      result
+      result || settled
     end
+
+    # Settles what a run, going or ended, still owes past the delivery window, as the sweep's act; the tick sends a due
+    # alert the same way. See {WorkflowRunChange#settle_owed}.
+    #
+    # @param run_id [String]
+    # @param dry_run [Boolean] say what would be settled; change and send nothing
+    # @return [Array<Hash{String=>Object}>] "kind", "key" and "outcome" (`sent`, `expired` or `dropped`) per entry
+    def settle_owed_entries(run_id, dry_run: false) = @change.settle_owed(run_id, dry_run: dry_run)
+
+    # The tick's settle of an owed alert: the run as stored when one was sent, else nil. A settle that fails never
+    # keeps the tick from the run's own wake.
+    def settle_due_alert(run_id)
+      return nil unless WorkflowTransitions.owed_due?(@store.run(run_id).to_h, @clock.call)
+      @change.settle_owed(run_id).any? ? @store.run(run_id) : nil
+    rescue
+      nil
+    end
+    private :settle_due_alert
 
     # The most sibling acts one {#tick} makes after its first; more wake on the next tick.
     MAX_SIBLING_TICKS = 16

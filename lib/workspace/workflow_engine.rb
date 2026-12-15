@@ -284,6 +284,10 @@ module Workspace
     # @return [Symbol] :refusal_settled, :retyped, :not_delivered, :not_ready, :moved_on or :busy
     def settle_line(run_id, actor:, step:, attempt:, ready:) = @recovery.settle_line(run_id, actor: actor, step: step, attempt: attempt, ready: ready)
 
+    # Settles what a run, going or ended, still owes past the delivery window. See {WorkflowRunChange#settle_owed}.
+    # @return [Array<Hash{String=>Object}>] "kind", "key" and "outcome" (`sent`, `expired` or `dropped`) per entry
+    def settle_owed(run_id, dry_run: false) = @recovery.settle_owed_entries(run_id, dry_run: dry_run)
+
     # Starts an `on_fail` retry whose backoff is over. See {WorkflowRecovery#retry_backoff}.
     # @return [Symbol] :retried, :blocked, :held, :moved_on or :busy
     def retry_backoff(run_id, actor:, step:, attempt:) = @recovery.retry_backoff(run_id, actor: actor, step: step, attempt: attempt)

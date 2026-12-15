@@ -18,7 +18,7 @@ module RunChangeCrash
   # One armed crash point at a time; it fires once, on the nth call whose info the match accepts, then disarms.
   # Points: :before_kick, :after_mark (the kick won the typing mark, before its first key) and :after_kick (info: the typed text), :record_event (the event type), :recorded (the
   # event type and data, once written), :stored (the run, once a change has written it), :event_log (the
-  # `workflow_changed` data), :alerts_marks and :alerts_fire (the run), :inbox (the item's dedupe key), :review_round
+  # `workflow_changed` data), :alerts_marks and :alerts_send (the run, as an owed episode is sent), :inbox (the item's dedupe key), :review_round
   # (the round a change registered, before the simulator's stand-in delivers it).
   class Points
     attr_reader :fired
@@ -133,9 +133,11 @@ module RunChangeCrash
       @alerts.marks(run)
     end
 
-    def fire(before, run)
-      @points.check!(:alerts_fire, run)
-      @alerts.fire(before, run)
+    def episodes(before, run) = @alerts.episodes(before, run)
+
+    def send_episode(episode, run)
+      @points.check!(:alerts_send, Workspace::WorkflowRun.from_h(run))
+      @alerts.send_episode(episode, run)
     end
   end
 
@@ -566,33 +568,33 @@ RSpec.describe Workspace::WorkflowRunChange, "when the engine dies mid-change" d
     expect(alerts_sent).to eq([%w[finished code_review]])
   end
 
-  it "B2: an event log that raises on the run's last workflow_changed ends at the golden state, its history whole (0 passes)" do
+  it "B2: an event log that raises on the run's last workflow_changed ends at the golden state, its history whole, the finished alert sent once by the sweep (1 pass)" do
     points.arm(:event_log) { |data| data["state"] == "completed" }
     result = crash_and_recover
 
     expect(points.fired.first).to eq(:event_log)
-    expect(result[:passes]).to eq(0)
+    # The one pass is the sweep settling the archived run's owed `finished` alert: its `owed` key goes.
+    expect(result[:passes]).to eq(1)
     expect_baseline(result[:store], golden_state)
     expect(lost_lines(result[:store])).to eq([])
-    # The crash in `changed` comes before `@alerts&.fire` (lib/workspace/workflow_run_change.rb:166-167), so the
-    # `finished` alert goes with it, as at B3.
-    expect(alerts_sent).to eq([])
+    # The crash in `workflow_changed` comes before the send, but the alert was owed in the change's own write.
+    expect(alerts_sent).to eq([%w[finished code_review]])
+    expect(result[:store].run(run_id).owed).to eq([])
   end
 
   # The golden script has no gate or failure alert: plan's rejection retries and verify's failed check loops back to
   # implement, neither with a reason WorkflowAlerts#marks reads as `failed`. Its one alert is `finished`.
-  it "B3: alerts.fire raising on the run's completion ends at the golden state with the finished alert lost (0 passes)" do
-    points.arm(:alerts_fire) { |run| run.state == "completed" }
+  it "B3: a crash sending the run's finished alert ends at the golden state with the alert sent once by the sweep (1 pass)" do
+    points.arm(:alerts_send) { |run| run.state == "completed" }
     result = crash_and_recover
 
-    expect(points.fired.first).to eq(:alerts_fire)
-    expect(result[:passes]).to eq(0)
+    expect(points.fired.first).to eq(:alerts_send)
+    # The one pass is the sweep settling the archived run's owed `finished` alert: its `owed` key goes.
+    expect(result[:passes]).to eq(1)
     expect_baseline(result[:store], golden_state)
     expect(lost_lines(result[:store])).to eq([])
-    expect(alerts_sent).to eq([])
-    pending "an alert is only the new episodes between the marks one change took, and the marks are never stored " \
-      "(lib/workspace/workflow_alerts.rb:150-166), so the crash loses `finished` for good and recovery re-derives none"
     expect(alerts_sent).to eq([%w[finished code_review]])
+    expect(result[:store].run(run_id).owed).to eq([])
   end
 
   # Every decided round of the golden script is decided in the change that starts the next line (plan.2 after round

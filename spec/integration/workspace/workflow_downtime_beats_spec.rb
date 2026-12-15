@@ -7,7 +7,7 @@ RSpec.describe Workspace::WorkflowNudger, "with a real downtime object" do
       now = [Time.utc(2026, 10, 4, 12, 0, 0)]
       downtime = Workspace::WorkflowDowntime.new(heartbeat_path: File.join(dir, "heartbeat"), downtime_path: File.join(dir, "downtime.jsonl"),
         downtime_after: -> { 120 }, clock: -> { now.first })
-      store = instance_double(Workspace::WorkflowRunStore, going: [], unreadable: [])
+      store = instance_double(Workspace::WorkflowRunStore, going: [], unreadable: [], finished_since: [])
       nudger = described_class.new(store: store, panes: nil, executable: "x", log_path: ->(w) { w }, spawner: ->(*) {},
         downtime: downtime, clock: -> { now.first })
       reviews = instance_double(Workspace::WorkflowReviewSweep, orphan_rows: [])

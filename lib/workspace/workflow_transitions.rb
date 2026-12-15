@@ -1167,7 +1167,7 @@ module Workspace
     # A fan_out sibling's deferred failure move whose wait is over, in a group at rest ({.join_due}), wakes as :join:
     # the tick runs the group's join, which applies the move; the tick itself never starts it.
     #
-    # @return [Symbol, nil] :parked, :continue, :continue_expired, :backoff (a retry's wait is over), :join, :infra_retry (a running step's infra retry is due or its claim is stale, {.infra_retry}), :lock, :background, :remind (a finished held step is due its message, {.reminder_due}), :round, :unanswered, :review, :redeliver (an undelivered step line's retry is due, {.redelivery}), :retype (a line whose typing never began is owed again, {.retype}), :check, or nil
+    # @return [Symbol, nil] :parked, :continue, :continue_expired, :backoff (a retry's wait is over), :join, :infra_retry (a running step's infra retry is due or its claim is stale, {.infra_retry}), :lock, :background, :remind (a finished held step is due its message, {.reminder_due}), :round, :unanswered, :review, :redeliver (an undelivered step line's retry is due, {.redelivery}), :retype (a line whose typing never began is owed again, {.retype}), :check, :owed (an owed alert is due, {.owed_due?}), or nil
     def self.wakeable?(run, now, alive: nil, stops: [])
       return nil if run["paused"]
       return :parked if run["parked"]
@@ -1187,7 +1187,18 @@ module Workspace
       return :review if %i[due exhausted].include?(round_redelivery(run, now, alive: alive)&.fetch(:state))
       return :redeliver if redelivery(run, now)&.fetch(:state) == :due
       return :retype if retype(run, now)
-      :check if slot(run, "reason").nil? && lost_check?(run, now)
+      return :check if slot(run, "reason").nil? && lost_check?(run, now)
+      :owed if owed_due?(run, now)
+    end
+
+    # Whether the run owes a follow-up the tick sends ({WorkflowOwed::SENT_KINDS}) that is due ({WorkflowOwed.due}):
+    # its change's process died before it went out.
+    #
+    # @param run [Hash{String=>Object}] a stored run
+    # @param now [Time]
+    # @return [Boolean]
+    def self.owed_due?(run, now)
+      WorkflowOwed.due(WorkflowOwed.entries(run).select { |entry| WorkflowOwed::SENT_KINDS.include?(entry["kind"]) }, now).any?
     end
 
     # The {.wakeable?} causes a fan_out sibling that is not the cursor's step wakes for, read on its own step: a

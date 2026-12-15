@@ -7,10 +7,12 @@ module Workspace
   # `stalled`, `finished`). With `alerts.workflow` unset nothing runs.
   #
   # {WorkflowRunChange#call} calls {#marks} on the run inside its lock
-  # before and after a change, and {#fire} once the lock is given up. An event
-  # is the difference between the two marks, so it fires in the one process
-  # that made the change, once for that change, however often the run is read
-  # or swept afterwards. Nothing here needs the agent daemon.
+  # before a change and {#episodes} on the changed run, still inside it, and owes each
+  # episode in the run file; once the lock is given up it sends each with {#send_episode}.
+  # An event is the difference between the two marks, so it is owed once, by the change
+  # that started it, however often the run is read or swept afterwards; a crash before
+  # the send leaves the owed episode for the tick or the sweep ({WorkflowRunChange#settle_owed}),
+  # so an alert may come twice but is not lost. Nothing here needs the agent daemon.
   #
   # A stall whose attempt has an automatic restart under way (see {WorkflowTransitions.infra_retry}) is left out of
   # {#marks}, so `stalled` does not fire for it; once the restarts give up the stall shows and the alert fires once.
@@ -131,28 +133,58 @@ module Workspace
     end
 
     # Runs the notify command for each event the change from +before+ to the
-    # run's stored state started, when `alerts.workflow` names it.
+    # run's stored state started, when `alerts.workflow` names it: {#episodes}, then {#send_episode} for each. For a
+    # caller outside a change; {WorkflowRunChange} owes each episode in the change's write and sends it after the lock.
     #
     # @param before [Hash] {#marks} taken before the change
     # @param run [WorkflowRun, Hash{String=>Object}] the run as stored after it
     # @return [void]
     def fire(before, run)
+      episodes(before, run).each { |episode| send_episode(episode, run) }
+    end
+
+    # The episodes the change from +before+ to the run's stored state started, as plain Hashes a run file can keep:
+    # "event", "step" (the step it tells of, the cursor's when the event is the run's), "causes" (the new stall causes,
+    # empty for any other event), "undelivered" and "key", the dedupe key of its `workflow_alert` line
+    # (`run/step/stalled:CAUSE`, `run/step/REASON` or `run/step/EVENT`; a stall's causes joined with a comma). An error
+    # is reported and gives none.
+    #
+    # @param before [Hash] {#marks} taken before the change
+    # @param run [WorkflowRun, Hash{String=>Object}] the run as stored after it
+    # @return [Array<Hash{String=>Object}>]
+    def episodes(before, run)
       run = WorkflowRun.from_h(run)
-      after = marks(run)
-      episodes = new_episodes(before, after)
-      return if episodes.empty?
+      new_episodes(before, marks(run)).map do |episode|
+        step = episode.step || run.current
+        {"event" => episode.event, "step" => step, "causes" => episode.causes, "undelivered" => episode.undelivered?,
+         "key" => episode_key(episode, run, step)}
+      end
+    rescue => e
+      report "workspace workflow: could not send alerts for #{clean(run.to_h["id"])}: #{clean(e.message)}"
+      []
+    end
+
+    # Tells a person of one episode ({#episodes}): its `workflow_alert` lines, then the notify command when
+    # `alerts.workflow` names its event. What it says is read from +run+ as stored now. An error is reported, never raised.
+    #
+    # @param episode [Hash{String=>Object}] one of {#episodes}, as stored or read back from a run file
+    # @param run [WorkflowRun, Hash{String=>Object}] the run as stored
+    # @return [void]
+    def send_episode(episode, run)
+      run = WorkflowRun.from_h(run)
+      episode = Episode.new(event: episode["event"].to_s, step: episode["step"], causes: Array(episode["causes"]).map(&:to_s),
+        undelivered: episode["undelivered"] == true)
       begin
-        record_lines(episodes, run)
+        record_lines([episode], run)
       rescue => e
         report "workspace workflow: could not record the alert line for #{clean(run.id)}: #{clean(e.message)}"
       end
       alerts = @alert_config.for_workspace(run.workspace.to_s)
       command = alerts[:notify]
       return unless command
-      named = Array(alerts[:workflow])
-      wanted = episodes.select { |episode| named.include?(episode.event) && !agent_asked?(episode.event, run, episode.step || run.current) }
-      return if wanted.empty?
-      wanted.each { |episode| deliver(command, env(episode, run)) }
+      return unless Array(alerts[:workflow]).include?(episode.event)
+      return if agent_asked?(episode.event, run, episode.step || run.current)
+      deliver(command, env(episode, run))
     rescue => e
       report "workspace workflow: could not send alerts for #{clean(run.id)}: #{clean(e.message)}"
     end
@@ -207,13 +239,22 @@ module Workspace
         step = episode.step || run.current
         (episode.causes.empty? ? [nil] : episode.causes).each do |cause|
           reason = (event == "finished") ? nil : reason_code(episode, run, step)
-          key = [run.id, step, cause ? "stalled:#{cause}" : (reason || event)].join("/")
+          key = line_key(run, step, cause, reason, event)
           @event_log.record(type: EVENT_TYPE, project: run.workspace.to_s,
             data: {"kind" => event, "run" => run.id, "workspace" => run.workspace, "step" => step, "reason" => reason,
                    "attempt" => run.step(step)&.last_attempt&.to_h&.dig("n"), "max" => alert_max(run, step),
                    "since" => alert_since(episode, run, step, cause), "detected_at" => detected, "dedupe_key" => key})
         end
       end
+    end
+
+    # The dedupe key of a `workflow_alert` line: one stall cause, else the step's reason, else the event.
+    def line_key(run, step, cause, reason, event) = [run.id, step, cause ? "stalled:#{cause}" : (reason || event)].join("/")
+
+    # The key an owed episode is stored under: its line's dedupe key, a stall's causes joined with a comma.
+    def episode_key(episode, run, step)
+      reason = (episode.event == "finished") ? nil : reason_code(episode, run, step)
+      line_key(run, step, episode.causes.empty? ? nil : episode.causes.join(","), reason, episode.event)
     end
 
     def alert_max(run, step)

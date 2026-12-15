@@ -104,4 +104,26 @@ RSpec.describe Workspace::WorkflowOwed do
       expect(described_class.fresh?({}, now)).to be(false)
     end
   end
+
+  describe ".settling" do
+    def sorted(entries, ended:) = described_class.settling(entries, ended: ended, now: now).map { |found, outcome| [found["key"], outcome] }
+
+    it "sends a due alert, clears an expired entry of any kind, and leaves an alert inside the window or freshly claimed" do
+      entries = [entry(key: "due", ago: window + 1), entry(key: "young", ago: window - 1), entry(key: "held", ago: window + 1, claimed_ago: 10),
+        entry(key: "old", ago: max_age + 1), entry(kind: "line", key: "stale", ago: max_age + 1)]
+
+      expect(sorted(entries, ended: false)).to eq([%w[old expired], %w[stale expired], %w[due sent]])
+    end
+
+    it "leaves a going run's line to its own wake and drops an ended run's, due or not" do
+      lines = [entry(kind: "line", key: "a.1", ago: window + 1), entry(kind: "line", key: "b.1")]
+
+      expect(sorted(lines, ended: false)).to eq([])
+      expect(sorted(lines, ended: true)).to eq([%w[a.1 dropped], %w[b.1 dropped]])
+    end
+
+    it "settles nothing for an older file with no entries" do
+      expect(described_class.settling(described_class.entries({"id" => "wr_1"}), ended: true, now: now)).to eq([])
+    end
+  end
 end

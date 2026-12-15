@@ -213,7 +213,10 @@ module Workspace
     #   that can't be read when no run or workspace is named, and one row for each review window it closes:
     #   "workspace", "outcome" (`nothing`, `recorded`,
     #   `evaluated`, `interrupted`, `timed_out`, `respawned`, `redelivered`, `retried`, `settled` (a step line owed and never
-    #   typed: typed again, reason `owed_line`, or its lost refusal settled, reason `owed_refusal`), `stopped` (a review round stopped
+    #   typed: typed again, reason `owed_line`, or its lost refusal settled, reason `owed_refusal`; one row per owed
+    #   entry of a going or ended run settled: an alert sent, reason `owed_alert`, an entry past
+    #   {WorkflowOwed::OWED_MAX_AGE} cleared unsent, reason `owed_expired`, an ended run's line cleared, reason
+    #   `owed_dropped`), `stopped` (a review round stopped
     #   for a person), `closed` (an orphan review window), `inbox_resolved` (an ended run's inbox item, resolved by the one-time
     #   backfill), `failed`, `dry_run`), "reason" (for a retry also `backoff`, `pane_busy`,
     #   `not_delivered`, `waiting_lock`), "message", "run_id",
@@ -238,6 +241,7 @@ module Workspace
               stops: downtime_stops, budget_only: budget_only, scheduled: scheduled, infra_retry_max: budget_only ? 0 : @infra_retry_max.call.to_i,
               permission_wait_limit: budget_only ? nil : @permission_wait_limit.call}
       rows = runs.flat_map { |each| [sweep_run(each, pass)].flatten(1).compact }
+      rows += owed_rows(runs, run, workspace, pass) unless budget_only
       rows += unreadable_rows unless run || workspace || budget_only
       # Every session of the default tmux server unless a workspace or a run narrows the pass.
       rows += @reviews.orphan_rows(run, workspace || (run && runs.first&.workspace), pass) unless budget_only
@@ -356,6 +360,39 @@ module Workspace
        "message" => "#{verb} inbox item #{record["id"]} (#{record["type"]}): run #{links["run_id"]} has ended",
        "run_id" => links["run_id"], "step" => nil, "attempt" => nil, "cause" => nil, "action" => nil,
        "item_id" => record["id"], "item_type" => record["type"], "scope" => label}
+    end
+
+    # The rows of the owed entries the pass settles ({WorkflowEngine#settle_owed}): those of the runs looked at, and of
+    # runs that ended within {WorkflowOwed::OWED_MAX_AGE} (the archive's newest, read only when no run is named), so an
+    # alert a crash left on an ended run is still sent. Only a run with something to settle now ({WorkflowOwed.settling})
+    # is asked. A run +allow+ refuses is left alone; it has its own row.
+    def owed_rows(runs, run, workspace, pass)
+      ended = run ? [] : @store.finished_since(@clock.call - WorkflowOwed::OWED_MAX_AGE)
+      ended = ended.select { |each| each.workspace == workspace } if workspace
+      now = @clock.call
+      due = (runs + ended).select { |each| each.owed.any? }.uniq(&:id).select do |each|
+        WorkflowOwed.settling(each.owed, ended: WorkflowRunStore::TERMINAL_STATES.include?(each.state), now: now).any?
+      end
+      due.flat_map do |each|
+        next [] if pass[:allow]&.call(each)
+        @engine.settle_owed(each.id, dry_run: pass[:dry_run]).map { |settled| owed_row(each, settled, pass[:dry_run]) }
+      rescue Workspace::Error => e
+        [WorkflowSweepRows.row(each, "failed", reason: e.code || "error", message: "could not settle what the run owes: #{e.message.lines.first.to_s.strip}")]
+      end
+    end
+
+    OWED_REASONS = {"sent" => "owed_alert", "expired" => "owed_expired", "dropped" => "owed_dropped"}.freeze
+    private_constant :OWED_REASONS
+
+    def owed_row(run, settled, dry_run)
+      what = "#{settled["kind"]} #{settled["key"]}"
+      message = case settled["outcome"]
+      when "sent" then "the #{what} was owed and never sent; #{dry_run ? "would send" : "sent"} it"
+      when "expired" then "the #{what} was owed longer than #{WorkflowOwed::OWED_MAX_AGE / 3600} hours; #{dry_run ? "would clear" : "cleared"} it unsent"
+      else "the #{what} was owed, but the run has ended; #{dry_run ? "would clear" : "cleared"} it"
+      end
+      reason = OWED_REASONS.fetch(settled["outcome"])
+      WorkflowSweepRows.row(run, dry_run ? "dry_run" : "settled", reason: reason, cause: reason, message: message)
     end
 
     # The live readings' caches of runs that are no longer going; a pass naming one run lists no others, so it prunes none.

@@ -65,7 +65,9 @@ class RecordingRunChange
   # @param raises_after [Hash{Integer=>Exception}] the error the Nth +call+ raises once its run is stored, as for a
   #   signal that comes just after a change commits
   # A block that raises leaves the stored run as it was, as the real store writes only when the block returns.
-  def initialize(runs, finished: [], busy: [], raises: {}, raises_after: {})
+  # @param settled [Hash{String=>Array<Hash>}] the rows {#settle_owed} answers for each run id
+  def initialize(runs, finished: [], busy: [], raises: {}, raises_after: {}, settled: {})
+    @settled = settled
     @runs = runs
     @finished = finished
     @busy = busy
@@ -107,6 +109,15 @@ class RecordingRunChange
 
   def event(run, type, data = {})
     @events << [Workspace::WorkflowRun.from_h(run).id, type, data]
+  end
+
+  # Records the settle and answers the rows scripted for the run in +settled+ (none by default); a run whose rows are
+  # given loses its `owed` key, as the real settle clears what it settles.
+  def settle_owed(run_id, dry_run: false)
+    @calls << [:settle_owed, run_id, {dry_run: dry_run}]
+    rows = @settled.fetch(run_id, [])
+    @runs[run_id]&.delete("owed") unless dry_run || rows.empty?
+    rows
   end
 end
 

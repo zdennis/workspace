@@ -6,8 +6,8 @@ RSpec.describe Workspace::WorkflowSweep, "last pass and log trim" do
   let(:log_path) { File.join(dir, "sweep.log") }
   let(:last_path) { File.join(dir, ".workflows", "sweep-last.json") }
   let(:now) { Time.utc(2026, 1, 2, 3, 4, 5) }
-  let(:run) { instance_double(Workspace::WorkflowRun, workspace: "app") }
-  let(:store) { instance_double(Workspace::WorkflowRunStore, going: [run], unreadable: []) }
+  let(:run) { instance_double(Workspace::WorkflowRun, workspace: "app", owed: []) }
+  let(:store) { instance_double(Workspace::WorkflowRunStore, going: [run], unreadable: [], finished_since: []) }
   let(:reviews) { instance_double(Workspace::WorkflowReviewSweep, orphan_rows: []) }
   let(:row) { {"outcome" => "nothing"} }
   let(:paths) { {log_path: log_path, last_path: last_path} }
