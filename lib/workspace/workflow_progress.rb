@@ -345,17 +345,14 @@ module Workspace
     end
 
     # A step with `protect:` stores the content hashes of its protected files as `run["protected"][step]`, replacing
-    # its earlier entry whole, and writes `protected_recorded` with each path's sha256 and kind; files that could not
-    # be protected ({WorkflowProtected#entry}'s "unprotected") are named in the event's `unprotected` and not stored.
+    # its earlier entry (whose committed paths {WorkflowProtected#entry} carries into the new one), and writes
+    # `protected_recorded` with each path's sha256 and kind; files that could not be protected
+    # ({WorkflowProtected#entry}'s "unprotected") are named in the event's `unprotected` and not stored.
     def record_protected(run)
       return unless @protected && step_def(run)["protect"]
-      step = run["current"]
-      found = @protected.entry(run, step_def(run), step_state(run)["attempts"])
-      unprotected = found.delete("unprotected")
-      run["protected"] = {} unless run["protected"].is_a?(Hash)
-      run["protected"][step] = found
-      files = found.flat_map { |key, hashes| hashes.map { |path, sha| {"path" => path, "sha256" => sha, "kind" => (key == "files") ? "artifact" : "committed"} } }
-      event(run, "protected_recorded", {"step" => step, "attempt" => step_state(run)["attempts"].last["n"], "files" => files}.merge(unprotected ? {"unprotected" => unprotected} : {}))
+      attempts = step_state(run)["attempts"]
+      found = @protected.entry(run, step_def(run), attempts)
+      event(run, "protected_recorded", WorkflowProtected.record(run, run["current"], found, attempt: attempts.last["n"]))
     end
 
     # The author's turn passed every check; the attempt ends now, so its usage counts and its step timeout stops.

@@ -73,6 +73,18 @@ RSpec.describe Workspace::WorkflowFanOutSpec do
     end
   end
 
+  it "refuses protect committed: on a sibling of either checkout, since siblings' commits share one range" do
+    extra = "        guard: config\n        require:\n          - commits: 1\n        protect:\n          committed: [tests]\n"
+    [nil, "shared-edit"].each do |checkout|
+      found = problems(group_text([["lint", extra], ["test"]], checkout: checkout))
+      expect(found).to include(a_string_matching(/\Astep lint \(in fan_out group checks\): protect committed: can't be used on a fan_out sibling/))
+    end
+  end
+
+  it "accepts protect of a sibling's own produces files" do
+    expect(problems(group_text([["lint", "        protect: [lint.md]\n"], ["test"]]))).to eq([])
+  end
+
   it "still refuses uses: on a sibling" do
     expect(problems(group_text([["lint", "        uses: [edit]\n"]]))).to include(a_string_matching(/fan_out sibling can't take uses: yet/))
   end

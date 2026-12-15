@@ -1564,6 +1564,28 @@ RSpec.describe Workspace::WorkflowEvaluation do
         "protected" => [{"path" => "spec/a_spec.rb", "step" => "tests_first", "kind" => "committed"}])
     end
 
+    it "fails a step that edited a protected file and reported fail with protected_changed, not its own word" do
+      write(artifacts, "acceptance.md", "edited\n")
+      run = protected_run("goals" => {"files" => {"acceptance.md" => sha("approved\n")}, "committed" => {}})
+      run["steps"]["plan"]["attempts"].last["reported"] = {"status" => "fail", "summary" => "no", "code" => "flaky"}
+
+      evaluation(protected: protected).evaluate(run, ctx: ctx)
+
+      expect(progress.calls).to eq([[:fail_step, "plan", {"cause" => "guard", "guard" => "protected_changed", "paths" => ["acceptance.md"],
+                                                          "protected" => [{"path" => "acceptance.md", "step" => "goals", "kind" => "artifact"}],
+                                                          "code" => "protected_changed", "code_source" => "engine"}]])
+    end
+
+    it "fails a step that reported fail with its own word when the protected files are as they were" do
+      write(artifacts, "acceptance.md", "approved\n")
+      run = protected_run("goals" => {"files" => {"acceptance.md" => sha("approved\n")}, "committed" => {}})
+      run["steps"]["plan"]["attempts"].last["reported"] = {"status" => "fail", "summary" => "no", "code" => "flaky"}
+
+      evaluation(protected: protected).evaluate(run, ctx: ctx)
+
+      expect(progress.calls).to eq([[:fail_step, "plan", {"cause" => "reported", "summary" => "no", "code" => "flaky", "code_source" => "agent"}]])
+    end
+
     it "counts a deleted protected file as changed" do
       produce
 

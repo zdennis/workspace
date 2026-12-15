@@ -15,7 +15,8 @@ module Workspace
     end
 
     # Reports each `checkout: shared` group whose siblings could collide: one with a `guard: config` sibling, and each
-    # `produces` file two siblings name. A `shared-edit` group is the author's promise and is never refused. The result does not depend on the order of the siblings.
+    # `produces` file two siblings name. A `shared-edit` group is the author's promise and is never refused for those.
+    # In any group a sibling's `protect: committed:` is refused: its pass's commit range would hold its siblings' commits. The result does not depend on the order of the siblings.
     #
     # @param steps [Array<Hash>] the built, flattened steps
     # @param groups [Hash{String=>Hash}] group id to its "checkout" and sibling ids
@@ -23,8 +24,12 @@ module Workspace
     def check(steps, groups)
       by_id = steps.to_h { |step| [step["id"], step] }
       groups.each do |group_id, group|
-        next unless group["checkout"] == "shared"
         siblings = group["steps"].filter_map { |id| by_id[id] }
+        siblings.each do |step|
+          next if step.dig("protect", "committed").to_a.empty?
+          problem "step #{step["id"]} (in fan_out group #{group_id}): protect committed: can't be used on a fan_out sibling, whose commit range would hold its siblings' commits too; protect the files from a step outside the group"
+        end
+        next unless group["checkout"] == "shared"
         siblings.each do |step|
           next unless step["guard"] == "config"
           problem "step #{step["id"]} (in fan_out group #{group_id}): guard: config lets it edit the checkout, which siblings of a checkout: shared group share; use guard: unchanged, or set checkout: shared-edit on #{group_id}"

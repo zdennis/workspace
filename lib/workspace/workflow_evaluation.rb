@@ -1,7 +1,8 @@
 require "time"
 
 module Workspace
-  # Decides a step whose agent's turn ended ({#turn_ended}, {#evaluate}): an agent's `fail` report, the step's
+  # Decides a step whose agent's turn ended ({#turn_ended}, {#evaluate}): an agent's `fail` report (a changed
+  # protected file taking it over), the step's
   # `guard:` (and the repository config warning), its `produces` files, the files other steps protect, then its
   # `require:` proofs and `status:` check, a proof or check that needs time run with the run's lock given up ({#finish_check}). Also records what
   # the agent says about its attempt ({#report}). A passed or failed step goes on through {WorkflowProgress}.
@@ -465,7 +466,10 @@ module Workspace
       attempt.delete("proofs")
       reported = attempt["reported"]
       if reported && reported["status"] == "fail"
-        fail_step(run, {"cause" => "reported", "summary" => reported["summary"]}.merge(code_for("reported", reported["code"])), ctx)
+        # A changed protected file takes over the step's own failure: else its on_fail would send the run on, blaming
+        # the next step for the change or looping back to the owner, which would take the change as its own.
+        found = guard && protected_check(run)
+        fail_step(run, found || {"cause" => "reported", "summary" => reported["summary"]}.merge(code_for("reported", reported["code"])), ctx)
         return
       end
       return if status_hold(run, step, state, attempt, turn_started, status_report)

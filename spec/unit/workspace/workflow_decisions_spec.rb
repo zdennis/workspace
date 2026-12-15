@@ -65,6 +65,25 @@ RSpec.describe Workspace::WorkflowDecisions do
       expect(progress.calls).to eq([[:advance, "plan"]])
     end
 
+    it "hashes a gated step's protected files again, so an edit the person made at the gate is what later steps are held to" do
+      Dir.mktmpdir("decisions-approve-protected") do |artifacts|
+        File.write(File.join(artifacts, "plan.md"), "edited at the gate\n")
+        run = run_hash(state: "passed", gate: waiting_gate, extra: {"artifacts_dir" => artifacts, "protected" => {"plan" => {"files" => {"plan.md" => "0" * 64}, "committed" => {}}}})
+        run["definition"]["steps"][0]["protect"] = {"files" => ["plan.md"], "committed" => []}
+        stored(run)
+        protector = Workspace::WorkflowProtected.new(guard: guard, commands_config: nil)
+
+        approved = described_class.new(interrupter: interrupter, change: change, store: store, progress: progress, dispatch: dispatch, evaluation: evaluation,
+          attempt_record: attempt_record, gate_note: gate_note, panes: panes, guard: guard, protected: protector, clock: -> { now }).approve("wr_1", actor: "person")
+
+        sha = Digest::SHA256.hexdigest("edited at the gate\n")
+        expect(approved.to_h["protected"]).to eq("plan" => {"files" => {"plan.md" => sha}, "committed" => {}})
+        expect(change.events).to eq([["wr_1", "gate_approved", {"step" => "plan"}],
+          ["wr_1", "protected_recorded", {"step" => "plan", "attempt" => 1, "files" => [{"path" => "plan.md", "sha256" => sha, "kind" => "artifact"}]}]])
+        expect(progress.calls).to eq([[:advance, "plan"]])
+      end
+    end
+
     it "hands the actor it was given to the change" do
       stored(run_hash(state: "passed", gate: waiting_gate))
 

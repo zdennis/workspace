@@ -28,6 +28,23 @@ module Workspace
       @max_hash_bytes = max_hash_bytes
     end
 
+    # Stores +found+ (an {#entry}) as `run["protected"][step]`, its "unprotected" rows left out, and answers the data of
+    # the `protected_recorded` event: each stored path's sha256 and kind, and "unprotected" when there were any.
+    #
+    # @param run [Hash{String=>Object}] the run being changed; its `"protected"` is set in place
+    # @param step [String] the owner step
+    # @param found [Hash{String=>Object}] what {#entry} answered
+    # @param attempt [Integer] the owner's attempt the hashes were taken at
+    # @return [Hash{String=>Object}] "step", "attempt", "files" and maybe "unprotected"
+    def self.record(run, step, found, attempt:)
+      unprotected = found["unprotected"]
+      stored = found.except("unprotected")
+      run["protected"] = {} unless run["protected"].is_a?(Hash)
+      run["protected"][step] = stored
+      files = stored.flat_map { |key, hashes| hashes.map { |path, sha| {"path" => path, "sha256" => sha, "kind" => (key == "files") ? "artifact" : "committed"} } }
+      {"step" => step, "attempt" => attempt, "files" => files}.merge(unprotected ? {"unprotected" => unprotected} : {})
+    end
+
     # The hashes to store for a step that passes, from its parsed `protect` (`{"files" => [...], "committed" => [...]}`).
     #
     # The committed range runs from the `head.before` of the first attempt of this pass to the passing attempt's
@@ -36,6 +53,10 @@ module Workspace
     # and a loop back that passes the step again counts only what the new pass committed. When that first attempt's
     # `head.before` is nil (an unborn branch, or git could not answer), the first later attempt's that is set is used
     # and the entry says `range_partial`; when none is set, nothing committed is protected (`range_unread`).
+    #
+    # The committed paths of the step's earlier entry in `run["protected"]` stay protected too, hashed again now, so a
+    # pass that commits only some of them (a gate rejection or loop back that tweaks one test) does not drop the rest;
+    # one that is gone from the checkout drops out. The `files` hashes are taken afresh.
     #
     # @param run [WorkflowRun, Hash{String=>Object}]
     # @param step_def [Hash{String=>Object}] the step's parsed definition
@@ -53,7 +74,8 @@ module Workspace
       globs = committed_globs(run, Array(protect["committed"]), unprotected)
       paths = globs.empty? ? [] : committed(run, attempts, unprotected)
       matched = paths.select { |path| globs.any? { |glob| File.fnmatch(glob.b, path, File::FNM_PATHNAME | File::FNM_EXTGLOB) } }
-      result = {"files" => files, "committed" => hashes(utf8(matched, unprotected), run.worktree, "committed", unprotected)}
+      named = (utf8(matched, unprotected) | earlier_committed(run, step_def)).sort
+      result = {"files" => files, "committed" => hashes(named, run.worktree, "committed", unprotected)}
       result["unprotected"] = unprotected unless unprotected.empty?
       result
     end
@@ -132,6 +154,16 @@ module Workspace
       paths = (from && to) ? @guard.committed_paths(run.worktree, from: from, to: to) : nil
       unprotected << {"kind" => "committed", "reason" => "range_unread"} unless paths
       paths || []
+    end
+
+    # The committed paths the step's earlier entry protects that are still in the checkout.
+    def earlier_committed(run, step_def)
+      earlier = run.to_h.dig("protected", step_def["id"])
+      return [] unless earlier.is_a?(Hash) && earlier["committed"].is_a?(Hash) && !run.worktree.to_s.empty?
+      earlier["committed"].keys.select do |path|
+        full = File.join(run.worktree, path)
+        File.exist?(full) || File.symlink?(full)
+      end
     end
 
     def pass_attempts(attempts)

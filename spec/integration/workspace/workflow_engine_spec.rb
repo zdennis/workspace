@@ -4972,6 +4972,45 @@ steps:
       expect(check_calls).to be_empty
     end
 
+    it "fails a later step that edited a protected file and reported fail with protected_changed, not its loop back to the owner" do
+      start(protecting("{goto: goals, max: 2}"), inputs: {})
+      write_artifact("acceptance.md", "approved\n")
+      engine.turn_ended("wr_1", actor: "agent", pane: "%5")
+      write_artifact("acceptance.md", "weakened\n")
+      engine.report("wr_1", actor: "agent", status: "fail", summary: "the criteria are wrong")
+
+      run = engine.turn_ended("wr_1", actor: "agent", pane: "%5")
+
+      expect(run).to include("state" => "waiting", "current" => "build", "loops" => {})
+      expect(run["reason"]["details"]).to include("guard" => "protected_changed", "paths" => ["acceptance.md"])
+    end
+
+    it "holds later steps to the protected file as the person approved it at the gate" do
+      start(definition(<<~YAML), inputs: {})
+        steps:
+          goals:
+            prompt: Write the acceptance criteria.
+            produces: [acceptance.md]
+            protect: [acceptance.md]
+            gate: approve
+          build:
+            prompt: Build it.
+            produces: [build.md]
+            status: bin/check
+      YAML
+      write_artifact("acceptance.md", "draft\n")
+      engine.turn_ended("wr_1", actor: "agent", pane: "%5")
+      write_artifact("acceptance.md", "tightened at the gate\n")
+      engine.approve("wr_1", actor: "person")
+      write_artifact("build.md", "built\n")
+
+      run = engine.turn_ended("wr_1", actor: "agent", pane: "%5")
+
+      expect(run["state"]).to eq("completed")
+      expect(run["protected"]["goals"]["files"]["acceptance.md"]).to eq(Digest::SHA256.hexdigest("tightened at the gate\n"))
+      expect(history_lines.count { |line| line["type"] == "protected_recorded" }).to eq(2)
+    end
+
     it "takes the edited file as it is with resume --accept-guard, and the step then passes overridden" do
       start(protecting("stop"), inputs: {})
       write_artifact("acceptance.md", "approved\n")

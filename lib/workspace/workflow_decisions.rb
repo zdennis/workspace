@@ -38,7 +38,7 @@ module Workspace
     # @param gate_note [Workspace::WorkflowGateNote] finds and hashes the note a gate names
     # @param panes [Workspace::WorkflowPanes] finds, binds and unbinds the run's pane
     # @param guard [Workspace::WorkflowGuard] takes the checkout as it is now as the run's base, for `resume --accept-guard`
-    # @param protected [Workspace::WorkflowProtected, nil] takes the protected files as they are now, for `resume --accept-guard` on a `protected_changed` stop; nil refuses that stop
+    # @param protected [Workspace::WorkflowProtected, nil] hashes a gated step's `protect:` files again at its approval, and takes the protected files as they are now, for `resume --accept-guard` on a `protected_changed` stop; nil does neither and refuses that stop
     # @param holder_alive [#call, nil] given a review round's delivery `holder` ("pid", "started"), whether that process
     #   still runs: a round whose mark lapsed is delivered again by a resume only once its holder is gone; nil takes
     #   every holder as alive
@@ -68,8 +68,9 @@ module Workspace
 
     # Passes a gate: the run goes on to the step after the gated one. When the gated step's first file names a
     # note (`note: <file>`), the note's sha256 is recorded with the approval and named in the next step's
-    # instructions. Every check runs under the run's lock, in this order: the gate is waiting (at +step+ and
-    # +attempt+ when given), +guard+, then the note. A refusal leaves the run file as it was. A +step+ that is a
+    # instructions. A gated step with `protect:` has its protected files hashed again, as the person approves them.
+    # Every check runs under the run's lock, in this order: the gate is waiting (at +step+ and +attempt+ when given),
+    # +guard+, then the note. A refusal leaves the run file as it was. A +step+ that is a
     # fan_out sibling under way is approved whichever sibling the cursor is on: its gate is the one checked, and the
     # group's join decides what comes next.
     #
@@ -92,6 +93,7 @@ module Workspace
         event(stored, "gate_approved", with_note({"step" => stored["current"]}, note).merge(file ? {"sha256" => file["sha256"]} : {}))
         WorkflowRun.add_context(stored, stored["current"], "The #{stored["current"]} step was approved with this note: #{note}") if note
         WorkflowRun.add_context(stored, stored["current"], "The approved note is #{file["path"]}, sha256 #{file["sha256"]}.") if file
+        record_protected(stored)
         @progress.advance(stored, ctx: ctx)
       end
     end
@@ -846,6 +848,16 @@ module Workspace
         adopt(stored, @evaluation.evaluate_accepted(stored, ctx: ctx))
       end
       WorkflowRun.from_h(stored)
+    end
+
+    # Hashes the gated step's protected files again at its approval, and records `protected_recorded`: the person may
+    # have edited them at the gate, and what they approved is what later steps are held to.
+    def record_protected(stored)
+      step_def = stored["definition"]["steps"].find { |each| each["id"] == stored["current"] }
+      return unless @protected && step_def&.dig("protect")
+      attempts = step_state(stored)["attempts"]
+      found = @protected.entry(stored, step_def, attempts)
+      event(stored, "protected_recorded", WorkflowProtected.record(stored, stored["current"], found, attempt: attempts.last["n"]))
     end
 
     # Takes every protected file as it is now ({WorkflowProtected#accept}) and records `protected_accepted`.

@@ -156,6 +156,43 @@ RSpec.describe Workspace::WorkflowProtected do
       expect(entry["unprotected"]).to eq([{"kind" => "committed", "reason" => "range_unread"}])
     end
 
+    context "when the step passes again after a gate rejection" do
+      let(:step) { {"id" => "tests_first", "protect" => {"files" => [], "committed" => ["tests"]}} }
+      let(:attempts) { [attempt(1, before: a, after: b), attempt(2, before: b, after: c)] }
+
+      def earlier = run("protected" => {"tests_first" => {"files" => {}, "committed" => {"spec/a_spec.rb" => sha("a\n"), "spec/b_spec.rb" => sha("b\n")}}})
+
+      it "keeps protecting the earlier pass's committed files when this pass commits only some of them, hashed now" do
+        write(@checkout, "spec/a_spec.rb", "a tweaked\n")
+        write(@checkout, "spec/b_spec.rb", "b\n")
+        guard.paths = ["spec/a_spec.rb"]
+
+        entry = protected.entry(earlier, step, attempts)
+
+        expect(guard.ranges).to eq([[@checkout, b, c]])
+        expect(entry).to eq("files" => {}, "committed" => {"spec/a_spec.rb" => sha("a tweaked\n"), "spec/b_spec.rb" => sha("b\n")})
+      end
+
+      it "keeps them all when this pass commits nothing" do
+        write(@checkout, "spec/a_spec.rb", "a\n")
+        write(@checkout, "spec/b_spec.rb", "b\n")
+
+        entry = protected.entry(earlier, step, [attempt(1, before: a, after: b), attempt(2, before: b, after: b)])
+
+        expect(guard.ranges).to be_empty
+        expect(entry["committed"]).to eq("spec/a_spec.rb" => sha("a\n"), "spec/b_spec.rb" => sha("b\n"))
+      end
+
+      it "drops an earlier file that is gone from the checkout, without calling it unreadable" do
+        write(@checkout, "spec/a_spec.rb", "a\n")
+        guard.paths = []
+
+        entry = protected.entry(earlier, step, attempts)
+
+        expect(entry).to eq("files" => {}, "committed" => {"spec/a_spec.rb" => sha("a\n")})
+      end
+    end
+
     it "is empty, asking git nothing, for a step with no protect" do
       expect(protected.entry(run, {"id" => "plain"}, [attempt(1, before: a, after: b)])).to eq("files" => {}, "committed" => {})
       expect(guard.ranges).to be_empty

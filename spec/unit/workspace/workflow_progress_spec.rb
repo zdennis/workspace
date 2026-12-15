@@ -206,7 +206,7 @@ RSpec.describe Workspace::WorkflowProgress do
       expect(run.protected.keys).to eq(["plan"])
     end
 
-    it "records at the gate wait, so an approval of the gate adds nothing" do
+    it "records at the gate wait" do
       run = progress.pass_step(run_hash(definition_steps: steps("protect" => protect, "gate" => "approve")), ctx: ctx)
 
       expect(run.protected.keys).to eq(["plan"])
