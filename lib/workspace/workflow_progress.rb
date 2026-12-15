@@ -675,6 +675,9 @@ module Workspace
       event(run, "run_completed")
     end
 
+    # How the text of a `before:` check's loop back to its own step starts ({#loop_context}).
+    BEFORE_RETRY_LEAD = "This step's before check failed and it runs again"
+
     # The run-level {WorkflowRun::PER_STEP_KEYS} slots an ended run drops: every one but its reason (set to nil
     # below), its reason history, and the pending context (kept, as an ended run always has).
     # The run-level `sweep` marks stay too, as an ended run has always kept them; a step's own are dropped with its other slots.
@@ -742,7 +745,7 @@ module Workspace
       event(run, "step_looped", {"from" => step["id"], "to" => next_move[:to], "count" => next_move[:count]}
         .merge(wait ? {"backoff" => wait} : {}, next_move[:route] ? {"route" => next_move[:route]} : {}))
       return wait_to_retry(run, step, looping, text, wait, attempt) if wait
-      WorkflowRun.add_context(run, next_move[:to], text)
+      add_loop_context(run, next_move[:to], text)
       run["current"] = next_move[:to]
       dispatch_in(run, ctx, "loop", {context: looping.is_a?(Hash) ? looping["context"] : nil, retry_of: {"text" => text}})
     end
@@ -776,6 +779,13 @@ module Workspace
       next_move = WorkflowTransitions.before_failure_move(run, failure, step: step["id"])
       return take_loop(run, ctx, step, failure, next_move, nil) if next_move[:kind] == :loop
       stop_failed(run, step, failure, next_move, {"step" => step["id"], "loops" => run["loops"], "attempts" => WorkflowTransitions.attempts_made(run)})
+    end
+
+    # Hands a loop's text to its target. A `before:` check that sends its own step round again started no attempt to
+    # take the text, so the text of its earlier time round is replaced, not piled up.
+    def add_loop_context(run, to, text)
+      WorkflowRun.slots(run, to)["pending_context"]&.reject! { |line| line.is_a?(String) && line.start_with?(BEFORE_RETRY_LEAD) } if text.start_with?(BEFORE_RETRY_LEAD)
+      WorkflowRun.add_context(run, to, text)
     end
 
     # The goto a loop move runs under: for a route's move ({WorkflowTransitions.after_failure}) its own target, max,
@@ -817,7 +827,7 @@ module Workspace
       return hold_in(run, waiting, problem, bound_pane(run)) if problem
       to = waiting["to"]
       from = run["current"]
-      WorkflowRun.add_context(run, to, waiting["text"]) if waiting["text"].is_a?(String)
+      add_loop_context(run, to, waiting["text"]) if waiting["text"].is_a?(String)
       event(run, "step_retry_started", "from" => from, "to" => to)
       run["current"] = to
       WorkflowRun.slots(run, from)["reason"] = nil
@@ -1145,7 +1155,7 @@ module Workspace
     def loop_context(run, step, on_fail, failure, count, to: nil)
       itself = to == step["id"] && (on_fail.nil? || on_fail.key?("route"))
       lead = if failure["cause"] == "before"
-        itself ? "This step's before check failed and it runs again" : "The #{step["id"]} step's before check failed and sent the run back to this step"
+        itself ? BEFORE_RETRY_LEAD : "The #{step["id"]} step's before check failed and sent the run back to this step"
       else
         itself ? "This step's last attempt failed and it runs again" : "The #{step["id"]} step failed and sent the run back to this step"
       end
