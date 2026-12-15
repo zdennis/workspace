@@ -1861,7 +1861,7 @@ module Workspace
 
     # The `cause`s of a `failed_check` stop that {.gave_up?} takes as the task's own failure. Any cause not named here
     # (`guard`, `timeout`, `permission_wait`, one added later) is left for a person.
-    GAVE_UP_CAUSES = %w[check require reported].freeze
+    GAVE_UP_CAUSES = %w[check require reported before].freeze
 
     # The errors of a fan_out sibling's granted retry that did not run (`details.move`) that {.gave_up?} takes as no
     # retry left: the run or the step to run again has no attempt left, that step is a sibling that failed for good
@@ -1875,11 +1875,12 @@ module Workspace
     VERDICT_EXIT_CODES = (1..125)
 
     # Whether a run has no retry left after a failure of the task itself, so nothing is left to ask a person: it waits,
-    # neither paused nor parked, on `failed_check` for a check that ran and failed, a `require:` proof found unmet, or
-    # a failure the agent reported. A command (a `status:` check, or a `require:` `command` or `exec` proof) gave a
-    # verdict only when its exit code is 1 to 125 ({VERDICT_EXIT_CODES}); any other, or none, waits for a person, as
-    # does a proof that could not be decided (`unproven`), an open attempt or a waiting gate. In a fan_out group every
-    # sibling must have ended, each failed one with such a failure and no retry still owed ({GAVE_UP_MOVE_ERRORS}).
+    # neither paused nor parked, on `failed_check` for a check that ran and failed, a `require:` proof found unmet, a
+    # failure the agent reported, or a `before:` check that ran and failed. A command (a `status:` or `before:` check,
+    # or a `require:` `command` or `exec` proof) gave a verdict only when its exit code is 1 to 125
+    # ({VERDICT_EXIT_CODES}); any other, a timeout, or none, waits for a person, as does a proof that could not be
+    # decided (`unproven`), an open attempt or a waiting gate. In a fan_out group every sibling must have ended, each
+    # failed one with such a failure and no retry still owed ({GAVE_UP_MOVE_ERRORS}).
     # A failure the definition itself leaves to a person ({.left_to_person?}) is never one of these.
     #
     # @param run [WorkflowRun, Hash{String=>Object}] a stored run
@@ -1927,7 +1928,7 @@ module Workspace
       details = reason["details"]
       return false unless details.is_a?(Hash) && GAVE_UP_CAUSES.include?(details["cause"]) && !retry_owed?(details["move"])
       case details["cause"]
-      when "check" then verdict?(details["exit_code"]) && !details["timed_out"] && !details["error"]
+      when "check", "before" then verdict?(details["exit_code"]) && !details["timed_out"] && !details["error"]
       when "require" then !details["unproven"] && !details["operation_in_progress"] && (!%w[command exec].include?(details["require"]) || verdict?(details["exit_code"]))
       else true
       end
@@ -2087,6 +2088,8 @@ module Workspace
         end
       elsif failure["cause"] == "require"
         "a required proof failed (#{failure["require"]}): #{failure["detail"]}"
+      elsif failure["cause"] == "before"
+        "its #{before_check_text(failure)}"
       elsif failure["cause"] == "reported"
         "its agent reported failure#{": #{failure["summary"]}" if failure["summary"]}"
       elsif failure["timed_out"]
@@ -2095,6 +2098,22 @@ module Workspace
         "its check could not be run (#{failure["error"]})"
       else
         "its check exited #{failure["exit_code"].inspect} (log: #{failure["log"]})"
+      end
+    end
+
+    # A failed `before:` check in words, with no subject: "before check 1 (bin/ready) exited 4 (log: PATH)", or that it
+    # ran past its time limit or could not be run. Each value comes from the run file, as written.
+    #
+    # @param failure [Hash{String=>Object}] {.before_failure}'s answer, or a stored reason's details holding it
+    # @return [String]
+    def self.before_check_text(failure)
+      check = "before check #{failure["entry"]}#{" (#{failure["program"]})" if failure["program"]}"
+      if failure["timed_out"]
+        "#{check} ran past its time limit (log: #{failure["log"]})"
+      elsif failure["error"]
+        "#{check} could not be run (#{failure["error"]})"
+      else
+        "#{check} exited #{failure["exit_code"].inspect} (log: #{failure["log"]})"
       end
     end
   end

@@ -27,7 +27,8 @@ module Workspace
   # An agent that stopped for input (`waiting_agent_input`) is a `failed` event too, once for each question. When the
   # agent ran `workspace ask` itself in that turn (`details.agent_asked`), the ask already ran the notify command, so
   # only the line is written. A review that stopped the run ({WorkflowTransitions::REVIEW_STOPS}) is a `failed` event
-  # as well, once for each stop; a rejected round that is tried again is not.
+  # as well, once for each stop; a rejected round that is tried again is not. So is a step its `before:` check kept
+  # from starting, once for each stop, a resume that fails the check again included.
   #
   # The command gets the alert only as `WORKSPACE_ALERT_*` environment
   # variables. Their values come from the run file, so they are escaped for a
@@ -277,9 +278,13 @@ module Workspace
     # is told of each time it begins (a question, or a review's stop), nil for a step that is not stopped. A review's
     # codes are not in {FAILED_CODES}, since one stop can replace another in one change: a resumed `review_incomplete`
     # whose new round is refused at once as `review_tampered`, or whose run's time limit passes as the round starts.
+    # A `failed_check` by the step's `before:` check is told of each time too: a resume runs the check again in the
+    # same change, so one that fails again would otherwise leave the mark as it was.
     def stop_mark(run, id)
       reason = run.reason_for(id) || {}
       code = reason["code"]
+      details = reason["details"]
+      return [code, reason["since"]] if code == "failed_check" && details.is_a?(Hash) && details["cause"] == "before"
       return true if FAILED_CODES.include?(code)
       [code, reason["since"]] if code == AGENT_INPUT_CODE || review_stop?(code)
     end
@@ -386,6 +391,7 @@ module Workspace
     def stop_phrase(run, step)
       reason = run.reason_for(step) || {}
       return "was stopped by its review (#{reason["code"]})" if review_stop?(reason["code"])
+      return "was stopped by a before check" if reason["code"] == "failed_check" && reason["details"].is_a?(Hash) && reason["details"]["cause"] == "before"
       if reason["code"] == "failed_check" && reason.dig("details", "repeated") == true
         again = WorkflowTransitions.repeat_words(reason.dig("details", "repeated_attempts"))
         return "stopped on #{again}" if again

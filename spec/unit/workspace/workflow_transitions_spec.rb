@@ -1691,6 +1691,16 @@ RSpec.describe Workspace::WorkflowTransitions do
       end
     end
 
+    it "takes a before: check's stop, which started no attempt, as given up only on an exit code that is a verdict" do
+      before_stop = ->(**details) { {"code" => "failed_check", "details" => {"step" => "plan", "cause" => "before", "code" => "before_failed", "entry" => 1, "timed_out" => false}.merge(details.transform_keys(&:to_s))} }
+      stop = ->(reason) { run_with(steps: {"plan" => step("failed"), "build" => step("pending")}, reason: reason, state: "waiting").transform_keys(&:to_s) }
+
+      expect(described_class.gave_up?(stop.call(before_stop.call(exit_code: 1)))).to be(true)
+      expect(described_class.gave_up?(stop.call(before_stop.call(exit_code: 127)))).to be(false)
+      expect(described_class.gave_up?(stop.call(before_stop.call(exit_code: nil, timed_out: true)))).to be(false)
+      expect(described_class.gave_up?(stop.call(before_stop.call(exit_code: nil, error: "no checker is available")))).to be(false)
+    end
+
     it "is false when the check could not run or the proof could not be decided" do
       expect(described_class.gave_up?(stopped(failure("check", code: "check_error", exit_code: nil)))).to be(false)
       expect(described_class.gave_up?(stopped(failure("check", code: "check_failed", error: "no such file")))).to be(false)
@@ -1848,6 +1858,14 @@ RSpec.describe Workspace::WorkflowTransitions do
       expect(described_class.failure_text({"cause" => "permission_wait", "pane" => "%5", "waited" => 3700})).to eq("its pane %5 waited at a permission dialog nobody answered for 3700 seconds")
       expect(described_class.failure_text({"cause" => "permission_wait", "pane" => "%5", "screen" => true})).to eq("its pane %5 waited at a waiting screen nobody answered")
       expect(described_class.failure_text({"exit_code" => 2, "log" => "l"})).to eq("its check exited 2 (log: l)")
+    end
+
+    it "words a before: check's failure by its entry and program, never as the step's check" do
+      failed = {"cause" => "before", "code" => "before_failed", "entry" => 2, "program" => "bin/ready", "timed_out" => false, "log" => "l"}
+
+      expect(described_class.failure_text(failed.merge("exit_code" => 4))).to eq("its before check 2 (bin/ready) exited 4 (log: l)")
+      expect(described_class.failure_text(failed.merge("timed_out" => true))).to eq("its before check 2 (bin/ready) ran past its time limit (log: l)")
+      expect(described_class.failure_text(failed.merge("error" => "no checker is available"))).to eq("its before check 2 (bin/ready) could not be run (no checker is available)")
     end
 
     it "words a protected_changed failure with each file's owner step, with no base or head" do

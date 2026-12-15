@@ -24,6 +24,23 @@ RSpec.describe Workspace::WorkflowGraphNow do
     end
   end
 
+  describe "a stop by a before: check" do
+    it "says the step was not started and names the check, never the step's own check, and waits on a person" do
+      reason = {"code" => "failed_check", "since" => "2026-01-01T00:00:09Z",
+                "details" => {"step" => "build", "code" => "before_failed", "cause" => "before", "entry" => 1, "program" => "bin/ready", "exit_code" => 4}}
+      built = now(row: row(reason: reason, state: "waiting"), run: run(state: "waiting", step_state: "failed"))
+
+      expect(built["reason"]).to eq("code" => "failed_check", "text" => "The step was not started: its before check 1 (bin/ready) failed.")
+      expect(built).to include("waiting_on" => "person", "since" => "2026-01-01T00:00:09Z")
+    end
+
+    it "leaves out a program the details do not hold" do
+      reason = {"code" => "failed_check", "details" => {"cause" => "before", "entry" => 2}}
+
+      expect(now(row: row(reason: reason, state: "waiting"))["reason"]["text"]).to eq("The step was not started: its before check 2 failed.")
+    end
+  end
+
   describe "reason and waiting_on" do
     [
       [{reason: {"code" => "waiting_lock", "details" => {"resource" => "devenv", "position" => 2, "total" => 3}}, state: "waiting"}, "waiting_lock", "lock", /devenv.*2 of 3/],

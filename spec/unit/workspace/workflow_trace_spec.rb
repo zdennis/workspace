@@ -100,6 +100,24 @@ RSpec.describe Workspace::WorkflowTrace do
       expect(trace[:spans].count { |span| span[:kind] == "attempt" && span[:step] == "ship" }).to eq(1)
     end
 
+    it "shows a stop by a before: check as the step's move to failed, with no attempt and no tokens on it" do
+      stopped = {"id" => "wr_1", "steps" => {"build" => {"attempts" => [{"n" => 1, "outcome" => "passed", "usage" => usage}]}, "verify" => {"attempts" => []}}}
+      events = [
+        {"n" => 1, "ts" => "2026-10-01T10:00:00Z", "type" => "run_started"},
+        {"n" => 2, "ts" => "2026-10-01T10:00:01Z", "type" => "step_dispatching", "step" => "build", "attempt" => 1},
+        {"n" => 3, "ts" => "2026-10-01T10:00:30Z", "type" => "step_passed", "step" => "build", "attempt" => 1},
+        {"n" => 4, "ts" => "2026-10-01T10:00:31Z", "type" => "before_failed", "step" => "verify", "entry" => 1, "exit_code" => 4},
+        {"n" => 5, "ts" => "2026-10-01T10:05:00Z", "type" => "run_resumed", "step" => "verify", "state" => "failed"},
+        {"n" => 6, "ts" => "2026-10-01T10:05:01Z", "type" => "before_failed", "step" => "verify", "entry" => 1, "exit_code" => 5}
+      ]
+      trace = described_class.new.read(stopped, events, now: now)
+
+      expect(trace[:transitions][3]).to include(kind: "transition", type: "before_failed", from: nil, to: "failed", step: "verify", attempt: nil, exit_code: 4, tokens: nil)
+      expect(trace[:transitions][5]).to include(kind: "transition", from: "running", to: "failed", attempt: nil, exit_code: 5, tokens: nil)
+      expect(trace[:transitions][2]).to include(type: "step_passed", tokens: {total: 17, in: 10, out: 5, cache: 2})
+      expect(trace[:spans].count { |span| span[:kind] == "attempt" && span[:step] == "verify" }).to eq(0)
+    end
+
     it "gives nil, never 0, for a missing ts or duration" do
       expect(rows[6]).to include(ts: nil, duration_ms: nil)
       expect(rows[7][:duration_ms]).to be_nil

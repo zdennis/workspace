@@ -322,7 +322,7 @@ module Workspace
         target = park_target(stored)
         case slot_dig(stored, "reason", "code")
         when "waiting_lock" then @dispatch.release(stored)
-        when "failed_check" then WorkflowRun.add_context(stored, stored["current"], last_failure(stored), first: true)
+        when "failed_check" then add_last_failure(stored)
         end
         drop_park(stored, "failed")
         stored["state"] = "waiting"
@@ -1160,7 +1160,7 @@ module Workspace
         return nil
       end
       event(stored, "run_resumed", "step" => stored["current"], "state" => state["state"])
-      WorkflowRun.add_context(stored, stored["current"], last_failure(stored), first: true) if state["state"] == "failed" && slot_dig(stored, "reason", "code") == "failed_check"
+      add_last_failure(stored) if state["state"] == "failed" && slot_dig(stored, "reason", "code") == "failed_check"
       case state["state"]
       when "running"
         if pane
@@ -1339,7 +1339,14 @@ module Workspace
       slot_dig(run, "reason", "details", "message").to_s.sub(/\.\z/, "")
     end
 
-    def last_failure(run) = "The last attempt of this step failed: #{WorkflowTransitions.failure_text(slot(run, "reason")["details"])}."
+    # Puts the stored `failed_check` failure first in the step's next instructions. A stop by the step's `before:` check
+    # adds nothing: no attempt failed, and the resume runs the check again, so a text added on each resume that fails
+    # again would pile up.
+    def add_last_failure(run)
+      details = slot(run, "reason")["details"]
+      return if details.is_a?(Hash) && details["cause"] == "before"
+      WorkflowRun.add_context(run, run["current"], "The last attempt of this step failed: #{WorkflowTransitions.failure_text(details)}.", first: true)
+    end
 
     # Why {#resume} does nothing for the step as it stands; nil when it acts.
     def left_alone(run, state, pane, turn_over) = WorkflowTransitions.left_alone(run, state, pane, turn_over, @clock.call, -> { bound_pane(run) }, alive: @holder_alive)

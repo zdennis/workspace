@@ -6,13 +6,15 @@ module Workspace
   # Pure: it reads the values it is given and never touches the store or the clock but through +now:+.
   class WorkflowTrace
     # State a state-changing event type leaves its step (or the run) in; a type missing here is a marker row.
+    # `before_failed` (a `before:` check kept the step from starting) moves the step to failed but ends no attempt, so it
+    # is not in {ATTEMPT_ENDS} and no tokens sit on it.
     STATE_OF = {
       "run_started" => "running", "run_resumed" => "running", "run_unpaused" => "running",
       "step_dispatching" => "running", "step_dispatched" => "running", "step_continued" => "running",
       "step_recovered" => "running", "step_retry_started" => "running", "step_interrupted" => "running",
       "step_looped" => "running", "gate_approved" => "running", "gate_rejected" => "running",
       "step_checks_passed" => "reviewing", "review_started" => "reviewing",
-      "step_passed" => "passed", "step_failed" => "failed", "step_skipped" => "skipped", "gate_waiting" => "waiting",
+      "step_passed" => "passed", "step_failed" => "failed", "before_failed" => "failed", "step_skipped" => "skipped", "gate_waiting" => "waiting",
       "run_paused" => "paused", "run_completed" => "completed", "run_cancelled" => "cancelled",
       "run_failed" => "failed",
       "run_timed_out" => "timed_out"

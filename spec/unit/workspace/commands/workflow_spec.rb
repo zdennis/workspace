@@ -1831,6 +1831,12 @@ RSpec.describe Workspace::Commands::Workflow do
         reason("failed_check", {"step" => "verify", "cause" => "permission_wait", "pane" => "%5", "screen" => true}) =>
           "failed_check: step verify was failed by the sweep: pane %5 waited at a waiting screen nobody answered. " \
           "Deny or close it (or stop the agent) before you resume the run: allowed, the old attempt carries on without the run's locks and its work is ignored",
+        reason("failed_check", {"step" => "verify", "code" => "before_failed", "cause" => "before", "entry" => 1, "program" => "bin/ready", "exit_code" => 4, "timed_out" => false, "log" => "/a/verify.before-1.x.log"}) =>
+          "failed_check: step verify was not started: its before check 1 (bin/ready) exited 4 (log: /a/verify.before-1.x.log)",
+        reason("failed_check", {"step" => "verify", "code" => "before_failed", "cause" => "before", "entry" => 2, "program" => "bin/\e[31mready", "timed_out" => true, "log" => "/a/b.log"}) =>
+          "failed_check: step verify was not started: its before check 2 (bin/\\e[31mready) ran past its time limit (log: /a/b.log)",
+        reason("failed_check", {"step" => "verify", "code" => "before_failed", "cause" => "before", "entry" => 1, "program" => "bin/ready", "timed_out" => false, "error" => "no checker is available"}) =>
+          "failed_check: step verify was not started: its before check 1 (bin/ready) could not be run (no checker is available)",
         reason("waiting_agent_input", {"step" => "plan", "state" => "needs_input", "detail" => "which database?"}) =>
           "waiting_agent_input: step plan's agent says it needs input: which database?",
         reason("waiting_agent_input", {"step" => "plan", "state" => "stuck", "detail" => "no\e[31m access"}) =>

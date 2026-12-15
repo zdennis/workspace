@@ -648,11 +648,14 @@ RSpec.describe Workspace::WorkflowDecisions do
                      "details" => {"step" => "build", "cause" => "before", "code" => "before_failed", "entry" => 1, "exit_code" => 3, "timed_out" => false}}
       hash = run_hash(current: "build", state: "failed", reason: before_stop, extra: {"state" => "waiting"})
       hash["steps"]["build"]["attempts"] = []
+      Workspace::WorkflowRun.add_context(hash, "build", "Keep the specs green.")
       stored(hash)
 
-      decisions.resume("wr_1", actor: "person")
+      resumed = decisions.resume("wr_1", actor: "person")
 
       expect(dispatch.calls).to eq([[:dispatch, "wr_1", {cause: "resume", context: nil, budgeted: true, retry_of: nil}]])
+      # No attempt failed, so nothing says one did; a resume that fails again adds nothing either.
+      expect(resumed.run.pending_context).to eq(["Keep the specs green."])
     end
 
     it "follows up a review round the change registered, once the change is done" do
@@ -1550,6 +1553,15 @@ RSpec.describe Workspace::WorkflowDecisions do
       run = decisions.park_failed("wr_1", "p1", code: "pane_busy", message: "busy", actor: "person")
 
       expect(run.pending_context.first).to start_with("The last attempt of this step failed: ")
+    end
+
+    it "adds no last-attempt text for a stop by a before: check, which started no attempt" do
+      before_stop = {"code" => "failed_check", "since" => "2026-11-10T11:55:00Z", "details" => {"step" => "plan", "cause" => "before", "code" => "before_failed", "entry" => 1, "exit_code" => 3}}
+      stored(run_hash(state: "failed", reason: before_stop, extra: {"parked" => parked}))
+
+      run = decisions.park_failed("wr_1", "p1", code: "pane_busy", message: "busy", actor: "person")
+
+      expect(run.pending_context).to eq([])
     end
 
     it "keeps a gate's reason, so approve and reject stay open, and names the failure in the park's end" do

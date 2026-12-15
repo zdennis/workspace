@@ -414,6 +414,26 @@ RSpec.describe Workspace::WorkflowAlerts do
       end
     end
 
+    describe "a step its before: check kept from starting" do
+      def before_stop(since) = {"code" => "failed_check", "since" => since, "details" => {"step" => "plan", "code" => "before_failed", "cause" => "before", "entry" => 1, "exit_code" => 4}}
+
+      def stopped_by_before(since) = at_cursor(before_stop(since)).tap { |run| run["steps"]["plan"]["attempts"] = [] }
+
+      it "sends a new alert for each stop, so a resume that fails the check again in one change is told of" do
+        pass_through(at_cursor(nil), stopped_by_before(first), stopped_by_before(later))
+
+        expect(sent.map { |env| env.values_at("WORKSPACE_ALERT_EVENT", "WORKSPACE_ALERT_REASON", "WORKSPACE_ALERT_TEXT") })
+          .to eq([["failed", "failed_check", "app: workflow run wr_1 was stopped by a before check at plan"]] * 2)
+        expect(lines.map { |line| line[:data].values_at("kind", "since", "attempt") }).to eq([["failed", first, nil], ["failed", later, nil]])
+      end
+
+      it "is silent when the same stop is read again" do
+        pass_through(stopped_by_before(first), stopped_by_before(first))
+
+        expect(sent).to be_empty
+      end
+    end
+
     describe "a step a review stopped" do
       def review(code, since = first) = {"code" => code, "since" => since, "details" => {"step" => "plan", "attempt" => 1, "round" => 1}}
 
