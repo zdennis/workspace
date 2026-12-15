@@ -998,6 +998,158 @@ RSpec.describe Workspace::WorkflowGuard do
         git("merge", "-q", "--ff-only", "origin/main")
         expect(count_from(before)).to eq(0)
       end
+
+      describe "a branch also on a remote under its own name" do
+        def two_commits
+          2.times { |i| git("commit", "-q", "--allow-empty", "-m", "own #{i}") }
+        end
+
+        def fast_forward_onto_origin_main(before)
+          advance_remote_main
+          git("fetch", "-q", "origin")
+          git("merge", "-q", "--ff-only", "origin/main")
+          expect(guard.head(repo)).not_to eq(before)
+        end
+
+        it "counts two commits pushed with no upstream" do
+          add_remote
+          git("checkout", "-q", "-b", "topic")
+          before = guard.head(repo)
+          two_commits
+          git("push", "-q", "origin", "topic")
+          expect(count_from(before)).to eq(2)
+        end
+
+        it "counts two commits pushed with -u" do
+          add_remote
+          git("checkout", "-q", "-b", "topic")
+          before = guard.head(repo)
+          two_commits
+          git("push", "-q", "-u", "origin", "topic")
+          expect(count_from(before)).to eq(2)
+        end
+
+        it "counts commits pushed to origin/topic by a branch whose upstream is origin/main" do
+          add_remote
+          git("checkout", "-q", "-b", "topic", "--track", "origin/main")
+          before = guard.head(repo)
+          two_commits
+          git("push", "-q", "origin", "topic")
+          expect(count_from(before)).to eq(2)
+        end
+
+        it "counts commits pushed to a second remote and to a remote named team/fork" do
+          add_remote
+          git("remote", "add", "second", remote)
+          git("remote", "add", "team/fork", remote)
+          git("checkout", "-q", "-b", "topic")
+          before = guard.head(repo)
+          two_commits
+          git("push", "-q", "second", "topic")
+          expect(count_from(before)).to eq(2)
+          git("push", "-q", "team/fork", "topic")
+          git("update-ref", "-d", "refs/remotes/second/topic")
+          expect(count_from(before)).to eq(2)
+        end
+
+        it "counts commits on both its upstream and a second remote's copy" do
+          add_remote
+          git("remote", "add", "second", remote)
+          git("checkout", "-q", "-b", "topic")
+          before = guard.head(repo)
+          two_commits
+          git("push", "-q", "-u", "origin", "topic")
+          git("push", "-q", "second", "topic")
+          expect(count_from(before)).to eq(2)
+        end
+
+        it "does not count a fast-forward onto origin/main for a branch also on origin" do
+          add_remote
+          git("checkout", "-q", "-b", "topic")
+          before = guard.head(repo)
+          git("push", "-q", "origin", "topic")
+          fast_forward_onto_origin_main(before)
+          expect(count_from(before)).to eq(0)
+        end
+
+        it "does not count commits that are also on origin/other" do
+          add_remote
+          git("checkout", "-q", "-b", "topic")
+          before = guard.head(repo)
+          two_commits
+          git("push", "-q", "origin", "topic:other")
+          expect(guard.head(repo)).not_to eq(before)
+          expect(count_from(before)).to eq(0)
+        end
+
+        it "does not count commits that are also on origin/foo/topic (no wildcard)" do
+          add_remote
+          git("checkout", "-q", "-b", "topic")
+          before = guard.head(repo)
+          # origin/topic must exist: with no copy of its own there is nothing to exempt, by wildcard or by name.
+          git("push", "-q", "origin", "topic")
+          two_commits
+          git("push", "-q", "origin", "topic:foo/topic")
+          expect(guard.head(repo)).not_to eq(before)
+          expect(count_from(before)).to eq(0)
+        end
+
+        [true, false].each do |origin_head|
+          it "does not count a fast-forward of main with no upstream onto origin/main (origin/HEAD #{origin_head ? "set" : "unset"})" do
+            add_remote
+            before = guard.head(repo)
+            fast_forward_onto_origin_main(before)
+            # After the fetch, since newer gits set origin/HEAD on one.
+            git("remote", "set-head", "origin", *(origin_head ? ["main"] : ["-d"]))
+            expect(git("for-each-ref", "refs/remotes/origin/HEAD").empty?).to be(!origin_head)
+            expect(count_from(before)).to eq(0)
+          end
+        end
+
+        it "judges the default branch per remote (trunk counts on origin, not on up where up/HEAD is trunk)" do
+          add_remote
+          up = File.join(@dir, "up.git")
+          git("init", "-q", "--bare", "-b", "trunk", up, path: @dir)
+          git("checkout", "-q", "-b", "trunk")
+          before = guard.head(repo)
+          git("commit", "-q", "--allow-empty", "-m", "own")
+          git("push", "-q", "origin", "trunk")
+          expect(count_from(before)).to eq(1)
+          git("remote", "add", "up", up)
+          git("push", "-q", "up", "trunk")
+          git("remote", "set-head", "up", "trunk")
+          expect(count_from(before)).to eq(0)
+        end
+
+        describe "a read git can't answer" do
+          before do
+            add_remote
+            git("checkout", "-q", "-b", "topic")
+            @before = guard.head(repo)
+            two_commits
+            git("push", "-q", "origin", "topic")
+          end
+
+          def guard_with(argument, &answer)
+            runner = ->(command, **opts) { command.include?(argument) ? answer.call : Workspace::TimedProcess.run(command, **opts) }
+            described_class.new(runner: runner).commits_since(repo, @before)
+          end
+
+          it "is nil, not 0, when the remote list fails" do
+            expect(count_from(@before)).to eq(2)
+            expect(guard_with("remote") { ["", "fatal: boom", false] }).to be_nil
+          end
+
+          it "is nil, not 0, when the listing of the same-named refs fails" do
+            expect(guard_with("--format=%(refname)") { ["", "fatal: boom", false] }).to be_nil
+          end
+
+          it "is nil, not 0, when the default branch of a same-named ref can't be read" do
+            expect(guard_with("refs/remotes/origin/HEAD") { ["", "fatal: boom", false] }).to be_nil
+            expect(guard_with("refs/remotes/origin/HEAD") { raise Timeout::Error }).to be_nil
+          end
+        end
+      end
     end
 
     it "is :history_rewritten when the base is not an ancestor of HEAD (amend, reset, rebase)" do
