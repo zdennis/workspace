@@ -27,6 +27,17 @@ module Workspace
     # The work item states the Work section lists, and the one kind of `needs_you` item it adds.
     WORK_STATES = %w[running queued].freeze
 
+    # The queue item a `queue-held:<workspace>:<id>` situation stands for, in the shape a work row has; nil for
+    # any other key, a paused queue's `queue-held:<workspace>:paused` included.
+    #
+    # @param situation [Hash] a situation, string or symbol keys
+    # @return [Hash, nil]
+    def self.held_item(situation)
+      match = /\Aqueue-held:([^:]+):(.+)\z/m.match((situation["key"] || situation[:key]).to_s)
+      return nil if match.nil? || match[2] == "paused"
+      {"kind" => "queue", "state" => "needs_you", "id" => "queue:#{match[1]}:#{match[2]}", "queue" => {"workspace" => match[1]}}
+    end
+
     # @param document [Hash, nil] a digest document to start from
     # @param work [Array<Hash>] work items ({WorkItems} shape) for the Work section
     def initialize(document = nil, work: [])
@@ -183,6 +194,7 @@ module Workspace
     # - `a` (approve) needs `refs.run` and a `gate:<run>:<step>` key with a step.
     # - `d` (inbox done) needs `refs.inbox`.
     # - `i` (answer) needs `refs.ask`.
+    # - `s` (skip) needs a `queue-held:<workspace>:<item>` key: a workspace queue item held for a person.
     #
     # A work row (one with `row_id`, from {#work_rows}) answers {#work_actions_for}.
     #
@@ -201,6 +213,7 @@ module Workspace
       keys << "a" if present?(refs["run"]) && key.start_with?("gate:") && present?(key.split(":", 3)[2])
       keys << "d" if Array(refs["inbox"]).any?
       keys << "i" if present?(refs["ask"])
+      keys << "s" if self.class.held_item(situation)
       keys
     end
 
@@ -274,8 +287,9 @@ module Workspace
       # An older revision of a situation we hold is a late or repeated line; keep what we have. A damaged
       # store that restarts its revision shows up as a lower cursor instead, see {#reload_needed?}.
       return if held && situation["rev"].to_i < held["rev"].to_i
+      index = selection_ids.index(@selected_id)
       store(situation)
-      settle_selection(nil)
+      settle_selection(index)
     end
 
     def remove(situation)

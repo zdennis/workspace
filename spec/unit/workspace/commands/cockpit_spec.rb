@@ -940,6 +940,15 @@ RSpec.describe Workspace::Commands::Cockpit do
       expect(output.string).to include("WORK (1)").and include("first job").and include("ws#1")
     end
 
+    it "once says work is partial when the work document is not complete" do
+      bare = described_class.new(digest_factory: digest_factory, view: view, terminal_factory: terminal_factory,
+        output: output, clock: clock, work_items: -> { {"items" => first_items, "complete" => false} })
+
+      bare.call(once: true, height: 30)
+
+      expect(output.string).to include("first job").and include("work partial")
+    end
+
     it "once shows a failing read on the status line and no rows" do
       bare = described_class.new(digest_factory: digest_factory, view: view, terminal_factory: terminal_factory,
         output: output, clock: clock, work_items: -> { raise Workspace::Error, "queue file unreadable" })
@@ -1642,6 +1651,23 @@ RSpec.describe Workspace::Commands::Cockpit do
         run_cockpit
 
         expect(calls).to eq([[:skip, {id: "h1", name: nil, project: "app"}]])
+      end
+    end
+
+    context "with a workspace queue item held for a person, shown by a queue-held situation" do
+      let(:row) { queue_row("queue:ws:h2", queue: {"workspace" => "ws"}, state: "needs_you", code: "held") }
+      let(:document) do
+        {"schema_version" => 1, "ok" => true, "cursor" => "d1.5", "counts" => {},
+         "situations" => [{"id" => "s_h", "class" => "stuck", "key" => "queue-held:ws:h2", "workspace" => "ws", "refs" => {},
+                           "reason" => "held item", "count" => 1, "first_seen" => "2026-12-06T11:00:00Z", "last_seen" => "2026-12-06T11:00:00Z", "state" => "open", "rev" => 1}]}
+      end
+
+      it "s skips it in the workspace queue after y" do
+        keys.replace([wait_for("queue-held:ws:h2", "s"), wait_for("Skip queue item h2? (y/N)", "y"), wait_for("skip done for h2", "q")])
+
+        run_cockpit
+
+        expect(calls).to eq([[:skip, {id: "h2", name: "ws", project: nil}]])
       end
     end
 

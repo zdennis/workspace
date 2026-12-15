@@ -53,7 +53,7 @@ RSpec.describe Workspace::CockpitView do
       "Refs: run=wr_1 pane=%3",
       "Actions: f focus  p peek  r resume",
       "following",
-      "j/k move f focus p peek P pause r resume u unpause a approve d done i ask h hold s skip t top q quit"
+      "q quit j/k move f focus p peek P pause r resume u unpause a approve d done i ask h hold s skip t top"
     ]
     actual = frame.split("\n", -1)
     expect(actual.size).to eq(40)
@@ -261,6 +261,29 @@ RSpec.describe Workspace::CockpitView do
       expect(lines.grep(/running: build it\s+1h/).size).to eq(1)
       expect(lines.grep(/\A  ws +queued: later\s+ws#2\s+1h\z/).size).to eq(1)
       expect(lines.grep(/\A  @proj +queued: proj job\s+@proj#1\s+1h\z/).size).to eq(1)
+    end
+
+    it "keeps the position when a long queue name is cut" do
+      items = [work_item("queue:long:1", state: "queued", title: "job", workspace: "a-very-long-workspace-name", queue: {"workspace" => "a-very-long-workspace-name"}, position: 12)]
+      lines = render(work_model([], items)).split("\n", -1)
+
+      expect(lines.grep(/queued: job\s+a-very…#12\s+1h\z/).size).to eq(1)
+    end
+
+    it "labels u as release on a queue item and says when the work read is partial" do
+      items = [work_item("queue:ws:1", state: "queued", queue: {"workspace" => "ws"}, position: 1).merge("on_hold" => true)]
+      frame = render(work_model([], items), partial: true)
+
+      expect(frame.lines.first).to include("work partial")
+      expect(frame).to include("u release")
+      expect(render(work_model([], items)).lines.first).not_to include("work partial")
+    end
+
+    it "keeps the work partial mark at 60 columns when every class is counted" do
+      situations = Workspace::DigestDocument::CLASSES.map { |name| situation("k-#{name}", klass: name) }
+      frame = render(work_model(situations, []), width: 60, partial: true)
+
+      expect(frame.lines.first).to start_with("Cockpit · work partial")
     end
 
     it "draws work rows, not all clear, when only work rows exist, and selects the first" do

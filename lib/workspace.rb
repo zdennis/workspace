@@ -1295,8 +1295,11 @@ module Workspace
     end
     workflow_live_usage = WorkflowLiveUsage.new(dir: File.join(config.workflow_runs_dir, "live"), ledger: session_ledger,
       session_names: workflow_session_names, server_for: workflow_server_for)
-    workflow_status = WorkflowStatus.new(store: workflow_store, panes: workflow_panes, snapshot_client: agent_snapshot_client, ask_store_for: ask_store_for,
-      gate_note: workflow_gate_note, recovery_entry: workflow_recovery_entry, downtime: workflow_downtime, live_usage: workflow_live_usage)
+    new_workflow_status = lambda do
+      WorkflowStatus.new(store: workflow_store, panes: workflow_panes, snapshot_client: agent_snapshot_client, ask_store_for: ask_store_for,
+        gate_note: workflow_gate_note, recovery_entry: workflow_recovery_entry, downtime: workflow_downtime, live_usage: workflow_live_usage)
+    end
+    workflow_status = new_workflow_status.call
     leftovers_reconcile = WorkQueueReconcile.new(run_store: workflow_store, lock_holder: lock_holder, status: workflow_status)
     workflow_workspace_facts = WorkflowWorkspaceFacts.new(liveness: Liveness.new(tmux: tmux), project_config: project_config, config: config,
       agents: ProjectAgents.new(client: agent_snapshot_client))
@@ -1767,9 +1770,10 @@ module Workspace
     end
     # The CLI's readers: over each workspace's daemon (up to 0.25 s each), or over none at all, with empty panes.
     daemon_monitor_for = ->(workspace) { WorkReader::DaemonMonitor.new(workspace: workspace, client: agent_snapshot_client) }
-    cli_work_reader = lambda do |marks: true, daemons: true|
+    cli_work_reader = lambda do |marks: true, daemons: true, own_status: false|
       status, monitor_for = if daemons
-        [workflow_status, daemon_monitor_for]
+        # A reader on its own thread (the cockpit's) gets its own WorkflowStatus: it keeps per-call state.
+        [own_status ? new_workflow_status.call : workflow_status, daemon_monitor_for]
       else
         monitor = WorkReader::NoDaemonMonitor.new
         [status_over.call(monitor), ->(_workspace) { monitor }]
@@ -1805,12 +1809,12 @@ module Workspace
       cockpit_work_queue_error_output = StringIO.new
       # The cockpit's own readers build no run marks (dots, loops), which its rows never show, so a reread stays
       # light; its first frame reads over no daemon, so a daemon that does not answer can't hold it up.
-      cockpit_work = build_work_command.call(reader: cli_work_reader.call(marks: false))
+      cockpit_work = build_work_command.call(reader: cli_work_reader.call(marks: false, own_status: true))
       cockpit_first_work = build_work_command.call(reader: cli_work_reader.call(marks: false, daemons: false))
       Commands::Cockpit.new(
         digest_factory: digest_factory,
-        work_items: -> { cockpit_work.document.fetch("items") },
-        first_work_items: -> { cockpit_first_work.document.fetch("items") },
+        work_items: -> { cockpit_work.document },
+        first_work_items: -> { cockpit_first_work.document },
         view: CockpitView.new,
         terminal_factory: -> { CockpitTerminal.new(input: terminal_input, output: output) },
         output: output,

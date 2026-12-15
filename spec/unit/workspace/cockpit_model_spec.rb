@@ -360,6 +360,28 @@ RSpec.describe Workspace::CockpitModel do
       expect(work_ids(model)).to eq(["queue:@proj:i2"])
     end
 
+    it "offers s on a queue-held situation, with the owner and id from its key" do
+      model = described_class.new
+      held = situation("queue-held:ws:i:1", klass: "stuck")
+
+      expect(model.actions_for(held)).to eq(["s"])
+      expect(described_class.held_item(held)).to include("id" => "queue:ws:i:1", "queue" => {"workspace" => "ws"})
+      expect(model.actions_for(situation("queue-held:", klass: "stuck"))).to eq([])
+      expect(described_class.held_item(situation("queue-held:ws:paused", klass: "stuck"))).to be_nil
+      expect(model.actions_for(situation("queue-held:ws:paused", klass: "stuck"))).not_to include("s")
+    end
+
+    it "moves the selection to the row now at the hidden work row's place when a queue-held situation hides it" do
+      model = described_class.new(document([situation("n")]), work: [item("queue:ws:1", state: "needs_you"), item("queue:ws:2", position: 2), item("queue:ws:3", position: 3)])
+      model.move(1)
+      expect(model.selected_id).to eq("work:queue:ws:1")
+
+      model.apply_line({"type" => "situation_opened", "cursor" => "d1.6", "situation" => situation("queue-held:ws:1", klass: "stuck")})
+
+      expect(work_ids(model)).to eq(%w[queue:ws:2 queue:ws:3])
+      expect(model.selected_id).to eq("s_n")
+    end
+
     it "orders the selection stuck, need, work, then default, fyi, progress, done" do
       model = described_class.new(document([
         situation("d", klass: "done"), situation("df", klass: "default"), situation("n"), situation("s", klass: "stuck")

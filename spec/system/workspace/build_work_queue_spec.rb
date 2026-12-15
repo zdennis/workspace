@@ -83,6 +83,23 @@ RSpec.describe "Workspace.build_cli work queue wiring" do
     end
   end
 
+  it "reads the cockpit's work over a WorkflowStatus the CLI's own work reader does not share" do
+    Dir.mktmpdir("workspace-wq-cockpit-status") do |home|
+      statuses = []
+      allow(Workspace::WorkReader).to receive(:new) do |**kwargs|
+        statuses << kwargs[:status]
+        instance_double(Workspace::WorkReader)
+      end
+      allow(Workspace::Commands::Cockpit).to receive(:new).and_return(instance_double(Workspace::Commands::Cockpit, call: nil))
+      cli = Workspace.build_cli(output: StringIO.new, error_output: StringIO.new, input: StringIO.new, env: {"HOME" => home}, exit_handler: FakeExitHandler)
+
+      cli.run(["cockpit", "--once"])
+
+      expect(statuses.size).to eq(3)
+      expect(statuses.map(&:object_id).uniq.size).to eq(3)
+    end
+  end
+
   it "answers a real work-queue list --json against a workspace in a throwaway home" do
     Dir.mktmpdir("workspace-wq-real") do |home|
       saved = ENV.to_h

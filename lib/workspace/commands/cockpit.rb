@@ -186,9 +186,10 @@ module Workspace
 
       def print_once(width, height, only, color)
         @work_error = nil
+        @work_partial = false
         model = CockpitModel.new(read_document(only), work: first_work)
         @output.puts @view.render(model, width: width || DEFAULT_WIDTH, height: height || DEFAULT_HEIGHT,
-          color: color == true, now: @clock.now, status: @work_error)
+          color: color == true, now: @clock.now, status: @work_error, partial: @work_partial)
       end
 
       # The key loop. The status line, the overlay and the detail switch live for one call; the actions keys
@@ -199,6 +200,7 @@ module Workspace
         @status = nil
         @feed_error = nil
         @work_error = nil
+        @work_partial = false
         @folded = false
         @work_ready = @work_items.nil?
         @overlay = nil
@@ -230,7 +232,7 @@ module Workspace
         rows, cols = terminal.size
         @view.render(model, width: width || cols, height: height || rows, color: color, overlay: @overlay,
           status: @status || @feed_error || @work_error || (READING if !@folded && @saved_at.nil?), now: @clock.now,
-          detail: @detail, reading: !@folded, saved_at: @saved_at, failed: !@folded && !@feed_error.nil?)
+          detail: @detail, reading: !@folded, saved_at: @saved_at, failed: !@folded && !@feed_error.nil?, partial: @work_partial)
       end
 
       # Whether a key on this situation or work row must wait: it would change something, and what the row shows
@@ -353,7 +355,7 @@ module Workspace
         when "P" then "Pause run #{run}"
         when "u" then release?(situation) ? "Release #{item_name(situation)} from hold" : "Unpause run #{run}"
         when "h" then "Hold #{item_name(situation)}"
-        when "s" then "Skip #{item_name(situation)}"
+        when "s" then "Skip #{item_name(model_held(situation) || situation)}"
         when "t" then "Move #{item_name(situation)} to the top of its queue"
         when "a" then "Approve step #{gate_step(situation)} of run #{run}"
         else
@@ -369,7 +371,7 @@ module Workspace
         when "u" then release?(situation) ? queue_act(situation, :release) : unpause(situation)
         when "P" then pause(situation)
         when "h" then queue_act(situation, :hold)
-        when "s" then queue_act(situation, :skip)
+        when "s" then queue_act(model_held(situation) || situation, :skip)
         when "t" then queue_act(situation, :move)
         when "a" then approve(situation)
         when "d" then inbox_done(situation)
@@ -423,6 +425,10 @@ module Workspace
         @status = cause_and_hint(e.message) || "Could not #{verb} #{item_name(item)}"
       ensure
         wake_work
+      end
+
+      def model_held(situation)
+        (situation["key"].to_s.start_with?("queue-held:") && !situation.key?("row_id")) ? CockpitModel.held_item(situation) : nil
       end
 
       def queue_owner(item)
@@ -670,7 +676,7 @@ module Workspace
             model.apply_line(value)
           end
         end
-        model.replace_work(work) if work
+        model.replace_work(split_work(work)) if work
         work_wake << :wake if changed && work_wake
         reload(model, only) if model.reload_needed?
       end
@@ -684,7 +690,19 @@ module Workspace
 
       # The work items, or none when no source was given.
       def read_work
-        @work_items ? @work_items.call : []
+        @work_items ? split_work(@work_items.call) : []
+      end
+
+      # A work source gives items, or a work document: its items, and `complete: false` when some are missing.
+      # Notes whether the last read was partial.
+      def split_work(result)
+        if result.is_a?(Hash)
+          @work_partial = result["complete"] == false
+          Array(result["items"])
+        else
+          @work_partial = false
+          Array(result)
+        end
       end
 
       # The `once:` read, on the calling thread: a failure shows on the status line and leaves the section empty.
@@ -697,7 +715,7 @@ module Workspace
 
       # The first live read, on the key loop's thread and over no daemon; a failure shows like {#first_work}'s.
       def quick_work
-        @first_work_items ? @first_work_items.call : []
+        @first_work_items ? split_work(@first_work_items.call) : []
       rescue => e
         @work_error = "Could not read work: #{e.message}"
         []

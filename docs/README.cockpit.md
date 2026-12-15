@@ -48,12 +48,12 @@ Reason: failed_check
 Refs: run=wr_2612060332095qgm
 Actions: r resume
 (status line)
-j/k move f focus p peek P pause r resume u unpause a approve d done i ask h hold s skip t top q quit
+q quit j/k move f focus p peek P pause r resume u unpause a approve d done i ask h hold s skip t top
 ```
 
 - **Header.** `Cockpit` and the digest's strip: each non-zero class count, or `all clear`. The counts follow the rows shown.
 - **Groups.** One heading per class that has open situations, in class order (`stuck`, `need`, `default`, `fyi`, `progress`, `done`), named with the header's labels: `STUCK`, `NEED YOU`, `TO REVIEW`, `FYI`, `RUNNING`, `DONE`. Under each heading, one row per situation, newest first: workspace, reason and age (`now`, `5m`, `2h`, `3d`). One selection spans both lists: `j` and `k` walk the situations and the work rows in the order drawn, and the selected row starts with `>` and is inverse with color on. With nothing open, the frame says `Nothing is waiting on you: all clear.`
-- **Work.** A `WORK (n)` heading under the `stuck` and `need` groups, with one row for each running or queued item, and each queue item held for a person (so `s` can skip it). A row is the owner (a workspace, or `@project` for a project's queue), the item's state and title, its place in its queue and its age. The place is `ws#N` for a workspace's queue and `@proj#N` for a project's, counted as [`work-queue list`](README.work-queue.md) counts, the current item included. The section is left out when nothing is running or queued. `P`, `h`, `s`, `t` and a release `u` act on these rows.
+- **Work.** A `WORK (n)` heading under the `stuck` and `need` groups, with one row for each running or queued item, and each queue item held for a person (so `s` can skip it). A row is the owner (a workspace, or `@project` for a project's queue), the item's state and title, its place in its queue and its age. The place is `ws#N` for a workspace's queue and `@proj#N` for a project's, counted as [`work-queue list`](README.work-queue.md) counts, the current item included. A work item held in a workspace's queue shows as its `queue-held:` situation, and `s` skips it from there. When the work read is not complete, the header says `work partial` right after `Cockpit`: some rows may be missing. The section is left out when nothing is running or queued. `P`, `h`, `s`, `t` and a release `u` act on these rows.
 - **Detail.** Four lines for the selected row. For a situation: its key, reason, refs and the action keys it offers. For a work item: its title, reason, run and the action keys it offers.
 - **Status line.** Blank until something happens; then the result of the last act, or a note such as `not available here`. It clears on the next key, except `Live feed stopped: ...`, which stays until the feed works again.
 - **Footer.** The key list.

@@ -29,7 +29,10 @@ module Workspace
     # The header's text, and the body's after "Nothing to show:", when the first fold failed and nothing was saved.
     UNREAD = "could not read the digest".freeze
 
-    FOOTER = "j/k move f focus p peek P pause r resume u unpause a approve d done i ask h hold s skip t top q quit".freeze
+    # The header's mark, right after `Cockpit` so a width cut can't drop it, when the work read was not complete.
+    PARTIAL = " · work partial".freeze
+
+    FOOTER = "q quit j/k move f focus p peek P pause r resume u unpause a approve d done i ask h hold s skip t top".freeze
     private_constant :FOOTER
 
     WORKSPACE_COLUMN = 18
@@ -61,8 +64,9 @@ module Workspace
     # @param saved_at [String, nil] ISO 8601 time the shown situations were saved; read only with +reading+
     # @param failed [Boolean] with +reading+: the first fold failed, so the header drops "updating" and, with no
     #   +saved_at+, header and body say the digest could not be read instead of all clear
+    # @param partial [Boolean] the work read was not complete, so the header says work rows may be missing
     # @return [String] exactly `height` lines joined by newlines, each at most `width` columns
-    def render(model, width:, height:, color: false, overlay: nil, status: nil, now: nil, detail: true, reading: false, saved_at: nil, failed: false)
+    def render(model, width:, height:, color: false, overlay: nil, status: nil, now: nil, detail: true, reading: false, saved_at: nil, failed: false, partial: false)
       now ||= @clock.now
       return frame([fit("Terminal too narrow: the cockpit needs #{MIN_WIDTH} columns.", width)], height) if width < MIN_WIDTH
 
@@ -70,7 +74,7 @@ module Workspace
       style = Style.new(color)
       bottom = [status_line(overlay, status, width, style), fit(FOOTER, width)]
       empty_reading = reading && saved_at.nil?
-      top = [style.bold(fit(header(model, reading, saved_at, now, failed), width))]
+      top = [style.bold(fit(partial_mark(header(model, reading, saved_at, now, failed), partial), width))]
       middle_height = height - top.size - bottom.size
       middle = if overlay && overlay[:type] == :peek
         peek_box(overlay, width, middle_height)
@@ -109,6 +113,11 @@ module Workspace
       lines = lines.first([height, 0].max)
       lines += [""] * (height - lines.size) if lines.size < height
       lines.join("\n")
+    end
+
+    # The header with the partial-work mark right after "Cockpit", so a width cut never drops it.
+    def partial_mark(line, partial)
+      partial ? line.sub("Cockpit", "Cockpit" + PARTIAL) : line
     end
 
     # The strip counts; unfolded, a mark that they are saved and updating, or the reading text in their place.
@@ -186,7 +195,12 @@ module Workspace
       return "" unless queue.is_a?(Hash) && item["position"]
       name = queue["workspace"] || (queue["project"] && "@#{queue["project"]}")
       return "" unless name
-      fit("#{name}##{item["position"]}", QUEUE_TAG_COLUMN)
+      position = "##{item["position"]}"
+      room = QUEUE_TAG_COLUMN - position.length
+      return fit(position, QUEUE_TAG_COLUMN) if room < 2
+      shown = TerminalText.escape(name)
+      shown = "#{shown[0, room - 1]}…" if shown.length > room
+      "#{shown}#{position}"
     end
 
     # Keeps the selected row and its heading first, so the selection is never folded away; the rest fill the
@@ -261,7 +275,8 @@ module Workspace
 
     def work_detail(item, model, width, style)
       keys = model.actions_for(item)
-      actions = keys.empty? ? "none" : keys.map { |k| "#{k} #{ACTION_LABELS.fetch(k)}" }.join("  ")
+      labels = (item["kind"] == "queue") ? ACTION_LABELS.merge("u" => "release") : ACTION_LABELS
+      actions = keys.empty? ? "none" : keys.map { |k| "#{k} #{labels.fetch(k)}" }.join("  ")
       run = item["run"]
       run = run["id"] if run.is_a?(Hash)
       [
