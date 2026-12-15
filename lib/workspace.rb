@@ -86,6 +86,7 @@ require_relative "workspace/agent_commands"
 require_relative "workspace/agent_executables"
 require_relative "workspace/agent_detector"
 require_relative "workspace/agent_stopper"
+require_relative "workspace/agentd_log"
 require_relative "workspace/installed_version"
 require_relative "workspace/commands_config"
 require_relative "workspace/notes_config"
@@ -1025,7 +1026,7 @@ module Workspace
     name_migration = NameMigration.new(config: config, project_config: project_config, tmux: tmux, state: state, event_log: event_log,
       project_catalog_factory: -> { ProjectCatalog.new(project_config: project_config, git: git) }, writer: tmuxinator_config_writer)
     ensure_agent_command = Commands::EnsureAgent.new(config: config, pipeline_config: pipeline_config, error_output: error_output,
-      name_migration: name_migration)
+      name_migration: name_migration, agentd_log: AgentdLog.new)
     pane_locator = PaneLocator.new(tmux: tmux)
     pane_bindings = PaneBindings.new(path: config.pane_bindings_path, logger: logger, error_output: error_output)
     workflow_evidence = WorkflowEvidence.new(dir: config.workflow_evidence_dir)

@@ -40,6 +40,28 @@ RSpec.describe Workspace::Commands::EnsureAgent do
     expect(spawns.pop).to eq(["myapp", nil, log_path])
   end
 
+  it "rotates a large log before it spawns" do
+    File.write(log_path, "x" * 20)
+    seen = []
+    spawn_check = ->(name, wc_socket, path) {
+      seen << [File.exist?(log_path), File.read("#{log_path}.1")]
+      spawner.call(name, wc_socket, path)
+    }
+
+    build(spawner: spawn_check, agentd_log: Workspace::AgentdLog.new(max_bytes: 10)).call(name: "myapp")
+
+    expect(seen).to eq([[false, "x" * 20]])
+  end
+
+  it "leaves a log under the limit in place" do
+    File.write(log_path, "x")
+
+    build(agentd_log: Workspace::AgentdLog.new(max_bytes: 10)).call(name: "myapp")
+
+    expect(File.read(log_path)).to eq("x")
+    expect(File.exist?("#{log_path}.1")).to be(false)
+  end
+
   it "passes --wc-socket through to the spawner" do
     build.call(name: "myapp", wc_socket: "/tmp/wc.sock")
 

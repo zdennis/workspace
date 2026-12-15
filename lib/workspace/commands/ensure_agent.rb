@@ -37,9 +37,12 @@ module Workspace
       # @param error_output [IO]
       # @param name_migration [Workspace::NameMigration, nil] renames a mixed-case
       #   workspace to lowercase before its daemon starts; nil renames nothing
+      # @param agentd_log [Workspace::AgentdLog] rotates a large daemon log just
+      #   before the daemon is spawned
       def initialize(config:, pipeline_config:, spawner: method(:spawn_agentd), sleeper: ->(seconds) { sleep(seconds) },
         clock: -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) }, timeout: DEFAULT_TIMEOUT, error_output: $stderr,
-        name_migration: nil)
+        name_migration: nil, agentd_log: AgentdLog.new)
+        @agentd_log = agentd_log
         @config = config
         @name_migration = name_migration
         @pipeline_config = pipeline_config
@@ -64,6 +67,7 @@ module Workspace
           log_path = @config.agent_log_path(name)
           next Result.new(:invalid_config) unless pipeline_usable?(name, log_path)
 
+          @agentd_log.rotate_if_large(log_path)
           @spawner.call(name, wc_socket, log_path)
           wait_for_socket(name, log_path)
         end
