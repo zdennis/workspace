@@ -212,8 +212,8 @@ module Workspace
 
     # Settles what a run still owes ({WorkflowOwed}) past the delivery window, as the tick and the sweep do: under the
     # run's lock ({WorkflowRunStore#change_owed}), in its active or archived file, entries older than
-    # {WorkflowOwed::OWED_MAX_AGE} are cleared unsent, a `line` entry of a run that has ended is cleared (nothing types
-    # it now), nor is an `inbox` entry (the run's end resolved its review requests, and a late post would open one
+    # {WorkflowOwed::OWED_MAX_AGE} are cleared unsent, a `line` entry and an `inbox` entry of a run that has ended are
+    # cleared unsent (nothing types a line now; the run's end resolved its review requests, and a late post would open one
     # again), and each due `alert` or `inbox` entry is claimed (`claimed_at`), so a second settler looking at once finds
     # it held. Once the lock is given up each claimed entry is sent ({WorkflowAlerts#send_episode},
     # {WorkflowReviewSummary#post_owed}) and then cleared by kind, key and `since`; one whose send failed stays for a
