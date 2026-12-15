@@ -345,7 +345,6 @@ module Workspace
       when "alert"
         return false unless @alerts
         @alerts.send_episode(entry["episode"].to_h, run)
-        true
       when "inbox"
         !!@review_summary&.post_owed(run.to_h, entry["payload"].to_h)
       else

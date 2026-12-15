@@ -169,7 +169,8 @@ module Workspace
     #
     # @param episode [Hash{String=>Object}] one of {#episodes}, as stored or read back from a run file
     # @param run [WorkflowRun, Hash{String=>Object}] the run as stored
-    # @return [void]
+    # @return [Boolean] true when it finished, the deliberate no-ops included (no notify command, event not named,
+    #   agent asked); false when an error was reported, so a caller keeps the episode owed for a retry
     def send_episode(episode, run)
       run = WorkflowRun.from_h(run)
       episode = Episode.new(event: episode["event"].to_s, step: episode["step"], causes: Array(episode["causes"]).map(&:to_s),
@@ -181,12 +182,14 @@ module Workspace
       end
       alerts = @alert_config.for_workspace(run.workspace.to_s)
       command = alerts[:notify]
-      return unless command
-      return unless Array(alerts[:workflow]).include?(episode.event)
-      return if agent_asked?(episode.event, run, episode.step || run.current)
+      return true unless command
+      return true unless Array(alerts[:workflow]).include?(episode.event)
+      return true if agent_asked?(episode.event, run, episode.step || run.current)
       deliver(command, env(episode, run))
+      true
     rescue => e
       report "workspace workflow: could not send alerts for #{clean(run.id)}: #{clean(e.message)}"
+      false
     end
 
     # Starts the supervisor for one alert and returns at once.
