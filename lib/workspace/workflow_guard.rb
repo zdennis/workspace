@@ -431,6 +431,22 @@ module Workspace
       (tracked.b.split("\0".b) + untracked.b.split("\0".b)).reject { |path| path.end_with?("/") }.uniq.sort
     end
 
+    # The files the commits between `from` and `to` left added or changed: `git diff --name-only -z --no-renames
+    # --diff-filter=d from to`, so only committed content counts (never the working tree, staged or untracked files),
+    # deleted files are left out and a rename lists its new path. Git output past MAX_OUTPUT (32 MiB) gives nil.
+    #
+    # @param worktree [String] a checkout
+    # @param from [String] a full commit id (40 or 64 hex digits)
+    # @param to [String] a full commit id
+    # @return [Array<String>, nil] sorted unique binary-encoded paths (bytes exact) relative to the checkout; nil when
+    #   either id is not a full id or git can't answer
+    def committed_paths(worktree, from:, to:)
+      return nil unless [from, to].all? { |id| id.to_s.match?(/\A(\h{40}|\h{64})\z/) }
+      out, ok = git(worktree, "diff", "--name-only", "-z", "--no-renames", "--diff-filter=d", from, to, "--", scrub: false)
+      return nil unless ok
+      out.b.split("\0".b).reject(&:empty?).uniq.sort
+    end
+
     # @param worktree [String] a checkout
     # @return [String, nil] the checked-out branch's short name, "" on a detached HEAD, nil when git can't say
     def branch(worktree)

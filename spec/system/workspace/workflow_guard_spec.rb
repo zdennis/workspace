@@ -1477,6 +1477,66 @@ RSpec.describe Workspace::WorkflowGuard do
     end
   end
 
+  describe "#committed_paths" do
+    let(:start) { git("rev-parse", "HEAD").strip }
+
+    def head = git("rev-parse", "HEAD").strip
+
+    def commit(message)
+      git("add", "-A")
+      git("commit", "-q", "-m", message)
+      head
+    end
+
+    it "lists the files the commits added or changed, sorted, leaving out deleted, staged and untracked files" do
+      from = start
+      write("spec/new_spec.rb")
+      write("a.txt", "changed\n")
+      git("rm", "-q", "dir/b.txt")
+      to = commit("tests")
+      write("staged.txt")
+      git("add", "staged.txt")
+      write("untracked.txt")
+
+      expect(guard.committed_paths(repo, from: from, to: to)).to eq(["a.txt", "spec/new_spec.rb"])
+    end
+
+    it "lists a rename by its new path" do
+      from = start
+      git("mv", "a.txt", "renamed.txt")
+      to = commit("rename")
+
+      expect(guard.committed_paths(repo, from: from, to: to)).to eq(["renamed.txt"])
+    end
+
+    it "lists the same paths after a rebase that keeps content, though the commits differ" do
+      git("checkout", "-q", "-b", "topic")
+      write("spec/new_spec.rb", "test\n")
+      before_rebase = [start, commit("tests")]
+      git("checkout", "-q", "main")
+      write("other.txt")
+      onto = commit("main moves on")
+      git("checkout", "-q", "topic")
+      git("rebase", "-q", "main")
+      after_rebase = [onto, head]
+
+      expect(after_rebase.last).not_to eq(before_rebase.last)
+      expect(guard.committed_paths(repo, from: before_rebase.first, to: before_rebase.last)).to eq(["spec/new_spec.rb"])
+      expect(guard.committed_paths(repo, from: after_rebase.first, to: after_rebase.last)).to eq(["spec/new_spec.rb"])
+    end
+
+    it "is empty for the same commit at both ends" do
+      expect(guard.committed_paths(repo, from: start, to: start)).to eq([])
+    end
+
+    it "is nil for an id that is not full or not known, and when git can't answer" do
+      expect(guard.committed_paths(repo, from: "HEAD", to: start)).to be_nil
+      expect(guard.committed_paths(repo, from: nil, to: start)).to be_nil
+      expect(guard.committed_paths(repo, from: start, to: "0" * 40)).to be_nil
+      expect(guard.committed_paths(File.join(@dir, "gone"), from: start, to: start)).to be_nil
+    end
+  end
+
   describe "a review round's snapshot" do
     let!(:snapshot) { guard.round_snapshot(repo) }
 
