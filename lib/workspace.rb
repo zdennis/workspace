@@ -589,7 +589,7 @@ module Workspace
   # @param task_store [Workspace::TaskStore, nil] names the workspace's task in the run
   # @param attempt_record [Workspace::WorkflowAttemptRecord, nil] records what each attempt started from and ended with
   #   (default: one reading HEAD through `guard`)
-  # @param require_check [Workspace::WorkflowRequire, nil] checks a step's `require:` proofs
+  # @param require_check [Workspace::WorkflowRequire, nil] checks a step's `require:` proofs and runs its `before:` checks
   #   (default: one over `guard` and `gate_note`)
   # @param log_tail [Workspace::WorkflowLogTail, nil] reads the end of a failed check's log for `on_fail`'s `log_tail`
   #   (default: a new one)
@@ -650,7 +650,7 @@ module Workspace
     change = WorkflowRunChange.new(store: store, attempt_record: attempt_record, deliver: ->(run_id, delivery) { dispatch.deliver(run_id, delivery) },
       alerts: alerts, event_log: event_log, run_inbox: run_inbox)
     dispatch = WorkflowDispatch.new(change: change, store: store, resources: resources, panes: panes, prompt: prompt, attempt_record: attempt_record,
-      guard: guard, env_stopper: env_stopper, event_log: event_log, downtime: downtime, clock: clock)
+      guard: guard, env_stopper: env_stopper, event_log: event_log, downtime: downtime, before_check: require_check, clock: clock)
     if review_runner
       runner = review_runner.call(change: change, store: store, prompt: prompt)
       review_round ||= runner.method(:call)

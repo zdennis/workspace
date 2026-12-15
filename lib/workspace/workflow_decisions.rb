@@ -322,7 +322,7 @@ module Workspace
         target = park_target(stored)
         case slot_dig(stored, "reason", "code")
         when "waiting_lock" then @dispatch.release(stored)
-        when "failed_check" then WorkflowRun.add_context(stored, stored["current"], last_failure(stored), first: true)
+        when "failed_check" then add_last_failure(stored)
         end
         drop_park(stored, "failed")
         stored["state"] = "waiting"
@@ -870,7 +870,8 @@ module Workspace
     # another run's +pane+, then the attempt allowance, budget and timeout. The open attempt is then closed as
     # `interrupted` against the run as it is, so its usage is read from the old pane's session, before the run moves
     # to +pane+. Its stalls end (`restarted`), and the new attempt (`retry_of` the closed one) starts in a fresh
-    # conversation with {WorkflowPrompt.interrupted_brief} first in its instructions, then the note.
+    # conversation with {WorkflowPrompt.interrupted_brief} first in its instructions, then the note; it resends the
+    # closed attempt's work, so the step's `before:` list is not run again.
     def restart_in(read, ctx, note:, pane:, bound:, extra_attempts:, extra_tokens:, extra_seconds:, infra_retry: nil, reboot_recovery: nil)
       stored = read.thawed
       retry_n = infra_retry && claimed_retry(stored, infra_retry)
@@ -905,7 +906,7 @@ module Workspace
       WorkflowRun.add_context(stored, stored["current"], WorkflowRun.resume_note(note)) if note
       count_reboot_recovery(stored, reboot_recovery) if reboot_recovery
       event(stored, "run_resumed", {"step" => step, "state" => "running", "restart_step" => true}.merge(retry_n ? {"infra_retry" => retry_n} : {}).merge(reboot_recovery ? {"reboot_recovery" => true} : {}))
-      dispatch(stored, ctx, "resume", context: "fresh", budgeted: true, retry_of: {"attempt" => n})
+      dispatch(stored, ctx, "resume", context: "fresh", budgeted: true, retry_of: {"attempt" => n}, before: false)
       WorkflowRun.from_h(stored)
     end
 
@@ -1159,7 +1160,7 @@ module Workspace
         return nil
       end
       event(stored, "run_resumed", "step" => stored["current"], "state" => state["state"])
-      WorkflowRun.add_context(stored, stored["current"], last_failure(stored), first: true) if state["state"] == "failed" && slot_dig(stored, "reason", "code") == "failed_check"
+      add_last_failure(stored) if state["state"] == "failed" && slot_dig(stored, "reason", "code") == "failed_check"
       case state["state"]
       when "running"
         if pane
@@ -1338,7 +1339,14 @@ module Workspace
       slot_dig(run, "reason", "details", "message").to_s.sub(/\.\z/, "")
     end
 
-    def last_failure(run) = "The last attempt of this step failed: #{WorkflowTransitions.failure_text(slot(run, "reason")["details"])}."
+    # Puts the stored `failed_check` failure first in the step's next instructions. A stop by the step's `before:` check
+    # adds nothing: no attempt failed, and the resume runs the check again, so a text added on each resume that fails
+    # again would pile up.
+    def add_last_failure(run)
+      details = slot(run, "reason")["details"]
+      return if details.is_a?(Hash) && details["cause"] == "before"
+      WorkflowRun.add_context(run, run["current"], "The last attempt of this step failed: #{WorkflowTransitions.failure_text(details)}.", first: true)
+    end
 
     # Why {#resume} does nothing for the step as it stands; nil when it acts.
     def left_alone(run, state, pane, turn_over) = WorkflowTransitions.left_alone(run, state, pane, turn_over, @clock.call, -> { bound_pane(run) }, alive: @holder_alive)

@@ -54,6 +54,7 @@ RSpec.describe Workspace::WorkflowFailureSignature do
       "carriage returns at a line's end" => ["same text\r\r\nmore\r\n", "same text\nmore\n"],
       "progress redrawn on one line" => ["10%\r50%\rdone", "20%\rdone"],
       "a check log's attempt number" => ["see /r/steps/verify.2.check.log now", "see /r/steps/verify.13.check.log now"],
+      "a check run's number" => ["see /r/steps/verify.2.check.3.log now", "see /r/steps/verify.1.check.log now"],
       "a prompt's attempt number" => ["read steps/build.1.prompt.md", "read steps/build.2.prompt.md"],
       "a proof log's attempt number and mixed token" => ["steps/verify.1.require-lint.a1b2c3d4.log", "steps/verify.2.require-lint.0f9e8d7c.log"],
       "a proof log's token of digits or letters only" => ["steps/verify.1.require-lint.12345678.log", "steps/verify.2.require-lint.abcdefab.log"],

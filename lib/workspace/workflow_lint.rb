@@ -154,14 +154,14 @@ module Workspace
                    "message" => "the main agent of #{project.name} is #{kind}, and for it #{effects.join("; ")}."}
     end
 
-    # The `require: exec:` entries: the program (argument 1) by the rule `preflight` refuses by, a
+    # The `require: exec:` and `before:` entries: the program (argument 1) by the rule `preflight` refuses by, a
     # `{{changed.tests}}` with no `commands.test_files`, and a list placeholder with no `--` before it.
     # Outside a checkout there is no project to read `test_files` from and no checkout for a relative
     # program (`script/check`) to resolve against, so those come back as not checked; a bare or
     # absolute program is still judged against this process's PATH and HOME.
     def execs(definition, project, warnings, not_checked)
       entries = definition.to_h["steps"].flat_map do |step|
-        Array(step["require"]).select { |entry| entry.is_a?(Hash) && entry.key?("exec") }.map { |entry| [step["id"], entry["exec"]] }
+        (Array(step["require"]) + Array(step["before"])).select { |entry| entry.is_a?(Hash) && entry.key?("exec") }.map { |entry| [step["id"], entry["exec"]] }
       end
       return if entries.empty?
       inputs = definition.to_h["inputs"].keys

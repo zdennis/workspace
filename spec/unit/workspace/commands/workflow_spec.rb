@@ -1831,6 +1831,12 @@ RSpec.describe Workspace::Commands::Workflow do
         reason("failed_check", {"step" => "verify", "cause" => "permission_wait", "pane" => "%5", "screen" => true}) =>
           "failed_check: step verify was failed by the sweep: pane %5 waited at a waiting screen nobody answered. " \
           "Deny or close it (or stop the agent) before you resume the run: allowed, the old attempt carries on without the run's locks and its work is ignored",
+        reason("failed_check", {"step" => "verify", "code" => "before_failed", "cause" => "before", "entry" => 1, "program" => "bin/ready", "exit_code" => 4, "timed_out" => false, "log" => "/a/verify.before-1.x.log"}) =>
+          "failed_check: step verify was not started: its before check 1 (bin/ready) exited 4 (log: /a/verify.before-1.x.log)",
+        reason("failed_check", {"step" => "verify", "code" => "before_failed", "cause" => "before", "entry" => 2, "program" => "bin/\e[31mready", "timed_out" => true, "log" => "/a/b.log"}) =>
+          "failed_check: step verify was not started: its before check 2 (bin/\\e[31mready) ran past its time limit (log: /a/b.log)",
+        reason("failed_check", {"step" => "verify", "code" => "before_failed", "cause" => "before", "entry" => 1, "program" => "bin/ready", "timed_out" => false, "error" => "no checker is available"}) =>
+          "failed_check: step verify was not started: its before check 1 (bin/ready) could not be run (no checker is available)",
         reason("waiting_agent_input", {"step" => "plan", "state" => "needs_input", "detail" => "which database?"}) =>
           "waiting_agent_input: step plan's agent says it needs input: which database?",
         reason("waiting_agent_input", {"step" => "plan", "state" => "stuck", "detail" => "no\e[31m access"}) =>
@@ -4721,6 +4727,19 @@ RSpec.describe Workspace::Commands::Workflow do
 
         expect(output.string).to include("warning: step plan includes pack nope", "not checked: the steps use test")
       end
+    end
+
+    it "refuses an on_fail route to an unknown step and warns on a route code nothing but the agent reports" do
+      routed = "title: Flow\nsteps:\n  plan:\n    prompt: Plan.\n    gate: approve\n  build:\n    prompt: Build.\n    status: \"true\"\n    on_fail: {routes: {flaky: {goto: %s}}}\n"
+      input.string = format(routed, "nowhere")
+      expect { command.validate(path: "-") }.to raise_error(Workspace::Error) { |e|
+        expect(e.code).to eq("invalid_workflow")
+        expect(e.details["problems"]).to eq(["step build: on_fail routes flaky: goto must name this step or an earlier one (plan, build), got \"nowhere\""])
+      }
+
+      input.string = format(routed, "plan")
+      command.validate(path: "-", json: true)
+      expect(json).to include("ok" => true, "warnings" => [include("code" => "route_code_unreportable", "step" => "build")])
     end
 
     it "gives an empty warnings array for a definition with proof" do

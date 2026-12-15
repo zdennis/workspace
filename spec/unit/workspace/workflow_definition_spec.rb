@@ -173,6 +173,53 @@ RSpec.describe Workspace::WorkflowDefinition do
     end
   end
 
+  describe "top-level require" do
+    let(:steps) do
+      "steps:\n  one:\n    prompt: P\n    require:\n      - tracked_clean: true\n  two:\n    prompt: P\n    produces: [o.md]\n    require:\n      - commits: 2\n" \
+        "  ok:\n    prompt: P\n    gate: approve\n"
+    end
+
+    it "appends to each step after its own, skips a name the step holds, and leaves a gate alone" do
+      steps_by_id = parse("require:\n  - commits: 1\n  - tracked_clean: true\n#{steps}").to_h["steps"].to_h { |step| [step["id"], step] }
+
+      expect(steps_by_id["one"]["require"]).to eq([{"tracked_clean" => true}, {"commits" => 1}])
+      expect(steps_by_id["two"]["require"]).to eq([{"commits" => 2}, {"tracked_clean" => true}])
+      expect(steps_by_id["ok"]["require"]).to eq([])
+    end
+
+    it "keeps exec entries unless the step holds the same one" do
+      yaml = "require:\n  - exec: 'true'\n  - exec: 'false'\nsteps:\n  one:\n    prompt: P\n    require:\n      - exec: 'true'\n"
+      expect(parse(yaml).to_h["steps"].first["require"].map { |entry| entry["exec"] }).to eq([["true"], ["false"]])
+    end
+
+    it "is in to_h only when given, and leaves steps unchanged without it" do
+      expect(parse(steps).to_h).not_to have_key("require")
+      expect(parse("require:\n  - commits: 1\n#{steps}").to_h["require"]).to eq([{"commits" => 1}])
+      expect(parse(steps).to_h["steps"].first["require"]).to eq([{"tracked_clean" => true}])
+    end
+
+    it "skips a command proof when the step holds any command proof (the name rule), and reaches a fan_out sibling" do
+      yaml = "require:\n  - command: test\nsteps:\n  one:\n    prompt: P\n    require:\n      - command: lint\n  grp:\n    fan_out:\n      a: {prompt: P, produces: [a.md]}\n"
+      steps_by_id = parse(yaml).to_h["steps"].to_h { |step| [step["id"], step] }
+      expect(steps_by_id["one"]["require"]).to eq([{"command" => "lint"}])
+      expect(steps_by_id["a"]["require"]).to eq([{"command" => "test"}])
+    end
+
+    it "refuses a require that is not a list" do
+      expect(problems("require: true\n#{minimal}")).to include(a_string_matching(/the workflow: require must be a list/))
+    end
+
+    it "refuses a bad entry, naming the workflow" do
+      expect(problems("require:\n  - bogus: 1\n#{minimal}")).to include(a_string_matching(/the workflow: require "bogus" is not a proof/))
+    end
+
+    it "lets protect: committed see a top-level commits proof, but not on a step without one" do
+      yaml = "require:\n  - commits: 1\nsteps:\n  one:\n    prompt: P\n    produces: [o.md]\n    protect: {committed: [tests]}\n"
+      expect(parse(yaml).to_h["steps"].first["protect"]).to eq("files" => [], "committed" => ["tests"])
+      expect(problems("steps:\n  one:\n    prompt: P\n    produces: [o.md]\n    protect: {committed: [tests]}\n")).to include(a_string_matching(/protect committed needs a require: commits:/))
+    end
+  end
+
   describe "permissions" do
     let(:rule) { {"tool" => "Bash", "pattern" => "git push*", "action" => "ask"} }
 
@@ -779,6 +826,174 @@ RSpec.describe Workspace::WorkflowDefinition do
     end
   end
 
+  describe "before" do
+    def before_yaml(*entries, extra: "")
+      "inputs:\n  task: {}\nsteps:\n  build:\n    prompt: B.\n#{extra}    before:\n#{entries.map { |e| "      - #{e}\n" }.join}"
+    end
+
+    it "stores each entry's argv and a timeout of 60 seconds unless given" do
+      step = parse(before_yaml("exec: script/ready --task '{{inputs.task}}'", "exec: other\n        timeout: 10m")).to_h["steps"].first
+      expect(step["before"]).to eq([{"exec" => ["script/ready", "--task", "{{inputs.task}}"], "timeout" => 60}, {"exec" => ["other"], "timeout" => 600}])
+    end
+
+    it "leaves no before key on a step that writes none" do
+      expect(parse(minimal).to_h["steps"].first).not_to have_key("before")
+    end
+
+    it "refuses a timeout over 10 minutes" do
+      expect(problems(before_yaml("exec: ready\n        timeout: 11m"))).to eq(["step build: before entry 1 timeout must be at most 10m, got \"11m\""])
+    end
+
+    it "refuses a non-list, an empty list and a non-exec entry" do
+      expect(problems("steps:\n  build:\n    prompt: B.\n    before: ready\n").first).to start_with("step build: before must be a list of checks")
+      expect(problems("steps:\n  build:\n    prompt: B.\n    before: []\n").first).to start_with("step build: before must be a list of checks")
+      expect(problems(before_yaml("commits: 1"))).to eq(["step build: before entry 1 must be an exec: check, got {\"commits\" => 1}"])
+    end
+
+    it "refuses attempt and changed placeholders, and names the entry" do
+      found = problems(before_yaml("exec: ok", "exec: \"ready {{attempt.head_before}}\"", "exec: \"ready -- {{changed.files}}\"", "exec: \"ready -- {{run.changed.files}}\""))
+      expect(found).to eq([
+        "step build: before entry 2 uses {{attempt.head_before}}, which a before check can't fill in (it runs before the step's attempt exists)",
+        "step build: before entry 3 uses {{changed.files}}, which a before check can't fill in (it runs before the step's attempt exists)",
+        "step build: before entry 4 uses {{run.changed.files}}, which a before check can't fill in (it runs before the step's attempt exists)"
+      ])
+    end
+
+    it "accepts the attempt-free placeholders" do
+      expect { parse(before_yaml("exec: \"ready {{checkout}} {{artifacts}} {{workspace}} {{branch}} {{run}} {{run.base_sha}}\"")) }.not_to raise_error
+    end
+
+    it "refuses an unknown placeholder like require exec does" do
+      expect(problems(before_yaml("exec: \"ready {{nope}}\"")).first).to match(/before entry 1 uses \{\{nope\}\}/)
+    end
+
+    it "refuses before on a fan_out sibling" do
+      yaml = "steps:\n  checks:\n    fan_out:\n      lint:\n        prompt: P\n        produces: [lint.md]\n        before:\n          - exec: ready\n"
+      expect(problems(yaml)).to eq(["step lint (in fan_out group checks): a fan_out sibling can't take before: yet (a failed check there would leave the group's other siblings and any author pane it spawned unaccounted for)"])
+    end
+
+    it "refuses the changed.tests list and any attempt.* name" do
+      found = problems(before_yaml("exec: \"ready -- {{changed.tests}}\"", "exec: \"ready {{attempt.head_before}}\""))
+      expect(found.size).to eq(2)
+      expect(found.first).to include("{{changed.tests}}")
+    end
+  end
+
+  describe "on_fail routes" do
+    def two_steps(on_fail, status: "    status: {run: \"true\", report_code: true}\n")
+      "steps:\n  a:\n    prompt: P\n    produces: [a.md]\n  b:\n    prompt: P\n#{status}    on_fail: #{on_fail}\n"
+    end
+
+    it "keeps routes apart from the goto mapping, with max 1 when unset" do
+      step = parse(two_steps("{goto: a, routes: {flaky: {retry: check, max: 3}, no_commit: {goto: a}, again: {retry: step}, tampered: stop}}")).to_h["steps"].last
+      expect(step["on_fail"]).to eq("goto" => "a", "max" => 1, "context" => nil)
+      expect(step["on_fail_routes"]).to eq(
+        "flaky" => {"retry" => "check", "max" => 3}, "no_commit" => {"goto" => "a", "max" => 1},
+        "again" => {"retry" => "step", "max" => 1}, "tampered" => "stop"
+      )
+    end
+
+    it "reads an on_fail of routes alone as no on_fail plus the routes" do
+      step = parse(two_steps("{routes: {flaky: {goto: b, max: 2}}}")).to_h["steps"].last
+      expect(step["on_fail"]).to be_nil
+      expect(step["on_fail_routes"]).to eq("flaky" => {"goto" => "b", "max" => 2})
+    end
+
+    it "writes no on_fail_routes key for a step without routes" do
+      expect(parse(two_steps("{goto: a}")).steps.last).not_to have_key("on_fail_routes")
+      expect(parse(minimal).steps.first).not_to have_key("on_fail_routes")
+    end
+
+    it "refuses a route goto to an unknown step or a later one" do
+      expect(problems(two_steps("{routes: {flaky: {goto: nowhere}}}")))
+        .to eq(["step b: on_fail routes flaky: goto must name this step or an earlier one (a, b), got \"nowhere\""])
+      later = "steps:\n  a:\n    prompt: P\n    produces: [a.md]\n    on_fail: {routes: {flaky: {goto: b}}}\n  b:\n    prompt: P\n    produces: [b.md]\n"
+      expect(problems(later)).to eq(["step a: on_fail routes flaky: goto must name this step or an earlier one (a), got \"b\""])
+    end
+
+    it "refuses a route value with a bad shape, retry or max" do
+      expect(problems(two_steps("{routes: {flaky: {goto: a, retry: step}}}"))).to eq(["step b: on_fail routes flaky needs exactly one of goto and retry"])
+      expect(problems(two_steps("{routes: {flaky: {retry: later}}}"))).to eq(["step b: on_fail routes flaky: retry must be step or check, got \"later\""])
+      expect(problems(two_steps("{routes: {flaky: {retry: step, max: 0}}}"))).to eq(["step b: on_fail routes flaky: max must be a whole number of 1 or more, got 0"])
+      expect(problems(two_steps("{routes: {flaky: go}}")).first).to start_with("step b: on_fail routes flaky must be stop, {goto: STEP} or {retry: step|check}")
+      expect(problems(two_steps("{routes: {flaky: {retry: step, backoff: 2m}}}")).first).to start_with("step b: on_fail routes flaky has unknown key backoff")
+      expect(problems(two_steps("{routes: {Flaky: stop}}"))).to eq(["step b: on_fail routes code \"Flaky\" must be lowercase letters, digits and _, starting with a letter, at most 40 characters"])
+      expect(problems(two_steps("{routes: [flaky]}")).first).to start_with("step b: on_fail routes must be a mapping of failure code")
+    end
+
+    it "refuses retry: check on the before_failed code" do
+      expect(problems(two_steps("{routes: {before_failed: {retry: check}}}")))
+        .to eq(["step b: on_fail routes before_failed: retry: check can't catch before_failed (a before check has no status: to run again); use retry: step or goto"])
+      expect { parse(two_steps("{routes: {before_failed: {retry: step}, other: {goto: a}}}")) }.not_to raise_error
+    end
+
+    it "refuses retry: check on a step with no status:" do
+      expect(problems(two_steps("{routes: {flaky: {retry: check}}}", status: "    produces: [b.md]\n")))
+        .to eq(["step b: on_fail routes flaky: retry: check runs the step's status: again, and the step has no status:; use retry: step or add status:"])
+    end
+
+    it "refuses a route on a code that always stops the run" do
+      expect(problems(two_steps("{routes: {protected_changed: {goto: a}}}")).first)
+        .to start_with("step b: on_fail routes protected_changed: protected_changed always stops the run for a person")
+      expect(problems(two_steps("{routes: {permission_wait_timeout: stop}}")).size).to eq(1)
+    end
+
+    it "refuses a code named in both routes and except" do
+      expect(problems(two_steps("{goto: a, except: [flaky], routes: {flaky: {retry: step}}}")))
+        .to eq(["step b: on_fail routes flaky: flaky is also in on_fail except; name it in one of them"])
+    end
+
+    it "refuses the goto keys in an on_fail of routes alone" do
+      expect(problems(two_steps("{max: 2, routes: {flaky: {retry: step}}}")))
+        .to eq(["step b: on_fail max belongs to an on_fail goto, and this on_fail has only routes:; add goto: STEP or remove max"])
+      expect(problems(two_steps("{backoff: 2m, except: [guard], routes: {flaky: {retry: step}}}")).first)
+        .to start_with("step b: on_fail backoff, except belong to an on_fail goto")
+    end
+
+    it "refuses routes on a fan_out sibling and in a group's on_fail" do
+      sibling = "steps:\n  plan:\n    prompt: P\n    produces: [plan.md]\n  checks:\n    fan_out:\n      lint:\n        prompt: P\n        produces: [lint.md]\n" \
+        "      test:\n        prompt: P\n        produces: [test.md]\n        on_fail: {goto: lint, routes: {flaky: {retry: step}}}\n"
+      expect(problems(sibling)).to eq(["step test (in fan_out group checks): a fan_out sibling can't take on_fail routes: yet (a sibling's failure waits for the rest of its group, which a route can't yet act on)"])
+      group = "steps:\n  plan:\n    prompt: P\n    produces: [plan.md]\n  checks:\n    on_fail: {goto: plan, routes: {flaky: {goto: plan}}}\n    fan_out:\n      lint:\n        prompt: P\n        produces: [lint.md]\n"
+      expect(problems(group)).to eq(["step checks: a fan_out group's on_fail can't take routes: yet (a group's failures wait for every sibling, which a route can't yet act on); give the group a plain goto or stop"])
+    end
+
+    it "refuses a route goto from a step outside every group into a fan_out sibling" do
+      text = "steps:\n  plan:\n    prompt: P\n    produces: [plan.md]\n  checks:\n    fan_out:\n      lint:\n        prompt: P\n        produces: [lint.md]\n" \
+        "  report:\n    prompt: P\n    produces: [report.md]\n    on_fail: {routes: {flaky: {goto: lint}}}\n"
+      expect(problems(text))
+        .to eq(["step report: on_fail routes flaky goto lint goes into fan_out group checks, which a step outside the group can't do yet; name a step outside every group"])
+    end
+
+    it "warns on a route code nothing but the agent can report, unless the status reports codes" do
+      warned = parse(two_steps("{routes: {flaky: {retry: step}, check_failed: {retry: step}}}", status: "    status: \"true\"\n")).warnings
+      expect(warned.map { |each| each.values_at("code", "step") }).to eq([%w[route_code_unreportable b]])
+      expect(warned.first["message"]).to include("routes failure code flaky", "step done --code flaky", "report_code: true")
+      expect(parse(two_steps("{routes: {flaky: {retry: step}}}")).warnings).to eq([])
+    end
+
+    it "does not warn on a before_failed route, a code the engine sets itself" do
+      warned = parse(two_steps("{routes: {before_failed: {retry: step}}}", status: "    status: \"true\"\n")).warnings
+      expect(warned).to eq([])
+    end
+
+    it "warns as for no on_fail at all when an on_fail holds routes alone" do
+      body = ->(on_fail) { "max_attempts: 2\nsteps:\n  a:\n    prompt: P\n    produces: [a.md]\n    guard: unchanged\n  b:\n    prompt: P\n    require:\n      - commits: 1\n    max_attempts: 5\n#{on_fail}  c:\n    prompt: P\n    produces: [c.md]\n    max_attempts: 1\n" }
+      routed = parse(body.call("    on_fail: {routes: {check_failed: {retry: step, max: 3}}}\n")).warnings
+      plain = parse(body.call("")).warnings
+      expect(routed).to eq(plain)
+      expect(plain.map { |each| each["code"] }).to include("guard_unchanged_loop_back", "step_attempts_exceed_run")
+    end
+
+    it "counts a later step's route goto in the guard loop-back warning" do
+      text = "steps:\n  a:\n    prompt: P\n    produces: [a.md]\n    guard: unchanged\n  b:\n    prompt: P\n    require:\n      - commits: 1\n    on_fail: stop\n" \
+        "  c:\n    prompt: P\n    produces: [c.md]\n    on_fail: {goto: b, routes: {check_failed: {goto: a}}}\n"
+      expect(parse(text).warnings.select { |each| each["code"] == "guard_unchanged_loop_back" }.map { |each| [each["step"], each["message"][/but (\S+)/, 1]] })
+        .to eq([%w[a c]])
+      expect(parse(text.sub(", routes: {check_failed: {goto: a}}", "")).warnings.map { |each| each["code"] }).not_to include("guard_unchanged_loop_back")
+    end
+  end
+
   it "reads a prompt from prompt_file, beside the definition" do
     Dir.mktmpdir("wf-def") do |dir|
       File.write(File.join(dir, "build.md"), "Build from a file.\n")
@@ -895,7 +1110,7 @@ RSpec.describe Workspace::WorkflowDefinition do
     YAML
 
     expect(found).to include(
-      "the workflow has unknown key colour (known: schema_version, id, title, description, version, use_when, applies_to, extends, replace, inputs, include, instructions, max_attempts, stall, redeliver, budget, timeout, timeout_action, deny, permissions, hang_guard, needs, reviewers, steps)",
+      "the workflow has unknown key colour (known: schema_version, id, title, description, version, use_when, applies_to, extends, replace, inputs, include, instructions, max_attempts, stall, redeliver, budget, timeout, timeout_action, deny, permissions, require, hang_guard, needs, reviewers, steps)",
       "schema_version must be one of 0.1, got 2",
       "id must be \"demo\", the name of its file, got \"other\"",
       "max_attempts must be a whole number of 1 or more, got 0",
@@ -904,7 +1119,7 @@ RSpec.describe Workspace::WorkflowDefinition do
       "input Task: required must be true or false",
       "step id \"Build\" must be lowercase letters, digits, '-' and '_'",
       "step Build needs exactly one of prompt and prompt_file",
-      "step test has unknown key retries (known: title, prompt, prompt_file, include, produces, status, gate, guard, require, uses, on_fail, context, timeout, on_timeout, max_attempts, review, after, execution_mode, skip_when, skip_reason, on_repeat, protect)",
+      "step test has unknown key retries (known: title, prompt, prompt_file, include, produces, status, gate, guard, require, uses, on_fail, context, timeout, on_timeout, max_attempts, review, after, execution_mode, skip_when, skip_reason, on_repeat, protect, before)",
       "step test: prompt uses {{inputs.nope}}, which nothing supplies (known: {{workspace}}, {{branch}}, {{artifacts}}, {{run}}, {{inputs.Task}})",
       "step test: prompt uses {{secret}}, which nothing supplies (known: {{workspace}}, {{branch}}, {{artifacts}}, {{run}}, {{inputs.Task}})",
       "step test: produces \"../escape.md\" must be a path under the run's artifacts directory",

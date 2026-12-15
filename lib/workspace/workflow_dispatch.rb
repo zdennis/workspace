@@ -75,9 +75,12 @@ module Workspace
     #   (`run_id:`, `worktree:`)
     # @param event_log [Workspace::EventLog, nil] gets the run's lock events
     # @param downtime [Workspace::WorkflowDowntime, nil] its spans are cut from the run's timeout clock (nil: none)
+    # @param before_check [#run_before, nil] runs one entry of a step's `before:` list ({WorkflowRequire#run_before});
+    #   nil fails every such entry, as no check could be run
     # @param clock [#call] returns the current Time
-    def initialize(change:, store:, resources:, panes:, prompt:, attempt_record:, guard:, env_stopper: nil, event_log: nil, downtime: nil, clock: -> { Time.now })
+    def initialize(change:, store:, resources:, panes:, prompt:, attempt_record:, guard:, env_stopper: nil, event_log: nil, downtime: nil, before_check: nil, clock: -> { Time.now })
       @change = change
+      @before_check = before_check
       @store = store
       @resources = resources
       @panes = panes
@@ -94,6 +97,11 @@ module Workspace
     # the attempt as running and `delivering`, and registers the line to type on +ctx+. The line is typed by
     # {#deliver} after the run's lock is given up, so a process that dies while the daemon answers leaves an
     # attempt a turn's end can decide. A step that can't start leaves the run waiting with the reason why.
+    #
+    # A step with a `before:` list runs it first ({#failed_before}), unless +before+ is false, the cause is
+    # `redelivery`, or the dispatch ends a lock wait it already passed before. One that does not exit 0 starts nothing:
+    # no lock, binding, attempt or line; the failure ({WorkflowTransitions.before_failure}) is left in the step's
+    # `before_failure` slot for {WorkflowProgress}, the one caller, to take and act on.
     #
     # @param run [WorkflowRun, Hash{String=>Object}] the stored run, at the step to start; left as it is
     # @param ctx [Workspace::WorkflowRunChange::Context] the change's context, which gets the line to type
@@ -119,9 +127,11 @@ module Workspace
     #   sibling already `skipped` there (the fan-out of a group held at entry, replayed) is left as it is, with no
     #   second event. A sibling started alone (a move, a retry) that matches is marked skipped instead of started, as a
     #   loop's landing on an ungrouped step is. Going on from a skip is the caller's (the group's join).
+    # @param before [Boolean] false skips the step's `before:` list: a restart of the same attempt's work
+    #   (`resume --restart-step`, an infra retry, a reboot recovery) resends what already passed it
     #
     # @return [WorkflowRun] the run afterwards
-    def dispatch(run, ctx:, cause:, context: nil, budgeted: true, retry_of: nil, entering: false, skips: {})
+    def dispatch(run, ctx:, cause:, context: nil, budgeted: true, retry_of: nil, entering: false, skips: {}, before: true)
       work = WorkflowRun.from_h(run).thawed
       reenter_group(work) if entering
       siblings = unstarted_group(work)
@@ -136,7 +146,7 @@ module Workspace
       elsif skips[work["current"]]
         skip_sibling(work, work["current"], skips[work["current"]])
       else
-        start_attempt(work, ctx: ctx, cause: cause, context: context, budgeted: budgeted, retry_of: retry_of)
+        start_attempt(work, ctx: ctx, cause: cause, context: context, budgeted: budgeted, retry_of: retry_of, before: before)
       end
       WorkflowRun.from_h(work)
     end
@@ -588,7 +598,7 @@ module Workspace
     # starts inside {#fan_out}: a `subagents` sibling then registers no line of its own, because the group's one
     # composed line is registered once after every sibling's attempt is stored ({#compose_group_line}). A subagent
     # sibling's attempt outside a group entry (its failure loop's re-attempt) delivers a composed line naming only it.
-    def start_attempt(run, ctx:, cause:, context:, budgeted:, retry_of:, pane: nil, group_entry: false)
+    def start_attempt(run, ctx:, cause:, context:, budgeted:, retry_of:, pane: nil, group_entry: false, before: true)
       return pause_attempt(run, cause, context, budgeted, retry_of) if run["paused"]
       adopt(run, drop_park(run, "moved_on")) if run.key?("parked")
       step = step_def(run)
@@ -610,6 +620,9 @@ module Workspace
       if stale_binding?(run, pane)
         return not_delivered(run, state, nil, {code: "pane_gone", message: "pane #{pane} is no longer the pane the run was bound in"})
       end
+      # Under the run's lock, before anything is taken: a failure here holds no lock, binding or attempt.
+      failure = failed_before(run, step, cause, before)
+      return slots(run)["before_failure"] = failure if failure
       pending_retry = retry_pending(run, retry_of, context)
       retry_n = pending_retry&.fetch("attempt")
       context ||= pending_retry&.fetch("context", nil)
@@ -620,6 +633,9 @@ module Workspace
         pending_retry ? slots(run)["retry_of_pending"] = pending_retry : slots(run).delete("retry_of_pending")
         # The cause this dispatch had is kept for the one that ends the wait (a tick says `lock_ended`).
         slots(run)["dispatch_cause_pending"] = {"step" => run["current"], "cause" => kept_cause(run, cause)}
+        # A `before:` list that passed (or was skipped) is not run again by the dispatch that ends the wait. A mark a
+        # later hold leaves behind is harmless: only a `lock_ended` dispatch for this step reads it, and every check takes it off.
+        slots(run)["before_passed"] = {"step" => run["current"]} if step["before"]
         return wait_for_lock(run, state, waiting)
       end
       slots(run).delete("retry_of_pending")
@@ -678,6 +694,22 @@ module Workspace
        "text" => "#{SUBAGENT_KICK} " + started.map { |id, file, _n| "Step #{id}: #{format(KICK, file)}" }.join(" "),
        "fresh" => true, "remote_baseline" => started.any? { |id, _file, _n| WorkflowRequire.remote_baseline?(step_def_for(run, id)) },
        "worktree" => run["worktree"], "cause" => cause}
+    end
+
+    # Runs the step's `before:` entries in order through the before check, stopping at the first that does not exit 0,
+    # and answers its failure ({WorkflowTransitions.before_failure}); nil when every entry passed or the list is not run:
+    # none is defined, +before+ is false, the cause is `redelivery` (the same line again), or a `lock_ended` dispatch
+    # finds the `before_passed` mark its waiting dispatch left for the same step. The mark is taken off either way.
+    def failed_before(run, step, cause, before)
+      passed = slots(run).delete("before_passed")
+      checks = step["before"]
+      return nil unless checks.is_a?(Array) && before && cause != "redelivery"
+      return nil if cause == "lock_ended" && passed.is_a?(Hash) && passed["step"] == run["current"]
+      checks.each_with_index do |entry, index|
+        result = @before_check ? @before_check.run_before(run: run, entry: entry, index: index) : {"entry" => index + 1, "program" => entry["exec"]&.first, "timed_out" => false, "error" => "no before check is available"}
+        return WorkflowTransitions.before_failure(result) unless result["exit_code"] == 0
+      end
+      nil
     end
 
     # The cause a dispatch that ends a lock wait is written with: the one the waiting dispatch had, for the same step.

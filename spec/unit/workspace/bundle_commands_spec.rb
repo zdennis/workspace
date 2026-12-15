@@ -65,6 +65,16 @@ RSpec.describe Workspace::BundleCommands do
         .to eq("require.exec" => "bin/a", "require.command" => "lint", "require.exec.2" => "bin/b")
     end
 
+    it "lists every before check, numbered, as a before place" do
+      expect(of_step("{before: [{exec: script/ready, timeout: 1m}, {exec: script/other}]}"))
+        .to eq("before.exec" => "script/ready", "before.exec.2" => "script/other")
+    end
+
+    it "lists the commands of a top-level require beside the steps' own" do
+      expect(of_workflow("require: [{commits: 1}, {exec: bin/all}, {command: lint}]\nsteps:\n  test: {require: [{exec: bin/a}]}\n"))
+        .to eq("require.exec" => "bin/all", "require.command" => "lint", "steps.test.require.exec" => "bin/a")
+    end
+
     it "lists a review's revision command" do
       expect(of_step("{review: {from: [a], revision: git rev-parse HEAD}}")).to eq("review.revision" => "git rev-parse HEAD")
       expect(of_step("{review: [a]}")).to eq({})
@@ -186,6 +196,9 @@ RSpec.describe Workspace::BundleCommands do
       expect(refusal_of("steps: {a: {require: {exec: rm}}}\n")).to eq(["steps.a.require", "must be a list"])
       expect(refusal_of("steps: {a: {require: [rm]}}\n")).to eq(["steps.a.require", "must be a mapping"])
       expect(refusal_of("steps: {a: {require: [{exec: [rm, x]}]}}\n")).to eq(["steps.a.require.exec", "must be text"])
+      expect(refusal_of("steps: {a: {before: {exec: rm}}}\n")).to eq(["steps.a.before", "must be a list"])
+      expect(refusal_of("steps: {a: {before: [{exec: [rm, x]}]}}\n")).to eq(["steps.a.before.exec", "must be text"])
+      expect(refusal_of("require: {exec: rm}\nsteps: {}\n")).to eq(["require", "must be a list"])
       expect(refusal_of("steps: {a: {review: rm}}\n")).to eq(["steps.a.review", "must be a mapping"])
     end
 
@@ -236,7 +249,7 @@ RSpec.describe Workspace::BundleCommands do
   it "knows every key a definition may hold" do
     definition = Workspace::WorkflowDefinition
     review = Workspace::WorkflowReviewSpec
-    listed = %w[steps replace status guard require review fan_out run command exec revision]
+    listed = %w[steps replace status guard require before review fan_out run command exec revision]
     run_nothing = {
       definition::TOP_KEYS => %w[schema_version id title description version use_when applies_to extends inputs include instructions
         max_attempts stall redeliver budget timeout timeout_action deny permissions hang_guard needs reviewers],
@@ -244,7 +257,7 @@ RSpec.describe Workspace::BundleCommands do
         after execution_mode skip_when skip_reason on_repeat protect],
       definition::GROUP_KEYS => %w[title checkout on_fail execution_mode],
       definition::STATUS_KEYS => %w[timeout report_code],
-      definition::ON_FAIL_KEYS => %w[goto max context log_tail backoff except],
+      definition::ON_FAIL_KEYS => %w[goto max context log_tail backoff except routes],
       definition::INPUT_KEYS => %w[description required pattern],
       definition::NEEDS_KEYS => %w[files programs remotes packs workspace],
       Workspace::WorkflowImports::LIBRARY_KEYS => %w[schema_version description reviewers],

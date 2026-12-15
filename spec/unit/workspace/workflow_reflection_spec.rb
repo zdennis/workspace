@@ -150,6 +150,16 @@ RSpec.describe Workspace::WorkflowReflection do
     expect(split_fences(out).first).to be_empty
   end
 
+  it "shows the last run's log of a check a retry: check route ran again" do
+    copy("build.1.check.2.log", "LASTRUN\n")
+    run = run_with(check: "FIRSTRUN\n")
+    run["steps"]["build"]["attempts"][0]["evidence"] << {"name" => "build.1.check.2.log", "kind" => "check_log"}
+    out = text_for(run)
+
+    expect(out).to include("LASTRUN")
+    expect(out).not_to include("FIRSTRUN")
+  end
+
   it "does not read through a linked evidence run directory" do
     other = File.join(@dir, "other")
     FileUtils.mkdir_p(other)

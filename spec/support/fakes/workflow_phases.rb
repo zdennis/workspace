@@ -249,8 +249,11 @@ class RecordingDispatch
   # @param holds [String, nil] the reason +hold_round+ holds a round with (`budget_spent` or `run_timed_out`); nil lets it start
   # @param lock_waits [String, nil] the lock +hold_round_lock+ makes a round wait for (`waiting_lock`); nil: the round holds its locks
   # @param continue_kick [Hash] what +type_continue+ answers
-  def initialize(busy: [], appends: false, holds: nil, lock_waits: nil, continue_kick: {ok: true})
+  # @param before_failures [Array<Hash, nil>] for each +dispatch+ call in order, a `before:` failure it leaves in the
+  #   current step's `before_failure` slot, starting nothing, as the real one does; nil (and once they run out) starts as usual
+  def initialize(busy: [], appends: false, holds: nil, lock_waits: nil, continue_kick: {ok: true}, before_failures: [])
     @continue_kick = continue_kick
+    @before_failures = before_failures.dup
     @busy = busy
     @appends = appends
     @holds = holds
@@ -279,16 +282,24 @@ class RecordingDispatch
 
   # +skips+, when given, is recorded with the call and each named sibling is marked `skipped` (no line for a cursor
   # that skips), as the real dispatch does at a group's entry.
-  def dispatch(run, ctx:, cause:, context: nil, budgeted: true, retry_of: nil, entering: false, skips: {})
+  # +before+ false is recorded with the call; true, the default, is not.
+  def dispatch(run, ctx:, cause:, context: nil, budgeted: true, retry_of: nil, entering: false, skips: {}, before: true)
     run = Workspace::WorkflowRun.from_h(run)
     @entered << run.current if entering
     options = {cause: cause, context: context, budgeted: budgeted, retry_of: retry_of}
+    options[:before] = false unless before
     @calls << [:dispatch, run.id, skips.empty? ? options : options.merge(skips: skips)]
     unless skips.empty?
       hash = run.thawed
       skips.each { |id, match| Workspace::WorkflowRun.mark_skipped(hash, id, match, since: "2026-11-10T12:00:00Z") }
       return Workspace::WorkflowRun.from_h(hash) if skips.key?(hash["current"])
       run = Workspace::WorkflowRun.from_h(hash)
+    end
+    failure = @before_failures.shift
+    if failure && before
+      hash = run.thawed
+      Workspace::WorkflowRun.slots(hash, hash["current"])["before_failure"] = failure
+      return Workspace::WorkflowRun.from_h(hash)
     end
     ctx.deliver("step" => run.current)
     return run unless @appends
@@ -607,9 +618,9 @@ class RecordingProgress
   end
 
   # Hands the start to the dispatch fake it was given, unrecorded here, so a spec reads the start on that fake.
-  def dispatch(run, ctx:, cause:, context: nil, budgeted: true, retry_of: nil, entering: false)
+  def dispatch(run, ctx:, cause:, context: nil, budgeted: true, retry_of: nil, entering: false, before: true)
     raise ArgumentError, "RecordingProgress was given no dispatch fake" unless @dispatch
-    @dispatch.dispatch(run, ctx: ctx, cause: cause, context: context, budgeted: budgeted, retry_of: retry_of, entering: entering)
+    @dispatch.dispatch(run, ctx: ctx, cause: cause, context: context, budgeted: budgeted, retry_of: retry_of, entering: entering, before: before)
   end
 
   def pass_step(run, ctx:)
@@ -834,8 +845,9 @@ class RecordingChecker
   end
 end
 
-# Fake of Workspace::WorkflowRequire#check and #run_outside: +check+ answers the scripted results in order (nil once
-# they run out), +run_outside+ the one it was given.
+# Fake of Workspace::WorkflowRequire#check, #run_outside and #run_before: +check+ answers the scripted results in order
+# (nil once they run out), +run_outside+ the one it was given, +run_before+ its scripted exit codes in order (0 once
+# they run out).
 class RecordingRequire
   CONTROL_METHODS = %i[calls].freeze
 
@@ -843,10 +855,20 @@ class RecordingRequire
 
   # @param checks [Array<Hash, nil>] what each +check+ call answers
   # @param outside [Hash] what +run_outside+ answers ("record" and "unmet")
-  def initialize(checks: [], outside: {"record" => {}, "unmet" => nil})
+  # @param before [Array<Integer, nil>] the exit code each +run_before+ call answers; nil answers a timeout
+  def initialize(checks: [], outside: {"record" => {}, "unmet" => nil}, before: [])
     @checks = checks.dup
     @outside = outside
+    @before = before.dup
     @calls = []
+  end
+
+  def run_before(run:, entry:, index:)
+    run = Workspace::WorkflowRun.from_h(run)
+    @calls << [:run_before, run.current, index, {argv: entry["exec"], timeout: entry["timeout"]}]
+    code = @before.empty? ? 0 : @before.shift
+    log = "#{run.artifacts_dir}/steps/#{run.current}.before-#{index + 1}.log"
+    {"entry" => index + 1, "program" => entry["exec"].first, "log" => log, "timed_out" => code.nil?}.merge(code.nil? ? {} : {"exit_code" => code})
   end
 
   def check(run:, step:, attempt:, from: 0)

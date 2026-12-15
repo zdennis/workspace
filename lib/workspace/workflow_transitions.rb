@@ -1393,7 +1393,8 @@ module Workspace
     # `step:` the goto; only that step is checked, though a loop re-runs every step from it to the failing one), the
     # failure's code or cause is one of its `except:`, or the step says `on_fail: stop`
     # (so a run is never sent into a step that cannot pass against the same facts). A failure whose code is one of
-    # {STOP_CODES} stops ahead of all of it, a group's `on_fail` included. A failure that repeats the step's earlier ones
+    # {STOP_CODES} stops ahead of all of it, a group's `on_fail` included. Next, an `on_fail` route for the failure's
+    # code ({.route_move}) decides ahead of the rest, until its `max` is spent. A failure that repeats the step's earlier ones
     # ({.repeated_attempts}) stops whatever move it would have been granted, and a stop says it repeats beside its `limit`.
     #
     # @param run [Hash{String=>Object}] a stored run at the failed step
@@ -1401,8 +1402,8 @@ module Workspace
     # @param step [String] the failed step: the cursor's unless given. A fan_out sibling's failure names its own step,
     #   since the cursor names only the sibling dispatched last. A sibling with no `on_fail` of its own, in a group whose
     #   `on_fail` is a goto, is decided by its group ({.group_failure_move}).
-    # @return [Hash{Symbol=>Object}] `{kind: :loop, edge:, to:, count:, wait:}`, a group move ({.group_failure_move})
-    #   or `{kind: :stop}`, with `repeated:` (what {.repeated_attempts} answers) when the failure repeats
+    # @return [Hash{Symbol=>Object}] `{kind: :loop, edge:, to:, count:, wait:}`, a route move ({.route_move}), a group
+    #   move ({.group_failure_move}) or `{kind: :stop}`, with `repeated:` (what {.repeated_attempts} answers) when the failure repeats
     def self.after_failure(run, failure, step: run["current"])
       move = failure_move(run, failure, step)
       repeated = repeated_attempts(run, step)
@@ -1446,6 +1447,8 @@ module Workspace
     def self.failure_move(run, failure, step_id)
       return {kind: :stop} if STOP_CODES.include?(failure["code"])
       step = run["definition"]["steps"].find { |each| each["id"] == step_id }
+      routed = route_move(run, step, failure)
+      return routed if routed
       on_fail = step["on_fail"]
       if on_fail.nil? && grouped?(step) && WorkflowDefinition.group_on_fail(run["definition"], step["group"]).is_a?(Hash)
         return group_failure_move(run, step["group"], failure)
@@ -1456,6 +1459,58 @@ module Workspace
       goto_stop(run, on_fail, edge) || goto_loop(run, on_fail, edge)
     end
     private_class_method :failure_move
+
+    # The move the step's `on_fail` route for the failure's code calls for: `stop`, or a loop on the edge
+    # `STEP->TARGET#CODE` (TARGET the route's `goto`, or the step itself for `retry: step`), counted per run against the
+    # route's own `max`. The loop takes `backoff`, `context` and `log_tail` from the step's plain `on_fail` goto when it
+    # has one. A route loop stops when the run's attempts or the target's own cap are spent ({.goto_stop}).
+    # A `retry: check` route is never taken here: the evaluation re-runs the check inside the attempt, so a failure that
+    # reaches this point has spent it, and the code is treated as unrouted.
+    #
+    # @param run [Hash{String=>Object}] a stored run at the failed step
+    # @param step [Hash{String=>Object}] the failing step's definition
+    # @param failure [Hash{String=>Object}] its "cause" and "code"
+    # @return [Hash{Symbol=>Object}, nil] `{kind: :stop, route:}` or `{kind: :loop, edge:, to:, count:, wait:, max:,
+    #   context:, log_tail:, route:}` (`route` the code), a limit stop ({.goto_stop}) with `route:`; nil when no route
+    #   names the code, the route is `retry: check`, or its `max` is spent, so the plain `on_fail` decides
+    def self.route_move(run, step, failure)
+      code = failure["code"]
+      routes = step["on_fail_routes"]
+      route = (code.is_a?(String) && routes.is_a?(Hash)) ? routes[code] : nil
+      return {kind: :stop, route: code} if route == "stop"
+      looping = route.is_a?(Hash) && (route["goto"].is_a?(String) || route["retry"] == "step")
+      return nil unless looping
+      to = route["goto"] || step["id"]
+      edge = "#{step["id"]}->#{to}##{code}"
+      # A spent max falls to the plain branches; goto_stop would make it a stop.
+      return nil if run["loops"].fetch(edge, 0) >= route["max"]
+      limit = goto_stop(run, {"goto" => to, "max" => route["max"]}, edge)
+      return limit.merge(route: code) if limit
+      on_fail = step["on_fail"]
+      {kind: :loop, edge: edge, to: to, count: run["loops"].fetch(edge, 0) + 1, wait: WorkflowDefinition.backoff(on_fail),
+       max: route["max"], context: on_fail.is_a?(Hash) ? on_fail["context"] : nil, log_tail: WorkflowDefinition.log_tail(on_fail), route: code}
+    end
+    private_class_method :route_move
+
+    # Whether a failed `status:` check runs again in the same attempt: the step has a `retry: check` route for the
+    # failure's code and the attempt's earlier runs of the check ended with that code fewer than the route's `max`
+    # times. A failure that is not the check's own (a guard, a `protected_changed` that replaced it) never does.
+    #
+    # @param step [Hash{String=>Object}] the step's definition
+    # @param attempt [Hash{String=>Object}] the attempt being checked; its `check_runs` are the earlier runs
+    # @param failure [Hash{String=>Object}] the check's failure, "cause" and "code"
+    # @return [Hash{Symbol=>Object}, nil] `{code:, edge:, count:, max:}`, `edge` the run's `STEP#CODE` total and
+    #   `count` this attempt's runs again of the code, this one included; nil when the check does not run again
+    def self.check_retry(step, attempt, failure)
+      return nil unless failure["cause"] == "check"
+      code = failure["code"]
+      routes = step["on_fail_routes"]
+      route = (code.is_a?(String) && routes.is_a?(Hash)) ? routes[code] : nil
+      return nil unless route.is_a?(Hash) && route["retry"] == "check"
+      count = Array(attempt["check_runs"]).count { |each| each.is_a?(Hash) && each["code"] == code } + 1
+      return nil if count > route["max"]
+      {code: code, edge: "#{step["id"]}##{code}", count: count, max: route["max"]}
+    end
 
     # @param on_fail [Hash{String=>Object}] a step's or a group's `on_fail` goto
     # @param failure [Hash{String=>Object}] a failure's "cause" and "code"
@@ -1766,6 +1821,29 @@ module Workspace
         .compact.merge(code_for(unmet["code"], nil))
     end
 
+    # The failure a step's `before:` check records when it does not exit 0: cause `before`, code `before_failed`.
+    #
+    # @param result [Hash{String=>Object}] what `WorkflowRequire#run_before` answered for the entry
+    # @return [Hash{String=>Object}] "cause", "entry", "program", "exit_code", "timed_out", "error", "log" (those present),
+    #   "code" and "code_source"
+    def self.before_failure(result)
+      {"cause" => "before"}.merge(result.slice("entry", "program", "exit_code", "timed_out", "error", "log")).merge(code_for("before_failed", nil))
+    end
+
+    # Where a step goes when its `before:` check failed, so no attempt started: the step's `on_fail` route for
+    # `before_failed` ({.route_move}) while it has loops left, else a stop. Unlike {.after_failure} it never falls to the
+    # plain `on_fail` or the implicit move (the step did no work for the step before to fix), and never asks whether
+    # the failure repeats (it has no attempt, so no signature).
+    #
+    # @param run [Hash{String=>Object}] a stored run at the step
+    # @param failure [Hash{String=>Object}] {.before_failure}'s answer
+    # @param step [String] the step whose check failed
+    # @return [Hash{Symbol=>Object}] a route move ({.route_move}) or `{kind: :stop}`
+    def self.before_failure_move(run, failure, step: run["current"])
+      definition = run["definition"]["steps"].find { |each| each["id"] == step }
+      route_move(run, definition, failure) || {kind: :stop}
+    end
+
     # Whether a run stopped on a guard that no resume can get past: `no_commit` with no `base_sha` recorded at the
     # run's start (an unborn branch), so every guarded step compares to a nil base. Any other guard stop (a moved
     # HEAD, changed hooks, hidden files, a `no_commit` with a base) passes again once the checkout is put back;
@@ -1783,7 +1861,7 @@ module Workspace
 
     # The `cause`s of a `failed_check` stop that {.gave_up?} takes as the task's own failure. Any cause not named here
     # (`guard`, `timeout`, `permission_wait`, one added later) is left for a person.
-    GAVE_UP_CAUSES = %w[check require reported].freeze
+    GAVE_UP_CAUSES = %w[check require reported before].freeze
 
     # The errors of a fan_out sibling's granted retry that did not run (`details.move`) that {.gave_up?} takes as no
     # retry left: the run or the step to run again has no attempt left, that step is a sibling that failed for good
@@ -1797,11 +1875,12 @@ module Workspace
     VERDICT_EXIT_CODES = (1..125)
 
     # Whether a run has no retry left after a failure of the task itself, so nothing is left to ask a person: it waits,
-    # neither paused nor parked, on `failed_check` for a check that ran and failed, a `require:` proof found unmet, or
-    # a failure the agent reported. A command (a `status:` check, or a `require:` `command` or `exec` proof) gave a
-    # verdict only when its exit code is 1 to 125 ({VERDICT_EXIT_CODES}); any other, or none, waits for a person, as
-    # does a proof that could not be decided (`unproven`), an open attempt or a waiting gate. In a fan_out group every
-    # sibling must have ended, each failed one with such a failure and no retry still owed ({GAVE_UP_MOVE_ERRORS}).
+    # neither paused nor parked, on `failed_check` for a check that ran and failed, a `require:` proof found unmet, a
+    # failure the agent reported, or a `before:` check that ran and failed. A command (a `status:` or `before:` check,
+    # or a `require:` `command` or `exec` proof) gave a verdict only when its exit code is 1 to 125
+    # ({VERDICT_EXIT_CODES}); any other, a timeout, or none, waits for a person, as does a proof that could not be
+    # decided (`unproven`), an open attempt or a waiting gate. In a fan_out group every sibling must have ended, each
+    # failed one with such a failure and no retry still owed ({GAVE_UP_MOVE_ERRORS}).
     # A failure the definition itself leaves to a person ({.left_to_person?}) is never one of these.
     #
     # @param run [WorkflowRun, Hash{String=>Object}] a stored run
@@ -1831,10 +1910,14 @@ module Workspace
     end
     private_class_method :ended_without_person?
 
-    # Whether the definition says a person decides this failure: the step's `on_fail: stop`, or an `except:` of its goto,
-    # or of its group's when it has none, that names the failure's code or cause.
+    # Whether the definition says a person decides this failure: the step's `on_fail: stop`, a `stop` route for the
+    # failure's code, or an `except:` of its goto, or of its group's when it has none, that names the failure's code or cause.
+    # A `before:` failure reads only its route, since the plain `on_fail` never applies to it ({.before_failure_move}).
     def self.left_to_person?(run, id, failure)
       step = run["definition"]["steps"].find { |each| each["id"] == id }
+      routes = step["on_fail_routes"]
+      return true if routes.is_a?(Hash) && failure.is_a?(Hash) && routes[failure["code"]] == "stop"
+      return false if failure.is_a?(Hash) && failure["cause"] == "before"
       on_fail = step["on_fail"]
       return true if on_fail == "stop"
       on_fail = WorkflowDefinition.group_on_fail(run["definition"], step["group"]) if on_fail.nil? && grouped?(step)
@@ -1847,7 +1930,7 @@ module Workspace
       details = reason["details"]
       return false unless details.is_a?(Hash) && GAVE_UP_CAUSES.include?(details["cause"]) && !retry_owed?(details["move"])
       case details["cause"]
-      when "check" then verdict?(details["exit_code"]) && !details["timed_out"] && !details["error"]
+      when "check", "before" then verdict?(details["exit_code"]) && !details["timed_out"] && !details["error"]
       when "require" then !details["unproven"] && !details["operation_in_progress"] && (!%w[command exec].include?(details["require"]) || verdict?(details["exit_code"]))
       else true
       end
@@ -2007,6 +2090,8 @@ module Workspace
         end
       elsif failure["cause"] == "require"
         "a required proof failed (#{failure["require"]}): #{failure["detail"]}"
+      elsif failure["cause"] == "before"
+        "its #{before_check_text(failure)}"
       elsif failure["cause"] == "reported"
         "its agent reported failure#{": #{failure["summary"]}" if failure["summary"]}"
       elsif failure["timed_out"]
@@ -2015,6 +2100,22 @@ module Workspace
         "its check could not be run (#{failure["error"]})"
       else
         "its check exited #{failure["exit_code"].inspect} (log: #{failure["log"]})"
+      end
+    end
+
+    # A failed `before:` check in words, with no subject: "before check 1 (bin/ready) exited 4 (log: PATH)", or that it
+    # ran past its time limit or could not be run. Each value comes from the run file, as written.
+    #
+    # @param failure [Hash{String=>Object}] {.before_failure}'s answer, or a stored reason's details holding it
+    # @return [String]
+    def self.before_check_text(failure)
+      check = "before check #{failure["entry"]}#{" (#{failure["program"]})" if failure["program"]}"
+      if failure["timed_out"]
+        "#{check} ran past its time limit (log: #{failure["log"]})"
+      elsif failure["error"]
+        "#{check} could not be run (#{failure["error"]})"
+      else
+        "#{check} exited #{failure["exit_code"].inspect} (log: #{failure["log"]})"
       end
     end
   end

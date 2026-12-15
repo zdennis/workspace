@@ -2107,6 +2107,34 @@ RSpec.describe Workspace::WorkflowEngine do
       end
     end
 
+    describe "a top-level require:" do
+      let(:flow) do
+        definition(<<~YAML)
+          require:
+            - commits: 1
+          steps:
+            build:
+              prompt: Build it.
+              produces: [build.md]
+        YAML
+      end
+
+      before do
+        allow(guard).to receive(:commits_since).and_return(0)
+        allow(guard).to receive(:dirty_paths).and_return([])
+        allow(guard).to receive(:operation_state).and_return(:none)
+        start(flow, inputs: {})
+        engine.turn_ended("wr_1", actor: "agent", pane: "%5")
+        artifact("build.md")
+      end
+
+      it "fails a step with no require: of its own as require_commits" do
+        run = engine.turn_ended("wr_1", actor: "agent", pane: "%5")
+
+        expect(run["steps"]["build"]["attempts"].first).to include("outcome" => "failed", "code" => "require_commits")
+      end
+    end
+
     describe "a step with require:" do
       let(:flow) do
         definition(<<~YAML)

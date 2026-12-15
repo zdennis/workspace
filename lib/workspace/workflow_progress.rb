@@ -178,9 +178,11 @@ module Workspace
     # @param budgeted [Boolean] false starts the attempt even when the token budget is used up
     # @param retry_of [Hash{String=>Object}, nil] see {WorkflowDispatch#dispatch}
     # @param entering [Boolean] the cursor comes to this step from outside its fan_out group; see {WorkflowDispatch#dispatch}
+    # @param before [Boolean] false skips the step's `before:` list; see {WorkflowDispatch#dispatch}
     # @return [WorkflowRun] the run afterwards
-    def dispatch(run, ctx:, cause:, context: nil, budgeted: true, retry_of: nil, entering: false)
+    def dispatch(run, ctx:, cause:, context: nil, budgeted: true, retry_of: nil, entering: false, before: true)
       options = {context: context, budgeted: budgeted, retry_of: retry_of, entering: entering}
+      options[:before] = false unless before
       over(run) { |work| dispatch_in(work, ctx, cause, options) }
     end
 
@@ -673,6 +675,9 @@ module Workspace
       event(run, "run_completed")
     end
 
+    # How the text of a `before:` check's loop back to its own step starts ({#loop_context}).
+    BEFORE_RETRY_LEAD = "This step's before check failed and it runs again"
+
     # The run-level {WorkflowRun::PER_STEP_KEYS} slots an ended run drops: every one but its reason (set to nil
     # below), its reason history, and the pending context (kept, as an ended run always has).
     # The run-level `sweep` marks stay too, as an ended run has always kept them; a step's own are dropped with its other slots.
@@ -723,30 +728,71 @@ module Workspace
       attempt = state["attempts"].last
       state["state"] = "failed"
       event(run, "step_failed", {"step" => step["id"], "attempt" => attempt["n"]}.merge(failure.slice("cause", "exit_code")))
-      on_fail = step["on_fail"]
       attempts = WorkflowTransitions.attempts_made(run)
       next_move = WorkflowTransitions.after_failure(run, failure, step: step["id"])
       return defer_failure(run, step, failure, next_move, ctx) if grouped?(run, step["id"])
-      if next_move[:kind] == :loop
-        run["loops"][next_move[:edge]] = next_move[:count]
-        text = loop_context(run, step, on_fail, failure, next_move[:count], to: next_move[:to])
-        wait = next_move[:wait]
-        event(run, "step_looped", {"from" => step["id"], "to" => next_move[:to], "count" => next_move[:count]}.merge(wait ? {"backoff" => wait} : {}))
-        return wait_to_retry(run, step, on_fail, text, wait, attempt) if wait
-        WorkflowRun.add_context(run, next_move[:to], text)
-        run["current"] = next_move[:to]
-        return dispatch_in(run, ctx, "loop", {context: on_fail.is_a?(Hash) ? on_fail["context"] : nil, retry_of: {"text" => text}})
-      end
+      return take_loop(run, ctx, step, failure, next_move, attempt) if next_move[:kind] == :loop
+      stop_failed(run, step, failure, next_move, {"step" => step["id"], "attempt" => attempt["n"], "loops" => run["loops"], "attempts" => attempts})
+    end
+
+    # A failure's loop move: counts the edge, writes `step_looped`, then waits out the backoff or starts the target
+    # with the loop's text. +attempt+ is the failed attempt; nil for a `before:` failure, which started none.
+    def take_loop(run, ctx, step, failure, next_move, attempt)
+      run["loops"][next_move[:edge]] = next_move[:count]
+      looping = loop_goto(step["on_fail"], next_move)
+      text = loop_context(run, step, looping, failure, next_move[:count], to: next_move[:to])
+      wait = next_move[:wait]
+      event(run, "step_looped", {"from" => step["id"], "to" => next_move[:to], "count" => next_move[:count]}
+        .merge(wait ? {"backoff" => wait} : {}, next_move[:route] ? {"route" => next_move[:route]} : {}))
+      return wait_to_retry(run, step, looping, text, wait, attempt) if wait
+      add_loop_context(run, next_move[:to], text)
+      run["current"] = next_move[:to]
+      dispatch_in(run, ctx, "loop", {context: looping.is_a?(Hash) ? looping["context"] : nil, retry_of: {"text" => text}})
+    end
+
+    # A failure's stop: the run gives up its locks and waits with the reason `failed_check`, whose details are +details+,
+    # the run's attempt allowance, the move's limit, repeat and route, and the failure.
+    def stop_failed(run, step, failure, next_move, details)
       @dispatch.release(run)
       run["state"] = "waiting"
-      details = {"step" => step["id"], "attempt" => attempt["n"], "loops" => run["loops"],
-                 "attempts" => attempts, "max_attempts" => WorkflowTransitions.attempt_allowance(run)}
+      details["max_attempts"] = WorkflowTransitions.attempt_allowance(run)
       if next_move[:limit] == :step
         details["limit"] = "step"
         details["limit_step"] = next_move[:step]
       end
       add_repeat(details, next_move)
+      details["route"] = next_move[:route] if next_move[:route]
       WorkflowRun.slots(run, step["id"])["reason"] = reason("failed_check", details.merge(failure))
+    end
+
+    # The step's `before:` check failed in the dispatch just made ({WorkflowDispatch#dispatch} left the failure in the
+    # step's `before_failure` slot, taken off here): no attempt started, so none is ended. The step reads `failed` and
+    # one `before_failed` event is written (never `step_failed`, which belongs to an attempt). Its `on_fail` route for
+    # `before_failed` loops while it has loops left ({WorkflowTransitions.before_failure_move}); otherwise the run
+    # stops on `failed_check`, its details holding the failure (code `before_failed`, cause `before`) and no `attempt`.
+    def before_failed_in(run, ctx)
+      failure = WorkflowRun.slots(run, run["current"]).delete("before_failure")
+      return unless failure
+      step = step_def(run)
+      step_state(run)["state"] = "failed"
+      event(run, "before_failed", {"step" => step["id"]}.merge(failure.slice("entry", "program", "exit_code", "timed_out", "error", "log")))
+      next_move = WorkflowTransitions.before_failure_move(run, failure, step: step["id"])
+      return take_loop(run, ctx, step, failure, next_move, nil) if next_move[:kind] == :loop
+      stop_failed(run, step, failure, next_move, {"step" => step["id"], "loops" => run["loops"], "attempts" => WorkflowTransitions.attempts_made(run)})
+    end
+
+    # Hands a loop's text to its target. A `before:` check that sends its own step round again started no attempt to
+    # take the text, so the text of its earlier time round is replaced, not piled up.
+    def add_loop_context(run, to, text)
+      WorkflowRun.slots(run, to)["pending_context"]&.reject! { |line| line.is_a?(String) && line.start_with?(BEFORE_RETRY_LEAD) } if text.start_with?(BEFORE_RETRY_LEAD)
+      WorkflowRun.add_context(run, to, text)
+    end
+
+    # The goto a loop move runs under: for a route's move ({WorkflowTransitions.after_failure}) its own target, max,
+    # context and log tail, read from the move; otherwise the step's `on_fail` (nil for an implicit move).
+    def loop_goto(on_fail, move)
+      return on_fail unless move[:route]
+      {"goto" => move[:to], "max" => move[:max], "context" => move[:context], "log_tail" => move[:log_tail], "route" => move[:route]}
     end
 
     # What a stop's details say when the failure repeats ({WorkflowTransitions.repeated_attempts}).
@@ -768,8 +814,9 @@ module Workspace
       slots = WorkflowRun.slots(run, step["id"])
       slots["backoff"] = {"until" => time, "to" => on_fail["goto"], "context" => on_fail["context"], "text" => text, "pane" => pane, "identity" => identity}.compact
       run["state"] = "waiting"
-      slots["reason"] = reason("retry_backoff", {"step" => step["id"], "attempt" => attempt["n"], "to" => on_fail["goto"], "until" => time,
-                                               "seconds" => wait, "loops" => run["loops"]})
+      details = {"step" => step["id"], "attempt" => attempt&.fetch("n"), "to" => on_fail["goto"], "until" => time, "seconds" => wait, "loops" => run["loops"]}
+      details.delete("attempt") unless attempt
+      slots["reason"] = reason("retry_backoff", details)
     end
 
     def retry_in(run, waiting, ctx, proven, budgeted, cause)
@@ -780,7 +827,7 @@ module Workspace
       return hold_in(run, waiting, problem, bound_pane(run)) if problem
       to = waiting["to"]
       from = run["current"]
-      WorkflowRun.add_context(run, to, waiting["text"]) if waiting["text"].is_a?(String)
+      add_loop_context(run, to, waiting["text"]) if waiting["text"].is_a?(String)
       event(run, "step_retry_started", "from" => from, "to" => to)
       run["current"] = to
       WorkflowRun.slots(run, from)["reason"] = nil
@@ -1103,10 +1150,15 @@ module Workspace
     # The id of the fan_out group +step_id+ is a sibling of.
     def group_id(run, step_id) = run["definition"]["steps"].find { |step| step["id"] == step_id }["group"]
 
-    # The implicit loop to the failed step itself (its first `require:` failure) says this step runs again, not that one
-    # sent it back.
+    # A loop to the failed step itself (the implicit move on its first `require:` failure, or a `retry: step` route) says
+    # this step runs again, not that one sent it back; a `before:` failure says its check failed, since no attempt ran.
     def loop_context(run, step, on_fail, failure, count, to: nil)
-      lead = (on_fail.nil? && to == step["id"]) ? "This step's last attempt failed and it runs again" : "The #{step["id"]} step failed and sent the run back to this step"
+      itself = to == step["id"] && (on_fail.nil? || on_fail.key?("route"))
+      lead = if failure["cause"] == "before"
+        itself ? BEFORE_RETRY_LEAD : "The #{step["id"]} step's before check failed and sent the run back to this step"
+      else
+        itself ? "This step's last attempt failed and it runs again" : "The #{step["id"]} step failed and sent the run back to this step"
+      end
       text = "#{lead} (#{loop_time(on_fail, count)}): #{WorkflowTransitions.failure_text(failure)}. " \
         "Its files are in #{run["artifacts_dir"]}. Fix what it found."
       with_log_tails(text, on_fail, [failure])
@@ -1151,6 +1203,7 @@ module Workspace
       # pending_context to the next real step); only `budgeted: false`, a person's resume past the budget, carries on.
       return skip_step(run, ctx, match, budgeted: options.fetch(:budgeted, true)) if match
       adopt(run, @dispatch.dispatch(run, ctx: ctx, cause: cause, **options))
+      before_failed_in(run, ctx)
     end
 
     # A fan_out sibling's start. The group's siblings whose `skip_when` the inputs match go to {WorkflowDispatch#dispatch}

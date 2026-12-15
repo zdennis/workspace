@@ -59,6 +59,11 @@ RSpec.describe Workspace::WorkflowGraphMermaid do
     end
   end
 
+  it "draws route edges, a retry as a self transition" do
+    model = Workspace::WorkflowGraph.build({"steps" => [{"id" => "plan"}, {"id" => "build", "on_fail_routes" => {"no_commit" => {"goto" => "plan", "max" => 2}, "flaky" => {"retry" => "check", "max" => 3}}}]}).to_h
+    expect(described_class.render(model)).to include("n1 --> n0 : route: no_commit: max 2", "n1 --> n1 : route: flaky: retry check, max 3")
+  end
+
   it "draws a fan_out group as a fork and a join with its goto as a loop edge" do
     text = described_class.render(Workspace::WorkflowGraph.build(WorkflowGraphGolden::GROUPED).to_h)
     expect(text).to include("state n1 <<fork>>", "state n4 <<join>>", "n1 --> n2", "n1 --> n3", "n2 --> n4", "n3 --> n4", "n4 --> n0 : fail: max 2", "n2 --> n3 : fail: max 1")

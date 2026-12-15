@@ -105,6 +105,13 @@ RSpec.describe Workspace::WorkflowGraphAscii do
     TXT
   end
 
+  it "draws route edges on the rail, a retry as a short lane on its own box, labelled" do
+    model = Workspace::WorkflowGraph.build({"steps" => [{"id" => "plan"}, {"id" => "build", "on_fail_routes" => {"no_commit" => {"goto" => "plan", "max" => 2}, "flaky" => {"retry" => "step", "max" => 3}}}]}).to_h
+    text = described_class.render(model)
+    expect(text).to include("route: no_commit: max 2", "route: flaky: retry step, max 3")
+    expect(text.lines.grep(/\| build \|/).first).to match(/\A[+|\- >]*\| build \|/)
+  end
+
   it "draws a fan_out group as indented siblings between a fan-out line and a join line" do
     text = described_class.render(Workspace::WorkflowGraph.build(WorkflowGraphGolden::GROUPED).to_h)
     expect(text).to include("(Fan out: Checks, side by side)", "(Join: Checks)  fail: max 2", "    | lint |", "    | test |")

@@ -70,6 +70,17 @@ RSpec.describe Workspace::WorkflowGraphStates do
     expect(fail_edge(model, "test")["loops"]).to eq(0)
   end
 
+  it "puts the run's loop counts on route edges, by the engine's keys" do
+    hash = fixture("completed")
+    hash["definition"]["steps"].last["on_fail_routes"] = {"a" => {"goto" => hash["definition"]["steps"].first["id"], "max" => 2}, "b" => {"retry" => "check", "max" => 2}}
+    last = hash["definition"]["steps"].last["id"]
+    first = hash["definition"]["steps"].first["id"]
+    hash["loops"] = {"#{last}->#{first}#a" => 2, "#{last}#b" => 1}
+    counts = mark(hash)["edges"].select { |edge| edge["kind"] == "route" }.to_h { |edge| [edge["loop_key"], edge["loops"]] }
+
+    expect(counts).to eq("#{last}->#{first}#a" => 2, "#{last}#b" => 1)
+  end
+
   it "marks a legacy run with no workflow key from its stored definition (legacy_minimal.json)" do
     hash = fixture("legacy_minimal")
     hash.delete("workflow")

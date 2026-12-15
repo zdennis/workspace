@@ -42,6 +42,15 @@ RSpec.describe Workspace::WorkflowRunFiles do
     ])
   end
 
+  it "lists the log of every run of a check a retry: check route ran again, the last run's last" do
+    first = write("steps/research.1.check.log", "a\n")
+    last = write("steps/research.1.check.2.log", "bb\n")
+
+    rows = files.list(run_for(attempts: [{"n" => 1, "check_runs" => [{"log" => first, "code" => "flaky"}], "check" => {"log" => last}}]))
+
+    expect(rows.map { |each| each.values_at("path", "kind", "attempt", "bytes") }).to eq([[first, "check_log", 1, 2], [last, "check_log", 1, 3]])
+  end
+
   it "lists nothing for a skipped optional proof, which has no log" do
     skipped = {"proof" => "command", "role" => "lint", "skipped" => "command_unset", "optional" => true, "index" => 0}
 

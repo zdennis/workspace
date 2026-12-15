@@ -81,7 +81,7 @@ module Workspace
     # Slots a step keeps for itself under +steps[id]+, each read by its +<key>_for(step_id)+ method.
     PER_STEP_KEYS = %w[
       reason reasons backoff pending_context continue_pending pause_hold retry_of_pending
-      dispatch_cause_pending review_retry pending_move budget_hold timeout_hold sweep
+      dispatch_cause_pending review_retry pending_move budget_hold timeout_hold sweep before_passed before_failure
     ].freeze
 
     PER_STEP_KEYS.each do |key|
@@ -408,7 +408,7 @@ module Workspace
       # Keys of an attempt, as the engine, the attempt record and the evidence copy write them.
       KEYS = %w[
         n started_at ended_at outcome context prompt_file head definition_sha256 prompt_sha256 packs outputs
-        agent session usage reasons check code proofs reported status_report asked_input evidence remote warnings redelivered redelivery
+        agent session usage reasons check check_runs code proofs reported status_report asked_input evidence remote warnings redelivered redelivery
         delivery delivering_since after_park reviews review_outcome retry_of rounds stalls refusal budget_interrupt hang_guard_denies
         background_reminder failure_signature report_summary
       ].freeze
