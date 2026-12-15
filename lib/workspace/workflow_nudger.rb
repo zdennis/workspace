@@ -51,6 +51,7 @@ module Workspace
       @clock = clock
       @logger = logger
       @last_sweep = {}
+      @last_owed_scan = {}
       @last_budget_sweep = {}
       @last_reasons = {}
       @lock = Mutex.new
@@ -154,19 +155,34 @@ module Workspace
       []
     end
 
-    # With no going run the sweep starts only for ended runs that owe something; the throttle is checked before the
-    # archive is read, and a tick that finds nothing owed still counts, so the archive is read once per interval.
+    # With no going run the sweep starts only for ended runs that owe something. That archive read has its own
+    # throttle, so an idle tick that finds nothing owed does not hold back the first sweep of a run that starts soon
+    # after: `@last_sweep` is set only when a sweep is started.
     #
     # @return [Boolean] whether a full sweep was started on this tick
     def sweep(workspace, runs, now, hook_log)
       due = @lock.synchronize do
         last = @last_sweep[workspace]
-        # Recorded before the spawn, so a spawn that raises is not retried on every tick.
-        (@last_sweep[workspace] = now) unless last && now - last < SWEEP_INTERVAL
+        if last && now - last < SWEEP_INTERVAL
+          false
+        elsif runs.empty?
+          scanned = @last_owed_scan[workspace]
+          if scanned && now - scanned < SWEEP_INTERVAL
+            false
+          else
+            @last_owed_scan[workspace] = now
+            true
+          end
+        else
+          # Recorded before the spawn, so a spawn that raises is not retried on every tick.
+          @last_sweep[workspace] = now
+          true
+        end
       end
       return false unless due
       swept = runs.empty? ? owing_ended(workspace, now) : runs
       return false if swept.empty?
+      @lock.synchronize { @last_sweep[workspace] = now }
       ids = swept.map(&:id)
       record(hook_log, "workflow_sweep_started", nil, "run_ids" => ids)
       started = @clock.call

@@ -62,4 +62,20 @@ RSpec.describe Workspace::WorkflowNudger, "sweeping for an ended run that owes" 
     clock_time[:now] = now + Workspace::WorkflowNudger::SWEEP_INTERVAL
     nudger.tick("app", hook_log: hook_log)
   end
+
+  describe "a going run that appears after an idle tick" do
+    let(:going_run) { Workspace::WorkflowRun.from_h({"id" => "wr_9", "workspace" => "app", "state" => "going", "owed" => []}) }
+
+    it "sweeps at once, and the archive was read only once" do
+      expect(store).to receive(:finished_since).once.and_return([ended("wr_1", "app")])
+      nudger.tick("app", hook_log: hook_log)
+      expect(sweeps).to be_empty
+
+      clock_time[:now] = now + Workspace::WorkflowNudger::SWEEP_INTERVAL - 1
+      allow(store).to receive(:going).and_return([going_run])
+      nudger.tick("app", hook_log: hook_log)
+
+      expect(sweeps.size).to eq(1)
+    end
+  end
 end
