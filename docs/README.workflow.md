@@ -1901,6 +1901,8 @@ What a route may name:
 - A route's `goto` into a `fan_out` group from a step outside it is refused, as a plain one is. Routes are refused on a `fan_out` sibling and in a group's `on_fail`.
 - A code the engine never sets, on a step whose `status:` has no `report_code: true`, draws the warning `route_code_unreportable`: only the agent's `step done --code` could report it, so the route may be right and the warning a false alarm.
 
+`workflow show --json` prints the routes as the step's `on_fail_routes` (a goto-less mapping leaves `on_fail` `null`): each code maps to `"stop"` or to `{"goto": STEP, "max": N}` or `{"retry": "step"|"check", "max": N}`, with `max` filled in (default 1). A step with no routes has no `on_fail_routes` key.
+
 ### Reading a run's files
 
 `workflow files RUN` lists the files a run keeps, going or finished, from the run's own record: for each attempt its prompt (`prompt`), when a check ran its log (`check_log`), when a `command` proof ran its log (`proof_log`), and for each step each file it `produces`. It reads file metadata only and writes nothing. An unknown run is refused with `unknown_run`.
@@ -2384,7 +2386,7 @@ build:
       timeout: 5m
 ```
 
-Each entry is a `require: exec:` entry that takes no `optional:`: a program and its arguments with no shell, run in the checkout, in order, ahead of the step's line. Its `timeout:` is a duration, default 60 seconds and at most 10 minutes (a `require: exec:` proof's is 2 hours). It fills `{{checkout}}`, `{{artifacts}}`, `{{workspace}}`, `{{run}}`, `{{run.base_sha}}`, `{{branch}}` and `{{inputs.NAME}}`; `{{attempt.*}}` and `{{changed.*}}` are refused, since no attempt exists yet. Its log is `steps/STEP.before-N.TOKEN.log` under the run's artifacts directory. `validate` and `start` judge its program as they do a proof's.
+Each entry is a `require: exec:` entry that takes no `optional:`: a program and its arguments with no shell, run in the checkout, in order, ahead of the step's line. Its `timeout:` is a duration, default 60 seconds and at most 10 minutes (a `require: exec:` proof's is 2 hours). It fills `{{checkout}}`, `{{artifacts}}`, `{{workspace}}`, `{{run}}`, `{{run.base_sha}}`, `{{branch}}` and `{{inputs.NAME}}`; `{{attempt.*}}` and `{{changed.*}}` are refused, since no attempt exists yet. Its log is `steps/STEP.before-N.TOKEN.log` under the run's artifacts directory. `validate` and `start` judge its program as they do a proof's. `workflow show --json` prints the step's `before` as a list of `{"exec": [WORDS], "timeout": SECONDS}`, the split argument vector and whole seconds, not the text you wrote.
 
 The checks run when the engine dispatches the step: the first start, the next step, a loop back, the end of a backoff, `resume` and `resume --from`, a rejected gate or review, and a held dispatch replayed. They do not run again for a redelivery, `resume --restart-step`, an infra restart or a reboot recovery (each resends work the checks already passed), nor when a wait for a `uses:` lock ends after they passed.
 
