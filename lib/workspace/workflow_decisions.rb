@@ -854,10 +854,9 @@ module Workspace
     # have edited them at the gate, and what they approved is what later steps are held to.
     def record_protected(stored)
       step_def = stored["definition"]["steps"].find { |each| each["id"] == stored["current"] }
-      return unless @protected && step_def&.dig("protect")
-      attempts = step_state(stored)["attempts"]
-      found = @protected.entry(stored, step_def, attempts)
-      event(stored, "protected_recorded", WorkflowProtected.record(stored, stored["current"], found, attempt: attempts.last["n"]))
+      return unless @protected
+      data = @protected.record_step(stored, step_def, step_state(stored)["attempts"])
+      event(stored, "protected_recorded", data) if data
     end
 
     # Takes every protected file as it is now ({WorkflowProtected#accept}) and records `protected_accepted`.

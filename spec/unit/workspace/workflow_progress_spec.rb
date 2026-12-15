@@ -165,6 +165,11 @@ RSpec.describe Workspace::WorkflowProgress do
           @calls << [step_def["protect"], attempts.size]
           Marshal.load(Marshal.dump((@results.length > 1) ? @results.shift : @results.first))
         end
+
+        def record_step(run, step_def, attempts)
+          return nil unless step_def&.dig("protect")
+          Workspace::WorkflowProtected.record(run, step_def["id"], entry(run, step_def, attempts), attempt: attempts.last["n"])
+        end
       end
     end
     let(:first) { {"files" => {"plan.md" => "aa"}, "committed" => {"t_spec.rb" => "bb"}, "unprotected" => [{"kind" => "artifact", "path" => "big.md", "reason" => "too_large"}]} }

@@ -1141,7 +1141,7 @@ module Workspace
         problem "#{where}: protect files #{file.inspect} must be one of the step's produces" unless Array(raw["produces"]).include?(file)
       end
       committed.each do |glob|
-        next if glob == "tests" || !(glob.start_with?("/", "~") || glob.split("/").include?(".."))
+        next if glob == WorkflowProtected::TESTS || !(glob.start_with?("/", "~") || glob.split("/").include?(".."))
         problem "#{where}: protect committed #{glob.inspect} must be tests or a relative glob (no absolute path, ~ or ..)"
       end
       has_commits = raw["require"].is_a?(Array) && raw["require"].any? { |entry| entry.is_a?(Hash) && entry.key?("commits") }

@@ -3,15 +3,18 @@ module Workspace
   #
   # {#entry} hashes, when a step passes, its protected `produces` files (under the run's artifacts directory) and the
   # files its pass committed that match its `committed:` globs (in the checkout). {#changed} hashes the same files
-  # again and lists those whose content differs or that are gone. Only content is hashed
+  # again and lists those whose content differs or that are gone. Committed paths are hashed from the working tree,
+  # not from the committed blob, so an uncommitted edit counts as a change. Only content is hashed
   # ({WorkflowProduced.digest}: a regular file, never through a link as the last part of the path), never commit ids
   # or mtimes, so a rebase that leaves a file's content alone changes nothing.
   class WorkflowProtected
     # The guard code a step fails with when it changed a file another step protects.
     CODES = %w[protected_changed].freeze
 
-    # The kinds of protected file: a `produces` file of the owner step, or a file its pass committed.
-    KINDS = %w[artifact committed].freeze
+    # The kinds of protected file, by the key they are stored under in `run["protected"][step]`: the kind's name and
+    # the {WorkflowRun} reader of its root. `files` are `produces` files of the owner step (under the run's artifacts
+    # directory); `committed` are files its pass committed (in the checkout).
+    KINDS = {"files" => ["artifact", :artifacts_dir], "committed" => ["committed", :worktree]}.freeze
 
     # The outcomes that end a pass of a step; the attempt after the last of them starts the next pass.
     PASS_ENDS = %w[passed overridden].freeze
@@ -41,8 +44,20 @@ module Workspace
       stored = found.except("unprotected")
       run["protected"] = {} unless run["protected"].is_a?(Hash)
       run["protected"][step] = stored
-      files = stored.flat_map { |key, hashes| hashes.map { |path, sha| {"path" => path, "sha256" => sha, "kind" => (key == "files") ? "artifact" : "committed"} } }
+      files = stored.flat_map { |key, hashes| hashes.map { |path, sha| {"path" => path, "sha256" => sha, "kind" => KINDS.fetch(key).first} } }
       {"step" => step, "attempt" => attempt, "files" => files}.merge(unprotected ? {"unprotected" => unprotected} : {})
+    end
+
+    # Hashes a step's protected files ({#entry}) and stores them with {.record}: what both a passing step and an approved
+    # gate do. Answers the data of the `protected_recorded` event, or nil when the step has no `protect:`.
+    #
+    # @param run [Hash{String=>Object}] the run being changed
+    # @param step_def [Hash{String=>Object}, nil] the owner step's parsed definition
+    # @param attempts [Array<Hash{String=>Object}>] the owner's attempts, the last one the pass
+    # @return [Hash{String=>Object}, nil] what {.record} answers
+    def record_step(run, step_def, attempts)
+      return nil unless step_def&.dig("protect")
+      self.class.record(run, step_def["id"], entry(run, step_def, attempts), attempt: attempts.last["n"])
     end
 
     # The hashes to store for a step that passes, from its parsed `protect` (`{"files" => [...], "committed" => [...]}`).
@@ -91,11 +106,11 @@ module Workspace
       run = WorkflowRun.from_h(run)
       stored = run.to_h["protected"]
       return [] unless stored.is_a?(Hash)
-      roots = {"files" => ["artifact", run.artifacts_dir], "committed" => ["committed", run.worktree]}
       found = stored.flat_map do |step, entry|
         next [] if step == except_step || !entry.is_a?(Hash)
-        roots.flat_map do |key, (kind, root)|
+        KINDS.flat_map do |key, (kind, root_reader)|
           next [] unless entry[key].is_a?(Hash)
+          root = run.public_send(root_reader)
           entry[key].filter_map { |path, sha| {"path" => path, "step" => step, "kind" => kind} unless live(root, path) == sha }
         end
       end
@@ -113,9 +128,10 @@ module Workspace
     #   when dropped), sorted as {#changed} sorts
     def accept(run, except_step:)
       rows = changed(run, except_step: except_step, limit: nil)
-      roots = {"artifact" => ["files", WorkflowRun.from_h(run).artifacts_dir], "committed" => ["committed", WorkflowRun.from_h(run).worktree]}
+      read = WorkflowRun.from_h(run)
       rows.map do |row|
-        key, root = roots.fetch(row["kind"])
+        key, (_, root_reader) = KINDS.find { |_, (kind, _)| kind == row["kind"] }
+        root = read.public_send(root_reader)
         files = run["protected"][row["step"]][key]
         old = files[row["path"]]
         current = live(root, row["path"])

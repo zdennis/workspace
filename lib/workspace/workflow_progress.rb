@@ -349,10 +349,9 @@ module Workspace
     # `protected_recorded` with each path's sha256 and kind; files that could not be protected
     # ({WorkflowProtected#entry}'s "unprotected") are named in the event's `unprotected` and not stored.
     def record_protected(run)
-      return unless @protected && step_def(run)["protect"]
-      attempts = step_state(run)["attempts"]
-      found = @protected.entry(run, step_def(run), attempts)
-      event(run, "protected_recorded", WorkflowProtected.record(run, run["current"], found, attempt: attempts.last["n"]))
+      return unless @protected
+      data = @protected.record_step(run, step_def(run), step_state(run)["attempts"])
+      event(run, "protected_recorded", data) if data
     end
 
     # The author's turn passed every check; the attempt ends now, so its usage counts and its step timeout stops.
