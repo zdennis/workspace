@@ -2375,6 +2375,8 @@ A pass that runs again (a retry, a loop back, a rejected gate) replaces `files` 
 
 After each later agent step's turn, before its own `require:` proofs and `status:` check (and before a reported failure is taken), the engine hashes the protected files again; a step that fails another way (a failed proof or check, a timeout) is checked the same way before its failure is taken. A file whose content changed, or that is gone, fails that step with the guard code `protected_changed`, and the run stops for a person (no `on_fail` loop retries it). The failure it replaced is kept under the reason's `details.replaced` (`cause`, `summary`, `code`, `code_source`), so a reported failure's summary is not lost. Accepting a different guard stop on the step does not skip this check. Accepting a `protected_changed` stop that replaced a timeout without `--retry` judges the timed-out attempt as it is (its `produces`, proofs and `status:` check still apply), so use `--retry` to run the step again. The step needs no `guard:` for this. The reason's `recovery` says what to do: put the files back and `workflow resume RUN`; `workflow resume RUN --from OWNER` to run the owner again, which stores the files anew; or `workflow resume RUN --accept-guard --note WHY` to accept the files as they are now (see [Accepting a guard stop](#accepting-a-guard-stop)).
 
+If a person edits a file another step protects while the run waits at a gate, approving the gate records only the gated step's own files, so the next agent step stops with `protected_changed`. Accept it with `workflow resume RUN --accept-guard --note WHY`, or make the change through the owner step.
+
 While the owner step is running again (a loop back, a rejected gate or `resume --from` sent the run back to it), its files are not checked against the old hashes, so a step it fails back to is not blamed for its rewrite; its next pass stores them anew.
 
 This is a check after the turn, not a block on the write: the agent can change the file, and the step fails once its turn ends. A `deny:` list or a review pane's write guard is the tool for stopping a write.
@@ -2396,6 +2398,8 @@ A step with `guard:` is checked by the engine when the agent's turn ends, before
 
 - `guard: unchanged` finds any of the failure codes below.
 - `guard: config` finds only `no_commit`, `hooks_changed` and `hidden_changed`. A step that commits (a fix) uses it.
+
+The `protect:` check runs whatever a step's `guard:` says, even with no `guard:` at all.
 
 Both also look for a changed repository config, which warns and never fails the step (see [A changed config](#a-changed-config)).
 
