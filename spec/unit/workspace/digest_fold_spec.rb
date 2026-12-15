@@ -249,6 +249,39 @@ RSpec.describe Workspace::DigestFold do
         expect(keys).to eq(["run-stuck:r1:waiting_you"])
       end
 
+      describe "one fixture holding a run per stored code" do
+        let(:codes) do
+          stuck.map { |code, kind| [code, kind, false] } + [["review_no_change", nil, false], ["waiting_you", "gate", true],
+            ["turn_ended_background", nil, false], ["retry_backoff", nil, false], ["waiting_lock", nil, false]]
+        end
+        let(:fixture) do
+          codes.each_with_index.map do |(code, kind, gate), i|
+            going(code, kind: kind, gate: gate, since: "2026-12-05T11:50:00Z").merge("id" => "r#{i + 1}")
+          end
+        end
+        let(:expected) do
+          stuck_ids = stuck.each_index.map { |i| "run-stuck:r#{i + 1}:#{stuck[i][0]}" }
+          gate_id = "gate:r#{stuck.size + 2}:plan"
+          (stuck_ids + ["run-stuck:r#{stuck.size + 1}:review_no_change", gate_id]).sort
+        end
+
+        it "opens exactly the stuck codes once and the gate, then reconciles again with no changes" do
+          fold.reconcile(state, {"runs" => fixture}, now: now)
+          expect(keys.sort).to eq(expected)
+          expect(fold.reconcile(state, {"runs" => fixture}, now: now)).to eq([])
+          expect(keys.sort).to eq(expected)
+        end
+
+        it "opens the same keys when each run arrives as a workflow_changed line" do
+          fixture.each do |run|
+            fold.fold(state, life("workflow_changed", run_id: run["id"], workflow: "rpiv", state: "waiting", step: "plan", reason: run["reason"]),
+              facts: {"run" => run}, now: now)
+          end
+          expect(keys.reject { |key| key.start_with?("progress:") }.sort).to eq(expected)
+          expect(fold.reconcile(state, {"runs" => fixture}, now: now)).to eq([])
+        end
+      end
+
       it "opens only the gate for a waiting_you gate" do
         fold.reconcile(state, {"runs" => [going("waiting_you", kind: "gate", gate: true)]}, now: now)
         expect(keys).to eq(["gate:r1:plan"])
