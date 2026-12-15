@@ -23,7 +23,7 @@ module Workspace
       # @param tmux [Workspace::Tmux] names the workspace's session and lists its panes for a handoff watch
       # @param pipeline_config [Workspace::PipelineConfig] per-project pipeline configuration, checked at startup
       # @param parts [#call] given +workspace:+, +session_name:+, +delivery_lock:+, +registry:+, +recovering:+ and
-      #   +pipeline_desk:+ (or +pipeline_only: true+), builds the {Workspace::AgentdParts} of the workspace served,
+      #   +pipeline_desk:+ and +busy_reasons:+ (a lambda over {#busy_reasons}) (or +pipeline_only: true+), builds the {Workspace::AgentdParts} of the workspace served,
       #   none of them started ({Workspace.build_agentd_parts} returns it)
       # @param socket_server [Workspace::AgentdSocketServer] claims, binds, serves and watches the daemon's socket
       # @param router_for [#call] given the workspace served (nil before one is) and the handlers by message type,
@@ -114,7 +114,7 @@ module Workspace
         @socket_server.install_signal_handlers(on_signal: -> { begin_shutdown })
 
         # Built here, before any worker thread can ask for it.
-        parts = build_parts(pipeline_desk: @pipeline_desk)
+        parts = build_parts(pipeline_desk: @pipeline_desk, busy_reasons: -> { busy_reasons })
         @session_monitor = parts.monitor
         @restart_desk = parts.restart_desk
         @ai_restart_desk = parts.ai_restart_desk

@@ -31,6 +31,8 @@ RSpec.shared_context "an agent daemon over a fake coordinator" do
       allow(c).to receive(:handoff_dir).and_return(File.join(tmpdir, "handoffs"))
       allow(c).to receive(:state_dir).and_return(File.join(tmpdir, "state"))
       allow(c).to receive(:agent_log_path) { |name| File.join(tmpdir, "workspace-#{name}.log") }
+      allow(c).to receive(:workspace_dir).and_return(PROJECT_ROOT)
+      allow(c).to receive(:run_dir).and_return(File.join(tmpdir, "run"))
     end
   end
 

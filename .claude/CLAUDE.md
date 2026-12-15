@@ -210,6 +210,7 @@ New per-file detail goes there, never here.
 - `lib/workspace/tool_input_summary.rb` — The short, safe summary of a tool call's input that `tool_started` and `tool_finished` lines carry.
 - `lib/workspace/commands/daemon.rb` — Reads and controls a workspace's agent daemon from outside: status, log tail and restart.
 - `lib/workspace/agentd_log.rb` — Keeps a daemon's log file from growing without end by renaming it to `.1` at 10 MB.
+- `lib/workspace/agentd_self_replace.rb` — The daemon's tick subscriber that starts a detached `agentd --ensure` that replaces it, rate-limited, once the installed version differs and it is idle.
 - `lib/workspace/commands/ensure_agent.rb` — Makes sure a workspace has an agent daemon (`agentd`) answering on its socket, starting one detached when it doesn't.
 - `lib/workspace/daemon_watch.rb` — One stream of a workspace's workflow decision lines and its runs' events, oldest first, with one cursor that resumes both.
 - `lib/workspace/permission_policy.rb` — Decides allow, ask or deny for an agent tool call from layered rules, deny first, matching each piece of a Bash command.

@@ -88,6 +88,7 @@ require_relative "workspace/agent_detector"
 require_relative "workspace/agent_stopper"
 require_relative "workspace/agentd_log"
 require_relative "workspace/installed_version"
+require_relative "workspace/agentd_self_replace"
 require_relative "workspace/commands_config"
 require_relative "workspace/notes_config"
 require_relative "workspace/spine_config"
@@ -755,7 +756,10 @@ module Workspace
   # @return [Proc] given +workspace:+, +session_name:+, +delivery_lock:+, +registry:+ (the
   #   {Workspace::RestartRegistry}) and +recovering:+ (pane id to whether a recovery holds it), the frozen {Workspace::AgentdParts}; +pipeline_desk:+ is one an earlier call built (nil builds one), and
   #   +pipeline_only: true+ builds the pipeline desk alone (every other member nil), so the daemon can
-  #   recover and register its pipeline before the rest are built
+  #   recover and register its pipeline before the rest are built; +busy_reasons:+ ({Commands::Agent#busy_reasons}
+  #   as a lambda) adds the {Workspace::AgentdSelfReplace} subscriber, which nil leaves out
+  # @param self_replace_factory [#call, nil] given +workspace:+ and +busy_reasons:+, builds the
+  #   {Workspace::AgentdSelfReplace} tick subscriber; nil builds the real one over the stable install
   def self.build_agentd_parts(tmux:, config:, work_coordinator_client:, pipeline_config:, session_monitor_factory:, event_log: nil, context_reader: nil, agent_restart_factory: nil,
     handoff_typer: :prompt_typer, transcript_summary: TranscriptSummary.new, idle_prompt_check: IdlePromptCheck.new, pane_bindings: nil,
     plan_paused_for: nil, hook_event_log_factory: nil, plan_progress_watcher_factory: nil, spine_watcher_factory: nil,
@@ -763,7 +767,7 @@ module Workspace
     handoff_watcher_factory: nil, restart_runner_factory: nil, pipeline_state: nil, sentinel_poller_factory: nil, workflow_nudger: nil,
     workflow_store: nil, work_queue_desk_factory: nil, work_queue_project_desk_factory: nil, project_config: nil, git: nil,
     permission_policy_config: nil, ai_restart_worker_factory: nil, goal_watch_factory: nil, work_watch_factory: nil, agentd_log: AgentdLog.new,
-    token_generator: -> { SecureRandom.hex(4) }, epoch_generator: -> { "wa-#{Commands::Agent.ulid}" }, clock: -> { Time.now }, retry_backoff: 0.5,
+    self_replace_factory: nil, token_generator: -> { SecureRandom.hex(4) }, epoch_generator: -> { "wa-#{Commands::Agent.ulid}" }, clock: -> { Time.now }, retry_backoff: 0.5,
     logger: Workspace::Logger.new, error_output: $stderr)
     sentinel_poller_factory ||= ->(session_name:, pane:, token:, deadline:) do
       SentinelPoller.new(tmux: tmux, session_name: session_name, pane: pane, token: token, deadline: deadline,
@@ -828,7 +832,14 @@ module Workspace
         typer: typer, delivery_lock: delivery_lock, restarting: restarting, event_log: event_log, logger: logger, **paused)
     end
 
-    lambda do |workspace:, session_name:, delivery_lock:, registry:, recovering:, pipeline_desk: nil, pipeline_only: false|
+    self_replace_factory ||= lambda do |workspace:, busy_reasons:|
+      AgentdSelfReplace.new(workspace: workspace, installed_version: InstalledVersion.new(root: SkillSource.stable_dir(config.workspace_dir)),
+        running_version: Workspace::VERSION, busy_reasons: busy_reasons, project_known: ->(name) { project_config&.exists?(name) || false },
+        source: SkillSource.new(workspace_dir: config.workspace_dir), detacher: DetachedSpawn.new, log_path: config.agent_log_path(workspace),
+        attempts_dir: File.join(config.run_dir, "agentd-self-replace"), event_log: event_log)
+    end
+
+    lambda do |workspace:, session_name:, delivery_lock:, registry:, recovering:, pipeline_desk: nil, pipeline_only: false, busy_reasons: nil|
       pipeline_desk ||= pipeline_desk_for.call(workspace, session_name, delivery_lock)
       next AgentdParts.new(pipeline_desk: pipeline_desk).freeze if pipeline_only
 
@@ -899,9 +910,10 @@ module Workspace
       goal_watch = goal_watch_factory&.call(workspace: workspace, monitor: monitor)
       work_watch = work_watch_factory&.call(workspace: workspace, monitor: monitor)
       log_rotation = AgentdLog::Rotation.new(log: agentd_log, path: config.agent_log_path(workspace))
+      self_replace = busy_reasons && self_replace_factory.call(workspace: workspace, busy_reasons: busy_reasons)
       hook_fanout = HookFanout.new(monitor: monitor, hook_log: hook_event_log, logger: logger,
         subscribers: [handoff_watcher, workflow_nudge, owner_finished, queue_desk, recovery_desk, escalation_desk, work_queue_desk,
-          work_queue_project_desk, goal_watch, work_watch, log_rotation])
+          work_queue_project_desk, goal_watch, work_watch, log_rotation, self_replace])
       AgentdParts.new(hook_event_log: hook_event_log, monitor: monitor, restart_runner: restart_runner, restart_desk: restart_desk,
         ai_restart_desk: ai_restart_desk,
         plan_progress_watcher: plan_progress_watcher, spine_owner_report: spine_owner_report, spine_watcher: spine_watcher,
