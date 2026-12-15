@@ -2,6 +2,7 @@ module Workspace
   # Reads the version of the stable install straight from its `version.rb`
   # text, so a running daemon can tell it was started from older code.
   class InstalledVersion
+    # Matches the `VERSION = "x.y.z"` line of `version.rb`; the text is read, not loaded, so the install's code never runs here.
     PATTERN = /^\s*VERSION\s*=\s*["']([^"']+)["']/
 
     # @param root [String] the stable install directory (`SkillSource.stable_dir`)

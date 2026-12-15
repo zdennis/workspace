@@ -19,7 +19,7 @@ RSpec.describe Workspace::AgentdSelfReplace do
   let(:source) { Struct.new(:executable).new("/opt/homebrew/opt/workspace/libexec/bin/workspace") }
   let(:detacher) do
     seen = spawned
-    ->(argv, log_path:) { seen << [argv, log_path] }
+    ->(argv, log_path:, chdir: nil) { seen << [argv, log_path, chdir] }
   end
 
   after { FileUtils.remove_entry(tmpdir) }
@@ -28,7 +28,7 @@ RSpec.describe Workspace::AgentdSelfReplace do
     state = installed
     busy_now = -> { busy }
     described_class.new(workspace: "myapp", installed_version: -> { state[:version] }, running_version: "1.0.0",
-      busy_reasons: busy_now, project_known: ->(_name) { known }, source: source, detacher: detacher, ruby: "/usr/bin/ruby",
+      busy_reasons: busy_now, project_known: ->(_name) { known }, source: source, detacher: detacher, ruby: "/usr/bin/ruby", ruby_exists: ->(_path) { true }, chdir: "/home/me",
       log_path: File.join(tmpdir, "workspace-myapp.log"), attempts_dir: File.join(tmpdir, "agentd-self-replace"),
       event_log: event_log, clock: -> { monotonic[0] }, now: -> { wall[0] }, output: output, **overrides)
   end
@@ -57,10 +57,36 @@ RSpec.describe Workspace::AgentdSelfReplace do
   it "starts one detached restart from the stable program when stale and idle" do
     expect(build.tick).to be(true)
 
-    expect(spawned).to eq([[restart_argv, File.join(tmpdir, "workspace-myapp.log")]])
+    expect(spawned).to eq([[restart_argv, File.join(tmpdir, "workspace-myapp.log"), "/home/me"]])
     expect(output.string).to include("daemon_self_replace myapp 1.0.0 -> 2.0.0")
     expect(events).to eq([{type: "daemon_self_replace", project: "myapp",
                            data: {"workspace" => "myapp", "old_version" => "1.0.0", "new_version" => "2.0.0", "pid" => Process.pid}}])
+  end
+
+  it "runs the stable program by itself when the Ruby that started the daemon is gone" do
+    build(ruby_exists: ->(path) { path != "/usr/bin/ruby" }).tick
+
+    expect(spawned.first.first).to eq(restart_argv.drop(1))
+  end
+
+  it "holds a spawn that raises to the retry interval, in memory and in the attempt file" do
+    failing = [true]
+    seen = spawned
+    broken = ->(argv, log_path:, chdir:) { failing[0] ? raise(Errno::ENOENT, "ruby") : seen << [argv, log_path, chdir] }
+    replacer = build(detacher: broken)
+
+    expect(replacer.tick).to be(false)
+    expect(output.string).to include("daemon_self_replace myapp failed: Errno::ENOENT")
+    expect(JSON.parse(File.read(File.join(tmpdir, "agentd-self-replace", "myapp.json")))["version"]).to eq("2.0.0")
+
+    advance(Workspace::AgentdSelfReplace::CHECK_EVERY + 1)
+    expect(replacer.tick).to be(false)
+    expect(build(detacher: broken).tick).to be(false)
+    expect(spawned).to be_empty
+
+    failing[0] = false
+    advance(Workspace::AgentdSelfReplace::RETRY_AFTER)
+    expect(replacer.tick).to be(true)
   end
 
   it "records the attempt with the installed version" do
@@ -123,25 +149,6 @@ RSpec.describe Workspace::AgentdSelfReplace do
 
     expect(build.tick).to be(true)
     expect(spawned.last[0]).to eq(restart_argv)
-  end
-
-  it "does not record an attempt whose spawn raised, and retries on the next allowed tick" do
-    calls = 0
-    failing = ->(argv, log_path:) do
-      calls += 1
-      raise Errno::EAGAIN if calls == 1
-      spawned << [argv, log_path]
-    end
-    replacer = build(detacher: failing)
-
-    expect(replacer.tick).to be(false)
-    expect(File.exist?(File.join(tmpdir, "agentd-self-replace", "myapp.json"))).to be(false)
-    expect(output.string).to include("daemon_self_replace myapp failed")
-
-    advance(60)
-
-    expect(replacer.tick).to be(true)
-    expect(spawned.size).to eq(1)
   end
 
   it "does not spawn again within 10 minutes when recording the attempt keeps failing" do

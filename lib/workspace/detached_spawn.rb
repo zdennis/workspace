@@ -36,13 +36,15 @@ module Workspace
     # @param argv [Array<String>] the command, run without a shell
     # @param log_path [String] appended to (made 0600, its directory 0700)
     # @param env [Hash{String=>String}] added to the environment
+    # @param chdir [String, nil] the command's working directory; nil keeps the caller's
     # @return [Integer] the wrapper's pid
     # @raise [SystemCallError] when the log can't be made or the wrapper can't start; nothing ran then
-    def call(argv, log_path:, env: {})
+    def call(argv, log_path:, env: {}, chdir: nil)
       FileUtils.mkdir_p(File.dirname(log_path), mode: 0o700)
       child_env = {"TMUX" => nil, "TMUX_PANE" => nil}.merge(env)
-      pid = @spawner.call(child_env, @ruby, "-rtime", "-e", WRAPPER, "--", *argv,
-        :in => File::NULL, [:out, :err] => [log_path, File::WRONLY | File::CREAT | File::APPEND, 0o600])
+      options = {:in => File::NULL, [:out, :err] => [log_path, File::WRONLY | File::CREAT | File::APPEND, 0o600]}
+      options[:chdir] = chdir if chdir
+      pid = @spawner.call(child_env, @ruby, "-rtime", "-e", WRAPPER, "--", *argv, **options)
       @reaper.call(pid)
       pid
     end

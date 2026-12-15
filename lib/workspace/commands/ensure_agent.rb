@@ -35,17 +35,29 @@ module Workspace
       # @return [String, nil] new_version: the installed version a replacement runs
       # @return [String, nil] left_reason: why a stale daemon was left running
       Result = Struct.new(:status, :detail, :old_version, :new_version, :left_reason) do
+        # @param version [String, nil]
+        # @return [String] the version, or words for a daemon that did not say
+        def self.unknown_version_text(version)
+          version || "an unknown version"
+        end
+
         # @return [Boolean] whether a daemon is answering after the call
         def ok?
           status == :running || status == :started || status == :replaced
         end
 
+        # @return [String]
+        def old_version_text
+          self.class.unknown_version_text(old_version)
+        end
+
         # The one line a caller prints about a stale daemon for workspace
         # +name+, nil when none was found.
         #
+        # @param name [String] the workspace name
         # @return [String, nil]
         def notice(name)
-          old = old_version || "an unknown version"
+          old = old_version_text
           if status == :replaced
             "Restarted the agent daemon for #{name} (#{old} -> #{new_version})"
           elsif left_reason
@@ -122,7 +134,7 @@ module Workspace
           next started unless replacement
           next stopped_without_successor(replacement, started) unless started.status == :started
 
-          old = replacement.old_version || "an unknown version"
+          old = unknown_if_nil(replacement.old_version)
           new_version = running_version(name) || replacement.new_version
           Result.new(:replaced, "#{old} -> #{new_version}", replacement.old_version, new_version)
         end
@@ -146,9 +158,13 @@ module Workspace
       # A stale daemon was stopped and no new one answers: say so, since the
       # workspace now has none.
       def stopped_without_successor(replacement, result)
-        old = replacement.old_version || "an unknown version"
+        old = unknown_if_nil(replacement.old_version)
         why = result.detail || "its pipeline config is invalid"
         Result.new(:failed, "stopped the old daemon (#{old}) but the new one did not start: #{why}", replacement.old_version)
+      end
+
+      def unknown_if_nil(version)
+        Result.unknown_version_text(version)
       end
 
       # Stops the running daemon when it is stale and idle.
@@ -246,7 +262,8 @@ module Workspace
       def spawn_agentd(name, wc_socket, log_path)
         args = ["agentd", "--name", name]
         args += ["--wc-socket", wc_socket] if wc_socket
-        pid = Process.spawn($PROGRAM_NAME, *args, out: [log_path, "a"], err: [log_path, "a"], in: File::NULL)
+        # From the home directory: the caller's may be a worktree that is removed later, and a daemon keeps its cwd.
+        pid = Process.spawn($PROGRAM_NAME, *args, chdir: Dir.home, out: [log_path, "a"], err: [log_path, "a"], in: File::NULL)
         Process.detach(pid)
       end
     end

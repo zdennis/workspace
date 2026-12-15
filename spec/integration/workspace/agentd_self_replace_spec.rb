@@ -22,8 +22,8 @@ RSpec.describe Workspace::AgentdSelfReplace do
     seen = spawned
     described_class.new(workspace: "myapp", installed_version: -> { "2.0.0" }, running_version: "1.0.0",
       busy_reasons: -> { daemon.busy_reasons }, project_known: ->(_name) { true },
-      source: Struct.new(:executable).new("/stable/bin/workspace"), detacher: ->(argv, log_path:) { seen << argv },
-      ruby: "/usr/bin/ruby", log_path: File.join(tmpdir, "workspace-myapp.log"),
+      source: Struct.new(:executable).new("/stable/bin/workspace"), detacher: ->(argv, log_path:, chdir:) { seen << argv },
+      ruby: "/usr/bin/ruby", ruby_exists: ->(_path) { true }, log_path: File.join(tmpdir, "workspace-myapp.log"),
       attempts_dir: File.join(tmpdir, "agentd-self-replace"), clock: -> { monotonic[0] }, now: -> { wall[0] },
       output: StringIO.new)
   end

@@ -28,7 +28,10 @@ module Workspace
     # @param project_known [#call] given the workspace, whether it has a project config
     # @param source [#executable] the stable `bin/workspace` (a {SkillSource})
     # @param detacher [#call] starts the replacement detached ({DetachedSpawn})
-    # @param ruby [String] the Ruby that runs `bin/workspace`
+    # @param ruby [String] the Ruby that runs `bin/workspace`; when it is gone from disk (a Ruby that
+    #   `brew cleanup` removed) the program runs by itself, so its own shebang picks the interpreter
+    # @param ruby_exists [#call] given a path, whether it exists; injected so specs touch no real Ruby
+    # @param chdir [String] the replacement's working directory; the daemon's own may be a removed worktree
     # @param log_path [String] the daemon's log, which the replacement appends to
     # @param attempts_dir [String] where the per-workspace attempt file is kept
     # @param event_log [Workspace::EventLog, nil] gets `daemon_self_replace`
@@ -36,7 +39,7 @@ module Workspace
     # @param now [#call] the current Time, stored in the attempt file
     # @param output [IO] the daemon's log
     def initialize(workspace:, installed_version:, running_version:, busy_reasons:, project_known:, source:, detacher:, log_path:,
-      attempts_dir:, ruby: RbConfig.ruby, event_log: nil, clock: -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) },
+      attempts_dir:, ruby: RbConfig.ruby, ruby_exists: ->(path) { File.exist?(path) }, chdir: Dir.home, event_log: nil, clock: -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) },
       now: -> { Time.now }, output: $stdout)
       @workspace = workspace
       @installed_version = installed_version
@@ -46,6 +49,8 @@ module Workspace
       @source = source
       @detacher = detacher
       @ruby = ruby
+      @ruby_exists = ruby_exists
+      @chdir = chdir
       @log_path = log_path
       @attempts_dir = attempts_dir
       @event_log = event_log
@@ -75,13 +80,16 @@ module Workspace
       program = executable
       return false unless program
 
-      @detacher.call([@ruby, program, "agentd", "--ensure", "--name", @workspace], log_path: @log_path)
+      # Recorded first, so a spawn that raises is held to the same retry interval as one that worked.
       @last_attempt = [installed, @now.call]
       begin
         record(installed)
       rescue => e
         log("daemon_self_replace #{@workspace} could not record the attempt: #{e.class}: #{e.message}")
       end
+      argv = [program, "agentd", "--ensure", "--name", @workspace]
+      argv.unshift(@ruby) if @ruby_exists.call(@ruby)
+      @detacher.call(argv, log_path: @log_path, chdir: @chdir)
       log("daemon_self_replace #{@workspace} #{@running_version} -> #{installed}")
       @event_log&.record(type: "daemon_self_replace", project: @workspace,
         data: {"workspace" => @workspace, "old_version" => @running_version, "new_version" => installed, "pid" => Process.pid})

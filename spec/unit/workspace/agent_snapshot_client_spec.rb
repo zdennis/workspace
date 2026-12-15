@@ -98,6 +98,12 @@ RSpec.describe Workspace::AgentSnapshotClient do
       expect(outcome).to eq([:ok, {version: nil, busy: false, busy_reasons: [], error: "unknown_type"}])
     end
 
+    it "marks a reply that is not a JSON object as malformed, not as an old daemon" do
+      outcome = with_daemon { |conn| conn.puts("garbage") }
+
+      expect(outcome).to eq([:ok, {version: nil, busy: false, busy_reasons: [], error: "malformed_reply"}])
+    end
+
     it "carries any other error reply as its error code" do
       outcome = with_daemon { |conn| conn.puts(JSON.generate("ok" => false, "error" => "wrong_workspace")) }
 

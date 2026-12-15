@@ -308,6 +308,25 @@ RSpec.describe Workspace::Commands::EnsureAgent do
       expect(result.detail).to eq("0.229.0 -> 0.255.0")
     end
 
+    it "leaves a daemon whose version reply was malformed running" do
+      allow(version_client).to receive(:version_info).and_return({version: nil, busy: false, busy_reasons: [], error: "malformed_reply"})
+
+      result = ensurer.call(name: "myapp", replace_stale: true)
+
+      expect(result.status).to eq(:running)
+      expect(events).to be_empty
+    end
+
+    it "starts a daemon without asking a version when none answers" do
+      daemon_up[0] = false
+
+      result = ensurer.call(name: "myapp", replace_stale: true)
+
+      expect(result.status).to eq(:started)
+      expect(version_client).not_to have_received(:version_info)
+      expect(events).to eq([[:spawn, "myapp", nil, log_path]])
+    end
+
     it "leaves a daemon that answers its version request with an error other than unknown_type" do
       allow(version_client).to receive(:version_info).and_return({version: nil, busy: false, busy_reasons: [], error: "wrong_workspace"})
 
@@ -465,7 +484,7 @@ RSpec.describe Workspace::Commands::EnsureAgent do
       ensurer.call(name: "myapp", wc_socket: "/tmp/wc.sock")
 
       expect(Process).to have_received(:spawn).with($PROGRAM_NAME, "agentd", "--name", "myapp", "--wc-socket", "/tmp/wc.sock",
-        out: [log_path, "a"], err: [log_path, "a"], in: File::NULL)
+        chdir: Dir.home, out: [log_path, "a"], err: [log_path, "a"], in: File::NULL)
       expect(Process).to have_received(:detach).with(4242)
     end
 
@@ -477,7 +496,7 @@ RSpec.describe Workspace::Commands::EnsureAgent do
       ensurer.call(name: "myapp")
 
       expect(Process).to have_received(:spawn).with($PROGRAM_NAME, "agentd", "--name", "myapp",
-        out: [log_path, "a"], err: [log_path, "a"], in: File::NULL)
+        chdir: Dir.home, out: [log_path, "a"], err: [log_path, "a"], in: File::NULL)
     end
   end
 end
