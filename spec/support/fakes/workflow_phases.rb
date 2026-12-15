@@ -999,8 +999,10 @@ class RecordingEvaluation
   # @param reason [Hash, nil] the reason +evaluate+ leaves on the run
   # @param review [Hash, nil] the review round +evaluate+ registers on its context
   # @param review_reason [Hash, nil] the reason +review_ended+ leaves on the run (a round it stops for a person)
-  def initialize(runs, check: nil, reason: nil, review: nil, review_reason: nil)
+  # @param protected_changed [Hash, nil] the `protected_changed` failure +protected_failure+ puts in a failure's place
+  def initialize(runs, check: nil, reason: nil, review: nil, review_reason: nil, protected_changed: nil)
     @runs = runs
+    @protected_changed = protected_changed
     @check = check
     @review = review
     @reason = reason
@@ -1032,6 +1034,11 @@ class RecordingEvaluation
     return Workspace::WorkflowRun.from_h(run.thawed.merge("reason" => @review_reason)) if @review_reason
     ctx.review_end({"step" => run.current})
     run
+  end
+
+  # The failure as given, or the configured `protected_changed` failure with it under "replaced".
+  def protected_failure(_run, failure)
+    @protected_changed ? @protected_changed.merge("replaced" => failure) : failure
   end
 
   def finish_check(run_id, check, _actor, _cause)

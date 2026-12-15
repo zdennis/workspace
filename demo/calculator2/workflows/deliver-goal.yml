@@ -132,6 +132,9 @@ replace:
       On a rerun (after a failed verify, or a resume), make a new commit for the fix and never
       amend or rebase, which the run's commit check can't follow. If no code change is needed,
       run `git commit --allow-empty -m '<why>'`.
+      Files the run protects are read-only: the test files the tests-first step committed and the
+      approved artifacts of earlier steps. Don't edit, reformat or delete them, and keep a
+      formatter run away from them. Put new or stronger tests in new test files instead.
     produces: [implement.md]
     require:
       - commits: 1

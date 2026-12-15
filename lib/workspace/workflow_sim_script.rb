@@ -22,6 +22,10 @@ module Workspace
   #       lint: [{report: fail}]
   #       test: [{}]
   #
+  # An attempt may `edits: [file]` (rewrite a file some step produces), `commits: [path]` (commit new files in the checkout)
+  # and `edits_committed: [path]` (rewrite a file an attempt of the script committed), to play a step changing what an
+  # earlier step protects (`protect:`).
+  #
   # An attempt the script has no entry for does the plain thing: writes every `produces` file, reports
   # nothing, passes its check and proofs, approves its gate and uses no tokens.
   class WorkflowSimScript
@@ -35,13 +39,15 @@ module Workspace
     MAX_PROBLEMS = 50
 
     TOP_KEYS = %w[inputs steps].freeze
-    ATTEMPT_KEYS = %w[writes report summary code check log require gate note tokens reviews reruns unchanged revision_changes pause unpause].freeze
+    ATTEMPT_KEYS = %w[writes report summary code check log require gate note tokens reviews reruns unchanged revision_changes pause unpause edits commits edits_committed].freeze
     REPORTS = %w[pass fail].freeze
     CHECKS = %w[pass fail timeout error].freeze
     PROOFS = %w[pass fail].freeze
     GATES = %w[approve reject].freeze
     MAX_TEXT = 4000
     MAX_TOKENS = 1_000_000_000
+    MAX_PATHS = 20
+    MAX_PATH = 200
 
     # @return [Hash{String=>String}] the workflow's input values the script gives
     attr_reader :inputs
@@ -87,13 +93,14 @@ module Workspace
       inputs = check_inputs(document["inputs"], definition, problems)
       listed = document["steps"]
       groups = WorkflowDefinition.group_steps(definition)
+      produced = definition["steps"].flat_map { |step| step["produces"].to_a }.uniq
       attempts = {}
       case listed
       when nil then nil
       when Hash
         listed.each do |id, entries|
           if groups.key?(id)
-            check_group(id, groups, steps, entries, attempts, problems)
+            check_group(id, groups, steps, entries, attempts, problems, produced)
             next
           end
           step = steps[id]
@@ -103,10 +110,11 @@ module Workspace
             next
           end
           problems << "steps.#{id}: the attempts are given twice, here and under steps.#{step["group"]}" if attempts.key?(id)
-          attempts[id] = check_attempts(id, step, entries, problems)
+          attempts[id] = check_attempts(id, step, entries, problems, produced)
         end
       else problems << "steps must be a mapping of step ids to lists of attempts"
       end
+      check_edits_committed(attempts, problems)
       {"inputs" => inputs, "steps" => attempts}
     end
     private_class_method :check
@@ -114,7 +122,7 @@ module Workspace
     # A `fan_out` group's entry: a mapping of its siblings to their attempt lists, in the group's step order (the order
     # the engine starts them in and the fake agent ends their turns in). A sibling may also be given at the top level
     # under its own id, as any step is; the two forms for one sibling are refused.
-    def self.check_group(group, groups, steps, entries, attempts, problems)
+    def self.check_group(group, groups, steps, entries, attempts, problems, produced)
       siblings = groups[group]
       return if entries.nil?
       unless entries.is_a?(Hash)
@@ -136,7 +144,7 @@ module Workspace
       end
       known.each do |id|
         problems << "steps.#{group}.#{id}: the attempts are given twice, here and under steps.#{id}" if attempts.key?(id)
-        attempts[id] = check_attempts("#{group}.#{id}", steps[id], entries[id], problems)
+        attempts[id] = check_attempts("#{group}.#{id}", steps[id], entries[id], problems, produced)
       end
     end
     private_class_method :check_group
@@ -159,7 +167,7 @@ module Workspace
     end
     private_class_method :check_inputs
 
-    def self.check_attempts(id, step, entries, problems)
+    def self.check_attempts(id, step, entries, problems, produced)
       return [] if entries.nil?
       unless entries.is_a?(Array)
         problems << "steps.#{id} must be a list with one entry per attempt"
@@ -173,13 +181,13 @@ module Workspace
           problems << "#{where} must be a mapping (use {} for an attempt with nothing special)"
           next {}
         end
-        check_attempt(where, step, entry, problems)
+        check_attempt(where, step, entry, problems, produced)
         entry
       end
     end
     private_class_method :check_attempts
 
-    def self.check_attempt(where, step, entry, problems)
+    def self.check_attempt(where, step, entry, problems, produced)
       (entry.keys - ATTEMPT_KEYS).each { |key| problems << "#{where}: unknown key #{key.to_s[0, 60].inspect} (keys: #{ATTEMPT_KEYS.join(", ")})" }
       one_of(where, entry, "report", REPORTS, problems)
       one_of(where, entry, "check", CHECKS, problems)
@@ -203,6 +211,9 @@ module Workspace
       problems << "#{where}: #{(entry.keys & %w[pause unpause]).join(" and ")} can't be set on a fan_out sibling" if step["group"] && (entry.key?("pause") || entry.key?("unpause"))
       check_pause(where, entry, problems)
       check_writes(where, step, entry, problems)
+      check_edits(where, entry, produced, problems)
+      check_paths(where, entry, "commits", problems)
+      check_paths(where, entry, "edits_committed", problems)
       check_reviews(where, step, entry, problems)
       check_require(where, step, entry, problems)
       if entry.key?("tokens") && !(entry["tokens"].is_a?(Integer) && entry["tokens"].between?(0, MAX_TOKENS))
@@ -238,6 +249,49 @@ module Workspace
       end
     end
     private_class_method :check_writes
+
+    # `edits` names files some step of the workflow produces; the fake agent rewrites them with new content.
+    def self.check_edits(where, entry, produced, problems)
+      return unless entry.key?("edits")
+      unless entry["edits"].is_a?(Array) && entry["edits"].all?(String) && entry["edits"].size <= MAX_PATHS
+        problems << "#{where}: edits must be a list of at most #{MAX_PATHS} files some step produces"
+        return
+      end
+      (entry["edits"] - produced).each do |file|
+        problems << "#{where}: edits #{file[0, 60].inspect}, which no step produces (produces: #{produced.join(", ").then { |list| list.empty? ? "none" : list }})"
+      end
+    end
+    private_class_method :check_edits
+
+    # `commits` and `edits_committed` name plain relative paths in the checkout.
+    def self.check_paths(where, entry, key, problems)
+      return unless entry.key?(key)
+      list = entry[key]
+      unless list.is_a?(Array) && list.size <= MAX_PATHS && list.all? { |path| plain_path?(path) }
+        problems << "#{where}: #{key} must be a list of at most #{MAX_PATHS} relative file paths (no absolute path, `~`, `..` or empty part, at most #{MAX_PATH} characters)"
+      end
+    end
+    private_class_method :check_paths
+
+    def self.plain_path?(path)
+      path.is_a?(String) && !path.empty? && path.size <= MAX_PATH && !path.include?("\0") && !path.start_with?("/", "~") &&
+        path.split("/", -1).none? { |part| part.empty? || part == ".." || part == "." }
+    end
+    private_class_method :plain_path?
+
+    # An `edits_committed` path must be one some attempt of the script `commits`, or there is nothing committed to edit.
+    def self.check_edits_committed(attempts, problems)
+      committed = attempts.values.flatten.flat_map { |entry| Array(entry["commits"]) }
+      attempts.each do |id, entries|
+        entries.each_with_index do |entry, index|
+          next unless entry["edits_committed"].is_a?(Array)
+          (entry["edits_committed"] - committed).each do |path|
+            problems << "steps.#{id} attempt #{index + 1}: edits_committed #{path.to_s[0, 60].inspect}, which no attempt of the script commits"
+          end
+        end
+      end
+    end
+    private_class_method :check_edits_committed
 
     def self.check_reviews(where, step, entry, problems)
       review = WorkflowDefinition.review(step)
@@ -297,6 +351,11 @@ module Workspace
     def initialize(data)
       @inputs = data["inputs"]
       @steps = data["steps"]
+    end
+
+    # @return [Boolean] whether any attempt `commits` files
+    def commits?
+      @steps.values.flatten.any? { |entry| entry.key?("commits") }
     end
 
     # @param step [String] a step id

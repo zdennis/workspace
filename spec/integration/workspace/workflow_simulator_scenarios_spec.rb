@@ -5,7 +5,7 @@ require "json"
 
 module WorkflowSimulatorScenarios
   PRESETS = %w[rpiv rpiv-auto-approve rpiv-auto-approve-v2 pr-feedback investigate explore bugfix deliver explore-to-queue].freeze
-  SCENARIOS = %w[check-retry gate-reject review-reject commit-loop].freeze
+  SCENARIOS = %w[check-retry gate-reject review-reject commit-loop protected-changed code-review-new-test].freeze
   NOT_APPLICABLE = {
     ["rpiv", "review-reject"] => "no step has a review:",
     ["rpiv-auto-approve", "gate-reject"] => "no step has a gate",
@@ -22,7 +22,20 @@ module WorkflowSimulatorScenarios
     ["bugfix", "review-reject"] => "bugfix has no review: step",
     ["deliver", "gate-reject"] => "no step has a gate",
     ["explore-to-queue", "review-reject"] => "no step has a review:",
-    ["explore-to-queue", "commit-loop"] => "no step has a commits: proof"
+    ["explore-to-queue", "commit-loop"] => "no step has a commits: proof",
+    ["pr-feedback", "protected-changed"] => "protects nothing",
+    ["pr-feedback", "code-review-new-test"] => "no code_review step",
+    ["investigate", "protected-changed"] => "protects nothing",
+    ["investigate", "code-review-new-test"] => "no code_review step",
+    ["explore", "protected-changed"] => "protects nothing",
+    ["explore", "code-review-new-test"] => "no code_review step",
+    ["explore-to-queue", "protected-changed"] => "protects nothing",
+    ["explore-to-queue", "code-review-new-test"] => "no code_review step",
+    ["bugfix", "protected-changed"] => "protects nothing",
+    ["bugfix", "code-review-new-test"] => "no code_review step",
+    ["rpiv", "code-review-new-test"] => "no code_review step",
+    ["rpiv-auto-approve", "code-review-new-test"] => "code_review of a run with no tests_first has no protected tests to add one beside",
+    ["rpiv-auto-approve-v2", "code-review-new-test"] => "code_review of a run with no tests_first has no protected tests to add one beside"
   }.freeze
 end
 

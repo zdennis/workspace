@@ -1296,7 +1296,7 @@ module Workspace
       mark_stall(run, "timed_out", {"elapsed" => elapsed.round, "timeout" => timeout})
       mark_recovery(run, "timed_out", "failed")
       failure = {"cause" => "timeout", "timeout" => timeout, "elapsed" => elapsed.round}.merge(WorkflowTransitions.code_for("step_timed_out", nil))
-      adopt(run, @progress.fail_step(run, failure, ctx: ctx))
+      adopt(run, @progress.fail_step(run, @evaluation.protected_failure(run, failure), ctx: ctx))
     end
 
     def sweep_event(run, data)

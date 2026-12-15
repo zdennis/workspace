@@ -160,6 +160,13 @@ RSpec.describe Workspace::WorkflowDefinition do
       expect(step(definition, "check")["on_fail"]).to be_nil
     end
 
+    it "brings an imported protect, and protect: null in the host removes it" do
+      library("guarded", "schema_version: 0.1\nsteps:\n  guarded:\n    prompt: P\n    produces: [plan.md]\n    protect: [plan.md]\n")
+
+      expect(step(parse(host("check:\n  import: guarded\n")), "check")["protect"]).to eq({"files" => ["plan.md"], "committed" => []})
+      expect(step(parse(host("check:\n  import: guarded\n  protect: null\n")), "check")).not_to include("protect")
+    end
+
     it "takes the host's prompt_file over the library's prompt" do
       write("global/check.md", "Check from a file.\n")
       definition = parse(host("check:\n  import: verify\n  prompt_file: check.md\n"))

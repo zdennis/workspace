@@ -39,6 +39,7 @@ module Workspace
       named_packs = packs(definition, cwd, project, lineage, warnings, not_checked)
       commands(definition, project, warnings, not_checked)
       execs(definition, project, warnings, not_checked)
+      protects(definition, project, warnings, not_checked)
       agent(definition, project, warnings, not_checked)
       needs(definition, cwd, project, named_packs, warnings, not_checked)
       {"warnings" => warnings, "not_checked" => not_checked}
@@ -187,16 +188,38 @@ module Workspace
       end
       named = project.worktree || project.name
       return unless @commands_config.test_files(named).empty?
+      warnings << {"code" => "test_files_unset", "step" => tests_step,
+                   "message" => "step #{tests_step} uses {{changed.tests}}, and #{named} has no commands.test_files, so `start` there would refuse it. Set it: #{test_files_hint(named)}"}
+    rescue Workspace::ConfigParseError => e
+      not_checked << {"code" => "test_files_not_checked", "step" => nil, "message" => "the workspace's commands.test_files could not be read: #{e.message.lines.first.strip}"}
+    end
+
+    # A step whose `protect: committed:` names `tests` protects nothing committed when the project has no
+    # `commands.test_files`. Warns once, for the first such step; outside a checkout it is not checked.
+    def protects(definition, project, warnings, not_checked)
+      step = definition.to_h["steps"].find { |each| Array(each.dig("protect", "committed")).include?(WorkflowProtected::TESTS) }
+      return unless step
+      id = step["id"]
+      unless project
+        not_checked << {"code" => "test_files_not_checked", "step" => id,
+                        "message" => "step #{id} protects committed tests (`protect: committed: [tests]`), which needs the workspace's commands.test_files, not checked because the current directory is not in a git checkout. Run validate from the project to check it."}
+        return
+      end
+      named = project.worktree || project.name
+      return unless @commands_config.test_files(named).empty?
+      warnings << {"code" => "protect_test_files_unset", "step" => id,
+                   "message" => "step #{id} protects committed tests (`protect: committed: [tests]`), and #{named} has no commands.test_files, so it protects none. Set it: #{test_files_hint(named)}"}
+    rescue Workspace::ConfigParseError => e
+      not_checked << {"code" => "test_files_not_checked", "step" => nil, "message" => "the workspace's commands.test_files could not be read: #{e.message.lines.first.strip}"}
+    end
+
+    def test_files_hint(named)
       workspace = @project_config.existing_name(named)
-      hint = if workspace
+      if workspace
         "workspace config set commands.test_files \"GLOB ...\" --name #{workspace}"
       else
         "#{named} is not a workspace yet: run `workspace add .` in it, then `workspace config set commands.test_files \"GLOB ...\"`"
       end
-      warnings << {"code" => "test_files_unset", "step" => tests_step,
-                   "message" => "step #{tests_step} uses {{changed.tests}}, and #{named} has no commands.test_files, so `start` there would refuse it. Set it: #{hint}"}
-    rescue Workspace::ConfigParseError => e
-      not_checked << {"code" => "test_files_not_checked", "step" => nil, "message" => "the workspace's commands.test_files could not be read: #{e.message.lines.first.strip}"}
     end
   end
 end

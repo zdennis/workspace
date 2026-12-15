@@ -1524,6 +1524,191 @@ RSpec.describe Workspace::WorkflowEvaluation do
     end
   end
 
+  describe "#evaluate with files other steps protect" do
+    let(:protected) { Workspace::WorkflowProtected.new(guard: guard, commands_config: commands) }
+
+    def write(root, name, content)
+      path = File.join(root, name)
+      FileUtils.mkdir_p(File.dirname(path))
+      File.write(path, content)
+    end
+
+    def sha(content) = Digest::SHA256.hexdigest(content)
+
+    def protected_run(entries, overrides = {})
+      run_hash(**overrides).merge("protected" => entries)
+    end
+
+    it "fails a later step that edited a protected artifact with protected_changed, naming the file and its owner" do
+      produce
+      write(artifacts, "acceptance.md", "edited\n")
+
+      evaluation(protected: protected).evaluate(protected_run("goals" => {"files" => {"acceptance.md" => sha("approved\n")}, "committed" => {}}), ctx: ctx)
+
+      expect(progress.calls).to eq([[:fail_step, "plan", {"cause" => "guard", "guard" => "protected_changed", "paths" => ["acceptance.md"],
+                                                          "protected" => [{"path" => "acceptance.md", "step" => "goals", "kind" => "artifact"}],
+                                                          "code" => "protected_changed", "code_source" => "engine"}]])
+    end
+
+    it "fails a later step that edited a committed test another step protects, before its proofs and check run" do
+      produce
+      write(dir, "spec/a_spec.rb", "weakened\n")
+      require_check = RecordingRequire.new(checks: [nil])
+
+      evaluation(protected: protected, require_check: require_check)
+        .evaluate(protected_run({"tests_first" => {"files" => {}, "committed" => {"spec/a_spec.rb" => sha("strict\n")}}},
+          definition_step: step("require" => [{"commits" => 1}], "status" => {"command" => "test", "timeout" => 60})), ctx: ctx)
+
+      expect(require_check.calls).to be_empty
+      expect(progress.calls.last[2]).to include("guard" => "protected_changed", "paths" => ["spec/a_spec.rb"],
+        "protected" => [{"path" => "spec/a_spec.rb", "step" => "tests_first", "kind" => "committed"}])
+    end
+
+    it "fails a step that edited a protected file and reported fail with protected_changed, keeping its own word under replaced" do
+      write(artifacts, "acceptance.md", "edited\n")
+      run = protected_run("goals" => {"files" => {"acceptance.md" => sha("approved\n")}, "committed" => {}})
+      run["steps"]["plan"]["attempts"].last["reported"] = {"status" => "fail", "summary" => "no", "code" => "flaky"}
+
+      evaluation(protected: protected).evaluate(run, ctx: ctx)
+
+      expect(progress.calls).to eq([[:fail_step, "plan", {"cause" => "guard", "guard" => "protected_changed", "paths" => ["acceptance.md"],
+                                                          "protected" => [{"path" => "acceptance.md", "step" => "goals", "kind" => "artifact"}],
+                                                          "code" => "protected_changed", "code_source" => "engine",
+                                                          "replaced" => {"cause" => "reported", "summary" => "no", "code" => "flaky", "code_source" => "agent"}}]])
+    end
+
+    it "checks the protected files when a person accepted a different guard stop, so the step itself is stopped" do
+      produce
+      write(artifacts, "acceptance.md", "edited\n")
+      accepted = protected_run({"goals" => {"files" => {"acceptance.md" => sha("approved\n")}, "committed" => {}}}, definition_step: step("guard" => "unchanged"), state: "failed")
+      accepted["steps"]["plan"]["reason"] = {"code" => "failed_check", "since" => "2026-11-10T11:55:00Z", "details" => {"cause" => "guard", "guard" => "head_moved"}}
+      accepted["steps"]["plan"]["attempts"][0].merge!("ended_at" => "2026-11-10T11:55:00Z", "outcome" => "failed", "code" => "head_moved")
+
+      evaluation(protected: protected).evaluate_accepted(accepted, ctx: ctx)
+
+      expect(guard.calls).to be_empty
+      expect(progress.calls).to eq([[:fail_step, "plan", {"cause" => "guard", "guard" => "protected_changed", "paths" => ["acceptance.md"],
+                                                          "protected" => [{"path" => "acceptance.md", "step" => "goals", "kind" => "artifact"}],
+                                                          "code" => "protected_changed", "code_source" => "engine"}]])
+    end
+
+    it "fails a step whose status check failed with protected_changed when a protected file changed since its turn was judged" do
+      produce
+      write(artifacts, "acceptance.md", "approved\n")
+      context = ctx
+      run = evaluation(protected: protected).evaluate(protected_run({"goals" => {"files" => {"acceptance.md" => sha("approved\n")}, "committed" => {}}},
+        definition_step: step("status" => {"command" => "test", "timeout" => 60})), ctx: context)
+      store.runs["wr_1"] = run.thawed
+      write(artifacts, "acceptance.md", "edited\n")
+
+      evaluation(protected: protected, checker: RecordingChecker.new(result: {exit_code: 1, timed_out: false, error: nil}))
+        .finish_check("wr_1", context.check, "daemon", "turn_ended")
+
+      expect(progress.calls.map(&:first)).to eq([:fail_step])
+      expect(progress.calls.first[2]).to include("code" => "protected_changed", "paths" => ["acceptance.md"])
+      expect(progress.calls.first[2]["replaced"]).to include("cause" => "check", "code" => "check_failed")
+    end
+
+    it "fails a step that reported fail with its own word when the protected files are as they were" do
+      write(artifacts, "acceptance.md", "approved\n")
+      run = protected_run("goals" => {"files" => {"acceptance.md" => sha("approved\n")}, "committed" => {}})
+      run["steps"]["plan"]["attempts"].last["reported"] = {"status" => "fail", "summary" => "no", "code" => "flaky"}
+
+      evaluation(protected: protected).evaluate(run, ctx: ctx)
+
+      expect(progress.calls).to eq([[:fail_step, "plan", {"cause" => "reported", "summary" => "no", "code" => "flaky", "code_source" => "agent"}]])
+    end
+
+    it "counts a deleted protected file as changed" do
+      produce
+
+      evaluation(protected: protected).evaluate(protected_run("goals" => {"files" => {"acceptance.md" => sha("approved\n")}, "committed" => {}}), ctx: ctx)
+
+      expect(progress.calls.last[2]).to include("code" => "protected_changed", "paths" => ["acceptance.md"])
+    end
+
+    it "passes a step that left the protected files as they were" do
+      produce
+      write(artifacts, "acceptance.md", "approved\n")
+
+      evaluation(protected: protected).evaluate(protected_run("goals" => {"files" => {"acceptance.md" => sha("approved\n")}, "committed" => {}}), ctx: ctx)
+
+      expect(progress.calls).to eq([[:pass_step, "plan"]])
+    end
+
+    it "does not check the step's own protected files" do
+      produce
+
+      evaluation(protected: protected).evaluate(protected_run("plan" => {"files" => {"plan.md" => sha("approved\n")}, "committed" => {}}), ctx: ctx)
+
+      expect(progress.calls).to eq([[:pass_step, "plan"]])
+    end
+
+    it "reports the step's own missing produces file first, as turn_ended_incomplete" do
+      write(artifacts, "acceptance.md", "edited\n")
+
+      run = evaluation(protected: protected).evaluate(protected_run("goals" => {"files" => {"acceptance.md" => sha("approved\n")}, "committed" => {}}), ctx: ctx)
+
+      expect(run.reason["code"]).to eq("turn_ended_incomplete")
+      expect(progress.calls).to be_empty
+    end
+
+    it "leaves the check out when a person accepted a guard stop" do
+      produce
+      accepted = protected_run({"goals" => {"files" => {"acceptance.md" => sha("approved\n")}, "committed" => {}}}, state: "failed").merge(
+        "state" => "waiting", "reason" => {"code" => "failed_check", "since" => "2026-11-10T11:55:00Z", "details" => {"cause" => "guard", "guard" => "protected_changed"}}
+      )
+      accepted["steps"]["plan"]["attempts"][0].merge!("ended_at" => "2026-11-10T11:55:00Z", "outcome" => "failed", "code" => "protected_changed")
+
+      evaluation(protected: protected).evaluate_accepted(accepted, ctx: ctx)
+
+      expect(progress.calls).to eq([[:pass_overridden, "plan"]])
+    end
+  end
+
+  describe "#protected_failure" do
+    let(:protected) { Workspace::WorkflowProtected.new(guard: guard, commands_config: commands) }
+    let(:timed_out) { {"cause" => "timeout", "timeout" => 60, "elapsed" => 90, "code" => "step_timed_out", "code_source" => "engine"} }
+
+    def changed_run
+      FileUtils.mkdir_p(artifacts)
+      File.write(File.join(artifacts, "acceptance.md"), "edited\n")
+      run_hash.merge("protected" => {"goals" => {"files" => {"acceptance.md" => Digest::SHA256.hexdigest("approved\n")}, "committed" => {}}})
+    end
+
+    it "puts protected_changed in place of a timed-out step's failure, keeping that failure under replaced" do
+      failure = evaluation(protected: protected).protected_failure(changed_run, timed_out)
+
+      expect(failure).to include("guard" => "protected_changed", "code" => "protected_changed", "paths" => ["acceptance.md"], "replaced" => timed_out)
+    end
+
+    it "leaves a guard failure as it is" do
+      guarded = {"cause" => "guard", "guard" => "head_moved", "code" => "head_moved", "code_source" => "engine"}
+
+      expect(evaluation(protected: protected).protected_failure(changed_run, guarded)).to eq(guarded)
+    end
+
+    it "leaves a failure whose code always stops the run as it is, so it can't become an acceptable guard stop" do
+      waited = {"cause" => "permission_wait", "pane" => "%3", "code" => "permission_wait_timeout", "code_source" => "engine"}
+
+      expect(evaluation(protected: protected).protected_failure(changed_run, waited)).to eq(waited)
+    end
+
+    it "leaves the failure of an attempt whose protected_changed stop a person accepted as it is" do
+      run = changed_run
+      run["steps"]["plan"]["attempts"].last["guard_accepted"] = "protected_changed"
+
+      expect(evaluation(protected: protected).protected_failure(run, timed_out)).to eq(timed_out)
+    end
+
+    it "leaves the failure as it is when the protected files are as they were" do
+      run = changed_run
+      File.write(File.join(artifacts, "acceptance.md"), "approved\n")
+
+      expect(evaluation(protected: protected).protected_failure(run, timed_out)).to eq(timed_out)
+    end
+  end
+
   describe "#evaluate_accepted" do
     def accepted_run(definition_step: step("guard" => "unchanged"))
       run_hash(definition_step: definition_step, state: "failed").merge(

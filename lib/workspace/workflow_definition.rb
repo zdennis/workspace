@@ -40,7 +40,9 @@ module Workspace
     NEEDS_LISTS = WorkflowNeedsParser::LISTS
     NEEDS_KEYS = WorkflowNeedsParser::KEYS
 
-    STEP_KEYS = %w[title prompt prompt_file include produces status gate guard require uses on_fail context timeout on_timeout max_attempts review after execution_mode skip_when skip_reason on_repeat].freeze
+    STEP_KEYS = %w[title prompt prompt_file include produces status gate guard require uses on_fail context timeout on_timeout max_attempts review after execution_mode skip_when skip_reason on_repeat protect].freeze
+
+    PROTECT_KEYS = %w[files committed].freeze
 
     # What a `fan_out` group step may hold. A group has no body of its own: its `fan_out:` is a mapping of sibling
     # step id to an ordinary step body, and the siblings are flattened into the steps list at the group's place,
@@ -262,7 +264,7 @@ module Workspace
     #   "instructions", "max_attempts" and "steps", an ordered list where each step has "id",
     #   "title", "prompt", "include", "produces", "status" (nil, or "command" or "run" with
     #   "timeout" seconds), "gate", "guard" (nil, "unchanged" or "config"), "require" (a list of one-key proofs such as `{"commits" => 1}`), "uses", "on_fail" (nil, "stop", or "goto", "max", "context", and, only when set, "log_tail" and "backoff" seconds),
-    #   "context" and "timeout" (seconds or nil); a `fan_out` group's siblings sit in "steps" at the group's place,
+    #   "context" and "timeout" (seconds or nil), and, only when written, "protect" (`{"files" => [...], "committed" => [...]}`); a `fan_out` group's siblings sit in "steps" at the group's place,
     #   each also with "group" (the group step's id) and "execution_mode" (the mode it runs with, its own or the
     #   group's), and only then is there "groups": group id to "title",
     #   "checkout", "on_fail" (`stop`, or the goto mapping a step's `on_fail` has), "steps" (its sibling ids, in order) and, only when the definition set it,
@@ -1084,6 +1086,7 @@ module Workspace
         .merge(group ? {"execution_mode" => mode} : {})
         .merge(skip_from(raw, where, inputs))
         .merge(on_repeat_from(raw, where))
+        .merge(protect_from(raw, where))
     end
 
     # The `skip_when` map (declared input name to a value or list of values) and `skip_reason` text of a step; a key the
@@ -1113,6 +1116,37 @@ module Workspace
       return {"on_repeat" => value} if ON_REPEAT_ACTIONS.include?(value)
       problem "#{where}: on_repeat must be #{ON_REPEAT_ACTIONS.join(" or ")}, got #{value.inspect[0, 60]}"
       {}
+    end
+
+    # The `protect` of a step: `{files: [..], committed: [..]}`, or a bare list for `files:`. A `files` entry must be one of the
+    # step's own `produces`; a `committed` entry is the word `tests` or a relative glob, and needs a `require: commits:` proof on
+    # the step (without one the step can commit nothing provable). Stored as `{"files" => [...], "committed" => [...]}`; a key the
+    # step doesn't write leaves no entry.
+    def protect_from(raw, where)
+      return {} unless raw.key?("protect") && !raw["protect"].nil?
+      value = raw["protect"]
+      value = {"files" => value} if value.is_a?(Array)
+      unless value.is_a?(Hash)
+        problem "#{where}: protect must be a list of files or a mapping of files: and committed:, got #{value.inspect[0, 60]}"
+        return {}
+      end
+      unknown_keys(value, PROTECT_KEYS, "#{where}: protect")
+      files = names(value["files"], "#{where}: protect files")
+      committed = names(value["committed"], "#{where}: protect committed")
+      if files.empty? && committed.empty?
+        problem "#{where}: protect needs at least one entry under files: or committed:"
+        return {}
+      end
+      files.each do |file|
+        problem "#{where}: protect files #{file.inspect} must be one of the step's produces" unless Array(raw["produces"]).include?(file)
+      end
+      committed.each do |glob|
+        next if glob == WorkflowProtected::TESTS || !(glob.start_with?("/", "~") || glob.split("/").include?(".."))
+        problem "#{where}: protect committed #{glob.inspect} must be tests or a relative glob (no absolute path, ~ or ..)"
+      end
+      has_commits = raw["require"].is_a?(Array) && raw["require"].any? { |entry| entry.is_a?(Hash) && entry.key?("commits") }
+      problem "#{where}: protect committed needs a require: commits: proof on the step" if committed.any? && !has_commits
+      {"protect" => {"files" => files, "committed" => committed}}
     end
 
     # Checks a `skip_when` map against the declared inputs; returns input name to a frozen list of strings (names stringified, as `inputs:` does). An empty string is allowed: it matches an input left out.

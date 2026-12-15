@@ -1,14 +1,15 @@
 require "time"
 
 module Workspace
-  # Decides a step whose agent's turn ended ({#turn_ended}, {#evaluate}): an agent's `fail` report, the step's
-  # `guard:` (and the repository config warning), its `produces` files, then its `require:` proofs and `status:`
-  # check, a proof or check that needs time run with the run's lock given up ({#finish_check}). Also records what
+  # Decides a step whose agent's turn ended ({#turn_ended}, {#evaluate}): an agent's `fail` report (a changed
+  # protected file taking it over), the step's
+  # `guard:` (and the repository config warning), its `produces` files, the files other steps protect, then its
+  # `require:` proofs and `status:` check, a proof or check that needs time run with the run's lock given up ({#finish_check}). Also records what
   # the agent says about its attempt ({#report}). A passed or failed step goes on through {WorkflowProgress}.
   # Each method that takes a run leaves it as it is and returns the run afterwards.
   class WorkflowEvaluation
     # The words in `details.code` the engine sets itself; `step done --code` refuses them, so `code_source: agent` never carries one.
-    ENGINE_CODES = (WorkflowGuard::CODES + [WorkflowGuard::CONFIG_CHANGED] + WorkflowRequire::PROOFS.map { |name| "require_#{name}" } + %w[require_remote_unreachable require_unknown check_failed check_timed_out check_error reported step_timed_out permission_wait_timeout review_rejected review_incomplete review_stale review_tampered review_guard review_no_change]).freeze
+    ENGINE_CODES = (WorkflowGuard::CODES + [WorkflowGuard::CONFIG_CHANGED] + WorkflowProtected::CODES + WorkflowRequire::PROOFS.map { |name| "require_#{name}" } + %w[require_remote_unreachable require_unknown check_failed check_timed_out check_error reported step_timed_out permission_wait_timeout review_rejected review_incomplete review_stale review_tampered review_guard review_no_change]).freeze
 
     # The default recorded with the ask a stated `needs_input` makes.
     ASK_DEFAULT = "workflow held; no default taken"
@@ -58,9 +59,11 @@ module Workspace
     #   status line a turn ended with (default: none, so no status is read)
     # @param ask_for [#call, nil] given a workspace name, its ask store ({AskStore}), where a stated `needs_input` with a detail
     #   records one `workspace ask` entry (default: none, so none is recorded), and where an ask the agent made itself is looked for
+    # @param protected [Workspace::WorkflowProtected, nil] finds the files other steps protect that a step changed ({#judge});
+    #   nil checks none
     # @param clock [#call] returns the current Time
     def initialize(change:, store:, progress:, panes:, checker:, require_check:, guard:, commands_config:, inbox_for: nil, ask_for: nil, review_round: nil, review_tally: nil, review_closer: nil,
-      review_revision: nil, round_rerun: nil, transcript: nil, clock: -> { Time.now })
+      review_revision: nil, round_rerun: nil, transcript: nil, protected: nil, clock: -> { Time.now })
       @change = change
       @store = store
       @progress = progress
@@ -77,6 +80,7 @@ module Workspace
       @review_revision = review_revision
       @round_rerun = round_rerun
       @transcript = transcript
+      @protected = protected
       @clock = clock
     end
 
@@ -194,9 +198,11 @@ module Workspace
       WorkflowRun.from_h(work)
     end
 
-    # Decides the step a person's `resume --accept-guard` took a guard stop on, as {#evaluate} would with the guard
-    # left out: its `produces` files, its `require:` proofs (one run outside the lock registered on +ctx+) and its
-    # `status:` check (registered on +ctx+, run by {#finish_check}). The stopped attempt already ended, so it is marked
+    # Decides the step a person's `resume --accept-guard` took a guard stop on, as {#evaluate} would with the step's
+    # `guard:` left out: its `produces` files, its `require:` proofs (one run outside the lock registered on +ctx+) and
+    # its `status:` check (registered on +ctx+, run by {#finish_check}). An accepted `protected_changed` stop instead
+    # keeps the step's `guard:` and leaves the protected-file check out; any other accepted stop keeps that check, so a
+    # protected file this step changed stops it here. The stopped attempt already ended, so it is marked
     # `guard_accepted` (the guard's code) and is never finished again: when the rest passes, now or once
     # {#finish_check} applies a result, it reads `overridden` ({WorkflowProgress#pass_overridden}); when it does not,
     # the step stops with that reason (`turn_ended_incomplete`, or `failed_check` with the proof's or check's code).
@@ -211,7 +217,9 @@ module Workspace
       step_state(work)["attempts"].last.delete("failure_signature")
       WorkflowRun.slots(work, work["current"])["reason"] = nil
       work["state"] = "running"
-      judge(work, ctx, nil, [], guard: false)
+      # A `protected_changed` stop takes only the protected files: it can come from a timeout or a reported fail that
+      # never ran the step's own guard, so that guard still runs. Any other accepted stop was that guard.
+      judge(work, ctx, nil, [], guard: guard == "protected_changed")
       WorkflowRun.from_h(work)
     end
 
@@ -282,6 +290,23 @@ module Workspace
       # Cancelled while the check ran: there is nothing left to decide.
       raise unless e.code == "run_not_active"
       @store.run(run_id)
+    end
+
+    # The failure the current step fails with: +failure+, or, when the step changed a file another step protects, the
+    # `protected_changed` failure in its place with +failure+ kept whole under "replaced" (the agent's own summary and
+    # code included), so its `on_fail` can't send the run on or back to the files' owner, which would store the change
+    # as its own. A guard failure stays as it is, and so does any failure of an attempt whose `protected_changed` stop
+    # a person accepted. So does a failure whose code always stops the run ({WorkflowTransitions::STOP_CODES}): a
+    # `permission_wait_timeout` stop must not become a guard stop a person can accept, which would type into the pane
+    # that still shows the dialog.
+    #
+    # @param run [Hash{String=>Object}] the stored run, on the failing step
+    # @param failure [Hash{String=>Object}] the failure as `WorkflowProgress#fail_step` would be given it
+    # @return [Hash{String=>Object}]
+    def protected_failure(run, failure)
+      return failure if failure["cause"] == "guard" || WorkflowTransitions::STOP_CODES.include?(failure["code"]) || !protect?(run)
+      found = protected_check(run)
+      found ? found.merge("replaced" => failure) : failure
     end
 
     private
@@ -462,6 +487,7 @@ module Workspace
       attempt.delete("proofs")
       reported = attempt["reported"]
       if reported && reported["status"] == "fail"
+        # A changed protected file takes over the step's own failure ({#protected_failure}).
         fail_step(run, {"cause" => "reported", "summary" => reported["summary"]}.merge(code_for("reported", reported["code"])), ctx)
         return
       end
@@ -501,6 +527,13 @@ module Workspace
         else
           stop_reason(slots["reason"], turn_started, "turn_ended_incomplete", details)
         end
+        return
+      end
+      # After its own files, so a step that left one unwritten hears that first; before its proofs and check, which a
+      # changed protected file (an approved acceptance file, a committed test) would make pass for the wrong reason.
+      found = protect?(run) && protected_check(run)
+      if found
+        fail_step(run, found, ctx)
         return
       end
       require_and_status(run, step, state, attempt, ctx)
@@ -689,7 +722,7 @@ module Workspace
         if code == "check_failed"
           failure = failure.merge(reported_check_code(step_def(stored)["status"], check["log"]) || {})
         end
-        judged = @progress.fail_step(stored, failure, ctx: ctx)
+        judged = @progress.fail_step(stored, protected_failure(stored, failure), ctx: ctx)
         # A failed sibling's group move is deferred to its join; the turn's other siblings are still judged, so
         # their outcomes stand for the person the run waits for.
         work = WorkflowRun.from_h(judged).thawed
@@ -719,7 +752,13 @@ module Workspace
     end
 
     def fail_step(run, failure, ctx)
-      adopt(run, @progress.fail_step(run, failure, ctx: ctx))
+      adopt(run, @progress.fail_step(run, protected_failure(run, failure), ctx: ctx))
+    end
+
+    # A person who accepted a `protected_changed` stop let the changed files stand for this attempt; any other accepted
+    # stop leaves them checked, so a protected file this step changed is not blamed on the next one.
+    def protect?(run)
+      step_state(run)["attempts"].last&.dig("guard_accepted") != "protected_changed"
     end
 
     # An attempt whose guard stop a person accepted ended already: it passes `overridden`, with no second finish.
@@ -736,6 +775,16 @@ module Workspace
         .compact.merge(code_for(found["code"], nil))
     rescue => e
       {"cause" => "check", "error" => "the guard could not run (#{e.class})"}.merge(code_for("check_error", nil))
+    end
+
+    # The `protected_changed` failure when the step changed a file another step protects ({WorkflowProtected#changed}):
+    # "paths" names the files, "protected" each one's owner step and kind. A step's own entry is not checked.
+    def protected_check(run)
+      return nil unless @protected
+      found = @protected.changed(run, except_step: run["current"])
+      return nil if found.empty?
+      {"cause" => "guard", "guard" => "protected_changed", "paths" => found.map { |each| each["path"] }, "protected" => found}
+        .merge(code_for("protected_changed", nil))
     end
 
     # A changed repository config is a warning and the step goes on. `guard_config_seen` holds the reading last

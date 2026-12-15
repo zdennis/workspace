@@ -315,6 +315,62 @@ RSpec.describe Workspace::WorkflowDefinition do
     end
   end
 
+  describe "a step's protect" do
+    def protect_yaml(protect, require: "    require:\n      - commits: 1\n")
+      "steps:\n  a:\n    prompt: P\n    produces: [plan.md, spec.md]\n#{require}#{protect}"
+    end
+
+    it "reads a bare list as files" do
+      expect(parse(protect_yaml("    protect: [plan.md]\n")).steps[0]["protect"]).to eq({"files" => ["plan.md"], "committed" => []})
+    end
+
+    it "reads files and committed entries" do
+      step = parse(protect_yaml("    protect:\n      files: [plan.md, spec.md]\n      committed: [tests, \"docs/**/*.md\"]\n")).steps[0]
+      expect(step["protect"]).to eq({"files" => %w[plan.md spec.md], "committed" => ["tests", "docs/**/*.md"]})
+    end
+
+    it "accepts committed alone" do
+      expect(parse(protect_yaml("    protect: {committed: [tests]}\n")).steps[0]["protect"]).to eq({"files" => [], "committed" => ["tests"]})
+    end
+
+    it "leaves no protect on a step that sets none or null" do
+      expect(parse(protect_yaml("")).steps[0]).not_to include("protect")
+      expect(parse(protect_yaml("    protect: ~\n")).steps[0]).not_to include("protect")
+    end
+
+    it "refuses a file the step does not produce" do
+      expect(problems(protect_yaml("    protect: [other.md]\n"))).to include('step a: protect files "other.md" must be one of the step\'s produces')
+    end
+
+    it "refuses an unknown sub-key" do
+      expect(problems(protect_yaml("    protect: {files: [plan.md], paths: [x]}\n"))).to include(a_string_matching(/step a: protect.*paths/))
+    end
+
+    it "refuses an empty protect" do
+      ["[]", "{}", "{files: []}"].each do |value|
+        expect(problems(protect_yaml("    protect: #{value}\n"))).to include("step a: protect needs at least one entry under files: or committed:")
+      end
+    end
+
+    it "refuses a protect that is not a list or mapping" do
+      expect(problems(protect_yaml("    protect: plan.md\n"))).to include(a_string_matching(/step a: protect must be a list of files or a mapping of files: and committed:, got/))
+    end
+
+    it "refuses a committed glob that is absolute, home or climbing" do
+      ["/etc/x", "~/x", "../x", "a/../x"].each do |glob|
+        expect(problems(protect_yaml("    protect: {committed: [\"#{glob}\"]}\n"))).to include(a_string_matching(/step a: protect committed "#{Regexp.escape(glob)}" must be tests or a relative glob/))
+      end
+    end
+
+    it "refuses committed on a step with no commits proof" do
+      expect(problems(protect_yaml("    protect: {committed: [tests]}\n", require: ""))).to include("step a: protect committed needs a require: commits: proof on the step")
+    end
+
+    it "refuses a non-list files entry" do
+      expect(problems(protect_yaml("    protect: {files: plan.md}\n"))).to include(a_string_matching(/step a: protect files must be a list of names/))
+    end
+  end
+
   describe "a step's skip_when and skip_reason" do
     def skip_yaml(skip)
       "inputs:\n  verify: {}\n  mode: {}\nsteps:\n  a:\n    prompt: P\n#{skip}"
@@ -848,7 +904,7 @@ RSpec.describe Workspace::WorkflowDefinition do
       "input Task: required must be true or false",
       "step id \"Build\" must be lowercase letters, digits, '-' and '_'",
       "step Build needs exactly one of prompt and prompt_file",
-      "step test has unknown key retries (known: title, prompt, prompt_file, include, produces, status, gate, guard, require, uses, on_fail, context, timeout, on_timeout, max_attempts, review, after, execution_mode, skip_when, skip_reason, on_repeat)",
+      "step test has unknown key retries (known: title, prompt, prompt_file, include, produces, status, gate, guard, require, uses, on_fail, context, timeout, on_timeout, max_attempts, review, after, execution_mode, skip_when, skip_reason, on_repeat, protect)",
       "step test: prompt uses {{inputs.nope}}, which nothing supplies (known: {{workspace}}, {{branch}}, {{artifacts}}, {{run}}, {{inputs.Task}})",
       "step test: prompt uses {{secret}}, which nothing supplies (known: {{workspace}}, {{branch}}, {{artifacts}}, {{run}}, {{inputs.Task}})",
       "step test: produces \"../escape.md\" must be a path under the run's artifacts directory",

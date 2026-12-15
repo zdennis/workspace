@@ -241,7 +241,7 @@ RSpec.describe Workspace::BundleCommands do
       definition::TOP_KEYS => %w[schema_version id title description version use_when applies_to extends inputs include instructions
         max_attempts stall redeliver budget timeout timeout_action deny permissions hang_guard needs reviewers],
       definition::STEP_KEYS => %w[title prompt prompt_file include produces gate uses on_fail context timeout on_timeout max_attempts
-        after execution_mode skip_when skip_reason on_repeat],
+        after execution_mode skip_when skip_reason on_repeat protect],
       definition::GROUP_KEYS => %w[title checkout on_fail execution_mode],
       definition::STATUS_KEYS => %w[timeout report_code],
       definition::ON_FAIL_KEYS => %w[goto max context log_tail backoff except],

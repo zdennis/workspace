@@ -23,6 +23,8 @@ steps:
       starting with its number and a space. A `test` AC reads `AC1 <test file> <test name>`. An AC
       that ends with `manual` or `metric` reads `AC2 not-test`.
     produces: [tests-first.md]
+    protect:
+      committed: [tests]
     guard: config
     require:
       - commits: 1

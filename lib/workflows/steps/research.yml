@@ -14,5 +14,6 @@ steps:
       leaves open, the reading you chose, the readings you rejected and why; if nothing is
       open, write "No ambiguity."
     produces: [research.md, requirements.md]
+    protect: [requirements.md]
     guard: unchanged
     timeout: 45m

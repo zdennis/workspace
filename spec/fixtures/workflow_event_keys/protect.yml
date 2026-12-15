@@ -1,0 +1,16 @@
+schema_version: 0.1
+id: protect
+title: Protect an approved file
+description: A plan whose file is protected from the steps after it.
+instructions: Fixture for the event keys spec.
+max_attempts: 10
+steps:
+  plan:
+    title: Plan
+    prompt: Plan it.
+    produces: [plan.md]
+    protect: [plan.md]
+  implement:
+    title: Implement
+    prompt: Implement it.
+    produces: [implement.md]

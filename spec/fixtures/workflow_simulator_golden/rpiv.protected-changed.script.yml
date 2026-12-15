@@ -1,0 +1,5 @@
+# The script the rpiv protected-changed golden plays: implement rewrites requirements.md, which research's protect:
+# names. The run stops on implement as protected_changed.
+steps:
+  implement:
+    - edits: [requirements.md]

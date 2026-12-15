@@ -25,7 +25,8 @@ reviewers:
       the merge base with the project's default branch (run `git merge-base HEAD <default branch>`, then `git diff <that commit>`). Look for requirements
       with no test, tests that would pass even if the behaviour broke (no assertion, the wrong
       assertion, mocks of the thing under test), and changed behaviour no test covers. Say which
-      requirement or behaviour is thin and what test would show it. Do not edit the code. With
+      requirement or behaviour is thin and what test would show it; a protected test file can't be
+      changed, so ask for the stronger test in a new file. Do not edit the code. With
       acceptance.md, block when a criterion marked `test` is not shown by a test that would fail
       without the change. With requirements.md or the plan's tasks, whose lines carry no mark,
       block when a requirement or task a test could show has no test that would fail without the
@@ -56,7 +57,11 @@ steps:
       branch diff (HEAD against the merge base with the project's default branch). Check the diff against the plan and against each requirement: look
       for bugs, behaviour that misses a requirement, missing or weak tests, needless complexity,
       duplication, unclear names and docs the change leaves stale.
-      Fix what you find and commit each fix as a new commit. Never amend or rebase. Commit every
+      Fix what you find and commit each fix as a new commit. Never amend or rebase.
+      Files the run protects are read-only: the test files the tests-first step committed and the
+      approved acceptance.md and requirements.md. Don't edit, reformat or delete them, and keep a
+      formatter run away from them. Fix a weak or missing test by adding a new test file, never by
+      changing a protected one. Commit every
       file a fix needs, new files included. Leave no tracked file changed: commit or restore
       what a test run rewrote. If the branch is clean, change nothing and make no commit.
       Write {{artifacts}}/review-response.md saying what you checked, what you fixed, and what you

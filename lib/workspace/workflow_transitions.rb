@@ -69,7 +69,8 @@ module Workspace
       "operation_in_progress" => "a git operation (merge, rebase, cherry-pick, revert or bisect) is in progress",
       "config_changed" => "the repository's config, attributes or replace refs changed",
       "hooks_changed" => "the repository's hooks changed since the run started",
-      "hidden_changed" => "tracked files were hidden from git (assume-unchanged or skip-worktree) since the run started"
+      "hidden_changed" => "tracked files were hidden from git (assume-unchanged or skip-worktree) since the run started",
+      "protected_changed" => "a file an earlier step protects changed"
     }.freeze
 
     # One of a step's {WorkflowRun::PER_STEP_KEYS} slots, by {WorkflowRun.slot}: the current step's unless +step+ is given.
@@ -556,8 +557,10 @@ module Workspace
     STALL_CAUSES = %w[pane_gone agent_gone turn_failed].freeze
 
     # Failure codes that stop the run for a person whatever the step's or its group's `on_fail` says:
-    # `permission_wait_timeout` leaves a dialog up in the pane, which the next line a loop types would land in.
-    STOP_CODES = %w[permission_wait_timeout].freeze
+    # `permission_wait_timeout` leaves a dialog up in the pane, which the next line a loop types would land in;
+    # `protected_changed` means a step rewrote what an earlier step's pass (and maybe a person) approved, which a loop
+    # must not quietly redo.
+    STOP_CODES = %w[permission_wait_timeout protected_changed].freeze
 
     # How many equal failures in a row stop a run: two, or three when the failures left no log to compare
     # (`blank` on their signature).
@@ -1765,7 +1768,8 @@ module Workspace
 
     # Whether a run stopped on a guard that no resume can get past: `no_commit` with no `base_sha` recorded at the
     # run's start (an unborn branch), so every guarded step compares to a nil base. Any other guard stop (a moved
-    # HEAD, changed hooks, hidden files, a `no_commit` with a base) passes again once the checkout is put back.
+    # HEAD, changed hooks, hidden files, a `no_commit` with a base) passes again once the checkout is put back;
+    # `protected_changed` needs no base either, and passes once the protected files are put back.
     #
     # @param run [WorkflowRun, Hash{String=>Object}] a stored run
     # @return [Boolean]
@@ -1920,7 +1924,7 @@ module Workspace
 
     # The guard stops `workflow resume --accept-guard` takes: every guard that fails a step. `config_changed` is
     # only ever a warning, so it is not among them.
-    ACCEPTABLE_GUARDS = %w[head_moved hooks_changed hidden_changed no_commit operation_in_progress tracked_changed].freeze
+    ACCEPTABLE_GUARDS = %w[head_moved hooks_changed hidden_changed no_commit operation_in_progress tracked_changed protected_changed].freeze
 
     # The guard a run is stopped by, when `resume --accept-guard` may take it: reason `failed_check` with a guard
     # cause in {ACCEPTABLE_GUARDS}, `no_commit` with no `base_sha` included.
@@ -1950,6 +1954,7 @@ module Workspace
     # @param base_sha [String, nil] the run's base commit now; nil when the checkout has none
     # @return [String]
     def self.guard_accepted_line(guard, step, base_sha)
+      return "A person accepted the `protected_changed` stop on `#{step}`; the protected files now count as they are, and the guard's base is unchanged." if guard == "protected_changed"
       return "A person accepted the `#{guard}` stop on `#{step}`; the checkout has no commit, so the guard has no HEAD to measure from." if base_sha.to_s.empty?
       "A person accepted the `#{guard}` stop on `#{step}`; the guard now measures from HEAD `#{base_sha[0, 12]}`."
     end
@@ -1966,8 +1971,25 @@ module Workspace
       when "hooks_changed" then "Restore the repository's hooks, then resume."
       when "hidden_changed" then "Clear the assume-unchanged or skip-worktree flags, then resume."
       when "no_commit" then "Check that the checkout has a commit, then resume."
+      when "protected_changed" then protected_recovery(run, details)
       end
     end
+
+    # The hint for a `protected_changed` stop: put the files back, or pass their owner step again, which stores them anew.
+    def self.protected_recovery(run, details)
+      owners = Array(details["protected"]).filter_map { |each| each["step"] if each.is_a?(Hash) }.uniq
+      again = owners.empty? ? "" : " (or run `workflow resume #{run["id"]} --from #{owners.first}` to pass #{owners.first} again)"
+      "Put #{Array(details["paths"]).join(", ")} back as #{owners.empty? ? "the steps that protect them" : owners.join(", ")} left #{(Array(details["paths"]).size == 1) ? "it" : "them"}, then resume#{again}."
+    end
+    private_class_method :protected_recovery
+
+    # Each protected path a failure names, with the step that protects it.
+    def self.protected_list(failure)
+      listed = Array(failure["protected"]).select { |each| each.is_a?(Hash) }
+      return Array(failure["paths"]).join(", ") if listed.empty?
+      listed.map { |each| "#{each["path"]} of #{each["step"]}" }.join(", ")
+    end
+    private_class_method :protected_list
 
     # @param failure [Hash{String=>Object}] a step's recorded failure
     # @return [String] the failure in words
@@ -1980,6 +2002,7 @@ module Workspace
         case failure["guard"]
         when "head_moved" then "HEAD moved from #{failure["base_sha"].to_s[0, 12]} to #{failure["head"].to_s[0, 12]} since the run started"
         when "tracked_changed" then "tracked files changed since the run started (#{Array(failure["paths"]).join(", ")})"
+        when "protected_changed" then "files earlier steps protect changed (#{protected_list(failure)})"
         else GUARD_TEXT.fetch(failure["guard"], "the guard failed (#{failure["guard"]})")
         end
       elsif failure["cause"] == "require"

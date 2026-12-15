@@ -38,9 +38,11 @@ module Workspace
     #   {WorkflowRoundRerun#check_revision} (evaluation's, never progress's) reads
     # @param review_summary [Workspace::WorkflowReviewSummary, nil] writes each decided round's `summary.md` and posts the run and
     #   step's inbox item; nil writes and posts none
+    # @param protected [Workspace::WorkflowProtected, nil] hashes a passing step's `protect:` files ({#passed}); nil records none
     # @param clock [#call] returns the current Time
-    def initialize(change:, store:, dispatch:, attempt_record:, panes:, log_tail:, failure_signature:, review_tally: nil, guard: nil, holder: nil, round_rerun: nil, review_summary: nil, clock: -> { Time.now })
+    def initialize(change:, store:, dispatch:, attempt_record:, panes:, log_tail:, failure_signature:, review_tally: nil, guard: nil, holder: nil, round_rerun: nil, review_summary: nil, protected: nil, clock: -> { Time.now })
       @change = change
+      @protected = protected
       @store = store
       @dispatch = dispatch
       @attempt_record = attempt_record
@@ -326,6 +328,7 @@ module Workspace
       state = step_state(run)
       state["state"] = "passed"
       run["infra_retries"].delete(run["current"]) if run["infra_retries"].is_a?(Hash)
+      record_protected(run)
       event(run, "step_passed", "step" => run["current"], "attempt" => state["attempts"].last["n"])
       return go_on(run, ctx) unless step_def(run)["gate"]
 
@@ -339,6 +342,16 @@ module Workspace
       event(run, "gate_waiting", "step" => run["current"])
       # A sibling at its gate holds its group's join; the join says whether the run still runs (another sibling at work).
       join_in(run, ctx, group_id(run, run["current"])) if grouped?(run, run["current"])
+    end
+
+    # A step with `protect:` stores the content hashes of its protected files as `run["protected"][step]`, replacing
+    # its earlier entry (whose committed paths {WorkflowProtected#entry} carries into the new one), and writes
+    # `protected_recorded` with each path's sha256 and kind; files that could not be protected
+    # ({WorkflowProtected#entry}'s "unprotected") are named in the event's `unprotected` and not stored.
+    def record_protected(run)
+      return unless @protected
+      data = @protected.record_step(run, step_def(run), step_state(run)["attempts"])
+      event(run, "protected_recorded", data) if data
     end
 
     # The author's turn passed every check; the attempt ends now, so its usage counts and its step timeout stops.

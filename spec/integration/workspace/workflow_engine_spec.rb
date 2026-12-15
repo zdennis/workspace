@@ -4934,6 +4934,205 @@ steps:
     end
   end
 
+  describe "files a step protects" do
+    def write_artifact(name, content)
+      path = artifact(name)
+      File.write(path, content)
+      File.utime(now.first, now.first, path)
+    end
+
+    def protecting(on_fail)
+      definition(<<~YAML)
+        steps:
+          goals:
+            prompt: Write the acceptance criteria.
+            produces: [acceptance.md]
+            protect: [acceptance.md]
+          build:
+            prompt: Build it.
+            produces: [build.md]
+            status: bin/check
+            on_fail: #{on_fail}
+      YAML
+    end
+
+    it "fails a later step that edited a protected file with protected_changed and stops the run, its explicit goto notwithstanding" do
+      start(protecting("{goto: goals, max: 2}"), inputs: {})
+      write_artifact("acceptance.md", "approved\n")
+      engine.turn_ended("wr_1", actor: "agent", pane: "%5")
+      write_artifact("acceptance.md", "weakened\n")
+      write_artifact("build.md", "built\n")
+
+      run = engine.turn_ended("wr_1", actor: "agent", pane: "%5")
+
+      expect(run).to include("state" => "waiting", "current" => "build", "loops" => {})
+      expect(run["reason"]).to include("code" => "failed_check")
+      expect(run["reason"]["details"]).to include("cause" => "guard", "guard" => "protected_changed", "code" => "protected_changed", "paths" => ["acceptance.md"],
+        "protected" => [{"path" => "acceptance.md", "step" => "goals", "kind" => "artifact"}])
+      expect(check_calls).to be_empty
+    end
+
+    it "fails a later step that edited a protected file and reported fail with protected_changed, not its loop back to the owner" do
+      start(protecting("{goto: goals, max: 2}"), inputs: {})
+      write_artifact("acceptance.md", "approved\n")
+      engine.turn_ended("wr_1", actor: "agent", pane: "%5")
+      write_artifact("acceptance.md", "weakened\n")
+      engine.report("wr_1", actor: "agent", status: "fail", summary: "the criteria are wrong")
+
+      run = engine.turn_ended("wr_1", actor: "agent", pane: "%5")
+
+      expect(run).to include("state" => "waiting", "current" => "build", "loops" => {})
+      expect(run["reason"]["details"]).to include("guard" => "protected_changed", "paths" => ["acceptance.md"])
+      expect(run["reason"]["details"]["replaced"]).to include("cause" => "reported", "summary" => "the criteria are wrong", "code" => "reported")
+    end
+
+    it "stops a later step that edited a protected file and timed out with protected_changed, not its loop back to the owner" do
+      start(protecting("{goto: goals, max: 2}"), inputs: {})
+      write_artifact("acceptance.md", "approved\n")
+      engine.turn_ended("wr_1", actor: "agent", pane: "%5")
+      write_artifact("acceptance.md", "weakened\n")
+
+      engine.time_out("wr_1", actor: "sweep", step: "build", attempt: 1, elapsed: 700, timeout: 600)
+
+      run = stored_run(store, "wr_1")
+      expect(run).to include("state" => "waiting", "current" => "build", "loops" => {})
+      expect(run["reason"]["details"]).to include("guard" => "protected_changed", "paths" => ["acceptance.md"])
+      expect(run["reason"]["details"]["replaced"]).to include("cause" => "timeout", "code" => "step_timed_out")
+      expect(run["protected"]["goals"]["files"]["acceptance.md"]).to eq(Digest::SHA256.hexdigest("approved\n"))
+    end
+
+    it "holds later steps to the protected file as the person approved it at the gate" do
+      start(definition(<<~YAML), inputs: {})
+        steps:
+          goals:
+            prompt: Write the acceptance criteria.
+            produces: [acceptance.md]
+            protect: [acceptance.md]
+            gate: approve
+          build:
+            prompt: Build it.
+            produces: [build.md]
+            status: bin/check
+      YAML
+      write_artifact("acceptance.md", "draft\n")
+      engine.turn_ended("wr_1", actor: "agent", pane: "%5")
+      write_artifact("acceptance.md", "tightened at the gate\n")
+      engine.approve("wr_1", actor: "person")
+      write_artifact("build.md", "built\n")
+
+      run = engine.turn_ended("wr_1", actor: "agent", pane: "%5")
+
+      expect(run["state"]).to eq("completed")
+      expect(run["protected"]["goals"]["files"]["acceptance.md"]).to eq(Digest::SHA256.hexdigest("tightened at the gate\n"))
+      expect(history_lines.count { |line| line["type"] == "protected_recorded" }).to eq(2)
+    end
+
+    it "takes the edited file as it is with resume --accept-guard, and the step then passes overridden" do
+      start(protecting("stop"), inputs: {})
+      write_artifact("acceptance.md", "approved\n")
+      engine.turn_ended("wr_1", actor: "agent", pane: "%5")
+      write_artifact("acceptance.md", "reworded on purpose\n")
+      write_artifact("build.md", "built\n")
+      engine.turn_ended("wr_1", actor: "agent", pane: "%5")
+
+      run = engine.resume("wr_1", actor: "person", accept_guard: true, note: "I reworded it.")
+
+      expect(run["state"]).to eq("completed")
+      expect(run["steps"]["build"]["attempts"].last).to include("outcome" => "overridden", "guard_accepted" => "protected_changed")
+      expect(run["protected"]["goals"]["files"]["acceptance.md"]).to eq(Digest::SHA256.hexdigest("reworded on purpose\n"))
+      accepted = history_lines.find { |line| line["type"] == "protected_accepted" }
+      expect(accepted).to include("step" => "build", "note" => "I reworded it.")
+      expect(accepted["files"].map { |file| file["path"] }).to eq(["acceptance.md"])
+    end
+
+    it "still runs the step's own guard when a person accepts a timed-out step's protected_changed stop" do
+      allow(guard).to receive_messages(check: nil, config_change: nil)
+      start(definition(<<~YAML), inputs: {})
+        steps:
+          goals:
+            prompt: Write the acceptance criteria.
+            produces: [acceptance.md]
+            protect: [acceptance.md]
+          build:
+            prompt: Build it.
+            produces: [build.md]
+            guard: unchanged
+            status: bin/check
+      YAML
+      write_artifact("acceptance.md", "approved\n")
+      engine.turn_ended("wr_1", actor: "agent", pane: "%5")
+      write_artifact("acceptance.md", "weakened\n")
+      write_artifact("build.md", "built\n")
+      allow(guard).to receive(:check).and_return({"code" => "head_moved", "base_sha" => "0" * 40, "head" => "2" * 40})
+      engine.time_out("wr_1", actor: "sweep", step: "build", attempt: 1, elapsed: 700, timeout: 600)
+      expect(stored_run(store, "wr_1")["reason"]["details"]).to include("guard" => "protected_changed")
+
+      run = engine.resume("wr_1", actor: "person", accept_guard: true, note: "I reworded it.")
+
+      expect(run).to include("state" => "waiting", "current" => "build")
+      expect(run["reason"]["details"]).to include("cause" => "guard", "guard" => "head_moved")
+      expect(run["protected"]["goals"]["files"]["acceptance.md"]).to eq(Digest::SHA256.hexdigest("weakened\n"))
+      expect(check_calls).to be_empty
+    end
+
+    it "checks a later step against the hashes the owner stored when a loop brought it back and it passed again" do
+      check_results.push({exit_code: 1, timed_out: false})
+      start(protecting("{goto: goals, max: 1}"), inputs: {})
+      write_artifact("acceptance.md", "first\n")
+      engine.turn_ended("wr_1", actor: "agent", pane: "%5")
+      write_artifact("build.md", "built\n")
+      engine.turn_ended("wr_1", actor: "agent", pane: "%5")
+      expect(stored_run(store, "wr_1")).to include("current" => "goals", "loops" => {"build->goals" => 1})
+
+      now[0] += 60
+      write_artifact("acceptance.md", "rewritten\n")
+      engine.turn_ended("wr_1", actor: "agent", pane: "%5")
+      write_artifact("build.md", "built again\n")
+      run = engine.turn_ended("wr_1", actor: "agent", pane: "%5")
+
+      expect(run["state"]).to eq("completed")
+      expect(run["steps"]["build"]["attempts"].map { |attempt| attempt["outcome"] }).to eq(%w[failed passed])
+      expect(history_lines.count { |line| line["type"] == "protected_recorded" }).to eq(2)
+    end
+
+    it "does not blame the step before the owner when the owner ran again, rewrote its file and failed" do
+      [0, 1, 1].each { |code| check_results << {exit_code: code, timed_out: false} }
+      start(definition(<<~YAML), inputs: {})
+        steps:
+          research:
+            prompt: Research it.
+            produces: [research.md]
+          goals:
+            prompt: Write the acceptance criteria.
+            produces: [acceptance.md]
+            protect: [acceptance.md]
+            status: bin/check
+          build:
+            prompt: Build it.
+            produces: [build.md]
+            status: bin/check
+            on_fail: {goto: goals, max: 1}
+      YAML
+      write_artifact("research.md", "found\n")
+      engine.turn_ended("wr_1", actor: "agent", pane: "%5")
+      write_artifact("acceptance.md", "first\n")
+      engine.turn_ended("wr_1", actor: "agent", pane: "%5")
+      write_artifact("build.md", "built\n")
+      engine.turn_ended("wr_1", actor: "agent", pane: "%5")
+      now[0] += 60
+      write_artifact("acceptance.md", "rewritten\n")
+      engine.turn_ended("wr_1", actor: "agent", pane: "%5")
+      expect(stored_run(store, "wr_1")).to include("current" => "research")
+
+      now[0] += 60
+      write_artifact("research.md", "found more\n")
+      run = engine.turn_ended("wr_1", actor: "agent", pane: "%5")
+
+      expect(run).to include("state" => "running", "current" => "goals")
+      expect(run["steps"]["research"]["attempts"].map { |attempt| attempt["outcome"] }).to eq(%w[passed passed])
+    end
+  end
+
   describe "#resume" do
     it "refuses a run at a gate, which is approved or rejected instead" do
       start

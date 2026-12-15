@@ -1300,7 +1300,7 @@ module Workspace
           "A person's resume also gives the step a fresh set of automatic restarts (workflows.infra_retry.max).",
           "",
           "--accept-guard takes a guard stop (failed_check by head_moved, hooks_changed, hidden_changed,",
-          "no_commit, operation_in_progress or tracked_changed) as a person's decision; any other stop is",
+          "no_commit, operation_in_progress, tracked_changed or protected_changed) as a person's decision; any other stop is",
           "refused (guard_not_stopped). It needs --note WHY, and is refused from a pane bound to a run. HEAD",
           "now becomes the run's base_sha and the guard's snapshot is taken again (guard_base_unreadable, and",
           "nothing changed, when it can't be read). Only the guard is accepted: the step's produces files,",
@@ -1309,7 +1309,10 @@ module Workspace
           "--retry the step runs again as a new attempt instead, counted against max_attempts; refused",
           "(guard_cannot_pass) while no_commit or operation_in_progress would stop it again. --from can't go",
           "with it. Later guarded steps measure from the new base. The note is recorded on a guard_overridden",
-          "event and given to the next attempt, after a line naming the guard and the new base."
+          "event and given to the next attempt, after a line naming the guard and the new base. A protected_changed",
+          "stop leaves the base alone: every protected file that differs now (not only those the stop names) is",
+          "hashed again as it is, a deleted one is no longer protected, and a protected_accepted event records each",
+          "path with its old and new sha256 and its owner step."
         ],
         options: [["--from STEP", "Start again at this step"], ["--restart-step", "Start a crashed step again in a fresh conversation"], WORKFLOW_NOTE, PANE_OPT, EXTRA_ATTEMPTS_OPT, EXTRA_TOKENS_OPT, EXTRA_TIME_OPT, EXTRA_ROUNDS_OPT,
           ["--accept-guard", "Accept the guard stop the run waits on (needs --note WHY)"],
