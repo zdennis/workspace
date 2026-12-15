@@ -88,7 +88,10 @@ module Workspace
     TERMINAL_STATES = %w[completed failed cancelled].freeze
     POLICY_RESOLVERS = %w[policy hang_guard].freeze
     TEXT_LIMIT = 200
-    private_constant :TERMINAL_STATES, :POLICY_RESOLVERS, :TEXT_LIMIT
+    # `Time.new` reads a full ISO 8601 stamp without the clock; Ruby 3.4's `Time.iso8601` calls `Time.now`,
+    # and the fold never reads the clock. The pattern keeps `Time.new` from taking a bare year or a date.
+    ISO_STAMP = /\A\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?(Z|[+-]\d\d:\d\d)?\z/
+    private_constant :TERMINAL_STATES, :POLICY_RESOLVERS, :TEXT_LIMIT, :ISO_STAMP
 
     # One call's working set: the state, the time stamped on what changes, the revision and the changes so far.
     Pass = Struct.new(:state, :at, :rev, :changes)
@@ -541,7 +544,9 @@ module Workspace
     end
 
     def parse_time(text)
-      Time.iso8601(text.to_s)
+      text = text.to_s
+      return nil unless ISO_STAMP.match?(text)
+      Time.new(text)
     rescue ArgumentError
       nil
     end
