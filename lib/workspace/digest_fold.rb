@@ -300,7 +300,11 @@ module Workspace
     def stuck_run?(view, pass)
       code = view["reason"]
       return false if code.nil? || code == "waiting_lock" || (code == "waiting_you" && view["reason_kind"] == "gate")
-      WorkflowNeedsMe.stopped?(code, since: parse_time(view["reason_since"]), now: parse_time(pass.at) || Time.now)
+      since = parse_time(view["reason_since"])
+      # Known gap: the digest's run facts carry no reason actions, so a `retry_backoff` that needs another
+      # pane is never stuck here, while `workflow status --needs-me` lists it. With no pass time, a lock
+      # wait's age is zero (the fold reads no clock).
+      WorkflowNeedsMe.stopped?(code, since: since, now: parse_time(pass.at) || since)
     end
 
     def gate(pass, run_id, workspace, view, bump: true)

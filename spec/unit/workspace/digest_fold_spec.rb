@@ -233,6 +233,12 @@ RSpec.describe Workspace::DigestFold do
         end
       end
 
+      it "judges a run without reading the machine clock" do
+        allow(Time).to receive(:now).and_raise("clock read")
+        fold.reconcile(state, {"runs" => [going("failed_check"), going("waiting_lock", since: "2026-12-05T08:00:00Z").merge("id" => "r2")]}, now: now)
+        expect(keys).to eq(["run-stuck:r1:failed_check"])
+      end
+
       it "opens only the gate for a waiting_you gate" do
         fold.reconcile(state, {"runs" => [going("waiting_you", kind: "gate", gate: true)]}, now: now)
         expect(keys).to eq(["gate:r1:plan"])

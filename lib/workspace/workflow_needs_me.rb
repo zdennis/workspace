@@ -29,6 +29,8 @@ module Workspace
     # @param code [String] the reason's code
     # @param since [Time, nil] when the reason began
     # @param now [Time]
+    #   Known gap: this rule counts every `retry_backoff` as clearing by itself, while {#rows} lists one whose
+    #   resume needs a pane (it reads the reason's actions); the digest has no actions, so it never lists it.
     # @return [Boolean] false for {CLEARS_BY_ITSELF}, and for a `waiting_lock` within {LOCK_WAIT_LIMIT} or with no `since`
     def self.stopped?(code, since:, now:)
       return false if CLEARS_BY_ITSELF.include?(code)
