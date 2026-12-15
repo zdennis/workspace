@@ -173,6 +173,53 @@ RSpec.describe Workspace::WorkflowDefinition do
     end
   end
 
+  describe "top-level require" do
+    let(:steps) do
+      "steps:\n  one:\n    prompt: P\n    require:\n      - tracked_clean: true\n  two:\n    prompt: P\n    produces: [o.md]\n    require:\n      - commits: 2\n" \
+        "  ok:\n    prompt: P\n    gate: approve\n"
+    end
+
+    it "appends to each step after its own, skips a name the step holds, and leaves a gate alone" do
+      steps_by_id = parse("require:\n  - commits: 1\n  - tracked_clean: true\n#{steps}").to_h["steps"].to_h { |step| [step["id"], step] }
+
+      expect(steps_by_id["one"]["require"]).to eq([{"tracked_clean" => true}, {"commits" => 1}])
+      expect(steps_by_id["two"]["require"]).to eq([{"commits" => 2}, {"tracked_clean" => true}])
+      expect(steps_by_id["ok"]["require"]).to eq([])
+    end
+
+    it "keeps exec entries unless the step holds the same one" do
+      yaml = "require:\n  - exec: 'true'\n  - exec: 'false'\nsteps:\n  one:\n    prompt: P\n    require:\n      - exec: 'true'\n"
+      expect(parse(yaml).to_h["steps"].first["require"].map { |entry| entry["exec"] }).to eq([["true"], ["false"]])
+    end
+
+    it "is in to_h only when given, and leaves steps unchanged without it" do
+      expect(parse(steps).to_h).not_to have_key("require")
+      expect(parse("require:\n  - commits: 1\n#{steps}").to_h["require"]).to eq([{"commits" => 1}])
+      expect(parse(steps).to_h["steps"].first["require"]).to eq([{"tracked_clean" => true}])
+    end
+
+    it "skips a command proof when the step holds any command proof (the name rule), and reaches a fan_out sibling" do
+      yaml = "require:\n  - command: test\nsteps:\n  one:\n    prompt: P\n    require:\n      - command: lint\n  grp:\n    fan_out:\n      a: {prompt: P, produces: [a.md]}\n"
+      steps_by_id = parse(yaml).to_h["steps"].to_h { |step| [step["id"], step] }
+      expect(steps_by_id["one"]["require"]).to eq([{"command" => "lint"}])
+      expect(steps_by_id["a"]["require"]).to eq([{"command" => "test"}])
+    end
+
+    it "refuses a require that is not a list" do
+      expect(problems("require: true\n#{minimal}")).to include(a_string_matching(/the workflow: require must be a list/))
+    end
+
+    it "refuses a bad entry, naming the workflow" do
+      expect(problems("require:\n  - bogus: 1\n#{minimal}")).to include(a_string_matching(/the workflow: require "bogus" is not a proof/))
+    end
+
+    it "lets protect: committed see a top-level commits proof, but not on a step without one" do
+      yaml = "require:\n  - commits: 1\nsteps:\n  one:\n    prompt: P\n    produces: [o.md]\n    protect: {committed: [tests]}\n"
+      expect(parse(yaml).to_h["steps"].first["protect"]).to eq("files" => [], "committed" => ["tests"])
+      expect(problems("steps:\n  one:\n    prompt: P\n    produces: [o.md]\n    protect: {committed: [tests]}\n")).to include(a_string_matching(/protect committed needs a require: commits:/))
+    end
+  end
+
   describe "permissions" do
     let(:rule) { {"tool" => "Bash", "pattern" => "git push*", "action" => "ask"} }
 
@@ -999,7 +1046,7 @@ RSpec.describe Workspace::WorkflowDefinition do
     YAML
 
     expect(found).to include(
-      "the workflow has unknown key colour (known: schema_version, id, title, description, version, use_when, applies_to, extends, replace, inputs, include, instructions, max_attempts, stall, redeliver, budget, timeout, timeout_action, deny, permissions, hang_guard, needs, reviewers, steps)",
+      "the workflow has unknown key colour (known: schema_version, id, title, description, version, use_when, applies_to, extends, replace, inputs, include, instructions, max_attempts, stall, redeliver, budget, timeout, timeout_action, deny, permissions, require, hang_guard, needs, reviewers, steps)",
       "schema_version must be one of 0.1, got 2",
       "id must be \"demo\", the name of its file, got \"other\"",
       "max_attempts must be a whole number of 1 or more, got 0",

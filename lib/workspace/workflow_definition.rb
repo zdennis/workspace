@@ -36,7 +36,7 @@ module Workspace
     # Input names, as written in `{{inputs.NAME}}`.
     INPUT_PATTERN = /\A[a-z][a-z0-9_]*\z/
 
-    TOP_KEYS = %w[schema_version id title description version use_when applies_to extends replace inputs include instructions max_attempts stall redeliver budget timeout timeout_action deny permissions hang_guard needs reviewers steps].freeze
+    TOP_KEYS = %w[schema_version id title description version use_when applies_to extends replace inputs include instructions max_attempts stall redeliver budget timeout timeout_action deny permissions require hang_guard needs reviewers steps].freeze
     NEEDS_LISTS = WorkflowNeedsParser::LISTS
     NEEDS_KEYS = WorkflowNeedsParser::KEYS
 
@@ -206,6 +206,7 @@ module Workspace
       @problems = []
       @notes = []
       @groups = {}
+      @top_require = []
       @current_step = nil
       # Each file expands its own imports before extends: merges, so a parent's steps arrive already resolved.
       @step_imports = WorkflowImports.new(lookup: import_lookup, layer: source, base_dir: @base_dir, confine_dir: confine_dir)
@@ -813,7 +814,8 @@ module Workspace
       hang_guard = hang_guard_from(raw)
       needs = needs_from(raw["needs"])
       reviewers = review_spec.reviewers(raw["reviewers"], inputs)
-      steps = steps_from(raw["steps"], inputs)
+      @top_require = require_from(raw["require"], "the workflow", inputs)
+      steps = with_top_require(steps_from(raw["steps"], inputs))
       steps.each { |step| for_step(step["id"]) { review_spec.check([step], reviewers) } }
       WorkflowFanOutSpec.new(report: method(:problem)).check(steps, @groups)
       {
@@ -835,6 +837,7 @@ module Workspace
         .merge(budget ? {"budget" => budget} : {})
         .merge(hang_guard.nil? ? {} : {"hang_guard" => hang_guard})
         .merge(needs.empty? ? {} : {"needs" => needs})
+        .merge(@top_require.empty? ? {} : {"require" => @top_require})
         .merge(reviewers.any? ? {"reviewers" => reviewers} : {})
         .merge(@groups.any? ? {"groups" => @groups} : {})
         .merge(timeout ? {"timeout" => timeout} : {})
@@ -981,6 +984,18 @@ module Workspace
     rescue RegexpError => e
       problem "input #{name}: pattern does not compile (#{e.message[0, 120]})"
       nil
+    end
+
+    # Appends the top-level `require:` entries to every step that may hold proofs (a gate may not), after the step's own and
+    # skipping a proof the step already names (an `exec:` entry only when the step holds the same one).
+    def with_top_require(steps)
+      return steps if @top_require.empty?
+      steps.map do |step|
+        next step if step["gate"]
+        own = Array(step["require"])
+        extra = @top_require.reject { |entry| own.any? { |mine| (entry.key?("exec") || mine.key?("exec")) ? mine == entry : mine.keys.first == entry.keys.first } }
+        extra.empty? ? step : step.merge("require" => own + extra)
+      end
     end
 
     def steps_from(raw, inputs)
@@ -1181,6 +1196,7 @@ module Workspace
         problem "#{where}: protect committed #{glob.inspect} must be tests or a relative glob (no absolute path, ~ or ..)"
       end
       has_commits = raw["require"].is_a?(Array) && raw["require"].any? { |entry| entry.is_a?(Hash) && entry.key?("commits") }
+      has_commits ||= raw["gate"].nil? && @top_require.any? { |entry| entry.key?("commits") }
       problem "#{where}: protect committed needs a require: commits: proof on the step" if committed.any? && !has_commits
       {"protect" => {"files" => files, "committed" => committed}}
     end

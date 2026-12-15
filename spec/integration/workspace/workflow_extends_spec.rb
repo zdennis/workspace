@@ -265,6 +265,25 @@ RSpec.describe "workflow extends" do
     end
   end
 
+  describe "top-level require" do
+    it "joins the parent's proofs and the child's, and keeps the parent's when the child sets none" do
+      write(global_dir, "base", "require:\n  - commits: 1\nsteps:\n  one: {prompt: P, produces: [o.md]}\n")
+      write(global_dir, "kid", "extends: base\nrequire:\n  - tracked_clean: true\n")
+      write(global_dir, "plain", "extends: base\n")
+
+      expect(catalog.find("kid").to_h["require"]).to eq([{"commits" => 1}, {"tracked_clean" => true}])
+      expect(catalog.find("kid").to_h["steps"].first["require"]).to eq([{"commits" => 1}, {"tracked_clean" => true}])
+      expect(catalog.find("plain").to_h["require"]).to eq([{"commits" => 1}])
+    end
+
+    it "takes the child's proofs when the parent has none" do
+      write(global_dir, "base", "steps:\n  one: {prompt: P, produces: [o.md]}\n")
+      write(global_dir, "kid", "extends: base\nrequire:\n  - commits: 1\n")
+
+      expect(catalog.find("kid").to_h["require"]).to eq([{"commits" => 1}])
+    end
+  end
+
   describe "hang_guard" do
     it "is replaced by the child's value and inherited when the child sets none" do
       write(global_dir, "base", "hang_guard: deny_with_hint\nsteps:\n  one: {prompt: P, produces: [o.md]}\n")
