@@ -69,11 +69,11 @@ The table's columns may change between versions; scripts should read `list --jso
 
 ```json
 {"schema_version":1,"ok":true,"daemons":[{"workspace":"api","pid":4242,"started_at":"2026-09-24T09:12:03Z","version":"0.37.1","answering":true,
- "socket":"/Users/me/.local/workspace/run/workspace-api.sock","log":"/Users/me/.local/workspace/run/workspace-api.log","wc_socket":null}],
+ "socket":"/Users/me/.local/workspace/run/workspace-api.sock","log":"/Users/me/.local/workspace/run/workspace-api.log","wc_socket":null,"installed_version":"0.37.1","stale":false}],
  "warnings":[]}
 ```
 
-`pid` and `started_at` (UTC, from the process table) are `null` when they can't be read: more than one process has the socket open, `lsof` doesn't answer within 2 seconds, or the process table can't be read. `answering` is `false` for a hung daemon. `wc_socket` is the `--wc-socket` the daemon was started with, read from its command line; `null` when it has none or the path can't be read back. `version` is the workspace version the daemon is running, which it reports when asked over its socket; it differs from `workspace --version` when the daemon was started before an upgrade. It is `null` (`-` in the table) for a hung daemon, one that doesn't answer within 2 seconds, or one started before daemons reported their version: compare `started_at` with when you installed.
+`pid` and `started_at` (UTC, from the process table) are `null` when they can't be read: more than one process has the socket open, `lsof` doesn't answer within 2 seconds, or the process table can't be read. `answering` is `false` for a hung daemon. `wc_socket` is the `--wc-socket` the daemon was started with, read from its command line; `null` when it has none or the path can't be read back. `version` is the workspace version the daemon is running, which it reports when asked over its socket; it differs from `workspace --version` when the daemon was started before an upgrade. It is `null` (`-` in the table) for a hung daemon, one that doesn't answer within 2 seconds, or one started before daemons reported their version: compare `started_at` with when you installed. `installed_version` is the version the stable install holds now, read from its `version.rb` (`null` when unreadable). `stale` is `true` when the daemon answers, `installed_version` is known and they differ (a daemon too old to report a version counts as differing), and `false` otherwise. In the table, a stale daemon's VERSION reads like `0.229.0 (installed 0.255.0)`.
 
 ## status
 

@@ -1025,6 +1025,7 @@ module Workspace
     agent_readiness = AgentReadiness.new(tmux: tmux, process_tree: ProcessTree.new(logger: logger), logger: logger)
     name_migration = NameMigration.new(config: config, project_config: project_config, tmux: tmux, state: state, event_log: event_log,
       project_catalog_factory: -> { ProjectCatalog.new(project_config: project_config, git: git) }, writer: tmuxinator_config_writer)
+    installed_version = InstalledVersion.new(root: SkillSource.stable_dir(config.workspace_dir))
     ensure_agent_command = Commands::EnsureAgent.new(config: config, pipeline_config: pipeline_config, error_output: error_output,
       name_migration: name_migration, agentd_log: AgentdLog.new)
     pane_locator = PaneLocator.new(tmux: tmux)
@@ -1215,6 +1216,7 @@ module Workspace
     workflow_stats = WorkflowStats.new(store: workflow_store, loader: workflow_run_loader)
     workflow_compare = WorkflowCompare.new(loader: workflow_run_loader)
     daemon_command = Commands::Daemon.new(config: config, project_config: project_config, ensure_agent: ensure_agent_command, version_client: agent_snapshot_client, stopper: agent_daemon_stopper,
+      installed_version: installed_version,
       watch_factory: ->(workspace:, run:) { DaemonWatch.new(workspace: workspace, run: run, store: workflow_store, stream: EventStream.new(lifecycle_path: nil, hook_dir: config.hook_events_dir, workspace: workspace)) },
       process_tree: daemon_process_tree, output: output)
     # Built before the engine: the review round waits for its window's agent through it, and a fan_out sibling's

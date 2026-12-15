@@ -25,6 +25,8 @@ RSpec.describe Workspace::Commands::Daemon, "list and restart_all" do
   let(:next_pid) { [9000] }
   # Version each answering daemon reports; a workspace left out answers without one.
   let(:versions) { {} }
+  # What the stable install holds; nil means it can't be read.
+  let(:installed) { nil }
   let(:version_client) do
     double("version_client").tap do |v|
       allow(v).to receive(:version) { |name, timeout:| versions[name] }
@@ -82,7 +84,7 @@ RSpec.describe Workspace::Commands::Daemon, "list and restart_all" do
       holder_overrides.fetch(name) { [holders[name]].compact }
     end
     described_class.new(config: config, project_config: project_config, ensure_agent: ensure_agent, process_tree: process_tree,
-      version_client: version_client, pid_finder: holder_lookup, signaller: signaller, sleeper: ->(s) { now[0] += s }, clock: -> { now[0] }, stop_timeout: 1, output: output)
+      version_client: version_client, installed_version: double("installed_version", call: installed), pid_finder: holder_lookup, signaller: signaller, sleeper: ->(s) { now[0] += s }, clock: -> { now[0] }, stop_timeout: 1, output: output)
   end
 
   # Starts a fake agentd for +name+ the way a real one would be found.
@@ -188,6 +190,52 @@ RSpec.describe Workspace::Commands::Daemon, "list and restart_all" do
       expect(version_client).to have_received(:version).with("api", timeout: described_class::VERSION_TIMEOUT)
     end
 
+    it "shows the installed version beside an older daemon's, and marks it stale in JSON" do
+      run_daemon("api", 4242)
+      versions["api"] = "0.229.0"
+      installed_override = "0.255.0"
+      command_with = described_class.new(config: config, project_config: project_config, ensure_agent: ensure_agent, process_tree: process_tree,
+        version_client: version_client, installed_version: double(call: installed_override), pid_finder: ->(_) { [4242] }, output: output)
+
+      command_with.list
+      expect(output.string.lines.last).to include("0.229.0 (installed 0.255.0)")
+
+      output.truncate(0)
+      output.rewind
+      command_with.list(json: true)
+      expect(JSON.parse(output.string)["daemons"].first).to include("version" => "0.229.0", "installed_version" => "0.255.0", "stale" => true)
+    end
+
+    it "adds no suffix and is not stale when the daemon runs the installed version" do
+      run_daemon("api", 4242)
+      versions["api"] = "0.255.0"
+      same = described_class.new(config: config, project_config: project_config, ensure_agent: ensure_agent, process_tree: process_tree,
+        version_client: version_client, installed_version: double(call: "0.255.0"), pid_finder: ->(_) { [4242] }, output: output)
+
+      same.list
+      expect(output.string.lines.last).not_to include("installed")
+
+      output.truncate(0)
+      output.rewind
+      same.list(json: true)
+      expect(JSON.parse(output.string)["daemons"].first).to include("installed_version" => "0.255.0", "stale" => false)
+    end
+
+    it "is not stale when the install can't be read, or the daemon is hung" do
+      run_daemon("api", 4242)
+      versions["api"] = "0.229.0"
+      command.list(json: true)
+      expect(JSON.parse(output.string)["daemons"].first).to include("installed_version" => nil, "stale" => false)
+
+      output.truncate(0)
+      output.rewind
+      hung = described_class.new(config: config, project_config: project_config, ensure_agent: ensure_agent, process_tree: process_tree,
+        version_client: version_client, installed_version: double(call: "0.255.0"), pid_finder: ->(_) { [4242] }, output: output)
+      answering.delete("api")
+      hung.list(json: true)
+      expect(JSON.parse(output.string)["daemons"].first).to include("answering" => false, "stale" => false)
+    end
+
     it "gives the JSON shape: pid, start time, sockets and log, with the work-coordinator socket read from the command line" do
       run_daemon("api", 4242, args: "/usr/bin/ruby workspace agentd --name api --wc-socket /tmp/wc.sock")
       versions["api"] = "0.37.1"
@@ -196,7 +244,7 @@ RSpec.describe Workspace::Commands::Daemon, "list and restart_all" do
 
       expect(JSON.parse(output.string)).to eq("schema_version" => 1, "ok" => true, "warnings" => [], "daemons" => [
         {"workspace" => "api", "pid" => 4242, "started_at" => "2026-09-24T09:12:03Z", "version" => "0.37.1", "answering" => true,
-         "socket" => File.join(tmpdir, "workspace-api.sock"), "log" => File.join(tmpdir, "workspace-api.log"), "wc_socket" => "/tmp/wc.sock"}
+         "socket" => File.join(tmpdir, "workspace-api.sock"), "log" => File.join(tmpdir, "workspace-api.log"), "wc_socket" => "/tmp/wc.sock", "installed_version" => nil, "stale" => false}
       ])
     end
 
