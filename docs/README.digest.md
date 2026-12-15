@@ -72,7 +72,7 @@ A situation is one cause that needs, or tells, a person something. The fold keep
 | Class | Meaning |
 |---|---|
 | `stuck` | Something stopped and won't move without help: a stopped run, a held queue item |
-| `need` | An agent or run is blocked on a person: a permission, a gate, a waiting pane, an alert |
+| `need` | An agent or run is blocked on a person: a permission, a gate, a paused run, a waiting pane, an alert |
 | `default` | Work to review or answer: an ask, a review request |
 | `fyi` | Worth knowing; nobody is blocked: a todo, a note, a short lock wait |
 | `progress` | Something is running |
@@ -83,7 +83,7 @@ A situation is one cause that needs, or tells, a person something. The fold keep
 | Key | Class | Opens | Resolves |
 |---|---|---|---|
 | `perm:<pane>:<seq>` | `need` | `permission_requested` for that pane | `permission_resolved` for the same pane and agent; an `agent_state` that is not waiting; `session_ended`; a request from a new `boot_id` |
-| `run-stuck:<run>:<reason>` | `stuck` | a going run with any stored stop reason that waits for a person, by the rule [`workflow status --needs-me`](README.workflow.md) uses. Left out: reasons that clear by themselves (`turn_ended_background`, `retry_backoff`), `waiting_lock` (its `lock-wait:` situation shows it, and turns `stuck` after 30 minutes) and a gate wait (its `gate:` situation shows it) | the reason changes, or the run ends |
+| `run-stuck:<run>:<reason>` | `stuck` | a going run with any stored stop reason that waits for a person, by the rule [`workflow status --needs-me`](README.workflow.md) uses. Left out: reasons that clear by themselves (`turn_ended_background`, `retry_backoff`), `waiting_lock` (its `lock-wait:` situation shows it, and turns `stuck` after 30 minutes) and a gate wait (its `gate:` situation shows it) | the reason changes, or the run ends. Known gaps against `--needs-me`: a `retry_backoff` that needs another pane is never listed, and `turn_ended_incomplete` opens at once, with no 10 second grace and no "pane working again" hide, since the digest reads no pane |
 | `run-paused:<run>` | `need` | a going run that is paused (reason `paused`). While it is open the run has no `run-stuck:` situation | the run is unpaused or ends. After an unpause, a stop reason shows again as `run-stuck:` |
 | `gate:<run>:<step>` | `need` | a run's re-read shows a gate waiting | the gate is no longer waiting, the step changes or the run ends |
 | `ask:<ws>:<id>` | `default` | an open ask in that workspace | the ask is answered or withdrawn |
@@ -113,7 +113,7 @@ Inbox items come from the stored items of each scope (global, project and worksp
 | `review_request` | `default` |
 | `todo`, `note`, any other type | `fyi` |
 
-A `review_request` whose run has ended, or is unknown, is not counted: the review it asked for is no longer wanted. Asks are `default`, one situation for each open ask. An ask's `first_seen` is the time it was asked, so its age counts from then, not from when the digest first saw it. Every other class keeps `first_seen` as the time the digest first saw it.
+A `review_request` whose run has ended, or is unknown, is not counted: the review it asked for is no longer wanted. Asks are `default`, one situation for each open ask. An ask's `first_seen` is the time it was asked, so its age counts from then, not from when the digest first saw it. Every other situation keeps `first_seen` as the time the digest first saw it.
 
 ### States
 

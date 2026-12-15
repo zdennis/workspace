@@ -11,7 +11,7 @@ module Workspace
   # `{"id", "class", "key", "workspace", "refs", "reason", "count", "first_seen", "last_seen", "state",
   # "notified_at", "rev"}`:
   #
-  # - `id` is `s_` and 12 hex digits of the SHA1 of the key and `first_seen`; a handled situation that
+  # - `id` is `s_` and 12 hex digits of the SHA1 of the key and the time it opened; a handled situation that
   #   opens again is a new situation with a new id.
   # - `class` is stuck, need, default, fyi, progress or done. `state` is open, deferred or handled; the fold
   #   only sets open and handled.
@@ -313,9 +313,11 @@ module Workspace
       code = view["reason"]
       return false if code.nil? || code == "waiting_lock" || (code == "waiting_you" && view["reason_kind"] == "gate")
       since = parse_time(view["reason_since"])
-      # Known gap: the digest's run facts carry no reason actions, so a `retry_backoff` that needs another
-      # pane is never stuck here, while `workflow status --needs-me` lists it. With no pass time, a lock
-      # wait's age is zero (the fold reads no clock).
+      # Known gaps: the digest's run facts carry no reason actions, so a `retry_backoff` that needs another
+      # pane is never stuck here, while `workflow status --needs-me` lists it. `turn_ended_incomplete` opens
+      # at once: the digest has no pane read, so it lacks WorkflowStatus's 10 s grace and its "pane working
+      # again" hide. `waiting_lock` returned above, so `since` and `now` do not change the answer here;
+      # `stopped?` needs them only for its own lock rule.
       WorkflowNeedsMe.stopped?(code, since: since, now: parse_time(pass.at) || since)
     end
 
