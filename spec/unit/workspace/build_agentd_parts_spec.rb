@@ -321,6 +321,19 @@ RSpec.describe "Workspace.build_agentd_parts" do
     expect(order).to eq([[:work_queue_desk, :scan], [:goal_watch, :scan], [:work_watch, :scan]])
   end
 
+  it "rotates the daemon's own log on each tick, as the last subscriber" do
+    seen = []
+    log = Class.new {
+      define_method(:initialize) { |seen| @seen = seen }
+      define_method(:rotate_open) { |path, **| @seen << path }
+    }.new(seen)
+    parts = build(agentd_log: log, work_queue_desk_factory: ->(**) { RecordingWorkQueueDesk.new })
+
+    parts.hook_fanout.tick
+
+    expect(seen).to eq([Workspace::Config.new.agent_log_path("ws")])
+  end
+
   it "has no work watch subscriber without a factory" do
     order = []
     parts = build(work_queue_desk_factory: ->(**) { RecordingWorkQueueDesk.new(order: order) })

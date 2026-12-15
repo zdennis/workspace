@@ -745,6 +745,7 @@ module Workspace
   #   {Workspace::WorkWatch} subscriber of the {Workspace::HookFanout} that records `work_changed`, or answers nil; nil watches nothing
   # @param permission_policy_config [Workspace::PermissionPolicyConfig, nil] lets each workspace's {Workspace::PermissionEscalationDesk}
   #   know whether a policy is configured; nil builds no such desk
+  # @param agentd_log [Workspace::AgentdLog] rotates the daemon's own log file (`config.agent_log_path`) on each tick, when its stdout is that file
   # @param token_generator [#call] returns a fresh completion token for one stage dispatch
   # @param epoch_generator [#call] returns a fresh epoch for the pipeline desk's registration and each re-registration
   # @param clock [#call] returns the current Time, for stage deadlines and when a turn began
@@ -761,7 +762,7 @@ module Workspace
     spine_owner_report_factory: nil, agent_recovery_desk_factory: nil, agent_status_desk_factory: nil, prompt_queue_desk_factory: nil,
     handoff_watcher_factory: nil, restart_runner_factory: nil, pipeline_state: nil, sentinel_poller_factory: nil, workflow_nudger: nil,
     workflow_store: nil, work_queue_desk_factory: nil, work_queue_project_desk_factory: nil, project_config: nil, git: nil,
-    permission_policy_config: nil, ai_restart_worker_factory: nil, goal_watch_factory: nil, work_watch_factory: nil,
+    permission_policy_config: nil, ai_restart_worker_factory: nil, goal_watch_factory: nil, work_watch_factory: nil, agentd_log: AgentdLog.new,
     token_generator: -> { SecureRandom.hex(4) }, epoch_generator: -> { "wa-#{Commands::Agent.ulid}" }, clock: -> { Time.now }, retry_backoff: 0.5,
     logger: Workspace::Logger.new, error_output: $stderr)
     sentinel_poller_factory ||= ->(session_name:, pane:, token:, deadline:) do
@@ -897,9 +898,10 @@ module Workspace
       owner_finished = spine_owner_report && HookFanout::OwnerFinished.new(report: spine_owner_report)
       goal_watch = goal_watch_factory&.call(workspace: workspace, monitor: monitor)
       work_watch = work_watch_factory&.call(workspace: workspace, monitor: monitor)
+      log_rotation = AgentdLog::Rotation.new(log: agentd_log, path: config.agent_log_path(workspace))
       hook_fanout = HookFanout.new(monitor: monitor, hook_log: hook_event_log, logger: logger,
         subscribers: [handoff_watcher, workflow_nudge, owner_finished, queue_desk, recovery_desk, escalation_desk, work_queue_desk,
-          work_queue_project_desk, goal_watch, work_watch])
+          work_queue_project_desk, goal_watch, work_watch, log_rotation])
       AgentdParts.new(hook_event_log: hook_event_log, monitor: monitor, restart_runner: restart_runner, restart_desk: restart_desk,
         ai_restart_desk: ai_restart_desk,
         plan_progress_watcher: plan_progress_watcher, spine_owner_report: spine_owner_report, spine_watcher: spine_watcher,
