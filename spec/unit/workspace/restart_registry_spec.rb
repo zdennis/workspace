@@ -18,6 +18,14 @@ RSpec.describe Workspace::RestartRegistry do
     expect(registry.held?("%5")).to be(false)
   end
 
+  it "says whether any claim is held" do
+    expect(registry.any?).to be(false)
+    token = registry.claim_for_queue("%5")
+    expect(registry.any?).to be(true)
+    registry.release("%5", token)
+    expect(registry.any?).to be(false)
+  end
+
   it "releases only the claim the token names" do
     token = registry.claim_for_queue("%5")
     registry.release("%5", Object.new)

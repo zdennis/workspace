@@ -76,6 +76,33 @@ RSpec.describe Workspace::AgentSnapshotClient do
     end
   end
 
+  describe "#version_info" do
+    def client_call = client.version_info("proj")
+
+    it "returns the version and busy state the daemon reports" do
+      outcome = with_daemon { |conn| conn.puts(JSON.generate("ok" => true, "version" => "1.2.3", "busy" => true, "busy_reasons" => ["typing"])) }
+
+      expect(outcome).to eq([:ok, {version: "1.2.3", busy: true, busy_reasons: ["typing"]}])
+      expect(@request).to eq("type" => "version", "workspace" => "proj")
+    end
+
+    it "reads a reply without busy as not busy" do
+      outcome = with_daemon { |conn| conn.puts(JSON.generate("ok" => true, "version" => "1.2.3")) }
+
+      expect(outcome).to eq([:ok, {version: "1.2.3", busy: false, busy_reasons: []}])
+    end
+
+    it "reads an unknown_type reply as no version and not busy" do
+      outcome = with_daemon { |conn| conn.puts(JSON.generate("ok" => false, "error" => "unknown_type")) }
+
+      expect(outcome).to eq([:ok, {version: nil, busy: false, busy_reasons: []}])
+    end
+
+    it "raises Unavailable when nothing listens on the socket path" do
+      expect { client.version_info("proj") }.to raise_error(described_class::Unavailable)
+    end
+  end
+
   describe "#exchange_message" do
     def client_call = client.exchange_message("proj", {"type" => "status_post", "pane_id" => "%1"}, timeout: 0.5)
 

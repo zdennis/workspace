@@ -8,6 +8,11 @@ module Workspace
       @guard = Mutex.new
     end
 
+    # @return [Boolean] whether any pane's Mutex is locked now
+    def any_locked?
+      @guard.synchronize { @locks.values.any?(&:locked?) }
+    end
+
     # @param pane_id [String] tmux pane id, e.g. "%5"
     # @return [Mutex] the same Mutex for the same pane id on every call
     def for(pane_id)

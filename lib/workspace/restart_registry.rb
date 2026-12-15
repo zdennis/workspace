@@ -45,6 +45,11 @@ module Workspace
       @lock.synchronize { @claims.delete(pane_id) if @claims[pane_id] == :starting }
     end
 
+    # @return [Boolean] whether any pane is claimed
+    def any?
+      @lock.synchronize { !@claims.empty? }
+    end
+
     # Claims a pane for a queued prompt's clear, refusing (never waiting) when held.
     #
     # @return [Object, nil] the token for {#release}; nil when the pane is held

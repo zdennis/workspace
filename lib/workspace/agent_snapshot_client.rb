@@ -66,6 +66,21 @@ module Workspace
       version.is_a?(String) ? version : nil
     end
 
+    # Asks the daemon which version it runs and whether it is busy. A daemon from before the
+    # busy fields reads as not busy.
+    #
+    # @param name [String] workspace name
+    # @param timeout [Numeric, nil] seconds to wait for the reply; nil uses the default
+    # @return [Hash] `{version:, busy:, busy_reasons:}`; `version` is nil when the daemon doesn't say
+    # @raise [Unavailable] if no daemon is listening or it doesn't answer in time
+    # @raise [Workspace::Error] if the daemon closes the connection
+    def version_info(name, timeout: nil)
+      reply = exchange(name, AgentProtocol.version, timeout || @timeout)
+      reply = {} unless reply.is_a?(Hash)
+      reasons = reply["busy_reasons"].is_a?(Array) ? reply["busy_reasons"].grep(String) : []
+      {version: reply["version"].is_a?(String) ? reply["version"] : nil, busy: reply["busy"] == true, busy_reasons: reasons}
+    end
+
     # Sends one message to the daemon and reads its one-line reply.
     #
     # @param name [String] workspace name

@@ -60,6 +60,9 @@ module Workspace
         # seconds to check, so it keeps a work item from moving between
         # deciding where text goes and typing it.
         @delivery_lock = Mutex.new
+        # Worker threads answering a message, so a version reply can say the daemon is busy.
+        @workers_in_flight = 0
+        @workers_lock = Mutex.new
         @logger = logger
         @output = output
         @error_output = error_output
@@ -153,6 +156,21 @@ module Workspace
         @daemon_started = false
       end
 
+      # Why the daemon should not be stopped now, empty when it is idle: a restart claim on a pane
+      # (`restarting_agent`), a delivery or pane lock held (`typing`) or a worker thread still
+      # answering a message (`answering`). The nudger and queue desks keep their running flag under
+      # their own locks, so a pass in flight is not listed; the next tick or scan recovers it.
+      # A `version` request is answered on the accept thread, so it never counts itself.
+      #
+      # @return [Array<String>]
+      def busy_reasons
+        reasons = []
+        reasons << "restarting_agent" if @restarts.any?
+        reasons << "typing" if @delivery_lock.locked? || @prompt_queue_desk&.pane_locks&.any_locked?
+        reasons << "answering" if @workers_lock.synchronize { @workers_in_flight.positive? }
+        reasons
+      end
+
       # Routes one parsed socket message as the accept loop does, answering on
       # +client+ with one JSON line. A message for another workspace is dropped
       # with a +wrong_workspace+ reply.
@@ -241,7 +259,10 @@ module Workspace
             @session_monitor&.rescan_unclassified if message["rescan"] == true
             @router.reply(client, @session_monitor&.snapshot || {"workspace" => @current_name, "panes" => []})
           end,
-          AgentProtocol::VERSION_REQUEST => ->(_message, client) { @router.reply(client, AgentProtocol.ok(version: Workspace::VERSION)) }
+          AgentProtocol::VERSION_REQUEST => ->(_message, client) do
+            reasons = busy_reasons
+            @router.reply(client, AgentProtocol.ok(version: Workspace::VERSION, busy: reasons.any?, busy_reasons: reasons))
+          end
         }
       end
 
@@ -251,7 +272,7 @@ module Workspace
       #
       # @return [Symbol] :handed_off
       def answer_on_worker(client)
-        Thread.new do
+        count_worker do
           reply = begin
             yield
           rescue => e
@@ -266,6 +287,16 @@ module Workspace
           end
         end
         :handed_off
+      end
+
+      # Starts a worker thread that is counted as in flight from before it starts until it ends.
+      def count_worker(&work)
+        @workers_lock.synchronize { @workers_in_flight += 1 }
+        Thread.new do
+          work.call
+        ensure
+          @workers_lock.synchronize { @workers_in_flight -= 1 }
+        end
       end
 
       # Longest follow-up or save-state text a handoff_watch may carry. A longer one
@@ -322,7 +353,7 @@ module Workspace
       #
       # @return [Symbol] :handed_off
       def handle_prompt_send(message, client, handler = :send_prompt)
-        Thread.new do
+        count_worker do
           reply = begin
             @prompt_queue_desk.public_send(handler, message)
           rescue => e

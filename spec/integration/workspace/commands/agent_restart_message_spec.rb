@@ -250,7 +250,7 @@ RSpec.describe Workspace::Commands::Agent, "restart_agent" do
         socket.puts({"type" => "version", "workspace" => "myapp"}.to_json)
         JSON.parse(socket.gets)
       end
-      expect(reply).to eq("ok" => true, "version" => Workspace::VERSION)
+      expect(reply).to eq("ok" => true, "version" => Workspace::VERSION, "busy" => false, "busy_reasons" => [])
     end
   end
 

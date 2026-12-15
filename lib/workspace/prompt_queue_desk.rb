@@ -104,6 +104,9 @@ module Workspace
       @pane_locks = pane_locks
     end
 
+    # @return [Workspace::PaneLocks] the per-pane delivery locks, for a read of whether any is held
+    attr_reader :pane_locks
+
     # Handles a "prompt_send" message. Runs on a worker thread: when the
     # pane is ready the text is typed before the reply.
     #
