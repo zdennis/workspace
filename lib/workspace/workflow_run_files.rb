@@ -23,6 +23,7 @@ module Workspace
         id = step["id"]
         (run.step(id)&.attempts || []).each do |attempt|
           rows << row(artifacts, attempt.prompt_file, "prompt", id, attempt.n)
+          Array(attempt.check_runs).grep(Hash).each { |each| rows << row(artifacts, each["log"], "check_log", id, attempt.n) }
           rows << row(artifacts, attempt.check&.dig("log"), "check_log", id, attempt.n)
           Array(attempt.proofs).each { |proof| rows << row(artifacts, proof["log"], "proof_log", id, attempt.n) }
         end

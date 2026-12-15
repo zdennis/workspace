@@ -623,9 +623,15 @@ module Workspace
         adopt(run, pass_step(run, ctx))
         return
       end
+      start_check(run, step, state, attempt, ctx)
+    end
 
+    # Opens the attempt's `status:` check and registers it on +ctx+. Each run of the check within one attempt has a log
+    # of its own: the first `STEP.N.check.log`, a run again on a `retry: check` route numbered after the runs
+    # `check_runs` keeps ({WorkflowCheck.log_name}), so a later run never truncates an earlier one's log.
+    def start_check(run, step, state, attempt, ctx)
       command = step["status"]["run"] || @commands_config.for_project(run["workspace"])[step["status"]["command"].to_sym]
-      log = File.join(run["artifacts_dir"], "steps", "#{step["id"]}.#{attempt["n"]}.check.log")
+      log = File.join(run["artifacts_dir"], "steps", WorkflowCheck.log_name(step["id"], attempt["n"], Array(attempt["check_runs"]).size + 1))
       attempt["check"] = {"started_at" => now_iso, "log" => log}
       attempt["check"]["command"] = command if command
       state["state"] = "checking"
@@ -664,14 +670,14 @@ module Workspace
     # Whether the run still waits for this check: it is still on that step and
     # attempt, checking. A cancel, a kill or a `resume --from` ends that, and
     # the check is stopped instead of running on beside the lock's next holder.
-    # So does a park: only a `--from` parks over a check, and that restarts the step. So does a proof run again.
+    # So does a park: only a `--from` parks over a check, and that restarts the step. So does a proof or check run again.
     def wanted?(run_id, check)
       run = @store.run(run_id)
       step = run.steps.fetch(check["step"])
       attempt = step.last_attempt
       !run.parked && !WorkflowRunStore::TERMINAL_STATES.include?(run.state) && run.current == check["step"] &&
         step.state == "checking" && attempt.n == check["attempt"] &&
-        (!check["proof"] || !open_proof(attempt.to_h, check).nil?)
+        (check["proof"] ? !open_proof(attempt.to_h, check).nil? : current_check?(attempt.to_h, check))
     rescue Workspace::Error, SystemCallError
       true
     end
@@ -685,8 +691,9 @@ module Workspace
         stored = read.thawed
         state = step_state(stored)
         attempt = state["attempts"].last
-        # The run moved on while the check ran (a resume, a reject): its result decides nothing.
+        # The run moved on while the check ran (a resume, a reject, a run of the check again): its result decides nothing.
         next unless stored["current"] == check["step"] && state["state"] == "checking" && attempt["n"] == check["attempt"]
+        next if !check["proof"] && !current_check?(attempt, check)
         if check["proof"]
           apply_proof(stored, attempt, check, result, ctx)
           review = ctx.review
@@ -722,7 +729,12 @@ module Workspace
         if code == "check_failed"
           failure = failure.merge(reported_check_code(step_def(stored)["status"], check["log"]) || {})
         end
-        judged = @progress.fail_step(stored, protected_failure(stored, failure), ctx: ctx)
+        failure = protected_failure(stored, failure)
+        if (again = WorkflowTransitions.check_retry(step_def(stored), attempt, failure))
+          following = check_again(stored, state, attempt, again, ctx)
+          next WorkflowRun.from_h(stored)
+        end
+        judged = @progress.fail_step(stored, failure, ctx: ctx)
         # A failed sibling's group move is deferred to its join; the turn's other siblings are still judged, so
         # their outcomes stand for the person the run waits for.
         work = WorkflowRun.from_h(judged).thawed
@@ -749,6 +761,24 @@ module Workspace
 
     def open_proof(attempt, check)
       Array(attempt["proofs"]).find { |each| each["token"] == check["proof"]["token"] && !each.key?("ended_at") }
+    end
+
+    # Whether +check+ is the attempt's open `status:` check: each run of it has its own log, so the result of a run
+    # the check was started again over is told apart and dropped. An attempt that names no log has no newer run.
+    def current_check?(attempt, check)
+      open = attempt.dig("check", "log")
+      open.nil? || open == check["log"]
+    end
+
+    # A `retry: check` route caught the failed check ({WorkflowTransitions.check_retry}): the ended check goes to the
+    # attempt's `check_runs` with its code, the run's `STEP#CODE` total goes up, and the check runs again in the same
+    # attempt. No attempt is spent and nothing is typed. Answers the new check to run outside the lock.
+    def check_again(run, state, attempt, again, ctx)
+      (attempt["check_runs"] ||= []) << attempt["check"].merge("code" => again[:code])
+      run["loops"][again[:edge]] = run["loops"].fetch(again[:edge], 0) + 1
+      event(run, "check_retried", "step" => run["current"], "attempt" => attempt["n"], "code" => again[:code], "count" => again[:count], "max" => again[:max])
+      start_check(run, step_def(run), state, attempt, ctx)
+      ctx.check
     end
 
     def fail_step(run, failure, ctx)

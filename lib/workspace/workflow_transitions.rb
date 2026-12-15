@@ -1492,6 +1492,26 @@ module Workspace
     end
     private_class_method :route_move
 
+    # Whether a failed `status:` check runs again in the same attempt: the step has a `retry: check` route for the
+    # failure's code and the attempt's earlier runs of the check ended with that code fewer than the route's `max`
+    # times. A failure that is not the check's own (a guard, a `protected_changed` that replaced it) never does.
+    #
+    # @param step [Hash{String=>Object}] the step's definition
+    # @param attempt [Hash{String=>Object}] the attempt being checked; its `check_runs` are the earlier runs
+    # @param failure [Hash{String=>Object}] the check's failure, "cause" and "code"
+    # @return [Hash{Symbol=>Object}, nil] `{code:, edge:, count:, max:}`, `edge` the run's `STEP#CODE` total and
+    #   `count` this attempt's runs again of the code, this one included; nil when the check does not run again
+    def self.check_retry(step, attempt, failure)
+      return nil unless failure["cause"] == "check"
+      code = failure["code"]
+      routes = step["on_fail_routes"]
+      route = (code.is_a?(String) && routes.is_a?(Hash)) ? routes[code] : nil
+      return nil unless route.is_a?(Hash) && route["retry"] == "check"
+      count = Array(attempt["check_runs"]).count { |each| each.is_a?(Hash) && each["code"] == code } + 1
+      return nil if count > route["max"]
+      {code: code, edge: "#{step["id"]}##{code}", count: count, max: route["max"]}
+    end
+
     # @param on_fail [Hash{String=>Object}] a step's or a group's `on_fail` goto
     # @param failure [Hash{String=>Object}] a failure's "cause" and "code"
     # @return [Boolean] whether the failure's code or cause is one of the goto's `except:`

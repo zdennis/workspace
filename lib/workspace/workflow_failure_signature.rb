@@ -5,7 +5,7 @@ require "json"
 
 module Workspace
   # Tells whether two failed attempts of a workflow step failed the same way: a digest of what the failure says and of
-  # its whole log, with what changes from run to run (times, durations, ids, seeds, attempt numbers in the run's own file
+  # its whole log, with what changes from run to run (times, durations, ids, seeds, attempt and check-run numbers in the run's own file
   # names) masked. Counts and line numbers stay, so "2 failures" and "1 failure" differ.
   #
   # A log over {MAX_BYTES} gives no signature: comparing a part of it would call two logs alike that differ in the rest.
@@ -41,6 +41,7 @@ module Workspace
     # from each of its places.
     MASKS = [
       [/(?<=[\w-])\.\d++\.require-([\w-]++)\.[0-9A-Za-z]++\.log(?!\w)/, ".#{FILE}.require-\\1.log"],
+      [/(?<=[\w-])\.\d++\.check\.\d++\.log(?!\w)/, ".#{FILE}.check.log"],
       [/(?<=[\w-])\.\d++\.(check\.log|prompt\.md)(?!\w)/, ".#{FILE}.\\1"],
       [/#{BEFORE_ID}(?:wr_\d[0-9a-z]*+|\h{8}-\h{4}-\h{4}-\h{4}-\h{12}|0x\h++|(?!#{NUMBER})(?=[A-Fa-f]*+\d)(?=\d*+[A-Fa-f])\h{7,64})#{AFTER_ID}/, ID],
       [/(?<!\d)\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}#{FRACTION}(?:Z| ?[+-]\d{2}:?\d{2})?)?)?(?!\d)/, TIME],

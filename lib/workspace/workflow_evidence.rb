@@ -86,7 +86,13 @@ module Workspace
       steps = File.join(run.artifacts_dir.to_s, "steps")
       base = base(step["id"], attempt)
       wanted = []
-      wanted << ["check_log", "#{base}.check.log", File.join(steps, "#{step["id"]}.#{attempt["n"]}.check.log")] if attempt["check"].is_a?(Hash)
+      if attempt["check"].is_a?(Hash)
+        # The runs a `retry: check` route ended keep their own logs, `check_runs` in order, then the last run's.
+        (1..(Array(attempt["check_runs"]).size + 1)).each do |each|
+          copy = (each > 1) ? "#{base}.check.#{each}.log" : "#{base}.check.log"
+          wanted << ["check_log", copy, File.join(steps, WorkflowCheck.log_name(step["id"], attempt["n"], each))]
+        end
+      end
       Array(step["produces"]).each_with_index do |file, index|
         wanted << ["output", "#{base}.out.#{index}.#{safe(file)}", File.join(run.artifacts_dir.to_s, file)]
       end

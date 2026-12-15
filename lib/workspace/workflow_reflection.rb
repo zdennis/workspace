@@ -123,7 +123,8 @@ module Workspace
       entries = Array(row["evidence"]).grep(Hash)
       blocks = []
       if check_failed?(row["check"])
-        entry = entries.find { |each| each["kind"] == "check_log" }
+        # The last run of the check is the one that failed the attempt; a `retry: check` route's earlier runs come first.
+        entry = entries.reverse.find { |each| each["kind"] == "check_log" }
         path = entry && copy_path(run, entry, evidence_dir)
         blocks << fenced("Failed check log of #{label}, its last lines", @log_tail.tail_lines(path, lines: LOG_LINES), path)
       end

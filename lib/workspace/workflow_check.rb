@@ -25,6 +25,17 @@ module Workspace
       @stop_poll = stop_poll
     end
 
+    # The file name of one run of a step's `status:` check within an attempt: `STEP.N.check.log` for the first run,
+    # `STEP.N.check.K.log` for the Kth, which a `retry: check` route starts.
+    #
+    # @param step_id [String]
+    # @param attempt_n [Integer]
+    # @param run [Integer] which run of the check, from 1
+    # @return [String]
+    def self.log_name(step_id, attempt_n, run = 1)
+      (run > 1) ? "#{step_id}.#{attempt_n}.check.#{run}.log" : "#{step_id}.#{attempt_n}.check.log"
+    end
+
     # What a check is told about its run: `WORKSPACE_RUN_ID`, `WORKSPACE_RUN_ARTIFACTS` and `WORKSPACE_RUN_BASE_SHA`
     # (empty for a run with no recorded commit), and every inherited `GIT_*` variable removed, so a caller's
     # `GIT_DIR`, `GIT_INDEX_FILE` or `GIT_CONFIG_*` can't steer the check.

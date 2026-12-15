@@ -521,6 +521,103 @@ RSpec.describe Workspace::WorkflowEvaluation do
     end
   end
 
+  describe "a retry: check route" do
+    # Answers each scripted run in turn, writing its log text first; the last one repeats.
+    let(:scripted_checker) do
+      Class.new do
+        attr_reader :logs, :stop_answers
+
+        def initialize(*runs)
+          @runs = runs
+          @logs = []
+          @stop_answers = []
+        end
+
+        def call(cwd:, timeout:, log:, command: nil, argv: nil, stop_when: nil, env: {}, err_log: nil)
+          @stop_answers << stop_when&.call
+          result, text = @runs[[@logs.size, @runs.size - 1].min]
+          @logs << log
+          FileUtils.mkdir_p(File.dirname(log))
+          File.write(log, text)
+          result
+        end
+      end
+    end
+
+    let(:failed) { {exit_code: 1, timed_out: false, error: nil} }
+    let(:passed) { {exit_code: 0, timed_out: false, error: nil} }
+
+    def log(name) = File.join(artifacts, "steps", name)
+
+    def routed(max)
+      stored(run_hash(definition_step: step("status" => {"run" => "make check", "report_code" => true},
+        "on_fail_routes" => {"flaky" => {"retry" => "check", "max" => max}})))
+      produce
+    end
+
+    it "runs the check again in the same attempt, each run with its own log, and passes the step when a later run passes" do
+      routed(2)
+      checker = scripted_checker.new([failed, "code: flaky\n"], [failed, "code: flaky\n"], [passed, "ok\n"])
+
+      run = evaluation(checker: checker).turn_ended("wr_1", actor: "agent")
+
+      expect(checker.logs).to eq([log("plan.1.check.log"), log("plan.1.check.2.log"), log("plan.1.check.3.log")])
+      expect(progress.calls).to eq([[:pass_step, "plan"]])
+      attempt = run.step("plan").last_attempt
+      expect(run.step("plan").attempts.size).to eq(1)
+      expect(attempt.check_runs.map { |each| [each["log"], each["code"], each["exit_code"]] })
+        .to eq([[log("plan.1.check.log"), "flaky", 1], [log("plan.1.check.2.log"), "flaky", 1]])
+      expect(attempt.check).to include("log" => log("plan.1.check.3.log"), "exit_code" => 0)
+      expect(run.loops).to eq("plan#flaky" => 2)
+      expect(change.events.map { |each| each[1..] }).to eq([
+        ["check_finished", {"step" => "plan", "attempt" => 1, "exit_code" => 1}],
+        ["check_retried", {"step" => "plan", "attempt" => 1, "code" => "flaky", "count" => 1, "max" => 2}],
+        ["check_finished", {"step" => "plan", "attempt" => 1, "exit_code" => 1}],
+        ["check_retried", {"step" => "plan", "attempt" => 1, "code" => "flaky", "count" => 2, "max" => 2}],
+        ["check_finished", {"step" => "plan", "attempt" => 1, "exit_code" => 0}]
+      ])
+    end
+
+    it "fails the step with the last run's failure once the route's max is spent" do
+      routed(1)
+      checker = scripted_checker.new([failed, "code: flaky\n"])
+
+      run = evaluation(checker: checker).turn_ended("wr_1", actor: "agent")
+
+      expect(checker.logs).to eq([log("plan.1.check.log"), log("plan.1.check.2.log")])
+      expect(progress.calls).to eq([[:fail_step, "plan", {"cause" => "check", "exit_code" => 1, "timed_out" => false, "log" => log("plan.1.check.2.log"),
+                                                          "code" => "flaky", "code_source" => "check"}]])
+      expect(run.loops).to eq("plan#flaky" => 1)
+    end
+
+    it "fails the step at once on a code the route does not name" do
+      routed(3)
+      checker = scripted_checker.new([failed, "code: other\n"])
+
+      evaluation(checker: checker).turn_ended("wr_1", actor: "agent")
+
+      expect(checker.logs).to eq([log("plan.1.check.log")])
+      expect(progress.calls.map(&:first)).to eq([:fail_step])
+      expect(store.runs["wr_1"]["loops"]).to eq({})
+    end
+
+    it "stops and drops the result of a run the check was started again over" do
+      run = run_hash(definition_step: step("status" => {"run" => "make check"}), state: "checking")
+      run["steps"]["plan"]["attempts"].last.merge!("check" => {"started_at" => "2026-11-10T11:59:00Z", "log" => log("plan.1.check.2.log")},
+        "check_runs" => [{"log" => log("plan.1.check.log"), "code" => "flaky", "exit_code" => 1}])
+      stored(run)
+      before = deep_copy(run)
+      checker = scripted_checker.new([failed, "code: flaky\n"])
+      stale = {"step" => "plan", "attempt" => 1, "command" => "make check", "timeout" => 60, "log" => log("plan.1.check.log"), "cwd" => dir}
+
+      evaluation(checker: checker).finish_check("wr_1", stale, "engine", "turn_ended")
+
+      expect(checker.stop_answers).to eq([true])
+      expect(store.runs["wr_1"]).to eq(before)
+      expect(progress.calls).to be_empty
+    end
+  end
+
   describe "#turn_ended status_report" do
     let(:reads) { [] }
     let(:message) { {"text" => "All done.\nWORKFLOW_STATUS: done — plan written"} }

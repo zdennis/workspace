@@ -1268,6 +1268,27 @@ RSpec.describe Workspace::WorkflowTransitions do
     end
   end
 
+  describe ".check_retry" do
+    let(:verify) { {"id" => "verify", "status" => {"run" => "make check"}, "on_fail_routes" => {"flaky" => {"retry" => "check", "max" => 2}}} }
+    let(:flaky) { {"cause" => "check", "code" => "flaky"} }
+
+    def runs(*codes) = {"n" => 1, "check_runs" => codes.map { |code| {"log" => "/logs/verify.1.check.log", "code" => code} }}
+
+    it "runs the check again while the attempt's runs of the code are under the route's max" do
+      expect(described_class.check_retry(verify, runs, flaky)).to eq(code: "flaky", edge: "verify#flaky", count: 1, max: 2)
+      expect(described_class.check_retry(verify, runs("flaky", "other"), flaky)).to eq(code: "flaky", edge: "verify#flaky", count: 2, max: 2)
+      expect(described_class.check_retry(verify, runs("flaky", "flaky"), flaky)).to be_nil
+    end
+
+    it "is nil for a code no retry: check route names, and for a failure that is not the check's own" do
+      expect(described_class.check_retry(verify, runs, flaky.merge("code" => "check_failed"))).to be_nil
+      expect(described_class.check_retry(verify.merge("on_fail_routes" => {"flaky" => {"retry" => "step", "max" => 2}}), runs, flaky)).to be_nil
+      expect(described_class.check_retry(verify.merge("on_fail_routes" => {"flaky" => "stop"}), runs, flaky)).to be_nil
+      expect(described_class.check_retry(verify.except("on_fail_routes"), runs, flaky)).to be_nil
+      expect(described_class.check_retry(verify, runs, flaky.merge("cause" => "guard"))).to be_nil
+    end
+  end
+
   describe "a failure that repeats" do
     let(:failure) { {"cause" => "check", "code" => "check_failed"} }
 

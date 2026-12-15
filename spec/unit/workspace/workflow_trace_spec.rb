@@ -84,6 +84,22 @@ RSpec.describe Workspace::WorkflowTrace do
       expect(rows[5]).to include(kind: "marker", from: nil, to: nil)
     end
 
+    it "keeps a check run again by a retry: check route inside its attempt: a marker that ends nothing" do
+      retried = [
+        {"n" => 1, "ts" => "2026-10-01T10:00:00Z", "type" => "run_started"},
+        {"n" => 2, "ts" => "2026-10-01T10:00:01Z", "type" => "step_dispatching", "step" => "ship", "attempt" => 1},
+        {"n" => 3, "ts" => "2026-10-01T10:00:10Z", "type" => "check_finished", "step" => "ship", "attempt" => 1, "exit_code" => 1},
+        {"n" => 4, "ts" => "2026-10-01T10:00:10Z", "type" => "check_retried", "step" => "ship", "attempt" => 1, "code" => "flaky", "count" => 1, "max" => 2},
+        {"n" => 5, "ts" => "2026-10-01T10:00:20Z", "type" => "check_finished", "step" => "ship", "attempt" => 1, "exit_code" => 0},
+        {"n" => 6, "ts" => "2026-10-01T10:00:21Z", "type" => "step_passed", "step" => "ship", "attempt" => 1}
+      ]
+      trace = described_class.new.read(run, retried, now: now)
+
+      expect(trace[:transitions][3]).to include(type: "check_retried", kind: "marker", from: nil, to: nil, step: "ship", attempt: 1, tokens: nil)
+      expect(trace[:transitions][5]).to include(from: "running", to: "passed", tokens: {total: 17, in: 10, out: 5, cache: 2})
+      expect(trace[:spans].count { |span| span[:kind] == "attempt" && span[:step] == "ship" }).to eq(1)
+    end
+
     it "gives nil, never 0, for a missing ts or duration" do
       expect(rows[6]).to include(ts: nil, duration_ms: nil)
       expect(rows[7][:duration_ms]).to be_nil

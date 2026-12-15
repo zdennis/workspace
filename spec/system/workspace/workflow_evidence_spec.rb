@@ -46,6 +46,22 @@ RSpec.describe Workspace::WorkflowEvidence do
     expect(File.stat(copies).mode & 0o777).to eq(0o700)
   end
 
+  it "copies the log of every run of a check a retry: check route ran again, in order" do
+    put("steps/report.1.check.log", "first")
+    put("steps/report.1.check.2.log", "second")
+    put("steps/report.1.check.3.log", "third")
+    runs = [{"log" => "x", "code" => "flaky"}, {"log" => "y", "code" => "flaky"}]
+
+    entries = evidence.copy(run: run, step: step.merge("produces" => []), attempt: attempt.merge("check_runs" => runs))
+
+    expect(entries.map { |each| each.values_at("name", "kind", "source", "sha256") }).to eq([
+      ["report.1.check.log", "check_log", File.join(art, "steps", "report.1.check.log"), sha("first")],
+      ["report.1.check.2.log", "check_log", File.join(art, "steps", "report.1.check.2.log"), sha("second")],
+      ["report.1.check.3.log", "check_log", File.join(art, "steps", "report.1.check.3.log"), sha("third")]
+    ])
+    expect(File.read(File.join(copies, "report.1.check.2.log"))).to eq("second")
+  end
+
   describe "#review" do
     def row(reviewer, text = nil)
       path = "reviews/report.1.r2/#{reviewer}.md"

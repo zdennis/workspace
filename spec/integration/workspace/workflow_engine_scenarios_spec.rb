@@ -145,6 +145,19 @@ RSpec.describe "engine scenarios on a throwaway definition" do
         expect(stores.first.run(Workspace::WorkflowSimulator::RUN_ID).reason_for("verify")["details"]).to include("route" => "lint_red", "code" => "lint_red")
       end
 
+      it "runs the check again in the same attempt on retry: check, so a flaky check that then passes spends one attempt" do
+        # The simulator scripts only an attempt's first check; the run again (`verify.1.check.2.log`) passes.
+        result = play(routed("{goto: build, max: 1, routes: {flaky: {retry: check, max: 2}}}"), "verify" => [{"check" => "fail", "log" => "code: flaky"}])
+
+        expect(result["outcome"]).to eq("completed")
+        expect(outcomes(result, "verify")).to eq(%w[passed])
+        expect(outcomes(result, "build")).to eq(%w[passed])
+        expect(events(result, "check_retried").map { |each| each.slice("step", "attempt", "code", "count", "max") })
+          .to eq([{"step" => "verify", "attempt" => 1, "code" => "flaky", "count" => 1, "max" => 2}])
+        expect(events(result, "step_looped")).to be_empty
+        expect(result["run"]["loops"]).to eq("verify#flaky" => 1)
+      end
+
       it "sends a code no route names, on a step with no plain goto, back one step as today" do
         result = play(routed("{routes: {lint_red: {retry: step, max: 1}}}"), "verify" => [{"check" => "fail"}, {}])
 
