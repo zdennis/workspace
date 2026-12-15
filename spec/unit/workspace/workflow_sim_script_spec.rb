@@ -140,6 +140,35 @@ RSpec.describe Workspace::WorkflowSimScript do
     expect(problems("steps:\n  build: [{writes: build.md}]\n")).to match([a_string_matching(/writes must be a list/)])
   end
 
+  describe "attempt keys that change protected files" do
+    it "accepts edits of any step's produces file, commits and edits_committed of a committed path" do
+      script = parse("steps:\n  build: [{commits: [spec/a_spec.rb, docs/b.md]}]\n  test: [{edits: [build.md, design.md], edits_committed: [spec/a_spec.rb]}]\n")
+
+      expect(script.attempt("test", 1)).to include("edits" => %w[build.md design.md], "edits_committed" => ["spec/a_spec.rb"])
+      expect(script.commits?).to be(true)
+      expect(parse("steps:\n  build: [{}]\n").commits?).to be(false)
+    end
+
+    it "refuses an edit of a file no step produces, and a non-list" do
+      expect(problems("steps:\n  test: [{edits: [other.md]}]\n")).to match([a_string_matching(/edits "other.md", which no step produces \(produces: build.md, notes.md, test.md, design.md\)/)])
+      expect(problems("steps:\n  test: [{edits: build.md}]\n")).to match([a_string_matching(/edits must be a list of at most 20 files some step produces/)])
+      expect(problems("steps:\n  test: [{edits: [1]}]\n")).to match([a_string_matching(/edits must be a list/)])
+    end
+
+    it "refuses paths that are not plain relative paths" do
+      ["/etc/passwd", "~/x", "../x", "a/../b", "a//b", "./a", "", "a/"].each do |path|
+        expect(problems("steps:\n  build: [{commits: ['#{path}']}]\n")).to match([a_string_matching(/commits must be a list of at most 20 relative file paths/)])
+      end
+      expect(problems("steps:\n  build: [{commits: a.rb}]\n")).to match([a_string_matching(/commits must be a list/)])
+      expect(problems("steps:\n  build: [{commits: #{(1..21).map { |n| "f#{n}" }.inspect}}]\n")).to match([a_string_matching(/commits must be a list/)])
+    end
+
+    it "refuses edits_committed of a path no attempt commits" do
+      expect(problems("steps:\n  build: [{edits_committed: [spec/a_spec.rb]}]\n")).to eq(['steps.build attempt 1: edits_committed "spec/a_spec.rb", which no attempt of the script commits'])
+      expect(problems("steps:\n  build: [{edits_committed: ['../x']}]\n")).to match([a_string_matching(/edits_committed must be a list/), a_string_matching(/which no attempt/)])
+    end
+  end
+
   it "refuses report: x" do
     expect(problems("steps:\n  build: [{report: x}]\n")).to match([a_string_matching(/report must be one of pass, fail/)])
   end

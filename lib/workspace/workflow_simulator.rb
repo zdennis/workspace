@@ -88,7 +88,7 @@ module Workspace
       store = WorkflowRunStore.new(dir: File.join(dir, "state", "runs"), archive_dir: File.join(dir, "state", "archive"),
         clock: clock, id_generator: -> { RUN_ID })
       panes = SimPanes.new
-      guard = SimGuard.new
+      guard = SimGuard.new(script)
       records = SimRecords.new(WorkflowAttemptRecord.new(guard: guard, clock: clock))
       checkout = File.join(dir, "checkout")
       FileUtils.mkdir_p(checkout)
@@ -97,7 +97,7 @@ module Workspace
         attempt_record: records, require_check: SimRequire.new(script, guard), exec_program: SimExecProgram.new, review_round: round_runner(store, script), review_closer: ->(_run_id, _round) {},
         review_tally: WorkflowReviewTally.new(proof: SimVerdictProof.new), review_revision: SimRevision.new(script), clock: clock)
       run = WorkflowRun.from_h(engine.start(definition: definition, workspace: WORKSPACE, worktree: checkout, inputs: inputs, pane: PANE, actor: "person"))
-      actions, capped = drive(engine, store, run.id, definition.to_h, script, clock, records)
+      actions, capped = drive(engine, store, run.id, definition.to_h, script, clock, records, guard)
       report(store, run.id, definition.to_h, clock, actions, capped, panes)
     end
 
@@ -121,7 +121,7 @@ module Workspace
     end
 
     # The fake agent and the fake person, one move at a time, until the run is finished or waits for a real person.
-    def drive(engine, store, id, data, script, clock, records)
+    def drive(engine, store, id, data, script, clock, records, guard)
       actions = 0
       marks = []
       loop do
@@ -132,7 +132,7 @@ module Workspace
         return [actions, false] unless move
         actions += 1
         begin
-          act(move, step, engine, store, run, data, script, clock, records)
+          act(move, step, engine, store, run, data, script, clock, records, guard)
           marks << [move, step, run.step(step).last_attempt&.n] if %i[pause turn].include?(move)
         rescue Workspace::Error => e
           store.record_event(id, "simulated_refused", "code" => e.code, "message" => e.message.lines.first.to_s.strip)
@@ -193,7 +193,7 @@ module Workspace
       paused && marks.include?([:turn, *paused.drop(1)]) && script.attempt(*paused.drop(1))["unpause"] == true
     end
 
-    def act(move, step, engine, store, run, data, script, clock, records)
+    def act(move, step, engine, store, run, data, script, clock, records, guard)
       id = run.id
       case move
       when :backoff
@@ -219,7 +219,7 @@ module Workspace
         store.record_event(id, "simulated_person", "action" => "unpause", "step" => step)
         engine.unpause(id, actor: "person")
       when :turn
-        turn(engine, store, run, step, data, script, records, clock)
+        turn(engine, store, run, step, data, script, records, clock, guard)
       when :review
         review(engine, store, run, script, clock)
       end
@@ -255,19 +255,45 @@ module Workspace
     end
 
     # The agent in +step+'s pane does the attempt and ends its turn; a fan_out sibling's in the pane it was started in.
-    def turn(engine, store, run, step, data, script, records, clock)
+    def turn(engine, store, run, step, data, script, records, clock, guard)
       id = run.id
       number = run.step(step).last_attempt.n
       said = script.attempt(step, number)
       definition = data["steps"].find { |each| each["id"] == step }
       files = said.key?("writes") ? said["writes"] : definition["produces"]
       files.each { |file| write(run, file, clock) }
-      store.record_event(id, "simulated_agent", {"action" => "turn", "step" => step, "attempt" => number, "wrote" => files}.merge(said.slice("report", "summary", "code")))
+      changes = change_files(run, step, number, said, clock, guard)
+      store.record_event(id, "simulated_agent", {"action" => "turn", "step" => step, "attempt" => number, "wrote" => files}.merge(said.slice("report", "summary", "code"), changes))
       records.tokens[[step, number]] = said["tokens"].to_i
       engine.report(id, actor: "agent", status: said["report"], summary: said["summary"], code: said["code"], **step_kw(run, step)) if said["report"]
       # The turn takes a second, so the next attempt starts after this one's files and an old file reads as stale.
       clock.advance(1)
       engine.turn_ended(id, actor: "daemon", pane: run.pane_for(step) || PANE, **step_kw(run, step))
+    end
+
+    # What an attempt does to files other steps protect: `edits` rewrites produced files (under the artifacts directory),
+    # `commits` writes new files into the checkout and commits them for the {SimGuard}, `edits_committed` rewrites files
+    # in the checkout. Each gets content that names the step and attempt, so its hash differs from what was hashed before.
+    # @return [Hash{String=>Array<String>}] the event keys for what was done; empty when nothing was
+    def change_files(run, step, number, said, clock, guard)
+      text = "changed by workflow simulate, #{step} attempt #{number}\n"
+      done = {}
+      {"edits" => ["edited", run.artifacts_dir], "commits" => ["committed", run.worktree], "edits_committed" => ["edited_committed", run.worktree]}.each do |key, (name, root)|
+        files = Array(said[key])
+        next if files.empty?
+        files.each { |file| write_under(root, file, text, clock) }
+        guard.commit!(files) if key == "commits"
+        done[name] = files
+      end
+      done
+    end
+
+    def write_under(root, file, text, clock)
+      path = File.join(root, file)
+      return unless File.expand_path(path).start_with?(File.expand_path(root) + File::SEPARATOR)
+      FileUtils.mkdir_p(File.dirname(path))
+      File.write(path, text)
+      File.utime(clock.call, clock.call, path)
     end
 
     def write(run, file, clock)
@@ -462,16 +488,35 @@ module Workspace
       BASE_SHA = "simulated-base"
       HEAD_SHA = "simulated-commit"
 
+      # @param script [WorkflowSimScript, nil] when it scripts commits, {#head} answers commit ids; else it answers nil
+      def initialize(script = nil)
+        @scripted = script&.commits? || false
+        @commits = []
+      end
+
       def committed!
         @committed = true
+      end
+
+      # Stands for a commit that holds +paths+, made by the fake agent (`commits:` in the script).
+      def commit!(paths)
+        @commits << paths.map(&:b)
+      end
+
+      # The paths committed after commit +from+ up to commit +to+, as {WorkflowGuard#committed_paths} answers them.
+      def committed_paths(_worktree, from:, to:)
+        first, last = [from, to].map { |id| id.to_s.match?(/\A\h{40}\z/) ? id.to_i(16) : nil }
+        return nil unless first && last
+        @commits[first...last].to_a.flatten.uniq.sort
       end
 
       def base(_worktree, accept_tree: false)
         {"base_sha" => nil, "base_guard" => nil}
       end
 
+      # A full-length id counting the scripted commits; nil when the script commits nothing.
       def head(_worktree)
-        nil
+        @scripted ? @commits.size.to_s(16).rjust(40, "0") : nil
       end
 
       def check(_worktree, _base, scope)

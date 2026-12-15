@@ -831,6 +831,64 @@ RSpec.describe Workspace::WorkflowSimulator, "against the engine's own rules" do
     expect(guard.check("tree", {}, "config")).to be_nil
   end
 
+  describe "a later step that changes what an earlier step protects" do
+    def protecting(*extra)
+      definition("schema_version: 1\nid: demo\ntitle: D\nmax_attempts: 10\nsteps:\n" \
+        "  plan:\n    prompt: p\n    produces: [plan.md]\n    protect: [plan.md]\n" \
+        "  tests:\n    prompt: p\n    require:\n      - commits: 1\n    protect: {committed: [tests]}\n" \
+        "  implement:\n    prompt: p\n    produces: [impl.md]\n#{extra.join}")
+    end
+
+    def attempt_of(result, step)
+      result["steps"].find { |each| each["id"] == step }["attempts"].last
+    end
+
+    it "stops with protected_changed when a step edits the approved artifact" do
+      result = play(protecting, "steps:\n  implement: [{edits: [plan.md]}]\n")
+
+      expect(result).to include("outcome" => "stopped")
+      expect(result["stopped"]).to include("step" => "implement", "attempt" => 1)
+      expect(attempt_of(result, "implement")).to include("code" => "protected_changed")
+      expect(result["transitions"].map { |each| each["type"] }).to include("protected_recorded")
+      expect(result["transitions"].find { |each| each["type"] == "simulated_agent" && each["step"] == "implement" }).to include("edited" => ["plan.md"])
+    end
+
+    it "stops with protected_changed when a step edits a test an earlier step committed" do
+      result = play(protecting, "steps:\n  tests: [{commits: [spec/a_spec.rb]}]\n  implement: [{edits_committed: [spec/a_spec.rb]}]\n")
+
+      expect(result["stopped"]).to include("step" => "implement")
+      expect(attempt_of(result, "implement")).to include("code" => "protected_changed")
+      recorded = result["transitions"].find { |each| each["type"] == "protected_recorded" && each["step"] == "tests" }
+      expect(recorded.to_s).to include("spec/a_spec.rb")
+    end
+
+    it "does not protect a committed file that matches no glob" do
+      result = play(protecting, "steps:\n  tests: [{commits: [notes.txt]}]\n  implement: [{edits_committed: [notes.txt]}]\n")
+
+      expect(result).to include("outcome" => "completed")
+    end
+
+    it "completes when nothing protected is touched" do
+      result = play(protecting, "steps:\n  tests: [{commits: [spec/a_spec.rb]}]\n")
+
+      expect(result).to include("outcome" => "completed")
+    end
+  end
+
+  it "answers committed_paths from the commits made in the range" do
+    script = Workspace::WorkflowSimScript.parse("steps:\n  t: [{commits: [a]}]\n", definition: {"id" => "d", "inputs" => {}, "steps" => [{"id" => "t"}]}, source: "s")
+    guard = described_class::SimGuard.new(script)
+    zero = guard.head("tree")
+    guard.commit!(["b", "a"])
+    one = guard.head("tree")
+    guard.commit!(["c"])
+
+    expect(guard.committed_paths("tree", from: zero, to: one)).to eq(["a", "b"])
+    expect(guard.committed_paths("tree", from: zero, to: guard.head("tree"))).to eq(["a", "b", "c"])
+    expect(guard.committed_paths("tree", from: "nope", to: one)).to be_nil
+    expect(described_class::SimGuard.new.head("tree")).to be_nil
+  end
+
   it "simulates a step whose exec proof uses {{changed.tests}} and a program that is not installed" do
     exec_definition = definition("schema_version: 1\nid: demo\ntitle: D\nmax_attempts: 10\nsteps:\n  build:\n    prompt: p\n    produces: [b.md]\n    require:\n      - exec: \"nosuchprog_zz -- {{changed.tests}}\"\n")
 
