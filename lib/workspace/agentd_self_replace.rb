@@ -77,7 +77,11 @@ module Workspace
 
       @detacher.call([@ruby, program, "agentd", "--ensure", "--name", @workspace], log_path: @log_path)
       @last_attempt = [installed, @now.call]
-      record(installed)
+      begin
+        record(installed)
+      rescue => e
+        log("daemon_self_replace #{@workspace} could not record the attempt: #{e.class}: #{e.message}")
+      end
       log("daemon_self_replace #{@workspace} #{@running_version} -> #{installed}")
       @event_log&.record(type: "daemon_self_replace", project: @workspace,
         data: {"workspace" => @workspace, "old_version" => @running_version, "new_version" => installed, "pid" => Process.pid})
@@ -103,7 +107,7 @@ module Workspace
       last = JSON.parse(File.read(attempt_path))
       return true unless last.is_a?(Hash) && last["version"] == installed
 
-      @now.call - Time.iso8601(last["at"].to_s) >= RETRY_AFTER
+      age_allows?(@now.call - Time.iso8601(last["at"].to_s))
     rescue SystemCallError, JSON::ParserError, ArgumentError
       true
     end
@@ -112,7 +116,13 @@ module Workspace
     def recent_in_memory?(installed)
       return false unless @last_attempt && @last_attempt[0] == installed
 
-      @now.call - @last_attempt[1] < RETRY_AFTER
+      age = @now.call - @last_attempt[1]
+      age >= 0 && age < RETRY_AFTER
+    end
+
+    # A negative age (clock skew, a hand-edited file) allows the attempt.
+    def age_allows?(age)
+      age < 0 || age >= RETRY_AFTER
     end
 
     def record(installed)

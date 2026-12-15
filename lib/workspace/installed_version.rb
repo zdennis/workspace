@@ -13,7 +13,7 @@ module Workspace
     # @return [String, nil] the installed version, or nil when unreadable
     def call
       File.read(File.join(@root, "lib", "workspace", "version.rb"))[PATTERN, 1]
-    rescue SystemCallError, IOError
+    rescue SystemCallError, IOError, ArgumentError
       nil
     end
 

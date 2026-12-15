@@ -30,6 +30,15 @@ RSpec.describe Workspace::InstalledVersion do
     end
   end
 
+  it "is nil when the file is not valid UTF-8" do
+    Dir.mktmpdir do |root|
+      dir = File.join(root, "lib", "workspace")
+      FileUtils.mkdir_p(dir)
+      File.binwrite(File.join(dir, "version.rb"), "\xFF\xFE VERSION = \"1.0.0\"\n".b)
+      expect(described_class.new(root: root).call).to be_nil
+    end
+  end
+
   it "sees a change on disk at the next call" do
     Dir.mktmpdir do |root|
       installed = described_class.new(root: root)

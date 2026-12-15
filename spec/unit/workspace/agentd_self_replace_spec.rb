@@ -149,9 +149,11 @@ RSpec.describe Workspace::AgentdSelfReplace do
     File.write(blocker, "")
     replacer = build(attempts_dir: File.join(blocker, "attempts"))
 
-    expect(replacer.tick).to be(false)
+    expect(replacer.tick).to be(true)
     expect(spawned.size).to eq(1)
-    expect(output.string).to include("daemon_self_replace myapp failed")
+    expect(output.string).to include("daemon_self_replace myapp could not record the attempt")
+    expect(output.string).to include("daemon_self_replace myapp 1.0.0 -> 2.0.0")
+    expect(events.size).to eq(1)
 
     advance(9 * 60)
     expect(replacer.tick).to be(false)
@@ -159,6 +161,25 @@ RSpec.describe Workspace::AgentdSelfReplace do
 
     advance(60)
     replacer.tick
+    expect(spawned.size).to eq(2)
+  end
+
+  it "treats an attempt file dated in the future as no block" do
+    FileUtils.mkdir_p(File.join(tmpdir, "agentd-self-replace"))
+    File.write(File.join(tmpdir, "agentd-self-replace", "myapp.json"),
+      JSON.generate({"version" => "2.0.0", "at" => "2026-12-16T12:00:00Z"}))
+
+    expect(build.tick).to be(true)
+    expect(spawned.size).to eq(1)
+  end
+
+  it "treats an in-memory attempt dated in the future as no block" do
+    replacer = build
+    replacer.tick
+    wall[0] -= 3600
+    advance(60)
+
+    expect(replacer.tick).to be(true)
     expect(spawned.size).to eq(2)
   end
 
