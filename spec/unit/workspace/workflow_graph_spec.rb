@@ -85,6 +85,48 @@ RSpec.describe Workspace::WorkflowGraph do
     end
   end
 
+  describe "route edges" do
+    let(:routed) do
+      {"steps" => [step("plan"), step("build", status: "t", before: [{"exec" => "true"}], on_fail_routes: {
+        "no_commit" => {"goto" => "plan", "max" => 2}, "flaky" => {"retry" => "check", "max" => 3},
+        "slow" => {"retry" => "step", "max" => 1}, "boom" => "stop"
+      })]}
+    end
+    let(:graph) { described_class.build(routed).to_h }
+
+    it "draws a route edge per goto and retry route, with the engine's loop keys, and none for stop" do
+      expect(edges_of(graph, "route")).to eq([
+        {"from" => "build", "to" => "plan", "kind" => "route", "label" => "no_commit: max 2", "loop_key" => "build->plan#no_commit"},
+        {"from" => "build", "to" => "build", "kind" => "route", "label" => "flaky: retry check, max 3", "loop_key" => "build#flaky"},
+        {"from" => "build", "to" => "build", "kind" => "route", "label" => "slow: retry step, max 1", "loop_key" => "build->build#slow"}
+      ])
+    end
+
+    it "draws no fail edge for a goto-less routes step" do
+      expect(edges_of(graph, "fail")).to eq([])
+    end
+
+    it "keeps a plain fail edge beside the route edges" do
+      both = described_class.build({"steps" => [step("plan"), step("build", on_fail: {"goto" => "plan", "max" => 2}, on_fail_routes: {"x" => {"goto" => "plan", "max" => 1}})]}).to_h
+      expect(edges_of(both, "fail").size).to eq(1)
+      expect(edges_of(both, "route").map { |edge| edge["loop_key"] }).to eq(["build->plan#x"])
+    end
+
+    it "leaves a route to an unknown step out" do
+      odd = described_class.build({"steps" => [step("a", on_fail_routes: {"x" => {"goto" => "gone", "max" => 1}})]}).to_h
+      expect(edges_of(odd, "route")).to eq([])
+    end
+
+    it "lists before among a step's annotations" do
+      node = graph["nodes"].find { |each| each["id"] == "build" }
+      expect(node["annotations"]["before"]).to eq([{"exec" => "true"}])
+    end
+
+    it "adds no route edge to a definition without routes" do
+      expect(edges_of(graph_of("rpiv"), "route")).to eq([])
+    end
+  end
+
   it "labels a fail edge with its except list" do
     on_fail = {"goto" => "plan", "max" => 9, "except" => %w[stale_plan_revision guard check_error]}
     graph = described_class.build({"steps" => [step("plan"), step("plan_review", on_fail: on_fail)]}).to_h

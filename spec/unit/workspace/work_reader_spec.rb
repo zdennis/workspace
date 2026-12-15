@@ -66,6 +66,15 @@ RSpec.describe Workspace::WorkReader do
     expect(reader.items("alpha").items.first["run"]["loops"]).to eq("build->plan" => 2)
   end
 
+  it "reads a route loop's count too" do
+    routed = {"id" => "wf", "steps" => [{"id" => "plan", "prompt" => "go"}, {"id" => "build", "prompt" => "go", "on_fail_routes" => {"no_commit" => {"goto" => "plan", "max" => 2}}}]}
+    run_rows << run_row
+    stored_runs << Workspace::WorkflowRun.from_h("id" => "wr_1", "workspace" => "alpha", "workflow" => "wf", "state" => "running", "definition" => routed,
+      "created_at" => "2026-12-06T10:00:00Z", "current" => "plan", "loops" => {"build->plan#no_commit" => 1}, "steps" => {"plan" => {"state" => "running", "attempts" => []}})
+
+    expect(reader.items("alpha").items.first["run"]["loops"]).to eq("build->plan#no_commit" => 1)
+  end
+
   it "gives no marks for a run with no stored definition" do
     run_rows << run_row
     stored_runs << Workspace::WorkflowRun.from_h("id" => "wr_1", "workspace" => "alpha", "state" => "running")

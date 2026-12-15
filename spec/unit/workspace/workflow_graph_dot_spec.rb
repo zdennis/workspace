@@ -41,6 +41,11 @@ RSpec.describe Workspace::WorkflowGraphDot do
     expect(escaped).to include('"a\\\\b\\"c" [shape=box, label="t"];')
   end
 
+  it "dashes route edges, a retry as a self edge" do
+    model = Workspace::WorkflowGraph.build({"steps" => [{"id" => "plan"}, {"id" => "build", "on_fail_routes" => {"no_commit" => {"goto" => "plan", "max" => 2}, "flaky" => {"retry" => "check", "max" => 3}}}]}).to_h
+    expect(described_class.render(model)).to include('"build" -> "plan" [style=dashed, label="route: no_commit: max 2"];', '"build" -> "build" [style=dashed, label="route: flaky: retry check, max 3"];')
+  end
+
   it "draws a fan_out group as a dashed cluster between a fork and a join point" do
     text = described_class.render(Workspace::WorkflowGraph.build(WorkflowGraphGolden::GROUPED).to_h)
     expect(text).to include('subgraph "cluster_checks" {', 'label="Fan out: Checks";', '"checks.join" -> "plan" [style=dashed, label="fail: max 2"]')

@@ -169,7 +169,7 @@ module Workspace
         next unless run.definition.is_a?(Hash)
         marked = WorkflowGraphStates.mark(WorkflowGraph.build(run.definition).to_h, run, now: nil)
         found[:dots][run.id] = WorkflowGraphLine.render(marked)
-        found[:loops][run.id] = marked["edges"].select { |edge| edge["kind"] == "fail" }.to_h { |edge| [edge["loop_key"], edge["loops"]] }
+        found[:loops][run.id] = marked["edges"].select { |edge| %w[fail route].include?(edge["kind"]) }.to_h { |edge| [edge["loop_key"], edge["loops"]] }
       end
     end
   end

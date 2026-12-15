@@ -2,14 +2,16 @@ module Workspace
   # The shape of one workflow definition as a graph of nodes and edges: a `.start` terminal, a node per step, a
   # `<group>.group` fork and `<group>.join` join node around the siblings of a `fan_out` group (each sibling
   # node, and its gate node, carries `"group"`, the fork and join `"group_id"`; the group's `on_fail` goto is a `fail`
-  # edge from the join; each `fail` edge carries `"loop_key"`, the run's `loops` key for it), a
+  # edge from the join; each `fail` edge carries `"loop_key"`, the run's `loops` key for it; each entry of a step's
+  # `on_fail_routes` that loops is a `route` edge, from the step to its `goto` target or to itself, with the engine's
+  # `"loop_key"`), a
   # `<step>.review` node after a step with `review:`, a `<step>.gate` node after a step with `gate: approve`, and
   # an `.end` terminal. A model id that is not a step id holds a `.`, which a step id never does, so no step can
   # collide with one. A `fail` edge whose `goto` is not a step id (a hand-edited stored run) is left out, so
   # every edge joins two declared nodes. Pure: it reads a definition hash and does no I/O; renderers map model
   # ids to their own.
   class WorkflowGraph
-    STEP_ANNOTATIONS = %w[produces status require guard uses timeout on_timeout max_attempts on_repeat context].freeze
+    STEP_ANNOTATIONS = %w[produces status require before guard uses timeout on_timeout max_attempts on_repeat context].freeze
     REVIEW_ANNOTATIONS = %w[from need must max_rounds].freeze
     LEGEND_KEYS = %w[max_attempts timeout timeout_action stall budget].freeze
 
@@ -30,6 +32,7 @@ module Workspace
       @nodes = [node(".start", "start", "Start", {})]
       @edges = []
       @fails = []
+      @routes = []
       @rejects = []
       @tails = [".start"]
       @open = nil
@@ -40,7 +43,8 @@ module Workspace
       @tails.each { |tail| @edges << edge(tail, ".end", "next", nil) }
       ids = steps.map { |each| each["id"] }
       @fails.select! { |each| ids.include?(each["to"]) }
-      @to_h = WorkflowRun.deep_freeze("nodes" => @nodes, "edges" => @edges + @fails + @rejects, "legend" => legend(definition))
+      @routes.select! { |each| ids.include?(each["to"]) }
+      @to_h = WorkflowRun.deep_freeze("nodes" => @nodes, "edges" => @edges + @fails + @routes + @rejects, "legend" => legend(definition))
       freeze
     end
 
@@ -61,6 +65,25 @@ module Workspace
         @tails = [chain.last]
       end
       @fails << fail_edge(id, id, step["on_fail"]) if step["on_fail"].is_a?(Hash)
+      route_edges(id, step["on_fail_routes"])
+    end
+
+    # A `route` edge per `goto` and `retry` route, in the definition's order; `stop` routes draw nothing. `retry: step`
+    # and `retry: check` loop on the step itself. Each edge's `loop_key` is the engine's: `STEP->TARGET#CODE` for a goto
+    # or `retry: step`, `STEP#CODE` for `retry: check`.
+    def route_edges(id, routes)
+      return unless routes.is_a?(Hash)
+      routes.each do |code, route|
+        next unless route.is_a?(Hash)
+        max = "max #{route["max"]}"
+        if route["goto"].is_a?(String)
+          @routes << edge(id, route["goto"], "route", "#{code}: #{max}").merge("loop_key" => "#{id}->#{route["goto"]}##{code}")
+        elsif route["retry"] == "check"
+          @routes << edge(id, id, "route", "#{code}: retry check, #{max}").merge("loop_key" => "#{id}##{code}")
+        elsif route["retry"] == "step"
+          @routes << edge(id, id, "route", "#{code}: retry step, #{max}").merge("loop_key" => "#{id}->#{id}##{code}")
+        end
+      end
     end
 
     def add_chain(step, gid)
