@@ -33,7 +33,8 @@ module Workspace
       #   queue items stand in the way, ends them once the worktree is removed, and closes the project's open inbox
       #   items and questions once its runs are ended; nil leaves all three stores alone
       # @param input [IO] input stream for interactive prompts
-      def initialize(git:, project_config:, project_settings:, stop_command:, project_detector:, pr_status: nil, window_positions: nil, task_store: nil, event_log: nil, workflow_runs: nil, notes: nil, dev: nil, tmux: nil, locks: nil, leftovers: nil, output: $stdout, input: $stdin)
+      def initialize(git:, project_config:, project_settings:, stop_command:, project_detector:, pr_status: nil, window_positions: nil, task_store: nil, event_log: nil, workflow_runs: nil, notes: nil, dev: nil, tmux: nil, locks: nil, leftovers: nil, caller_identity: CallerIdentity::Person.new, output: $stdout, input: $stdin)
+        @caller_identity = caller_identity
         @tmux = tmux
         @locks = locks
         @leftovers = leftovers
@@ -654,7 +655,7 @@ module Workspace
       # Also without `cancel_queued`: the item of a run that ends here, and one added while git removed the worktree.
       def end_queue_items(project, also_removed, out)
         return unless @leftovers
-        @queue_result = @leftovers.cancel_queued(project, ends_runs: true)
+        @queue_result = @leftovers.cancel_queued(project, ends_runs: true, **acting)
         self.class.queue_lines(@queue_result, also_removed: also_removed).each { |line| out.puts line }
       end
 
@@ -662,10 +663,16 @@ module Workspace
       # must not stop the config, settings and session from being cleaned up.
       # WorkflowEngine#workspace_killed never raises.
       def end_workflow_runs(project, out)
-        ended = @workflow_runs&.workspace_killed(project, actor: "person")
+        ended = @workflow_runs&.workspace_killed(project, **acting)
         return unless ended
         ended["cancelled"].each { |run| out.puts "Cancelled workflow run #{run}." }
         tell_failed_runs(ended["failed"], out) if ended["failed"].any?
+      end
+
+      # The resolved caller, as the engine records it on the runs it ends.
+      def acting
+        caller = @caller_identity.current
+        {actor: caller.actor, via: caller.via}
       end
 
       # The item of such a run was recorded as cancelled just before, since the run was about to be.
@@ -696,7 +703,7 @@ module Workspace
       # After the runs end, so a cancelled run's items keep their `run_ended` reason. The collaborator never raises.
       def clear_leftovers(project, out)
         return unless @leftovers
-        result = @leftovers.clear(project, reason: "workspace_killed")
+        result = @leftovers.clear(project, reason: "workspace_killed", **acting)
         @leftovers_result = result.merge(queue: @queue_result)
         inbox = result[:inbox].to_i
         asks = result[:asks].to_i

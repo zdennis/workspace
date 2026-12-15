@@ -25,7 +25,8 @@ module Workspace
       # @param output [IO] output stream for user-facing messages
       # @param error_output [IO] where a daemon that could not be stopped is warned about
       # @param input [IO] input stream for interactive prompts
-      def initialize(state:, project_config:, project_settings:, git:, stop_command:, event_log: nil, tmux: nil, pull_requests: GhPullRequests.new(git: git), locks: nil, daemon_stopper: nil, leftovers: nil, output: $stdout, error_output: $stderr, input: $stdin)
+      def initialize(state:, project_config:, project_settings:, git:, stop_command:, event_log: nil, tmux: nil, pull_requests: GhPullRequests.new(git: git), locks: nil, daemon_stopper: nil, leftovers: nil, caller_identity: CallerIdentity::Person.new, output: $stdout, error_output: $stderr, input: $stdin)
+        @caller_identity = caller_identity
         @pull_requests = pull_requests
         @tmux = tmux
         @locks = locks
@@ -444,16 +445,22 @@ module Workspace
       # Also without `force`: an item whose run has ended, and one added while git removed the worktree.
       def end_queue_items(project, going)
         return unless @leftovers
-        ended = @leftovers.cancel_queued(project, ends_runs: false)
+        ended = @leftovers.cancel_queued(project, ends_runs: false, **acting)
         going[project] = ended[:runs_going]
         print_for(project, Kill.queue_lines(ended.merge(runs_going: [])))
         ended
       end
 
+      # The resolved caller, as the leftovers record it on the items they end.
+      def acting
+        caller = @caller_identity.current
+        {actor: caller.actor, via: caller.via}
+      end
+
       # The collaborator never raises. Lines go through the output, which `--json` diverts to stderr.
       def clear_leftovers(project)
         return unless @leftovers
-        result = @leftovers.clear(project, reason: "workspace_pruned")
+        result = @leftovers.clear(project, reason: "workspace_pruned", **acting)
         inbox = result[:inbox].to_i
         asks = result[:asks].to_i
         item_word = (inbox == 1) ? "item" : "items"

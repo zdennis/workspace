@@ -4,8 +4,10 @@ require "spec_helper"
 # text (no process is started) and names every line that reaches inside an
 # object.
 #
-# Not scanned: this file, and spec/support/spawn_guard.rb, which is the guard's
-# own tooling and has to reach into the process machinery. The glob for
+# Not scanned: this file, spec/support/spawn_guard.rb, which is the guard's
+# own tooling and has to reach into the process machinery, and
+# spec/support/caller_isolation.rb, which wraps Workspace.build_cli for every
+# example so none reads the agent that runs rspec as its caller. The glob for
 # spec/*.rb is there for spec_helper.
 #
 # Exempt: a line whose only hits are and_call_original or and_wrap_original and
@@ -50,7 +52,8 @@ RSpec.describe "specs that peek inside objects" do
       File.join(PROJECT_ROOT, "spec", "support", "**", "*.rb"),
       File.join(PROJECT_ROOT, "spec", "*.rb")
     ]
-    skipped = [File.expand_path(__FILE__), File.join(PROJECT_ROOT, "spec", "support", "spawn_guard.rb")]
+    skipped = [File.expand_path(__FILE__), File.join(PROJECT_ROOT, "spec", "support", "spawn_guard.rb"),
+      File.join(PROJECT_ROOT, "spec", "support", "caller_isolation.rb")]
     files = Dir[*globs].uniq - skipped
     hits = files.sort.flat_map do |path|
       File.readlines(path, chomp: true).each_with_index.filter_map do |line, index|

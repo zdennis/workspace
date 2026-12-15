@@ -91,8 +91,8 @@ module Workspace
     # Creates a run and starts its first step. See {WorkflowStarter#start}.
     # @param actor [String] who makes the change, one of {WorkflowRunChange::ACTORS}
     # @return [Hash{String=>Object}] the run after its first transition, or as created
-    def start(definition:, workspace:, worktree:, inputs:, pane:, actor:, note: nil, dispatch: true)
-      @starter.start(definition: definition, actor: actor, workspace: workspace, worktree: worktree, inputs: inputs, pane: pane, note: note, dispatch: dispatch).to_h
+    def start(definition:, workspace:, worktree:, inputs:, pane:, actor:, via: WorkflowRunChange::UNSET, note: nil, dispatch: true)
+      @starter.start(definition: definition, actor: actor, via: via, workspace: workspace, worktree: worktree, inputs: inputs, pane: pane, note: note, dispatch: dispatch).to_h
     end
 
     # The agent's turn ended in the run's pane: decides the current step. See {WorkflowEvaluation#turn_ended}.
@@ -113,15 +113,15 @@ module Workspace
     # Passes a gate: the run goes on to the step after the gated one. See {WorkflowDecisions#approve}.
     # @param actor [String] who makes the change, one of {WorkflowRunChange::ACTORS}
     # @return [Hash{String=>Object}] the run afterwards
-    def approve(run_id, actor:, note: nil, step: nil, attempt: nil, note_sha256: nil, guard: nil)
-      @decisions.approve(run_id, actor: actor, note: note, step: step, attempt: attempt, note_sha256: note_sha256, guard: guard).to_h
+    def approve(run_id, actor:, via: WorkflowRunChange::UNSET, note: nil, step: nil, attempt: nil, note_sha256: nil, guard: nil)
+      @decisions.approve(run_id, actor: actor, via: via, note: note, step: step, attempt: attempt, note_sha256: note_sha256, guard: guard).to_h
     end
 
     # Turns a gate down: the gated step, or an earlier one, runs again. See {WorkflowDecisions#reject}.
     # @param actor [String] who makes the change, one of {WorkflowRunChange::ACTORS}
     # @return [Hash{String=>Object}] the run afterwards
-    def reject(run_id, actor:, note:, to: nil, step: nil, attempt: nil, guard: nil, extra_attempts: nil, extra_tokens: nil, extra_seconds: nil)
-      @decisions.reject(run_id, actor: actor, note: note, to: to, step: step, attempt: attempt, guard: guard, extra_attempts: extra_attempts, extra_tokens: extra_tokens, extra_seconds: extra_seconds).to_h
+    def reject(run_id, actor:, note:, via: WorkflowRunChange::UNSET, to: nil, step: nil, attempt: nil, guard: nil, extra_attempts: nil, extra_tokens: nil, extra_seconds: nil)
+      @decisions.reject(run_id, actor: actor, via: via, note: note, to: to, step: step, attempt: attempt, guard: guard, extra_attempts: extra_attempts, extra_tokens: extra_tokens, extra_seconds: extra_seconds).to_h
     end
 
     # Gets a run that is not moving going again, or with +restart_step+ starts its current step again: the open
@@ -131,9 +131,9 @@ module Workspace
     # @param actor [String] who makes the change, one of {WorkflowRunChange::ACTORS}
     # @param step [String, nil] with +restart_step+, the fan_out sibling to restart instead of the cursor's step
     # @return [Hash{String=>Object}] the run afterwards; with "unchanged" (why) when nothing was done
-    def resume(run_id, actor:, from: nil, note: nil, pane: nil, turn_over: nil, extra_attempts: nil, extra_tokens: nil, extra_seconds: nil,
+    def resume(run_id, actor:, via: WorkflowRunChange::UNSET, from: nil, note: nil, pane: nil, turn_over: nil, extra_attempts: nil, extra_tokens: nil, extra_seconds: nil,
       extra_rounds: nil, accept_guard: false, guard_retry: false, caller_pane: nil, restart_step: false, bound: nil, infra_retry: nil, reboot_recovery: nil, step: nil)
-      resumed_h(@decisions.resume(run_id, actor: actor, from: from, note: note, pane: pane, turn_over: turn_over, extra_attempts: extra_attempts, extra_tokens: extra_tokens, extra_seconds: extra_seconds, extra_rounds: extra_rounds,
+      resumed_h(@decisions.resume(run_id, actor: actor, via: via, from: from, note: note, pane: pane, turn_over: turn_over, extra_attempts: extra_attempts, extra_tokens: extra_tokens, extra_seconds: extra_seconds, extra_rounds: extra_rounds,
         accept_guard: accept_guard, guard_retry: guard_retry, caller_pane: caller_pane, restart_step: restart_step, bound: bound, infra_retry: infra_retry, reboot_recovery: reboot_recovery, **(step ? {step: step} : {})))
     end
 
@@ -146,17 +146,17 @@ module Workspace
     # Stores a resume for later, with {#resume}'s arguments. See {WorkflowDecisions#park}.
     # @param actor [String] who makes the change, one of {WorkflowRunChange::ACTORS}
     # @return [Hash{String=>Object}] the run afterwards; with "unchanged" (why) when nothing was stored
-    def park(run_id, actor:, from: nil, note: nil, pane: nil, turn_over: nil, extra_attempts: nil, extra_tokens: nil, extra_seconds: nil, extra_rounds: nil)
-      resumed_h(@decisions.park(run_id, actor: actor, from: from, note: note, pane: pane, turn_over: turn_over, extra_attempts: extra_attempts, extra_tokens: extra_tokens, extra_seconds: extra_seconds, extra_rounds: extra_rounds))
+    def park(run_id, actor:, via: WorkflowRunChange::UNSET, from: nil, note: nil, pane: nil, turn_over: nil, extra_attempts: nil, extra_tokens: nil, extra_seconds: nil, extra_rounds: nil)
+      resumed_h(@decisions.park(run_id, actor: actor, via: via, from: from, note: note, pane: pane, turn_over: turn_over, extra_attempts: extra_attempts, extra_tokens: extra_tokens, extra_seconds: extra_seconds, extra_rounds: extra_rounds))
     end
 
     # Carries out the parked resume +id+. See {WorkflowDecisions#release_park}.
     # @return [Hash{String=>Object}] the run afterwards; with "unchanged" (why) when the resume did nothing
-    def release_park(run_id, id, actor:) = resumed_h(@decisions.release_park(run_id, id, actor: actor))
+    def release_park(run_id, id, actor:, via: WorkflowRunChange::UNSET) = resumed_h(@decisions.release_park(run_id, id, actor: actor, via: via))
 
     # Ends a park that can't be released; the run waits for a person. See {WorkflowDecisions#park_failed}.
     # @return [Hash{String=>Object}] the run afterwards
-    def park_failed(run_id, id, code:, message:, actor:, gone: PANE_GONE_CODES.include?(code)) = @decisions.park_failed(run_id, id, code: code, message: message, actor: actor, gone: gone).to_h
+    def park_failed(run_id, id, code:, message:, actor:, via: WorkflowRunChange::UNSET, gone: PANE_GONE_CODES.include?(code)) = @decisions.park_failed(run_id, id, code: code, message: message, actor: actor, via: via, gone: gone).to_h
 
     # What {#resume} refuses, checked without changing anything. See {WorkflowDecisions#refuse_resume}.
     # @return [void]
@@ -169,8 +169,8 @@ module Workspace
     # @param actor [String] who makes the change, one of {WorkflowRunChange::ACTORS}
     # @return [Hash{String=>Object}] the run afterwards, with "interrupted": true when the keys were pressed, and
     #   "interrupt_warning" when a press was tried and failed
-    def pause(run_id, actor:, text: nil, interrupt: false)
-      paused = @decisions.pause(run_id, actor: actor, text: text, interrupt: interrupt)
+    def pause(run_id, actor:, via: WorkflowRunChange::UNSET, text: nil, interrupt: false)
+      paused = @decisions.pause(run_id, actor: actor, via: via, text: text, interrupt: interrupt)
       paused.run.to_h.merge("interrupted" => paused.interrupted).merge(paused.warning ? {"interrupt_warning" => paused.warning} : {})
     end
 
@@ -178,15 +178,16 @@ module Workspace
     # @param actor [String] who makes the change, one of {WorkflowRunChange::ACTORS}
     # @return [Hash{String=>Object}] the run afterwards, with "unpaused": {"action", "held"} (what the unpause did, as on
     #   `run_unpaused`), plus "continued" (true, false or "pending") and "warning" when a continue line applied
-    def unpause(run_id, actor:)
-      unpaused = @decisions.unpause(run_id, actor: actor)
+    def unpause(run_id, actor:, via: WorkflowRunChange::UNSET)
+      unpaused = @decisions.unpause(run_id, actor: actor, via: via)
       shown = {"action" => unpaused.action, "held" => unpaused.held}.merge({"continued" => unpaused.continued, "warning" => unpaused.warning}.compact)
       unpaused.run.to_h.merge("unpaused" => shown)
     end
 
     # Ends a run: gives up its resources and frees its pane. See {WorkflowDecisions#cancel}.
+    # @param reason [String, nil] why it was cancelled
     # @return [Hash{String=>Object}] the run afterwards
-    def cancel(run_id, actor:, cause: "cancel") = @decisions.cancel(run_id, actor: actor, cause: cause).to_h
+    def cancel(run_id, actor:, via: WorkflowRunChange::UNSET, cause: "cancel", reason: nil) = @decisions.cancel(run_id, actor: actor, via: via, cause: cause, reason: reason).to_h
 
     # Ends a run that gave up as `failed`, when it still stands where the caller saw it. See {WorkflowDecisions#fail_run}.
     # @return [Hash{String=>Object}, nil] the run afterwards; nil when nothing was done
@@ -194,7 +195,7 @@ module Workspace
 
     # Ends every run of a workspace that was killed. See {WorkflowDecisions#workspace_killed}.
     # @return [Hash{String=>Array<String>}] "cancelled" and "failed" run ids
-    def workspace_killed(workspace, actor:) = @decisions.workspace_killed(workspace, actor: actor)
+    def workspace_killed(workspace, actor:, via: WorkflowRunChange::UNSET) = @decisions.workspace_killed(workspace, actor: actor, via: via)
 
     # The periodic look at a run nothing else will wake. See {WorkflowRecovery#tick}.
     # @return [Hash{String=>Object}, nil] the run afterwards; nil when nothing was done

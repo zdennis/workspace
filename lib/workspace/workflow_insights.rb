@@ -45,7 +45,7 @@ module Workspace
     #   "evidence_pruned" (how many of the runs read had their evidence pruned), "enough" (runs >= {MIN_RUNS}), "hot_steps" (stats' step rows plus "retry_run_ids", "resume_run_ids" and
     #   "token_run_ids"; ranked by retry runs, median, then tokens when enough), "themes" and "observations" (rows of
     #   "step", "reviewer", "verdict", "problem", "count" and "run_ids"; a theme spans {THEME_MIN_RUNS} distinct runs
-    #   or more), "failures" and "holds" (rows of "step", "code", "count", "run_ids") and "effects" (compare results
+    #   or more), "failures" and "holds" (rows of "step", "code", "count", "run_ids") and "resumes_by_actor" (rows of "actor", "count", "run_ids": who resumed, `reboot_recovery` for the recover command's resumes; person, agent, reboot_recovery, daemon first) and "effects" (compare results
     #   by "definition", "version" and each "pack:NAME")
     def read(workflow:, runs: DEFAULT_RUNS, last: nil, include: nil)
       loaded = @loader.load(workflow: workflow, last: last, include: include)
@@ -62,7 +62,8 @@ module Workspace
        "hot_steps" => hot_steps(stats["steps"], found, enough), "themes" => themes, "observations" => observations,
        "evidence_pruned" => kept.count { |each| @loader.evidence_pruned?(each) },
        "failures" => coded(found[:failures]), "holds" => coded(found[:holds]),
-       "effects" => effects(workflow, narrowed, found[:packs], resumes)}
+       "effects" => effects(workflow, narrowed, found[:packs], resumes),
+       "resumes_by_actor" => actor_rows(found[:actors])}
     end
 
     private
@@ -90,7 +91,7 @@ module Workspace
 
     def merge(ones)
       found = {retry: Hash.new { |h, k| h[k] = [] }, resume: Hash.new { |h, k| h[k] = [] }, token: Hash.new { |h, k| h[k] = [] },
-               rejections: {}, failures: {}, holds: {}, packs: Hash.new(0)}
+               rejections: {}, failures: {}, holds: {}, packs: Hash.new(0), actors: {}}
       ones.each do |one|
         id = one[:id]
         one[:retry].each { |step| found[:retry][step] << id }
@@ -100,8 +101,16 @@ module Workspace
           one[kind].each { |key, count| add(found[kind], key, count, id) }
         end
         one[:packs].each { |name| found[:packs][name] += 1 }
+        one[:actors].each { |actor, count| add(found[:actors], actor, count, id) }
       end
       found
+    end
+
+    ACTOR_ORDER = %w[person agent reboot_recovery daemon].freeze
+
+    def actor_rows(table)
+      rows = table.map { |actor, entry| {"actor" => actor, "count" => entry[:count], "run_ids" => entry[:run_ids]} }
+      rows.sort_by { |row| [ACTOR_ORDER.index(row["actor"]) || ACTOR_ORDER.size, row["actor"]] }
     end
 
     def add(table, key, count, id)
@@ -111,7 +120,7 @@ module Workspace
     end
 
     def one_run(run, resumes)
-      one = {retry: [], resume: [], token: [], rejections: Hash.new(0), failures: Hash.new(0), holds: Hash.new(0), packs: []}
+      one = {retry: [], resume: [], token: [], rejections: Hash.new(0), failures: Hash.new(0), holds: Hash.new(0), packs: [], actors: @loader.resumes_by_actor(run).select { |_actor, count| count.positive? }}
       one[:resume] = resumes.call(run).select { |step, count| step && count.positive? }.keys
       Array(run.reasons).grep(Hash).each { |reason| hold(one, run_step(reason), reason) }
       run.steps.each do |id, step|

@@ -27,7 +27,8 @@ module Workspace
       # @param output [IO] stream for the recorded/listed/answered question
       # @param error_output [IO]
       def initialize(config:, project_detector:, alert_config: nil, notifier_factory: nil,
-        pane_sender: nil, event_log: nil, env: ENV, output: $stdout, error_output: $stderr)
+        pane_sender: nil, event_log: nil, env: ENV, caller_identity: CallerIdentity::Person.new, output: $stdout, error_output: $stderr)
+        @caller_identity = caller_identity
         @config = config
         @project_detector = project_detector
         @alert_config = alert_config
@@ -118,7 +119,8 @@ module Workspace
         name = workspace_for(working_dir)
         store = store_for(name)
         pane = deliver ? pane_to_deliver_to(store, name, id) : nil
-        record = store.answer(id, answer)
+        caller = @caller_identity.current
+        record = store.answer(id, answer, answered_by: {"actor" => caller.actor, "via" => caller.via})
         raise not_open_error(store, name, id, "answered") unless record
         record_event("ask_answered", name, record)
         delivered = pane ? deliver_answer(name, pane, answer, id) : nil
@@ -279,7 +281,9 @@ module Workspace
       # context and answer are the user's text and stay in the ask store.
       # EventLog#record never raises.
       def record_event(type, name, record)
-        @event_log&.record(type: type, project: name, data: {"id" => record["id"], "workspace" => name, "pane_id" => record["pane"]})
+        data = {"id" => record["id"], "workspace" => name, "pane_id" => record["pane"]}
+        data["answered_by"] = record["answered_by"] if record["answered_by"]
+        @event_log&.record(type: type, project: name, data: data)
       end
 
       def store_for(name)

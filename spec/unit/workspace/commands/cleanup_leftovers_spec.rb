@@ -51,6 +51,15 @@ RSpec.describe Workspace::Commands::CleanupLeftovers do
 
   def closed_names = log.filter_map { |entry| entry[1] if entry.first == :clear }
 
+  it "hands the resolved agent caller to the leftovers it clears" do
+    found.push(gone("demo"))
+    by_agent = described_class.new(judge: judge, leftovers: leftovers, locks: locks, caller_identity: FixedCaller.agent(pane: "%7"), output: output, input: input)
+
+    by_agent.call(force: true)
+
+    expect(log).to include([:clear, "demo", {actor: "agent", queue: true, reason: "workspace_gone", via: {"kind" => "claude", "pane" => "%7", "session" => nil}}])
+  end
+
   describe "what it prints" do
     it "lists the gone names with their counts, then the skipped and the kept ones with the reason" do
       found.push(unjudged("busy"), kept("app"), kept("lib"))
@@ -169,7 +178,7 @@ RSpec.describe Workspace::Commands::CleanupLeftovers do
     it "judges each name again and closes it while its lock is held" do
       result = command.call(force: true)
 
-      options = {reason: "workspace_gone", queue: true}
+      options = {reason: "workspace_gone", queue: true, actor: "person", via: nil}
       expect(log).to eq([[:judge, nil],
         [:lock, "app.worktree-old"], [:judge, ["app.worktree-old"]], [:clear, "app.worktree-old", options], [:unlock, "app.worktree-old"],
         [:lock, "demo"], [:judge, ["demo"]], [:clear, "demo", options], [:unlock, "demo"]])

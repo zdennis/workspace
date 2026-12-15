@@ -77,7 +77,8 @@ module Workspace
       # @param watch_loop [Workspace::WatchLoop, nil] redraws the frames of `watch_list` and `watch_active`; nil builds one over +output+ and `sleep`
       def initialize(store_factory:, history_factory:, advance:, decisions:, run_store:, checkout:, go:, status_scope:,
         agent_ensurer:, agent_running:, clock: Time, working_dir: Dir.pwd, output: $stdout, error_output: $stderr, input: $stdin,
-        project_advance: nil, project_store_factory: nil, member_rule: nil, watch_loop: nil, task_lists: nil)
+        project_advance: nil, project_store_factory: nil, member_rule: nil, watch_loop: nil, task_lists: nil, caller_identity: CallerIdentity::Person.new)
+        @caller_identity = caller_identity
         @store_factory = store_factory
         @history_factory = history_factory
         @advance = advance
@@ -137,8 +138,9 @@ module Workspace
       #   ({Workspace::WorkQueueMemberRule}) and it has no `worktree`, with each member and its reason in
       #   `details.members`; and the store's `queue_full`, `unknown_queue_item` and `ambiguous_queue_item` (for a need's id too),
       #   `queue_needs_cycle` and `item_active`
-      def add(kind:, spec:, name: nil, position: :bottom, headless: false, on_fail: "stop", dedupe_key: nil, added_by: "person",
+      def add(kind:, spec:, name: nil, position: :bottom, headless: false, on_fail: "stop", dedupe_key: nil, added_by: nil,
         project: nil, target: nil, worktree: false, base: nil, needs: [])
+        added_by ||= acting[:actor]
         if project
           return project_add(kind: kind, spec: spec, position: position, headless: headless, on_fail: on_fail,
             dedupe_key: dedupe_key, added_by: added_by, project: project, target: target, worktree: worktree, base: base, needs: needs)
@@ -151,7 +153,7 @@ module Workspace
         end
         store = @store_factory.call(workspace)
         outcome, item, place = store.add(kind: kind, spec: spec, position: position, headless: headless,
-          on_fail: on_fail, dedupe_key: dedupe_key, added_by: added_by, worktree: worktree, base: base, needs: needs)
+          on_fail: on_fail, dedupe_key: dedupe_key, added_by: added_by, added_via: acting[:via], worktree: worktree, base: base, needs: needs)
         @output.puts((outcome == :added) ? "Queued #{item["id"]} (#{kind}) at position #{place} in '#{workspace}'." : "Item #{item["id"]} is already queued for that key.")
         warnings = (outcome == :added) ? report_needs(store, item) : []
         print_off_hint(store.snapshot, queue_flags(workspace, false))
@@ -183,7 +185,8 @@ module Workspace
       # @raise [Workspace::Error] `invalid_task_list`, `unknown_run`, `task_list_unavailable`, `queue_full`,
       #   `queue_needs_cycle` or, for a task to add that gets no worktree, {#add}'s `branch_not_allowed`; nothing is queued then
       def add_list(from: nil, from_run: nil, name: nil, project: nil, target: nil, headless: false, on_fail: "stop",
-        retry_failed: false, dry_run: false, added_by: "person", worktree: false, base: nil)
+        retry_failed: false, dry_run: false, added_by: nil, worktree: false, base: nil)
+        added_by ||= acting[:actor]
         raise UsageError, "Give exactly one of --from PATH and --from-run RUN." unless [from, from_run].compact.size == 1
         raise Workspace::Error, "work-queue add of a task list is not available: no task list source was wired" unless @task_lists
         # Absolute, so the action that repeats this call runs from any directory.
@@ -199,7 +202,7 @@ module Workspace
           store = @store_factory.call(queue)
         end
         list, warnings = from ? @task_lists.from_file(from, checkout: dir) : @task_lists.from_run(from_run, checkout: dir)
-        adds = WorkQueueTaskAdds.new(store: store, list: list, headless: headless, on_fail: on_fail, added_by: added_by, target: target,
+        adds = WorkQueueTaskAdds.new(store: store, list: list, headless: headless, on_fail: on_fail, added_by: added_by, added_via: acting[:via], target: target,
           worktree: worktree, base: base)
         refuse_tasks(proj, store, target, adds, retry_failed) if proj && !worktree
         entries = dry_run ? adds.preview(retry_failed: retry_failed) : adds.call(retry_failed: retry_failed)
@@ -269,7 +272,7 @@ module Workspace
       # @raise [Workspace::UsageError] when the new text of a `go` item is one word
       def edit(id:, name: nil, project: nil, prompt: nil, inputs: {}, on_fail: nil, if_revision: nil)
         owner, label, store, _, flags = queue_of(name, project, "edit")
-        outcome, item = store.edit(id, prompt: prompt, inputs: inputs, on_fail: on_fail, if_revision: if_revision)
+        outcome, item = store.edit(id, prompt: prompt, inputs: inputs, on_fail: on_fail, if_revision: if_revision, **acting)
         place = store.snapshot["items"].index { |i| i["id"] == item["id"] }&.+(1)
         warnings = (outcome == :edited && prompt && !inputs.key?("task")) ? task_input_warnings(item, flags) : []
         edited = "Edited #{item["id"]} in #{label}#{"; it runs with its new values" if warnings.empty?}."
@@ -351,7 +354,7 @@ module Workspace
         owner, label, store, _history, flags = queue_of(name, project, "skip")
         item = store.transaction do |queue|
           held = skippable(queue, id, label, flags)
-          queue.finish(held["id"], outcome: "skipped", reason: held["reason"])
+          queue.finish(held["id"], outcome: "skipped", reason: held["reason"], **acting)
           queue.resume
           JSON.parse(JSON.generate(held))
         end
@@ -387,9 +390,9 @@ module Workspace
         owner, label, store, _history, flags = queue_of(found&.dig("workspace"), project, "cancel")
         item = store.transaction { |queue| JSON.parse(JSON.generate(cancellable(queue, id, label, flags))) }
         run_id = item.dig("result", "run_id")
-        @decisions.cancel(run_id, actor: "person") if going_run(run_id)
+        @decisions.cancel(run_id, **acting) if going_run(run_id)
         store.transaction do |queue|
-          queue.finish(item["id"], outcome: "cancelled", reason: "cancelled") if queue.items.any? { |i| i["id"] == item["id"] }
+          queue.finish(item["id"], outcome: "cancelled", reason: "cancelled", **acting) if queue.items.any? { |i| i["id"] == item["id"] }
           and_continue ? queue.resume : queue.pause("cancelled")
         end
         @output.puts "Cancelled #{item["id"]} in #{label}#{and_continue ? "." : "; the queue is paused."}"
@@ -595,9 +598,15 @@ module Workspace
 
       private
 
+      # Who runs this command, as the `actor:` and `via:` the store and the engine take.
+      def acting
+        caller = @caller_identity.current
+        {actor: caller.actor, via: caller.via}
+      end
+
       def change_hold(method, id, name, project, word)
         owner, label, store, _history, flags = queue_of(name, project, word)
-        outcome, item = store.public_send(method, id)
+        outcome, item = store.public_send(method, id, **acting)
         place = store.snapshot["items"].index { |i| i["id"] == item["id"] }&.+(1)
         @output.puts case outcome
         when :on_hold then "Put #{item["id"]} on hold in #{label}; a pass passes it over. `#{queue_command("release #{item["id"]}", flags[1], project)}` lets it run."
@@ -813,7 +822,7 @@ module Workspace
         refusal = member_refusal(proj, store, kind, target) unless worktree || queued
         raise refusal if refusal
         outcome, item, place = store.add(kind: kind, spec: spec, position: position, headless: headless, on_fail: on_fail,
-          dedupe_key: dedupe_key, added_by: added_by, target: target, worktree: worktree, base: base, needs: needs)
+          dedupe_key: dedupe_key, added_by: added_by, added_via: acting[:via], target: target, worktree: worktree, base: base, needs: needs)
         @output.puts((outcome == :added) ? "Queued #{item["id"]} (#{kind}) at position #{place} in project '#{proj.name}'." : "Item #{item["id"]} is already queued for that key.")
         warnings = (outcome == :added) ? report_needs(store, item) + member_warnings(proj, store, [item]) : []
         print_off_hint(store.snapshot, queue_flags(proj.name, true), project: proj.name)

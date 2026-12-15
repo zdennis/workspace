@@ -96,6 +96,43 @@ RSpec.describe Workspace::Commands::Workflow do
     end
   end
 
+  describe "#cancel's reason" do
+    let(:agent_command) do
+      described_class.new(lint: nil, catalog: catalog, engine: engine, status: status, store: store, panes: panes, files: nil, run_files: nil,
+        process_tree: process_tree, lock_holder: lock_holder, caller_identity: FixedCaller.agent(pane: "%3"), output: output)
+    end
+
+    before do
+      allow(engine).to receive(:cancel).and_return("id" => "wr_1", "workspace" => "app")
+      allow(status).to receive(:run).and_return("runs" => [{"id" => "wr_1", "state" => "cancelled", "current" => {"flags" => []}, "steps" => []}], "warnings" => [])
+    end
+
+    it "refuses an agent that gives no reason, naming --reason TEXT with an example, and cancels nothing" do
+      expect { agent_command.cancel(run: "wr_1") }.to raise_error(Workspace::UsageError, /needs --reason TEXT.*e\.g\. workspace workflow cancel wr_1 --reason "/)
+      expect(engine).not_to have_received(:cancel)
+    end
+
+    it "lets an agent cancel with a reason, handing it and the caller to the engine" do
+      agent_command.cancel(run: "wr_1", reason: "plan changed")
+
+      expect(engine).to have_received(:cancel).with("wr_1", actor: "agent", via: hash_including("pane" => "%3"), reason: "plan changed")
+    end
+
+    it "prints the reason with the cancel's own output, escaped" do
+      allow(status).to receive(:run).and_return("runs" => [{"id" => "wr_1", "state" => "cancelled", "cancel_reason" => "gone \e[31mred", "current" => {"flags" => []}, "steps" => []}], "warnings" => [])
+
+      agent_command.cancel(run: "wr_1", reason: "gone \e[31mred")
+
+      expect(output.string).to include("  cancel reason: ")
+      expect(output.string).not_to include("\e")
+    end
+
+    it "lets a person cancel with no reason" do
+      expect(command.cancel(run: "wr_1")).to include("outcome" => "cancelled")
+      expect(engine).to have_received(:cancel).with("wr_1", actor: "person", via: nil, reason: nil)
+    end
+  end
+
   describe "#recover" do
     it "says it is not available when no recover was wired" do
       expect { command.recover }.to raise_error(Workspace::Error, /workflow recover is not available/)
@@ -987,7 +1024,7 @@ RSpec.describe Workspace::Commands::Workflow do
 
       row = command.run(id: "flow", workspace: "app", worktree: "/src/app", inputs: {"task" => "X-1"}, note: "Small.")
 
-      expect(engine).to have_received(:start).with(definition: definition, actor: "person", workspace: "app", worktree: "/src/app", inputs: {"task" => "X-1"}, pane: "%5", note: "Small.")
+      expect(engine).to have_received(:start).with(definition: definition, actor: "person", via: nil, workspace: "app", worktree: "/src/app", inputs: {"task" => "X-1"}, pane: "%5", note: "Small.")
       expect(row).to eq("workspace" => "app", "outcome" => "started", "reason" => nil, "message" => nil, "run" => shown, "inputs_from" => {})
       expect(output.string).to eq("wr_1  flow  app  running  step plan (attempt 1), running\n")
     end
@@ -1299,6 +1336,16 @@ RSpec.describe Workspace::Commands::Workflow do
 
       expect(output.string).to include("  step test (attempt 1), running\n  sibling lint (attempt 1), passed: waiting_you: step lint passed and waits for approval\n    flag: idle\n")
       expect(output.string).not_to include("sibling test", "sibling docs", "sibling report")
+    end
+
+    it "prints a cancelled run's reason in the human status, escaped" do
+      row = shown("state" => "cancelled", "cancel_reason" => "gone \e[31mred")
+      allow(status).to receive(:runs).with(workspace: "app", all: false, going: false, since: nil).and_return("runs" => [row], "warnings" => [])
+
+      command.status(scope: workspace_scope("app"))
+
+      expect(output.string).to include("  cancel reason: gone ")
+      expect(output.string).not_to include("\e")
     end
 
     describe "an automatic restart" do
@@ -2178,7 +2225,7 @@ RSpec.describe Workspace::Commands::Workflow do
     it "resumes a run whose pane is still there, in that pane" do
       row = command.resume(run: "wr_1", from: "plan", note: "Again.")
 
-      expect(engine).to have_received(:resume).with("wr_1", actor: "person", from: "plan", note: "Again.", pane: nil, turn_over: nil, extra_attempts: nil, extra_tokens: nil, extra_seconds: nil, extra_rounds: nil, accept_guard: false, guard_retry: false, caller_pane: nil)
+      expect(engine).to have_received(:resume).with("wr_1", actor: "person", via: nil, from: "plan", note: "Again.", pane: nil, turn_over: nil, extra_attempts: nil, extra_tokens: nil, extra_seconds: nil, extra_rounds: nil, accept_guard: false, guard_retry: false, caller_pane: nil)
       expect(row).to include("outcome" => "resumed", "message" => nil, "run" => shown)
     end
 
@@ -2257,19 +2304,19 @@ RSpec.describe Workspace::Commands::Workflow do
     it "hands --extra-attempts to the engine" do
       command.resume(run: "wr_1", extra_attempts: 2)
 
-      expect(engine).to have_received(:resume).with("wr_1", actor: "person", from: nil, note: nil, pane: nil, turn_over: nil, extra_attempts: 2, extra_tokens: nil, extra_seconds: nil, extra_rounds: nil, accept_guard: false, guard_retry: false, caller_pane: nil)
+      expect(engine).to have_received(:resume).with("wr_1", actor: "person", via: nil, from: nil, note: nil, pane: nil, turn_over: nil, extra_attempts: 2, extra_tokens: nil, extra_seconds: nil, extra_rounds: nil, accept_guard: false, guard_retry: false, caller_pane: nil)
     end
 
     it "hands --extra-tokens to the engine" do
       command.resume(run: "wr_1", extra_tokens: 500)
 
-      expect(engine).to have_received(:resume).with("wr_1", actor: "person", from: nil, note: nil, pane: nil, turn_over: nil, extra_attempts: nil, extra_tokens: 500, extra_seconds: nil, extra_rounds: nil, accept_guard: false, guard_retry: false, caller_pane: nil)
+      expect(engine).to have_received(:resume).with("wr_1", actor: "person", via: nil, from: nil, note: nil, pane: nil, turn_over: nil, extra_attempts: nil, extra_tokens: 500, extra_seconds: nil, extra_rounds: nil, accept_guard: false, guard_retry: false, caller_pane: nil)
     end
 
     it "hands --extra-time to the engine as seconds" do
       command.resume(run: "wr_1", extra_seconds: 3600)
 
-      expect(engine).to have_received(:resume).with("wr_1", actor: "person", from: nil, note: nil, pane: nil, turn_over: nil, extra_attempts: nil, extra_tokens: nil, extra_seconds: 3600, extra_rounds: nil, accept_guard: false, guard_retry: false, caller_pane: nil)
+      expect(engine).to have_received(:resume).with("wr_1", actor: "person", via: nil, from: nil, note: nil, pane: nil, turn_over: nil, extra_attempts: nil, extra_tokens: nil, extra_seconds: 3600, extra_rounds: nil, accept_guard: false, guard_retry: false, caller_pane: nil)
     end
 
     it "moves a run whose pane is gone to the workspace's Claude pane, or to the pane the caller names" do
@@ -2280,8 +2327,8 @@ RSpec.describe Workspace::Commands::Workflow do
       command.resume(run: "wr_1")
       command.resume(run: "wr_1", pane: "0.2")
 
-      expect(engine).to have_received(:resume).with("wr_1", actor: "person", from: nil, note: nil, pane: "%9", turn_over: nil, extra_attempts: nil, extra_tokens: nil, extra_seconds: nil, extra_rounds: nil, accept_guard: false, guard_retry: false, caller_pane: nil).ordered
-      expect(engine).to have_received(:resume).with("wr_1", actor: "person", from: nil, note: nil, pane: "%8", turn_over: nil, extra_attempts: nil, extra_tokens: nil, extra_seconds: nil, extra_rounds: nil, accept_guard: false, guard_retry: false, caller_pane: nil).ordered
+      expect(engine).to have_received(:resume).with("wr_1", actor: "person", via: nil, from: nil, note: nil, pane: "%9", turn_over: nil, extra_attempts: nil, extra_tokens: nil, extra_seconds: nil, extra_rounds: nil, accept_guard: false, guard_retry: false, caller_pane: nil).ordered
+      expect(engine).to have_received(:resume).with("wr_1", actor: "person", via: nil, from: nil, note: nil, pane: "%8", turn_over: nil, extra_attempts: nil, extra_tokens: nil, extra_seconds: nil, extra_rounds: nil, accept_guard: false, guard_retry: false, caller_pane: nil).ordered
     end
 
     describe "--restart-step and its hint" do
@@ -2302,7 +2349,7 @@ RSpec.describe Workspace::Commands::Workflow do
 
         command.resume(run: "wr_1", pane: "0.2", restart_step: true, caller_pane: "%3")
 
-        expect(engine).to have_received(:resume).with("wr_1", actor: "person", from: nil, note: nil, pane: "%8", turn_over: nil, extra_attempts: nil, extra_tokens: nil, extra_seconds: nil, extra_rounds: nil,
+        expect(engine).to have_received(:resume).with("wr_1", actor: "person", via: nil, from: nil, note: nil, pane: "%8", turn_over: nil, extra_attempts: nil, extra_tokens: nil, extra_seconds: nil, extra_rounds: nil,
           accept_guard: false, guard_retry: false, caller_pane: "%3", restart_step: true, bound: "gone")
         expect(panes).not_to have_received(:idle?)
         expect(engine).to have_received(:refuse_resume)
@@ -2384,7 +2431,7 @@ RSpec.describe Workspace::Commands::Workflow do
 
       command.resume(run: "wr_1")
 
-      expect(engine).to have_received(:resume).with("wr_1", actor: "person", from: nil, note: nil, pane: "%9", turn_over: nil, extra_attempts: nil, extra_tokens: nil, extra_seconds: nil, extra_rounds: nil, accept_guard: false, guard_retry: false, caller_pane: nil)
+      expect(engine).to have_received(:resume).with("wr_1", actor: "person", via: nil, from: nil, note: nil, pane: "%9", turn_over: nil, extra_attempts: nil, extra_tokens: nil, extra_seconds: nil, extra_rounds: nil, accept_guard: false, guard_retry: false, caller_pane: nil)
     end
 
     it "keeps a run that was never bound (it waits for its first lock) in the pane it was started in, and starts no daemon" do
@@ -2396,7 +2443,7 @@ RSpec.describe Workspace::Commands::Workflow do
       command.resume(run: "wr_1")
 
       expect(panes).not_to have_received(:default_pane)
-      expect(engine).to have_received(:resume).with("wr_1", actor: "person", from: nil, note: nil, pane: nil, turn_over: nil, extra_attempts: nil, extra_tokens: nil, extra_seconds: nil, extra_rounds: nil, accept_guard: false, guard_retry: false, caller_pane: nil)
+      expect(engine).to have_received(:resume).with("wr_1", actor: "person", via: nil, from: nil, note: nil, pane: nil, turn_over: nil, extra_attempts: nil, extra_tokens: nil, extra_seconds: nil, extra_rounds: nil, accept_guard: false, guard_retry: false, caller_pane: nil)
     end
 
     it "refuses what the engine would refuse before it looks for a pane or starts a daemon" do
@@ -2417,7 +2464,7 @@ RSpec.describe Workspace::Commands::Workflow do
 
       command.resume(run: "wr_1")
 
-      expect(engine).to have_received(:resume).with("wr_1", actor: "person", from: nil, note: nil, pane: nil, turn_over: {"step" => "plan", "attempt" => 1}, extra_attempts: nil, extra_tokens: nil, extra_seconds: nil, extra_rounds: nil, accept_guard: false, guard_retry: false, caller_pane: nil)
+      expect(engine).to have_received(:resume).with("wr_1", actor: "person", via: nil, from: nil, note: nil, pane: nil, turn_over: {"step" => "plan", "attempt" => 1}, extra_attempts: nil, extra_tokens: nil, extra_seconds: nil, extra_rounds: nil, accept_guard: false, guard_retry: false, caller_pane: nil)
     end
 
     it "leaves a step running, deciding nothing, on a failed idle pane, and decides it once the flag clears" do
@@ -2425,11 +2472,11 @@ RSpec.describe Workspace::Commands::Workflow do
       allow(panes).to receive(:idle?) { Workspace::WorkflowPanes.turn_over?(shown_pane, Time.now) }
 
       command.resume(run: "wr_1")
-      expect(engine).to have_received(:resume).with("wr_1", actor: "person", from: nil, note: nil, pane: nil, turn_over: nil, extra_attempts: nil, extra_tokens: nil, extra_seconds: nil, extra_rounds: nil, accept_guard: false, guard_retry: false, caller_pane: nil)
+      expect(engine).to have_received(:resume).with("wr_1", actor: "person", via: nil, from: nil, note: nil, pane: nil, turn_over: nil, extra_attempts: nil, extra_tokens: nil, extra_seconds: nil, extra_rounds: nil, accept_guard: false, guard_retry: false, caller_pane: nil)
 
       shown_pane["turn_failed"] = false
       command.resume(run: "wr_1")
-      expect(engine).to have_received(:resume).with("wr_1", actor: "person", from: nil, note: nil, pane: nil, turn_over: {"step" => "plan", "attempt" => 1}, extra_attempts: nil, extra_tokens: nil, extra_seconds: nil, extra_rounds: nil, accept_guard: false, guard_retry: false, caller_pane: nil)
+      expect(engine).to have_received(:resume).with("wr_1", actor: "person", via: nil, from: nil, note: nil, pane: nil, turn_over: {"step" => "plan", "attempt" => 1}, extra_attempts: nil, extra_tokens: nil, extra_seconds: nil, extra_rounds: nil, accept_guard: false, guard_retry: false, caller_pane: nil)
     end
 
     it "asks about the pane the run is bound to now, wherever `restore` moved it, and the pane it was started in when it is bound to none" do
@@ -2463,7 +2510,7 @@ RSpec.describe Workspace::Commands::Workflow do
 
       # The daemon was asked about the run's pane, said its agent is working, and the engine was not told the turn is over.
       expect(panes).to have_received(:idle?).with("app", "%5")
-      expect(engine).to have_received(:resume).with("wr_1", actor: "person", from: nil, note: nil, pane: nil, turn_over: nil, extra_attempts: nil, extra_tokens: nil, extra_seconds: nil, extra_rounds: nil, accept_guard: false, guard_retry: false, caller_pane: nil)
+      expect(engine).to have_received(:resume).with("wr_1", actor: "person", via: nil, from: nil, note: nil, pane: nil, turn_over: nil, extra_attempts: nil, extra_tokens: nil, extra_seconds: nil, extra_rounds: nil, accept_guard: false, guard_retry: false, caller_pane: nil)
       expect(row).to include("outcome" => "unchanged", "reason" => nil, "message" => "Nothing was done: an agent is working on step plan.")
       expect(output.string.lines.last).to eq("Nothing was done: an agent is working on step plan.\n")
     end
@@ -2488,7 +2535,7 @@ RSpec.describe Workspace::Commands::Workflow do
         allow(status).to receive(:run).with("wr_1").and_return("runs" => [live], "warnings" => [])
         row = command.resume(run: "wr_1", note: "say \"hi\"\nplease", caller_pane: "%5")
 
-        expect(engine).to have_received(:park).with("wr_1", actor: "person", from: nil, note: "say \"hi\"\nplease", pane: nil, turn_over: nil, extra_attempts: nil, extra_tokens: nil, extra_seconds: nil, extra_rounds: nil)
+        expect(engine).to have_received(:park).with("wr_1", actor: "person", via: nil, from: nil, note: "say \"hi\"\nplease", pane: nil, turn_over: nil, extra_attempts: nil, extra_tokens: nil, extra_seconds: nil, extra_rounds: nil)
         expect(engine).not_to have_received(:resume)
         expect(row).to include("outcome" => "parked", "reason" => nil, "message" => own_message,
           "parked" => {"pane" => "%5", "expires_at" => "2026-10-04T14:00:00Z"})
@@ -2511,12 +2558,12 @@ RSpec.describe Workspace::Commands::Workflow do
       it "runs as today for --pane elsewhere, and parks for --pane naming the caller's pane" do
         allow(panes).to receive(:locate).with("app", "0.2").and_return("%8")
         command.resume(run: "wr_1", pane: "0.2", caller_pane: "%5")
-        expect(engine).to have_received(:resume).with("wr_1", actor: "person", from: nil, note: nil, pane: "%8", turn_over: nil, extra_attempts: nil, extra_tokens: nil, extra_seconds: nil, extra_rounds: nil, accept_guard: false, guard_retry: false, caller_pane: "%5")
+        expect(engine).to have_received(:resume).with("wr_1", actor: "person", via: nil, from: nil, note: nil, pane: "%8", turn_over: nil, extra_attempts: nil, extra_tokens: nil, extra_seconds: nil, extra_rounds: nil, accept_guard: false, guard_retry: false, caller_pane: "%5")
         expect(engine).not_to have_received(:park)
 
         allow(panes).to receive(:locate).with("app", "0.1").and_return("%5")
         command.resume(run: "wr_1", pane: "0.1", caller_pane: "%5")
-        expect(engine).to have_received(:park).with("wr_1", actor: "person", from: nil, note: nil, pane: "%5", turn_over: nil, extra_attempts: nil, extra_tokens: nil, extra_seconds: nil, extra_rounds: nil)
+        expect(engine).to have_received(:park).with("wr_1", actor: "person", via: nil, from: nil, note: nil, pane: "%5", turn_over: nil, extra_attempts: nil, extra_tokens: nil, extra_seconds: nil, extra_rounds: nil)
       end
 
       it "parks when the old pane is gone and the default pane is the caller's" do
@@ -2526,18 +2573,18 @@ RSpec.describe Workspace::Commands::Workflow do
 
         command.resume(run: "wr_1", caller_pane: "%5")
 
-        expect(engine).to have_received(:park).with("wr_1", actor: "person", from: nil, note: nil, pane: "%5", turn_over: nil, extra_attempts: nil, extra_tokens: nil, extra_seconds: nil, extra_rounds: nil)
+        expect(engine).to have_received(:park).with("wr_1", actor: "person", via: nil, from: nil, note: nil, pane: "%5", turn_over: nil, extra_attempts: nil, extra_tokens: nil, extra_seconds: nil, extra_rounds: nil)
       end
 
       it "resumes at once on a step being reviewed, which types only into the review pane, and parks --from there" do
         stored["steps"]["plan"]["state"] = "reviewing"
 
         command.resume(run: "wr_1", caller_pane: "%5")
-        expect(engine).to have_received(:resume).with("wr_1", actor: "person", from: nil, note: nil, pane: nil, turn_over: nil, extra_attempts: nil, extra_tokens: nil, extra_seconds: nil, extra_rounds: nil, accept_guard: false, guard_retry: false, caller_pane: "%5")
+        expect(engine).to have_received(:resume).with("wr_1", actor: "person", via: nil, from: nil, note: nil, pane: nil, turn_over: nil, extra_attempts: nil, extra_tokens: nil, extra_seconds: nil, extra_rounds: nil, accept_guard: false, guard_retry: false, caller_pane: "%5")
         expect(engine).not_to have_received(:park)
 
         command.resume(run: "wr_1", from: "plan", caller_pane: "%5")
-        expect(engine).to have_received(:park).with("wr_1", actor: "person", from: "plan", note: nil, pane: nil, turn_over: nil, extra_attempts: nil, extra_tokens: nil, extra_seconds: nil, extra_rounds: nil)
+        expect(engine).to have_received(:park).with("wr_1", actor: "person", via: nil, from: "plan", note: nil, pane: nil, turn_over: nil, extra_attempts: nil, extra_tokens: nil, extra_seconds: nil, extra_rounds: nil)
       end
 
       it "keeps today's path when the pane cannot be parked on" do
@@ -2638,8 +2685,8 @@ RSpec.describe Workspace::Commands::Workflow do
     end
 
     it "cancels and rejects, handing the engine the step and attempt the caller saw" do
-      allow(engine).to receive(:cancel).with("wr_1", actor: "person").and_return("id" => "wr_1", "workspace" => "app")
-      allow(engine).to receive(:reject).with("wr_1", actor: "person", note: "Too big.", to: "plan", step: "plan", attempt: 2, guard: kind_of(Proc), extra_attempts: 3, extra_tokens: nil, extra_seconds: nil)
+      allow(engine).to receive(:cancel).with("wr_1", actor: "person", via: nil, reason: nil).and_return("id" => "wr_1", "workspace" => "app")
+      allow(engine).to receive(:reject).with("wr_1", actor: "person", via: nil, note: "Too big.", to: "plan", step: "plan", attempt: 2, guard: kind_of(Proc), extra_attempts: 3, extra_tokens: nil, extra_seconds: nil)
         .and_return("id" => "wr_1", "workspace" => "app")
 
       expect(command.cancel(run: "wr_1")).to include("outcome" => "cancelled")
@@ -2647,9 +2694,9 @@ RSpec.describe Workspace::Commands::Workflow do
     end
 
     it "pauses as the person, handing the engine the reason and --interrupt, and answers whether the keys were pressed" do
-      allow(engine).to receive(:pause).with("wr_1", actor: "person", text: "look first", interrupt: true)
+      allow(engine).to receive(:pause).with("wr_1", actor: "person", via: nil, text: "look first", interrupt: true)
         .and_return("id" => "wr_1", "workspace" => "app", "interrupted" => true)
-      allow(engine).to receive(:pause).with("wr_1", actor: "person", text: nil, interrupt: false)
+      allow(engine).to receive(:pause).with("wr_1", actor: "person", via: nil, text: nil, interrupt: false)
         .and_return("id" => "wr_1", "workspace" => "app", "interrupted" => false)
 
       expect(command.pause(run: "wr_1", interrupt: true, reason: "look first")).to include("outcome" => "paused", "interrupted" => true)
@@ -2658,7 +2705,7 @@ RSpec.describe Workspace::Commands::Workflow do
 
     it "unpauses as the person and answers what the unpause did" do
       unpaused = {"action" => "dispatch", "held" => "attempt", "continued" => true}
-      allow(engine).to receive(:unpause).with("wr_1", actor: "person").and_return("id" => "wr_1", "workspace" => "app", "unpaused" => unpaused)
+      allow(engine).to receive(:unpause).with("wr_1", actor: "person", via: nil).and_return("id" => "wr_1", "workspace" => "app", "unpaused" => unpaused)
 
       expect(command.unpause(run: "wr_1")).to include("outcome" => "unpaused", "unpaused" => unpaused)
     end
@@ -2716,7 +2763,7 @@ RSpec.describe Workspace::Commands::Workflow do
 
       expect(command.approve(run: "wr_1", note: "Go.")).to include("outcome" => "approved")
       expect(command.approve(run: "wr_1", note: "Go.", step: "plan", attempt: 1, note_sha256: "a" * 64, caller_pane: "%3")).to include("outcome" => "approved")
-      expect(engine).to have_received(:approve).with("wr_1", actor: "person", note: "Go.", step: "plan", attempt: 1, note_sha256: "a" * 64, guard: kind_of(Proc))
+      expect(engine).to have_received(:approve).with("wr_1", actor: "person", via: nil, note: "Go.", step: "plan", attempt: 1, note_sha256: "a" * 64, guard: kind_of(Proc))
     end
 
     it "refuses to approve or reject from a pane a run is bound to, so an agent doesn't pass its own gate" do
@@ -2816,7 +2863,7 @@ RSpec.describe Workspace::Commands::Workflow do
         command.resume(run: "wr_1", note: "Mine.", accept_guard: true, guard_retry: true, caller_pane: "%3")
 
         expect(engine).to have_received(:refuse_resume).with(stored, from: nil, note: "Mine.", accept_guard: true, guard_retry: true)
-        expect(engine).to have_received(:resume).with("wr_1", actor: "person", from: nil, note: "Mine.", pane: nil, turn_over: nil, extra_attempts: nil, extra_tokens: nil, extra_seconds: nil, extra_rounds: nil,
+        expect(engine).to have_received(:resume).with("wr_1", actor: "person", via: nil, from: nil, note: "Mine.", pane: nil, turn_over: nil, extra_attempts: nil, extra_tokens: nil, extra_seconds: nil, extra_rounds: nil,
           accept_guard: true, guard_retry: true, caller_pane: "%3")
       end
 
@@ -5716,8 +5763,8 @@ RSpec.describe Workspace::Commands::Workflow do
     it "prints a grid with --table" do
       trace_command.trace(run: "wr_t", table: true)
       lines = output.string.lines.map(&:split)
-      expect(lines[0]).to eq(%w[N TS KIND STEP#ATTEMPT FROM TO ACTOR CAUSE REASON DURATION TOKENS])
-      expect(lines[2]).to eq(%w[2 2026-11-01T09:10:00Z transition plan#1 running passed engine - - - 20k])
+      expect(lines[0]).to eq(%w[N TS KIND STEP#ATTEMPT FROM TO ACTOR VIA CAUSE REASON DURATION TOKENS])
+      expect(lines[2]).to eq(%w[2 2026-11-01T09:10:00Z transition plan#1 running passed engine - - - - 20k])
     end
 
     it "prints the document with --json" do
@@ -5859,6 +5906,21 @@ RSpec.describe Workspace::Commands::Workflow do
     it "says the read count reflects the window when --last is given" do
       insights_command.insights(workflow: "flow", runs: 20, last: 3600, last_text: "1h")
       expect(output.string.lines.first).to start_with("Insights for flow: 4 runs read (in the last 1h), of 9 matching runs stored.")
+    end
+
+    it "prints resumes by actor, one line each, reboot recovery spelled out" do
+      rows = [{"actor" => "person", "count" => 2, "run_ids" => %w[wr_2 wr_1]}, {"actor" => "agent", "count" => 1, "run_ids" => %w[wr_2]},
+        {"actor" => "reboot_recovery", "count" => 3, "run_ids" => %w[wr_1]}, {"actor" => "da\e[2Jemon", "count" => 1, "run_ids" => %w[wr_3]}]
+      allow(reader).to receive(:read).and_return(result.merge("resumes_by_actor" => rows))
+      insights_command.insights(workflow: "flow", runs: 20)
+      text = output.string
+      expect(text).to include("Resumes by actor:\n  person: 2 resumes in 2 runs: wr_2, wr_1\n  agent: 1 resume in 1 run: wr_2\n  reboot recovery: 3 resumes in 1 run: wr_1\n")
+      expect(text).not_to include("\e")
+    end
+
+    it "prints no resumes section when nothing was resumed" do
+      insights_command.insights(workflow: "flow", runs: 20)
+      expect(output.string).not_to include("Resumes by actor")
     end
 
     it "names the effects section by what it shows" do

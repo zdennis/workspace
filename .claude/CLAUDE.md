@@ -343,6 +343,7 @@ New per-file detail goes there, never here.
 - `lib/workspace/task_store.rb` — One-file-per-task store; `start` creates, `finish`/`kill` archive.
 - `lib/workspace/lock_namespace.rb` — Resolves the shared lock namespace from a working directory.
 - `lib/workspace/lock_holder.rb` — Identifies the calling agent's pid and start time and checks holder liveness.
+- `lib/workspace/caller_identity.rb` — Says who runs a CLI command: an agent ancestor with its kind, pane and session, else a person.
 - `lib/workspace/lock_store.rb` — Flock-guarded JSON lock store, including run locks.
 - `lib/workspace/held_locks.rb` — The live locks the caller holds, for `promote`'s warning.
 - `lib/workspace/bound_run.rb` — The run the calling pane is bound to.

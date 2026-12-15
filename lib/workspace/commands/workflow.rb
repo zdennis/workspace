@@ -65,10 +65,11 @@ module Workspace
       # @param input [IO] read for `validate -` and `add ID -`
       # @param error_output [IO] gets the problems `show --source` finds in a file's text
       # @param env [Hash] the environment; a non-empty `NO_COLOR` turns graph color off
-      def initialize(lint:, catalog:, engine:, status:, store:, panes:, files:, run_files:, process_tree:, lock_holder:, workspace_facts: nil, attempts: nil, trace: nil, downtime: nil, audit: nil, sweep: nil, recover: nil, sweep_actions: nil, schedule: nil, needs_me: nil, branch_inputs: nil, stats: nil, compare: nil, insights: nil, step_check: nil, simulator: nil, expect_fail: nil, check_ids: nil, source_installer: nil, workflow_config: nil, infra_retry: nil, archive_keeper: nil, graph_renderers: DEFAULT_GRAPH_RENDERERS, pid: Process.pid,
+      def initialize(lint:, catalog:, engine:, status:, store:, panes:, files:, run_files:, process_tree:, lock_holder:, workspace_facts: nil, caller_identity: CallerIdentity::Person.new, attempts: nil, trace: nil, downtime: nil, audit: nil, sweep: nil, recover: nil, sweep_actions: nil, schedule: nil, needs_me: nil, branch_inputs: nil, stats: nil, compare: nil, insights: nil, step_check: nil, simulator: nil, expect_fail: nil, check_ids: nil, source_installer: nil, workflow_config: nil, infra_retry: nil, archive_keeper: nil, graph_renderers: DEFAULT_GRAPH_RENDERERS, pid: Process.pid,
         clock: -> { Time.now }, columns: -> { ENV.fetch("COLUMNS", "100").to_i }, sleeper: ->(seconds) { sleep(seconds) }, watch_loop: nil, output: $stdout, input: $stdin, error_output: $stderr, env: ENV)
         @process_tree = process_tree
         @lock_holder = lock_holder
+        @caller_identity = caller_identity
         @pid = pid
         @catalog = catalog
         @files = files
@@ -629,10 +630,10 @@ module Workspace
         end
         pane_id = pane ? @panes.locate(workspace, pane) : @panes.default_pane(workspace)
         if caller_in_pane?(workspace, caller_pane, pane_id) && @panes.parkable?(workspace, pane_id)
-          created = @engine.start(definition: definition, workspace: workspace, worktree: worktree, inputs: filled, pane: pane_id, actor: "person", note: note, dispatch: false)
+          created = @engine.start(definition: definition, workspace: workspace, worktree: worktree, inputs: filled, pane: pane_id, **acting, note: note, dispatch: false)
           return park_resume(WorkflowRun.from_h(created), from: nil, note: nil, pane: nil, target: pane_id, turn_over: nil).merge("inputs_from" => from)
         end
-        row(@engine.start(definition: definition, workspace: workspace, worktree: worktree, inputs: filled, pane: pane_id, actor: "person", note: note), "started").merge("inputs_from" => from)
+        row(@engine.start(definition: definition, workspace: workspace, worktree: worktree, inputs: filled, pane: pane_id, **acting, note: note), "started").merge("inputs_from" => from)
       end
 
       # Prints where runs stand: one run, or the runs of a scope.
@@ -1034,7 +1035,7 @@ module Workspace
             @panes.parkable?(stored.workspace, target)
           return park_resume(stored, from: from, note: note, pane: pane_id, target: target, turn_over: turn_over, extra_attempts: extra_attempts, extra_tokens: extra_tokens, extra_seconds: extra_seconds, extra_rounds: extra_rounds)
         end
-        resumed = @engine.resume(run, actor: "person", from: from, note: note, pane: pane_id, turn_over: turn_over, extra_attempts: extra_attempts, extra_tokens: extra_tokens, extra_seconds: extra_seconds, extra_rounds: extra_rounds,
+        resumed = @engine.resume(run, **acting, from: from, note: note, pane: pane_id, turn_over: turn_over, extra_attempts: extra_attempts, extra_tokens: extra_tokens, extra_seconds: extra_seconds, extra_rounds: extra_rounds,
           accept_guard: accept_guard, guard_retry: guard_retry, caller_pane: caller_pane, **(restart_step ? {restart_step: true, bound: bound_fact} : {}))
         result = row(resumed, resumed["unchanged"] ? "unchanged" : "resumed", message: resumed["unchanged"] && "Nothing was done: #{resumed["unchanged"]}.", waits: true)
         return result unless hint
@@ -1043,10 +1044,15 @@ module Workspace
       end
 
       # @param run [String] a run id
+      # @param reason [String, nil] why the run is cancelled; an agent caller must give one
       # @return [Hash{String=>Object}] the action row
+      # @raise [Workspace::UsageError] an agent caller gave no reason
       # @raise [Workspace::Error] code `unknown_run` or `run_not_active`
-      def cancel(run:)
-        row(@engine.cancel(run, actor: "person"), "cancelled")
+      def cancel(run:, reason: nil)
+        if reason.nil? && acting[:actor] == "agent"
+          raise Workspace::UsageError, "workflow cancel from an agent needs --reason TEXT: say why the run is cancelled, e.g. workspace workflow cancel #{run} --reason \"the plan changed\""
+        end
+        row(@engine.cancel(run, **acting, reason: reason), "cancelled")
       end
 
       # Stops a run from starting anything new until {#unpause}.
@@ -1061,7 +1067,7 @@ module Workspace
       #   `--interrupt` from a pane bound to a run or a process under the run's own pane
       def pause(run:, interrupt: false, reason: nil, caller_pane: nil)
         refuse_pause_caller!(run, caller_pane, "workflow pause --interrupt", "An agent is interrupted by a person") if interrupt
-        paused = @engine.pause(run, actor: "person", text: reason, interrupt: interrupt)
+        paused = @engine.pause(run, **acting, text: reason, interrupt: interrupt)
         warning = paused["interrupt_warning"]
         extra = {"interrupted" => paused["interrupted"] == true}
         extra["warning"] = warning if warning
@@ -1077,7 +1083,7 @@ module Workspace
       #   to a run or a process under the run's own pane, so an agent doesn't lift a person's hold
       def unpause(run:, caller_pane: nil)
         refuse_pause_caller!(run, caller_pane, "workflow unpause", "A pause is lifted by a person")
-        unpaused = @engine.unpause(run, actor: "person")
+        unpaused = @engine.unpause(run, **acting)
         row(unpaused, "unpaused", message: unpause_message(unpaused["unpaused"])).merge("unpaused" => unpaused["unpaused"])
       end
 
@@ -1107,7 +1113,7 @@ module Workspace
       # @raise [Workspace::Error] code `bound_pane`, or see {Workspace::WorkflowEngine#approve}
       def approve(run:, note: nil, step: nil, attempt: nil, note_sha256: nil, caller_pane: nil)
         guard = ->(stored) { refuse_caller!(WorkflowRun.from_h(stored), caller_pane, "workflow approve") }
-        row(@engine.approve(run, actor: "person", note: note, step: step, attempt: attempt, note_sha256: note_sha256, guard: guard), "approved")
+        row(@engine.approve(run, **acting, note: note, step: step, attempt: attempt, note_sha256: note_sha256, guard: guard), "approved")
       end
 
       # Turns a gate down, refused where {#approve} is.
@@ -1125,7 +1131,7 @@ module Workspace
       # @raise [Workspace::Error] code `bound_pane`, or see {Workspace::WorkflowEngine#reject}
       def reject(run:, note:, to: nil, step: nil, attempt: nil, extra_attempts: nil, extra_tokens: nil, extra_seconds: nil, caller_pane: nil)
         guard = ->(stored) { refuse_caller!(WorkflowRun.from_h(stored), caller_pane, "workflow reject") }
-        row(@engine.reject(run, actor: "person", note: note, to: to, step: step, attempt: attempt, guard: guard, extra_attempts: extra_attempts, extra_tokens: extra_tokens, extra_seconds: extra_seconds), "rejected")
+        row(@engine.reject(run, **acting, note: note, to: to, step: step, attempt: attempt, guard: guard, extra_attempts: extra_attempts, extra_tokens: extra_tokens, extra_seconds: extra_seconds), "rejected")
       end
 
       # What the agent daemon runs when a turn ends in a bound pane, and on
@@ -1338,6 +1344,12 @@ module Workspace
       end
 
       private
+
+      # The act keywords of a command: who runs it and, for an agent, the agent's kind, pane and session.
+      def acting
+        caller = @caller_identity.current
+        {actor: caller.actor, via: caller.via}
+      end
 
       # 0 for a pass, 126 for an undecided result (a person looks at it), else 1.
       def step_exit_code(result)
@@ -1786,6 +1798,10 @@ module Workspace
         section("Single observations", result["observations"]) { |row| rejection_line(row) }
         section("Failures", result["failures"]) { |row| coded_line(row) }
         section("Holds", result["holds"]) { |row| coded_line(row) }
+        section("Resumes by actor", result["resumes_by_actor"] || []) do |row|
+          who = (row["actor"] == "reboot_recovery") ? "reboot recovery" : TerminalText.escape(row["actor"])
+          "#{who}: #{row["count"]} #{(row["count"] == 1) ? "resume" : "resumes"} in #{ids(row["run_ids"])}"
+        end
         section("Effects of definition and pack changes", result["effects"].flat_map { |by, each| each["groups"].map { |group| [by, group] } }) do |(by, group)|
           key = TerminalText.escape(by.start_with?("pack:") ? "#{by}=#{group["key"]}" : "#{by} #{group["key"].to_s[0, 8]}")
           percent = group["pass_first_percent"] ? "#{group["pass_first_percent"]}% first try" : "no settled runs"
@@ -2354,7 +2370,7 @@ module Workspace
       # the resume is stored and the daemon carries it out once this turn ends.
       def park_resume(stored, from:, note:, pane:, target:, turn_over:, extra_attempts: nil, extra_tokens: nil, extra_seconds: nil, extra_rounds: nil)
         existing = WorkflowEngine.parked(stored.to_h, @clock.call) == :waiting
-        parked = @engine.park(stored.id, actor: "person", from: from, note: note, pane: pane, turn_over: turn_over, extra_attempts: extra_attempts, extra_tokens: extra_tokens, extra_seconds: extra_seconds, extra_rounds: extra_rounds)
+        parked = @engine.park(stored.id, **acting, from: from, note: note, pane: pane, turn_over: turn_over, extra_attempts: extra_attempts, extra_tokens: extra_tokens, extra_seconds: extra_seconds, extra_rounds: extra_rounds)
         if parked["unchanged"]
           message = "Nothing was done: #{existing ? parked["unchanged"].sub(/ for pane \S+/, "") : parked["unchanged"]}."
           if existing
@@ -2640,6 +2656,7 @@ module Workspace
         reason = current["reason"]
         @output.puts "  #{reason["code"]}: #{reason_text(reason)}" if reason && !(reason["code"] == "retry_backoff" && wait_kind == "backoff")
         current["flags"].each { |flag| @output.puts "  flag: #{flag}" }
+        @output.puts "  cancel reason: #{TerminalText.escape(run["cancel_reason"])}" if run["state"] == "cancelled" && run["cancel_reason"]
         # A hold for the agent's input already says what it reported; any other reason gets the report on its own line.
         reported = WorkflowReportedStatus.words(current["status_report"])
         @output.puts "  reported: #{TerminalText.escape(reported)}" if reported && !(reason && reason["code"] == "waiting_agent_input")

@@ -44,8 +44,8 @@ RSpec.describe Workspace::WorkQueueTaskAdds do
       label: "tasks.json", origin: {"type" => "file", "path" => "/w/tasks.json"}, find_workflow: ->(_id) { definition })
   end
 
-  def adds(needs, headless: false, on_fail: "stop", added_by: nil, target: nil)
-    described_class.new(store: store, list: list(needs), headless: headless, on_fail: on_fail, added_by: added_by, target: target)
+  def adds(needs, headless: false, on_fail: "stop", added_by: nil, target: nil, added_via: nil)
+    described_class.new(store: store, list: list(needs), headless: headless, on_fail: on_fail, added_by: added_by, target: target, added_via: added_via)
   end
 
   def add(needs, retry_failed: false)
@@ -119,6 +119,11 @@ RSpec.describe Workspace::WorkQueueTaskAdds do
       expect(store.snapshot["items"].first).to include("kind" => "workflow", "spec" => {"workflow" => "rpiv", "prompt" => "Work on T1"},
         "headless" => true, "on_fail" => "continue", "added_by" => "%3", "target" => "any", "dedupe_key" => "task-list:csv/T1",
         "source" => {"type" => "file", "path" => "/w/tasks.json", "list" => "csv", "task" => "T1", "title" => "Do T1"})
+    end
+
+    it "stores the caller's via on each item, and no key without one" do
+      adds({"T1" => []}, added_by: "agent", added_via: {"kind" => "claude"}).call(retry_failed: false)
+      expect(store.snapshot["items"].first).to include("added_by" => "agent", "added_via" => {"kind" => "claude"})
     end
 
     it "asks for a worktree of its own, from the base given, for every task, and for none without" do

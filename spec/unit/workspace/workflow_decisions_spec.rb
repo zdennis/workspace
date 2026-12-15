@@ -1456,6 +1456,14 @@ RSpec.describe Workspace::WorkflowDecisions do
   end
 
   describe "#cancel" do
+    it "hands the via it was given to the change, and none when it was not given" do
+      stored
+
+      decisions.cancel("wr_1", actor: "agent", via: "claude")
+
+      expect(change.calls.map(&:last)).to eq([{nonblocking: false, actor: "agent", cause: "cancel", via: "claude"}])
+    end
+
     it "hands the actor it was given to the change, and kills as that actor too" do
       stored
 
@@ -1476,6 +1484,15 @@ RSpec.describe Workspace::WorkflowDecisions do
       expect(run.cancelled_by).to eq("cancel")
       expect(run.steps["plan"].last_attempt.outcome).to eq("cancelled")
       expect(change.events).to eq([["wr_1", "run_cancelled", {"cause" => "cancel"}]])
+    end
+
+    it "keeps a given reason on the run and its run_cancelled event" do
+      stored
+
+      run = decisions.cancel("wr_1", actor: "agent", reason: "plan changed")
+
+      expect(run.cancel_reason).to eq("plan changed")
+      expect(change.events).to eq([["wr_1", "run_cancelled", {"cause" => "cancel", "reason" => "plan changed"}]])
     end
 
     it "ends the run that the attempt record closed, not the one it was given" do

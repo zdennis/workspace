@@ -611,8 +611,24 @@ RSpec.describe Workspace::Commands::Ask do
 
       command.answer(id, "use postgres", working_dir: "/app")
 
-      expect(event_log.events.last).to eq({"type" => "ask_answered", "project" => "myapp", "data" => {"id" => id, "workspace" => "myapp", "pane_id" => "%7"}})
+      expect(event_log.events.last).to eq({"type" => "ask_answered", "project" => "myapp", "data" => {"id" => id, "workspace" => "myapp", "pane_id" => "%7", "answered_by" => {"actor" => "person", "via" => nil}}})
       expect(event_log.events.to_s).not_to include("use postgres")
+    end
+
+    it "records an agent caller as answered_by on the ask and the event" do
+      agent = described_class.new(config: config, project_detector: project_detector, alert_config: alert_config,
+        notifier_factory: notifier_factory, event_log: event_log, env: {"TMUX_PANE" => "%7"},
+        caller_identity: FixedCaller.agent(kind: "claude", pane: "%3", session: "s1"), output: output, error_output: error_output)
+      command.call(question: "q1", default: "d1", working_dir: "/app", json: true)
+      id = asked_id
+      output.truncate(0)
+      output.rewind
+
+      agent.answer(id, "use postgres", working_dir: "/app", json: true)
+
+      by = {"actor" => "agent", "via" => {"kind" => "claude", "pane" => "%3", "session" => "s1"}}
+      expect(JSON.parse(output.string)["question"]["answered_by"]).to eq(by)
+      expect(event_log.events.last["data"]["answered_by"]).to eq(by)
     end
 
     it "records ask_answered before typing the answer, so a failed delivery still shows as answered" do

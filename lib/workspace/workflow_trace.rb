@@ -60,7 +60,7 @@ module Workspace
     WAIT_LINE_SECONDS = 60
 
     # The header of the `--table` grid.
-    TABLE_HEADER = %w[N TS KIND STEP#ATTEMPT FROM TO ACTOR CAUSE REASON DURATION TOKENS].freeze
+    TABLE_HEADER = %w[N TS KIND STEP#ATTEMPT FROM TO ACTOR VIA CAUSE REASON DURATION TOKENS].freeze
 
     # Span kinds that print as a `waited` line.
     WAIT_KINDS = %w[gate wait stall downtime].freeze
@@ -71,7 +71,7 @@ module Workspace
     # @return [Array<Array<String>>] cells matching {TABLE_HEADER}
     def self.table_rows(doc)
       doc[:transitions].map do |row|
-        [row[:n], row[:ts], row[:kind], step_label(row, "-"), row[:from], row[:to], row[:actor], row[:cause], row[:reason],
+        [row[:n], row[:ts], row[:kind], step_label(row, "-"), row[:from], row[:to], row[:actor], via_text(row[:via]), row[:cause], row[:reason],
           row[:duration_ms] && duration_text(row[:duration_ms] / 1000.0), token_text(row[:tokens])].map { |cell| cell.nil? ? "-" : cell.to_s }
       end
     end
@@ -119,6 +119,8 @@ module Workspace
       states = ((row[:from] || row[:to]) && row[:kind] == "transition") ? "#{row[:from] || "-"} -> #{row[:to] || "-"}" : row[:type]
       parts = ["#{clock_text(row[:ts])}  #{label} #{states}"]
       parts << "actor=#{row[:actor]}" if row[:actor]
+      parts << "via=#{via_text(row[:via])}" if via_text(row[:via])
+      parts << "reboot_recovery" if row[:reboot_recovery]
       parts << "cause=#{row[:cause]}" if row[:cause]
       parts << "reason=#{row[:reason]}" if row[:reason]
       parts << duration_text(row[:duration_ms] / 1000.0) if row[:duration_ms]
@@ -127,6 +129,12 @@ module Workspace
       reported = WorkflowReportedStatus.words(row[:status_report])
       parts << "reported=#{reported}" if reported
       parts.join("  ")
+    end
+
+    # A row's `via` as `kind:pane`, or nil when the act came from a person or the event has none.
+    def self.via_text(via)
+      return nil unless via.is_a?(Hash) && via["kind"].is_a?(String)
+      [via["kind"], via["pane"]].compact.join(":")
     end
 
     def self.totals_lines(totals)
@@ -387,6 +395,7 @@ module Workspace
       last_state = {}
       last_ts = {}
       current_attempt = {}
+      previous_type = nil
       sorted.each do |event, n|
         step = string(event["step"])
         scope = step
@@ -399,11 +408,13 @@ module Workspace
         rows << {
           n: n, ts: ts, kind: STATE_OF.key?(event["type"]) ? "transition" : "marker", type: event["type"],
           from: from, to: to, step: step, attempt: attempt, round: integer(event["round"]),
-          cause: string(event["cause"]), reason: (event["type"] == "step_skipped") ? string(event["reason"]) : nil, actor: string(event["actor"]), duration_ms: duration(ts, last_ts[scope]),
+          cause: string(event["cause"]), reason: (event["type"] == "step_skipped") ? string(event["reason"]) : nil, actor: string(event["actor"]), via: via(event["via"]),
+          reboot_recovery: event["reboot_recovery"] == true || (event["type"] == "run_resumed" && previous_type == "reboot_recovered"), duration_ms: duration(ts, last_ts[scope]),
           tokens: nil, exit_code: integer(event["exit_code"]), code: string(event["code"]),
           evidence: event["evidence"], derived: derived
         }
         last_ts[scope] = ts
+        previous_type = event["type"]
       end
       place_tokens(run, rows)
     end
@@ -488,6 +499,10 @@ module Workspace
 
     def string(value)
       (value.is_a?(String) && !value.empty?) ? value : nil
+    end
+
+    def via(value)
+      value.is_a?(Hash) ? value : nil
     end
 
     def integer(value)

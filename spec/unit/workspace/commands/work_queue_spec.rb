@@ -58,9 +58,10 @@ RSpec.describe Workspace::Commands::WorkQueue do
     described_class.new(store_factory: ->(name) { stores[name] }, history_factory: ->(name) { histories[name] },
       advance: advance, decisions: decisions, run_store: run_store, checkout: checkout, go: go, status_scope: status_scope,
       agent_ensurer: agent_ensurer, agent_running: agent_running, clock: clock, working_dir: "/repo/api-w", output: output, error_output: error_output, input: input,
-      project_store_factory: ->(name) { project_stores[name] }, member_rule: member_rule, task_lists: task_lists)
+      project_store_factory: ->(name) { project_stores[name] }, member_rule: member_rule, task_lists: task_lists, caller_identity: caller_identity)
   end
   let(:task_lists) { nil }
+  let(:caller_identity) { FixedCaller.person }
 
   before do
     allow(run_store).to receive(:run) { |id| Workspace::WorkflowRun.from_h("id" => id, "state" => run_state, "workspace" => "api-w", "current" => "s1", "steps" => {"s1" => {"state" => "running"}}) }
@@ -1662,11 +1663,39 @@ RSpec.describe Workspace::Commands::WorkQueue do
     end
   end
 
+  describe "as an agent" do
+    let(:caller_identity) { FixedCaller.agent(pane: "%7") }
+    let(:via) { {"kind" => "claude", "pane" => "%7", "session" => nil} }
+
+    it "stores the agent and its via on an added item" do
+      command.add(kind: "workflow", spec: {})
+      expect(store.snapshot["items"].first).to include("added_by" => "agent", "added_via" => via)
+    end
+
+    it "stores who held, released and edited an item" do
+      command.add(kind: "go", spec: {"task" => "one two"})
+      id = store.snapshot["items"].first["id"]
+      command.hold(id: id)
+      expect(store.snapshot["items"].first["held_by"]).to include("actor" => "agent", "via" => via)
+      command.release(id: id)
+      expect(store.snapshot["items"].first["released_by"]).to include("actor" => "agent", "via" => via)
+      command.edit(id: id, on_fail: "continue")
+      expect(store.snapshot["items"].first["edited_by"]).to include("actor" => "agent", "via" => via)
+    end
+
+    it "passes the agent to the run cancel and records it on the history entry" do
+      id = make_current("active")
+      command.cancel
+      expect(decisions).to have_received(:cancel).with("r1", actor: "agent", via: via)
+      expect(history.entries.first).to include("id" => id, "actor" => "agent", "via" => via)
+    end
+  end
+
   describe "#cancel" do
     it "cancels the current item without an id, then pauses" do
       id = make_current("active")
       rows = command.cancel
-      expect(decisions).to have_received(:cancel).with("r1", actor: "person")
+      expect(decisions).to have_received(:cancel).with("r1", actor: "person", via: nil)
       expect(rows).to eq([{"outcome" => "cancelled", "id" => id, "position" => nil, "kind" => "workflow", "run_id" => "r1"}])
       expect(store.snapshot["paused"]).to include("reason" => "cancelled")
       expect(history.entries.first).to include("id" => id, "outcome" => "cancelled")
@@ -1675,7 +1704,7 @@ RSpec.describe Workspace::Commands::WorkQueue do
     it "cancels a given held item" do
       id = make_current("held", reason: "gate")
       command.cancel(id: id[0, 4])
-      expect(decisions).to have_received(:cancel).with("r1", actor: "person")
+      expect(decisions).to have_received(:cancel).with("r1", actor: "person", via: nil)
     end
 
     it "needs a branch only for the pass of and_continue" do
@@ -2964,7 +2993,7 @@ RSpec.describe Workspace::Commands::WorkQueue do
         rows = command.cancel(project: "api")
 
         expect(checkout).not_to have_received(:resolve)
-        expect(decisions).to have_received(:cancel).with("r1", actor: "person")
+        expect(decisions).to have_received(:cancel).with("r1", actor: "person", via: nil)
         expect(rows).to eq([{"outcome" => "cancelled", "id" => id, "position" => nil, "kind" => "workflow", "run_id" => "r1", "project" => "api"}])
         expect(output.string).to eq("Cancelled #{id} in project 'api'; the queue is paused.\n")
         expect(project_store.snapshot["paused"]).to include("reason" => "cancelled")

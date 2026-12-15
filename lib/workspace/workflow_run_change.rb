@@ -13,6 +13,10 @@ module Workspace
     # a review round's delivery and a round's rerun.
     ACTORS = %w[engine agent person sweep daemon].freeze
 
+    # The default of `via:`: the caller said nothing, so the change stamps no `via` on its lines. Passing nil is a
+    # statement (no channel) and stamps `via: null`.
+    UNSET = Object.new.freeze
+
     # What one change hands out of its block: the step line to type after the lock, the check to run, the review round to
     # run, the ended round whose revision is computed again, the review window to close and the history lines queued.
     # A new one is made for every {WorkflowRunChange#call}, so no follow-up outlives the change that made it.
@@ -23,11 +27,16 @@ module Workspace
       # @return [String] why the change was made, a short snake_case code; the default `cause` of the lines it queues
       attr_reader :cause
 
+      # @return [Object] how the change was asked for (the channel the caller came through), or {UNSET} when not said
+      attr_reader :via
+
       # @param actor [String] one of {ACTORS}
       # @param cause [String] why the change is made
-      def initialize(actor, cause)
+      # @param via [Object] how the change was asked for; {UNSET} when not said
+      def initialize(actor, cause, via = UNSET)
         @actor = actor
         @cause = cause
+        @via = via
       end
 
       # @return [Hash{String=>Object}, nil] the last step line registered with {#deliver}
@@ -139,6 +148,8 @@ module Workspace
     # @param actor [String] who makes the change, one of {ACTORS}; written on every history line the change queues
     # @param cause [String] why the change is made, a short snake_case code (`approve`, `turn_ended`, `tick`, ...);
     #   written on every history line the change queues that has no `cause` of its own
+    # @param via [Object] how the change was asked for (the channel the caller came through); written as `via` on every
+    #   history line the change queues that has no `via` of its own, nil included; nothing is written when not passed
     # @param nonblocking [Boolean] return nil at once when another process is changing the run
     # @yieldparam run [WorkflowRun] the stored run, with its reason history kept
     # @yieldparam ctx [Context] this change's follow-ups
@@ -147,10 +158,10 @@ module Workspace
     #   registered; nil when +nonblocking+ and the run is busy
     # @raise [ArgumentError] when +actor+ is not one of {ACTORS}, or +cause+ is not a non-empty String
     # @raise [Workspace::Error] code `unknown_run`, `run_not_active`, and what the block raises
-    def call(run_id, actor:, cause:, nonblocking: false)
+    def call(run_id, actor:, cause:, via: UNSET, nonblocking: false)
       raise ArgumentError, "unknown actor #{actor.inspect}, expected one of #{ACTORS.join(", ")}" unless ACTORS.include?(actor)
       raise ArgumentError, "a run change needs a cause, got #{cause.inspect}" unless cause.is_a?(String) && !cause.empty?
-      ctx = Context.new(actor, cause)
+      ctx = Context.new(actor, cause, via)
       before = nil
       alert_before = nil
       from_state = nil
@@ -208,6 +219,7 @@ module Workspace
 
     def flush(run_id, ctx, from_state, to_state)
       stamps = {"from_state" => from_state, "to_state" => to_state, "actor" => ctx.actor, "cause" => ctx.cause}
+      stamps["via"] = ctx.via unless ctx.via.equal?(UNSET)
       ctx.events.each do |type, data|
         @store.record_event(run_id, type, data.merge(stamps) { |_, own, _| own })
       rescue

@@ -1078,7 +1078,7 @@ RSpec.describe Workspace::CLI::Workflow do
 
       expect(workflow_command.calls).to eq([
         [:resume, {run: "wr_1", from: "implement", note: "Fixed the fixture.", pane: "%8", extra_attempts: nil, extra_tokens: nil, extra_seconds: nil, extra_rounds: nil, caller_pane: nil, accept_guard: false, guard_retry: false, restart_step: false}],
-        [:cancel, {run: "wr_1"}],
+        [:cancel, {run: "wr_1", reason: nil}],
         [:reject, {run: "wr_1", note: "Too big.", to: "research", step: nil, attempt: nil, extra_attempts: nil, extra_tokens: nil, extra_seconds: nil, caller_pane: nil}]
       ])
     end
@@ -1133,6 +1133,12 @@ RSpec.describe Workspace::CLI::Workflow do
       ])
     end
 
+    it "hands cancel its --reason" do
+      cli.run(["workflow", "cancel", "wr_1", "--reason", "plan changed"])
+
+      expect(workflow_command.calls).to eq([[:cancel, {run: "wr_1", reason: "plan changed"}]])
+    end
+
     it "answers pause and unpause with one action document, outcome paused and unpaused" do
       workflow_command.row = {"workspace" => "app", "outcome" => "paused", "reason" => "paused", "message" => nil, "interrupted" => true, "run" => {"id" => "wr_1"}}
       cli.run(%w[workflow pause wr_1 --json])
@@ -1143,9 +1149,11 @@ RSpec.describe Workspace::CLI::Workflow do
     {
       %w[cancel wr_1 --interrupt] => "--interrupt is for `workflow pause RUN`.",
       %w[unpause wr_1 --interrupt] => "--interrupt is for `workflow pause RUN`.",
-      %w[resume wr_1 --reason why] => "--reason is for `workflow pause RUN`.",
-      %w[unpause wr_1 --reason why] => "--reason is for `workflow pause RUN`.",
+      %w[resume wr_1 --reason why] => "--reason is for `workflow pause RUN` and `workflow cancel RUN`.",
+      %w[unpause wr_1 --reason why] => "--reason is for `workflow pause RUN` and `workflow cancel RUN`.",
       ["pause", "wr_1", "--reason", "  "] => "--reason must not be empty.",
+      ["cancel", "wr_1", "--reason", "  "] => "--reason must not be empty.",
+      ["cancel", "wr_1", "--reason", "x" * 4001] => "--reason is at most 4000 characters, got 4001.",
       ["pause", "wr_1", "--reason", "x" * 4001] => "--reason is at most 4000 characters, got 4001.",
       %w[pause] => "workflow pause needs a RUN id.",
       %w[unpause] => "workflow unpause needs a RUN id."
