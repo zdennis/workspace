@@ -196,5 +196,20 @@ RSpec.describe Workspace::AgentRecoveryStore do
       store.put("%6", {phase: "attempting"})
       expect(store.any_holding?).to be(true)
     end
+
+    it "is true for a pane with a recent signal and false once it is 5 minutes old" do
+      store.put("%5", {phase: "watching", stopped: false, last_signal_at: stamp(299)})
+      expect(store.any_holding?).to be(true)
+      store.put("%5", {phase: "watching", stopped: false, last_signal_at: stamp(300)})
+      expect(store.any_holding?).to be(false)
+    end
+
+    it "is true when a later pane is stopped and false once it gave up" do
+      store.put("%5", {phase: "waiting", stopped: false})
+      store.put("%6", {phase: "watching", stopped: true})
+      expect(store.any_holding?).to be(true)
+      store.put("%6", {phase: "gave_up", stopped: true})
+      expect(store.any_holding?).to be(false)
+    end
   end
 end

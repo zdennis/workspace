@@ -1366,9 +1366,21 @@ RSpec.describe Workspace::AgentRecoveryDesk do
         desk.scan
 
         expect(entry).to include("phase" => "waiting", "stopped" => true)
+        expect(desk.any_holding?).to be(true)
         ride_out_the_defer_limit
         expect_gave_up("deferred")
+        expect(desk.any_holding?).to be(false)
         expect_no_attempt
+      end
+
+      it "stops holding the daemon busy once a typed attempt on it gives up" do
+        due_entry(phase: "attempting", attempts: 1)
+        closed!
+        expect(desk.any_holding?).to be(true)
+        desk.scan
+
+        expect_gave_up("unconfirmed")
+        expect(desk.any_holding?).to be(false)
       end
 
       it "reads a turn stop recorded before the pane closed" do
