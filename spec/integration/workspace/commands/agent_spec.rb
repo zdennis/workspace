@@ -1174,6 +1174,7 @@ RSpec.describe Workspace::Commands::Agent do
             raise "recovery broke" if raises
           end
           define_method(:holding?) { |_pane_id| holds }
+          define_method(:any_holding?) { holds || false }
         end.new
       end
       let(:queue_desk) do
@@ -1181,6 +1182,7 @@ RSpec.describe Workspace::Commands::Agent do
         raising = -> { @queue_raises }
         Class.new do
           define_method(:session_event) { |_message| }
+          define_method(:pane_locks) { nil }
           define_method(:scan) do
             scan_log << :queue
             raise "queue broke" if raising.call
@@ -1188,6 +1190,13 @@ RSpec.describe Workspace::Commands::Agent do
         end.new
       end
       let(:factory) { ->(**args) { built << args && recovery_desk } }
+
+      def version_reply
+        UNIXSocket.open(agent_socket_path) do |socket|
+          socket.puts({"type" => "version", "workspace" => "myapp"}.to_json)
+          JSON.parse(socket.gets)
+        end
+      end
 
       subject(:agent) do
         build_agentd(
@@ -1219,6 +1228,16 @@ RSpec.describe Workspace::Commands::Agent do
           expect(queue_built.first[:recovering].call("%5")).to be(true)
           recovery_desk.holds = nil
           expect(queue_built.first[:recovering].call("%5")).to be(false)
+        end
+      end
+
+      it "says recovering in the version reply while the desk holds a pane, and nothing once it lets go" do
+        run_agent do
+          expect(version_reply).to include("busy" => false, "busy_reasons" => [])
+          recovery_desk.holds = true
+          expect(version_reply).to include("busy" => true, "busy_reasons" => ["recovering"])
+          recovery_desk.holds = nil
+          expect(version_reply).to include("busy" => false, "busy_reasons" => [])
         end
       end
 
@@ -1809,6 +1828,30 @@ RSpec.describe Workspace::Commands::Agent do
         end
       end
 
+      def version_reply = send_message("type" => "version")
+
+      it "says answering in the version reply while a worker runs, and idle once it ends" do
+        run_agent do
+          reply = Thread.new { send_message("type" => "status_request", "pane_id" => "%5") }
+          Thread.pass until version_reply["busy_reasons"] == ["answering"]
+
+          release << :go
+          reply.value
+          Thread.pass until version_reply["busy_reasons"].empty?
+          expect(version_reply).to include("busy" => false, "busy_reasons" => [])
+        end
+      end
+
+      it "drops back to idle after a worker that raised" do
+        allow(desk).to receive(:request).and_raise(IOError, "tmux went away")
+
+        run_agent do
+          expect(send_message("type" => "status_request", "pane_id" => "%5")).to include("error" => "internal_error")
+          Thread.pass until version_reply["busy_reasons"].empty?
+          expect(version_reply).to include("busy" => false, "busy_reasons" => [])
+        end
+      end
+
       it "answers a status post on the accept loop" do
         run_agent do
           expect(send_message("type" => "status_post", "pane_id" => "%5", "summary" => "hi")).to eq("ok" => true, "summary" => "hi")
@@ -1869,6 +1912,8 @@ RSpec.describe Workspace::Commands::Agent do
           def scan = nil
 
           def interrupt_send(message) = {"ok" => true, "interrupted" => true, "pane_id" => message["pane_id"]}
+
+          def pane_locks = @pane_locks ||= Workspace::PaneLocks.new
 
           def send_prompt(message)
             @release.pop
@@ -1932,6 +1977,15 @@ RSpec.describe Workspace::Commands::Agent do
           expect(desk.events.pop).to eq("stop")
           release << :go
           expect(reply.value).to include("queued" => true, "id" => "q1", "pane_id" => "%5")
+        end
+      end
+
+      it "says typing in the version reply while a pane lock is held" do
+        run_agent do
+          desk.pane_locks.for("%5").synchronize do
+            expect(send_message("type" => "version")).to include("busy" => true, "busy_reasons" => ["typing"])
+          end
+          expect(send_message("type" => "version")).to include("busy" => false, "busy_reasons" => [])
         end
       end
 

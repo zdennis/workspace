@@ -179,4 +179,22 @@ RSpec.describe Workspace::AgentRecoveryStore do
       expect(store.holding?("%5")).to be(false)
     end
   end
+
+  describe "#any_holding?" do
+    it "is false with no entries" do
+      expect(store.any_holding?).to be(false)
+    end
+
+    it "is false when every pane is released" do
+      store.put("%5", {phase: "waiting", stopped: false})
+      store.put("%6", {phase: "gave_up", stopped: true})
+      expect(store.any_holding?).to be(false)
+    end
+
+    it "is true when one pane is held" do
+      store.put("%5", {phase: "waiting", stopped: false})
+      store.put("%6", {phase: "attempting"})
+      expect(store.any_holding?).to be(true)
+    end
+  end
 end

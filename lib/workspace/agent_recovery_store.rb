@@ -134,6 +134,11 @@ module Workspace
       !signalled.nil? && @clock.now - signalled < SIGNAL_HOLD
     end
 
+    # @return [Boolean] whether {#holding?} is true for any pane
+    def any_holding?
+      entries.each_key.any? { |pane_id| holding?(pane_id) }
+    end
+
     private
 
     def stringify(entry)

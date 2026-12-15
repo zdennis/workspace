@@ -158,7 +158,8 @@ module Workspace
 
       # Why the daemon should not be stopped now, empty when it is idle: a restart claim on a pane
       # (`restarting_agent`), a delivery or pane lock held (`typing`) or a worker thread still
-      # answering a message (`answering`). The nudger and queue desks keep their running flag under
+      # answering a message (`answering`) or an agent recovery in flight (`recovering`: between
+      # stopping the agent and typing its resume line no lock is held). The nudger and queue desks keep their running flag under
       # their own locks, so a pass in flight is not listed; the next tick or scan recovers it.
       # A `version` request is answered on the accept thread, so it never counts itself.
       #
@@ -168,6 +169,7 @@ module Workspace
         reasons << "restarting_agent" if @restarts.any?
         reasons << "typing" if @delivery_lock.locked? || @prompt_queue_desk&.pane_locks&.any_locked?
         reasons << "answering" if @workers_lock.synchronize { @workers_in_flight.positive? }
+        reasons << "recovering" if @agent_recovery_desk&.any_holding?
         reasons
       end
 
