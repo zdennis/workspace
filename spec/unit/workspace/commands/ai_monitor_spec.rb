@@ -103,6 +103,7 @@ RSpec.describe Workspace::Commands::AiMonitor do
       expect(argv.last).to start_with('Read "/lib/library/play/ai-monitor.md" and follow it.')
       expect(argv.last).to include("recurring schedule of five minutes or less")
       expect(argv.last).to include("workspace inbox add")
+      expect(error_output.string).to be_empty
     end
   end
 

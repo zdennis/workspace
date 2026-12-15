@@ -12,7 +12,7 @@ module Workspace
       # the `--main-pane` line. It names no harness: the agent discovers at runtime whether
       # its harness can schedule recurring work.
       SCHEDULING_PROMPT = "Follow the pack. Set up a recurring schedule of five minutes or less " \
-        "that re-reads and follows it. If your harness has no scheduler, follow the pack once " \
+        "that re-reads and follows the pack. If your harness has no scheduler, follow the pack once " \
         "and record that with `workspace inbox add`."
 
       # @param agent_commands [Workspace::AgentCommands] the default kind and its configured command
