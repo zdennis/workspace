@@ -212,6 +212,7 @@ module Workspace
       "run_unbound" => "A restart for a workflow run stopped because the pane is no longer bound to that run (it was cancelled while the restart waited); nothing more was typed. Or an interrupt_turn message named a run the pane isn't bound to as its step's own pane; nothing was pressed.",
       "turn_not_stuck" => "interrupt_turn: the pane's agent turn isn't hung, so nothing was pressed. reason: not_marked (the agent daemon doesn't mark it, or no longer does) or no_running_turn (its screen shows no running turn now).",
       "not_delivered" => "The text never reached the pane; safe to resend. With reason prompt_unconfirmed, a restart typed the prompt on a moving screen and the agent never reported it, so it may still be in the input box. From agent-run send --when-idle or --clear-first: the prompt was dropped before it was typed; details.reason, details.id, and details.clear_typed when a --clear-first clear was typed first. From interrupt_turn: tmux could not press the key; keys_sent.",
+      "not_typed" => "A workflow step line was not typed because another kick holds its typing claim, or the run moved on (cancelled, ended, or the attempt already started typing); nothing was typed, and whoever holds the claim owns the attempt.",
       "missing_prompt" => "restart needs a non-empty prompt.",
       "missing_pane" => "restart needs a pane.",
       "bad_pane" => "The pane reference isn't a pane id, window.pane, or index (restart_agent, ai restart).",

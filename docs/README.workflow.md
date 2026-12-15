@@ -1797,7 +1797,7 @@ An owed entry has a `kind` (`line`, `alert` or `inbox`), a `key`, the time it wa
 
 Two limits. Alerts and inbox posts are at least once: a crash after the notification went out and before the entry was cleared sends it again. And for a step with `context: fresh`, the line is marked as typed just before the request goes to the agent daemon, so a crash after the daemon refused it (for example as `pane_busy`) leaves a line the sweep cannot tell from one that was typed. It stops for a person rather than typing again.
 
-A run that is being changed by another process is skipped and settled on the next pass. A prune leaves alone a run whose file holds an entry younger than 24 hours.
+A run that is being changed by another process is skipped and settled on the next pass. A prune leaves alone a run whose file holds an entry younger than 24 hours. Needs `workflow` 80.
 
 #### Closing inbox items of ended runs
 
