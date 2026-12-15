@@ -942,3 +942,103 @@ RSpec.describe Workspace::WorkflowSimulator::SimChecker, "default log" do
     expect(signature_of(1, checker: checker)["digest"]).to eq(signature_of(2, checker: checker)["digest"])
   end
 end
+
+RSpec.describe Workspace::WorkflowSimulator, "playing a retry: check route and a before: check" do
+  let(:base) { Dir.mktmpdir("wf-sim") }
+  let(:tmpdir) do
+    lambda do |prefix, &block|
+      dir = Dir.mktmpdir(prefix, base)
+      block.call(dir)
+    ensure
+      FileUtils.rm_rf(dir)
+    end
+  end
+  let(:simulator) { described_class.new(engine_factory: ->(**parts) { Workspace.build_workflow_engine(**parts) }, tmpdir: tmpdir) }
+  let(:definition) do
+    Workspace::WorkflowDefinition.parse(<<~YAML, id: "demo", source: "file", path: nil)
+      schema_version: 1
+      id: demo
+      title: Demo
+      max_attempts: 10
+      steps:
+        setup:
+          prompt: set up
+          produces: [setup.md]
+        verify:
+          prompt: verify it
+          produces: [verify.md]
+          before:
+            - exec: ready
+          status: {run: "true", report_code: true}
+          on_fail:
+            goto: setup
+            max: 1
+            routes:
+              flaky: {retry: check, max: 2}
+              before_failed: stop
+    YAML
+  end
+
+  after { FileUtils.rm_rf(base) }
+
+  def play(text)
+    script = Workspace::WorkflowSimScript.parse(text, definition: definition.to_h, source: "s.yml")
+    simulator.call(definition: definition, script: script)
+  end
+
+  def events(result, type)
+    result["transitions"].select { |each| each["type"] == type }
+  end
+
+  it "finishes with one attempt when a check prints code: flaky twice and then passes" do
+    result = play("steps:\n  verify: [{check: [fail, fail, pass], check_code: flaky}]\n")
+
+    expect(result["outcome"]).to eq("completed")
+    expect(result["steps"].find { |each| each["id"] == "verify" }["attempts"].map { |each| each["outcome"] }).to eq(%w[passed])
+    expect(events(result, "check_retried").map { |each| each.slice("attempt", "code", "count", "max") })
+      .to eq([{"attempt" => 1, "code" => "flaky", "count" => 1, "max" => 2}, {"attempt" => 1, "code" => "flaky", "count" => 2, "max" => 2}])
+    expect(result["run"]["loops"]).to eq("verify#flaky" => 2)
+  end
+
+  it "falls back to the plain on_fail once the route's max is spent" do
+    result = play("steps:\n  verify: [{check: [fail, fail, fail], check_code: flaky}, {}]\n")
+
+    expect(events(result, "check_retried").size).to eq(2)
+    expect(result["outcome"]).to eq("completed")
+    expect(result["steps"].find { |each| each["id"] == "verify" }["attempts"].map { |each| each["outcome"] }).to eq(%w[failed passed])
+  end
+
+  it "answers each run of a list from its own position, a scalar for the first run only, and ends a failing run's log with its code" do
+    parse = ->(text) { Workspace::WorkflowSimScript.parse(text, definition: definition.to_h, source: "s.yml") }
+    scalar = described_class::SimChecker.new(parse.call("steps:\n  verify: [{check: fail, log: 'out'}]\n"))
+    listed = described_class::SimChecker.new(parse.call("steps:\n  verify: [{check: [fail, pass, fail], check_code: [flaky, other_one, last_one]}]\n"))
+    Dir.mktmpdir do |dir|
+      path = ->(run) { File.join(dir, (run > 1) ? "verify.1.check.#{run}.log" : "verify.1.check.log") }
+
+      expect([scalar.call(log: path.call(1)), scalar.call(log: path.call(2))]).to eq([{exit_code: 1, timed_out: false}, {exit_code: 0, timed_out: false}])
+      expect(listed.call(log: path.call(1))).to eq(exit_code: 1, timed_out: false)
+      expect(listed.call(log: path.call(2))).to eq(exit_code: 0, timed_out: false)
+      expect(listed.call(log: path.call(3))).to eq(exit_code: 1, timed_out: false)
+      expect(File.read(path.call(1))).to end_with("\ncode: flaky\n")
+      expect(File.read(path.call(2))).to eq("simulated check, attempt 1 of verify, run 2\n")
+      expect(File.read(path.call(3))).to end_with("\ncode: last_one\n")
+    end
+  end
+
+  it "stops with before_failed, types nothing and spends no attempt when a before: entry fails" do
+    result = play("steps:\n  verify: [{before: [fail]}]\n")
+
+    expect(result["outcome"]).to eq("stopped")
+    expect(result["stopped"]).to eq("step" => "verify", "attempt" => nil, "reason" => "failed_check")
+    expect(result["steps"].find { |each| each["id"] == "verify" }["attempts"]).to eq([])
+    expect(events(result, "before_failed").map { |each| each.slice("step", "entry", "exit_code") }).to eq([{"step" => "verify", "entry" => 1, "exit_code" => 1}])
+    expect(events(result, "step_dispatched").map { |each| each["step"] }).to eq(["setup"])
+  end
+
+  it "runs a step whose before: entries all pass as it always did" do
+    result = play("steps:\n  verify: [{before: [pass]}]\n")
+
+    expect(result["outcome"]).to eq("completed")
+    expect(events(result, "before_failed")).to be_empty
+  end
+end

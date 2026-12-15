@@ -350,4 +350,56 @@ RSpec.describe Workspace::WorkflowSimScript do
       expect(problems("steps:\n  ghost: []\n")).to eq(["steps.ghost: the workflow has no such step (steps: plan, lint, test, docs, audit, bench; fan_out groups: checks, more)"])
     end
   end
+
+  describe "list-valued checks and before answers" do
+    let(:definition) do
+      Workspace::WorkflowDefinition.parse(<<~YAML, id: "demo", source: "file", path: nil).to_h
+        schema_version: 1
+        id: demo
+        title: Demo
+        steps:
+          setup:
+            prompt: setup
+          build:
+            prompt: build
+            produces: [build.md]
+            before:
+              - exec: ready one
+              - exec: ready two
+            status: {run: "true", report_code: true}
+            on_fail: {goto: setup, max: 1, routes: {flaky: {retry: check, max: 2}}}
+          plain:
+            prompt: plain
+            produces: [plain.md]
+            status: {run: "true"}
+      YAML
+    end
+
+    it "takes a check as one answer or a list, a check_code as a code or a list, and a before answer per entry" do
+      script = parse("steps:\n  build:\n    - {check: [fail, fail, pass], check_code: flaky, before: [pass, fail]}\n    - {check: fail, check_code: [flaky, other_one]}\n")
+
+      expect(script.attempt("build", 1)).to include("check" => %w[fail fail pass], "check_code" => "flaky", "before" => %w[pass fail])
+      expect(script.attempt("build", 2)).to include("check" => "fail", "check_code" => %w[flaky other_one])
+    end
+
+    it "refuses a bad or empty check list, and a list longer than the limit" do
+      expect(problems("steps:\n  build: [{check: [fail, sometimes]}]\n")).to match([a_string_matching(/check must be one of pass, fail, timeout, error, or a list/)])
+      expect(problems("steps:\n  build: [{check: []}]\n")).to match([a_string_matching(/check must be one of/)])
+      expect(problems("steps:\n  build: [{check: [#{(["fail"] * 21).join(", ")}]}]\n")).to match([a_string_matching(/1 to 20/)])
+    end
+
+    it "refuses a check_code that is no code, an engine's, or on a check that does not report codes" do
+      expect(problems("steps:\n  build: [{check_code: Bad}]\n")).to match([a_string_matching(/check_code must be lowercase/)])
+      expect(problems("steps:\n  build: [{check_code: [flaky, 3]}]\n")).to match([a_string_matching(/check_code must be lowercase/)])
+      expect(problems("steps:\n  build: [{check_code: check_failed}]\n")).to match([a_string_matching(/check_code .*engine/i)])
+      expect(problems("steps:\n  plain: [{check_code: flaky}]\n")).to eq(["steps.plain attempt 1: check_code is set, and the step's status: has no report_code: true"])
+    end
+
+    it "refuses before answers that do not fit the step's before: list" do
+      expect(problems("steps:\n  build: [{before: [pass]}]\n")).to eq(["steps.build attempt 1: before must list 2 answers, one pass or fail per before: entry of the step"])
+      expect(problems("steps:\n  build: [{before: [pass, maybe]}]\n")).to eq(["steps.build attempt 1: before must list only pass, fail"])
+      expect(problems("steps:\n  build: [{before: pass}]\n")).to match([a_string_matching(/before must list 2 answers/)])
+      expect(problems("steps:\n  plain: [{before: [pass]}]\n")).to eq(["steps.plain attempt 1: before is set, and the step has no before: checks"])
+    end
+  end
 end

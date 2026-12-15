@@ -39,12 +39,13 @@ module Workspace
     MAX_PROBLEMS = 50
 
     TOP_KEYS = %w[inputs steps].freeze
-    ATTEMPT_KEYS = %w[writes report summary code check log require gate note tokens reviews reruns unchanged revision_changes pause unpause edits commits edits_committed].freeze
+    ATTEMPT_KEYS = %w[writes report summary code check check_code before log require gate note tokens reviews reruns unchanged revision_changes pause unpause edits commits edits_committed].freeze
     REPORTS = %w[pass fail].freeze
     CHECKS = %w[pass fail timeout error].freeze
     PROOFS = %w[pass fail].freeze
     GATES = %w[approve reject].freeze
     MAX_TEXT = 4000
+    MAX_CHECK_RUNS = 20
     MAX_TOKENS = 1_000_000_000
     MAX_PATHS = 20
     MAX_PATH = 200
@@ -190,9 +191,9 @@ module Workspace
     def self.check_attempt(where, step, entry, problems, produced)
       (entry.keys - ATTEMPT_KEYS).each { |key| problems << "#{where}: unknown key #{key.to_s[0, 60].inspect} (keys: #{ATTEMPT_KEYS.join(", ")})" }
       one_of(where, entry, "report", REPORTS, problems)
-      one_of(where, entry, "check", CHECKS, problems)
+      check_checks(where, step, entry, problems)
+      check_before(where, step, entry, problems)
       one_of(where, entry, "gate", GATES, problems)
-      problems << "#{where}: check is set, and the step has no status: check" if entry.key?("check") && !step["status"]
       problems << "#{where}: gate is set, and the step has no gate:" if entry.key?("gate") && !step["gate"]
       problems << "#{where}: note is for a gate, and the step has no gate:" if entry.key?("note") && !step["gate"]
       %w[summary log note].each do |key|
@@ -227,6 +228,50 @@ module Workspace
       problems << "#{where}: #{key} must be one of #{allowed.join(", ")}" unless allowed.include?(entry[key])
     end
     private_class_method :one_of
+
+    # `check:` is one answer or a list, one per run of the step's `status:` check within the attempt (a `retry: check`
+    # route runs it again); a run past the list passes. `check_code:` is the code a failing run's log ends with (a string
+    # for every failing run, or a list with one per run), which the engine reads when the check has `report_code: true`.
+    def self.check_checks(where, step, entry, problems)
+      problems << "#{where}: check is set, and the step has no status: check" if entry.key?("check") && !step["status"]
+      if entry.key?("check")
+        runs = Array(entry["check"])
+        unless (entry["check"].is_a?(Array) ? runs.size.between?(1, MAX_CHECK_RUNS) : true) && runs.all? { |each| CHECKS.include?(each) }
+          problems << "#{where}: check must be one of #{CHECKS.join(", ")}, or a list of 1 to #{MAX_CHECK_RUNS} of them, one per run of the check"
+        end
+      end
+      return unless entry.key?("check_code")
+      problems << "#{where}: check_code is set, and the step has no status: check" unless step["status"]
+      problems << "#{where}: check_code is set, and the step's status: has no report_code: true" if step["status"].is_a?(Hash) && step["status"]["report_code"] != true
+      codes = entry["check_code"].is_a?(Array) ? entry["check_code"] : [entry["check_code"]]
+      if entry["check_code"].is_a?(Array) && !codes.size.between?(1, MAX_CHECK_RUNS)
+        problems << "#{where}: check_code must be a code or a list of 1 to #{MAX_CHECK_RUNS} codes, one per run of the check"
+      end
+      codes.each do |code|
+        if !(code.is_a?(String) && WorkflowDefinition::CODE_PATTERN.match?(code))
+          problems << "#{where}: check_code must be lowercase letters, digits and underscores, starting with a letter, at most 40 characters"
+        elsif (refusal = WorkflowDefinition.engine_code_refusal(code))
+          problems << "#{where}: check_code #{refusal}"
+        end
+      end
+    end
+    private_class_method :check_checks
+
+    # `before:` gives one pass or fail for each entry of the step's `before:` list, in order.
+    def self.check_before(where, step, entry, problems)
+      return unless entry.key?("before")
+      unless step["before"].is_a?(Array)
+        problems << "#{where}: before is set, and the step has no before: checks"
+        return
+      end
+      answers = entry["before"]
+      if !answers.is_a?(Array) || answers.size != step["before"].size
+        problems << "#{where}: before must list #{step["before"].size} #{(step["before"].size == 1) ? "answer" : "answers"}, one pass or fail per before: entry of the step"
+      elsif !answers.all? { |each| PROOFS.include?(each) }
+        problems << "#{where}: before must list only #{PROOFS.join(", ")}"
+      end
+    end
+    private_class_method :check_before
 
     def self.check_pause(where, entry, problems)
       if entry.key?("pause") && !(entry["pause"] == true || (entry["pause"].is_a?(String) && !entry["pause"].empty? && entry["pause"].size <= MAX_TEXT))

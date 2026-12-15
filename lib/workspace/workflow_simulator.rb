@@ -628,9 +628,12 @@ module Workspace
       end
     end
 
-    # A `status:` check that does not run: the script says how it ended.
+    # A `status:` check that does not run: the script says how each run of it ended. The attempt's `check` is the answer
+    # of the first run, or a list with one answer per run (a `retry: check` route runs the check again under a numbered
+    # log, {WorkflowCheck.log_name}); a run the script does not answer passes. `check_code` ends a failing run's log
+    # with `code: X`, which the engine reads on a step whose check has `report_code: true`.
     class SimChecker
-      LOG = /\A(?<step>.+)\.(?<n>\d+)\.check\.log\z/
+      LOG = /\A(?<step>.+)\.(?<n>\d+)\.check(?:\.(?<run>\d+))?\.log\z/
 
       def initialize(script)
         @script = script
@@ -639,9 +642,14 @@ module Workspace
       def call(log:, **)
         found = LOG.match(File.basename(log))
         said = found ? @script.attempt(found[:step], found[:n].to_i) : {}
+        run = (found && found[:run]) ? found[:run].to_i : 1
+        outcome = Array(said.fetch("check", "pass"))[run - 1] || "pass"
         FileUtils.mkdir_p(File.dirname(log))
-        File.write(log, said.fetch("log") { found ? "simulated check, attempt #{found[:n]} of #{found[:step]}\n" : "simulated check\n" })
-        case said.fetch("check", "pass")
+        text = said.fetch("log") { found ? "simulated check, attempt #{found[:n]} of #{found[:step]}#{", run #{run}" if run > 1}\n" : "simulated check\n" }
+        code = said["check_code"].is_a?(Array) ? said["check_code"][run - 1] : said["check_code"]
+        text = "#{text.chomp}\ncode: #{code}\n" if code && outcome != "pass"
+        File.write(log, text)
+        case outcome
         when "pass" then {exit_code: 0, timed_out: false}
         when "fail" then {exit_code: 1, timed_out: false}
         when "timeout" then {exit_code: nil, timed_out: true}
@@ -680,9 +688,17 @@ module Workspace
         nil
       end
 
-      # A step's `before:` entry runs nothing and passes, until scripts can say otherwise.
-      def run_before(entry:, index:, **)
-        {"entry" => index + 1, "program" => entry["exec"].first, "timed_out" => false, "exit_code" => 0}
+      # A step's `before:` entry runs nothing: the script's `before:` list for the step's next attempt says which entries
+      # fail (exit 1); an attempt that says nothing passes them all. A failed start spends no attempt, so a route that
+      # sends the step back meets the same answers again.
+      def run_before(run:, entry:, index:)
+        run = WorkflowRun.from_h(run)
+        number = run.step(run.current).attempts.size + 1
+        failed = Array(@script.attempt(run.current, number)["before"])[index] == "fail"
+        log = File.join(run.artifacts_dir.to_s, "steps", "#{run.current}.before-#{index + 1}.sim.log")
+        FileUtils.mkdir_p(File.dirname(log))
+        File.write(log, "simulated before check #{index + 1}, #{failed ? "fails" : "passes"}\n")
+        {"entry" => index + 1, "program" => entry["exec"].first, "log" => log, "timed_out" => false, "exit_code" => failed ? 1 : 0}
       end
     end
   end
