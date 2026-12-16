@@ -11,23 +11,29 @@ module Workspace
     # The Claude Code pane line a new config runs: what the shipped templates held before they took
     # `{{AGENT_COMMAND}}`, and the base {#agent_pane_value} swaps the configured program into.
     DEFAULT_CLAUDE_PANE = "claude --dangerously-skip-permissions --continue || claude --dangerously-skip-permissions".freeze
+    # The environment variable every claude pane command is started with, set explicitly to `true` or
+    # `false` so a value from the person's shell cannot reach the agent pane.
+    PROMPT_SUGGESTION_ENV = "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION".freeze
 
     # @param config [Workspace::Config] configuration for path lookups
     # @param git [Workspace::Git] git operations for sanitize_for_filesystem
     # @param output [IO] output stream for user-facing messages
     # @param agent_commands [Workspace::AgentCommands, nil] the configured agent kind and commands; nil
     #   writes each agent's bare executable
+    # @param prompt_suggestion [#enabled?, nil] reads `agent.claude.prompt_suggestion` for a workspace;
+    #   nil renders the variable as `false`
     # @param writer [Workspace::TmuxinatorConfigWriter, nil] writes each new config and its render record;
     #   nil builds one over +config+
     # @param library [#call, nil] answers the {Workspace::Library} that resolves each tmuxinator
     #   template ({Library#tmuxinator_template}); a callable, since the Library reads this object to
     #   know which workspaces exist. nil builds a Library over +config+ and this object, with no
     #   template set configured
-    def initialize(config:, git:, output: $stdout, agent_commands: nil, writer: nil, library: nil)
+    def initialize(config:, git:, output: $stdout, agent_commands: nil, prompt_suggestion: nil, writer: nil, library: nil)
       @config = config
       @writer = writer || TmuxinatorConfigWriter.new(config: config)
       @library = library
       @agent_commands = agent_commands
+      @prompt_suggestion = prompt_suggestion
       @output = output
       @git = git
       @root_cache = {}
@@ -292,9 +298,13 @@ module Workspace
       return text unless command
       wanted = command.split
       names = claude_names(workspace)
+      value = prompt_suggestion_value(workspace)
       text.split(" || ").map do |half|
-        words = half.split
-        (words.first(wanted.size) == wanted) ? half : claude_line(half, command, names)
+        # A half that already runs the configured command passes through: the comparison reads from the
+        # half's program on, past the env and wrapper words a rendered line leads with, so no word of a
+        # multi-word command is swapped in a second time on a re-render.
+        applied = AgentCommands.program_words(half).first(wanted.size) == wanted
+        applied ? with_prompt_suggestion(half, value) : claude_line(half, command, names, prompt_suggestion: value)
       end.join(" || ")
     end
 
@@ -322,7 +332,7 @@ module Workspace
         claude = claude_names(workspace)
         base = runs_program?(text.split(" || ").first, claude) ? text : template_claude_line(workspace)
         return unless base
-        claude_line(base, command, claude)
+        claude_line(base, command, claude, prompt_suggestion: prompt_suggestion_value(workspace))
       else
         command
       end
@@ -487,7 +497,7 @@ module Workspace
     def pane_value(kind, workspace, base)
       return unless AgentProvider.find(kind)
       command = configured_command(kind, workspace)
-      (kind == "claude") ? claude_line(base, command, claude_names(workspace)) : command
+      (kind == "claude") ? claude_line(base, command, claude_names(workspace), prompt_suggestion: prompt_suggestion_value(workspace)) : command
     end
 
     # The text of the worktree template's Claude Code pane, looking only at pane items from the first
@@ -512,15 +522,31 @@ module Workspace
       texts.find { |text| flagged_pane?(text) } || texts.find { |text| runs_program?(text, names) }
     end
 
-    # +line+ with the program of each `||` half that runs one of +names+ swapped for +command+; flags and
-    # halves that run another program (a fallback `echo failed`) stay as written.
-    def claude_line(line, command, names)
+    # +line+ with the program of each `||` half that runs one of +names+ swapped for +command+ and the
+    # prompt-suggestion variable set ahead of the program; flags and halves that run another program
+    # (a fallback `echo failed`) stay as written.
+    def claude_line(line, command, names, prompt_suggestion: false)
       line.split(" || ").map do |half|
         next half unless runs_program?(half, names)
         words = raw_words(half)
         words[words.size - AgentCommands.program_words(half).size] = command
-        words.join(" ")
+        with_prompt_suggestion(words.join(" "), prompt_suggestion)
       end.join(" || ")
+    end
+
+    # +half+ with any `CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=<word>` word taken off (whatever it holds,
+    # so a re-render never stacks a second one) and `CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=<value>` put on.
+    def with_prompt_suggestion(half, value)
+      words = raw_words(half)
+      words.reject! { |word| word.start_with?("#{PROMPT_SUGGESTION_ENV}=") }
+      "#{PROMPT_SUGGESTION_ENV}=#{value} #{words.join(" ")}"
+    end
+
+    # The prompt-suggestion value for +workspace+: `false` without a reader or a workspace (a template
+    # render), else what the layers hold.
+    def prompt_suggestion_value(workspace)
+      return false unless @prompt_suggestion && workspace
+      @prompt_suggestion.enabled?(workspace) ? "true" : "false"
     end
 
     def runs_program?(text, names)

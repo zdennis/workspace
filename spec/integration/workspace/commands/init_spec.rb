@@ -217,7 +217,7 @@ RSpec.describe Workspace::Commands::Init do
       let(:project_settings) { instance_double(Workspace::ProjectSettings, load_global: {"agent" => {"commands" => {"claude" => "claude-dev"}}}) }
       let(:agent_commands) { Workspace::AgentCommands.new(config_resolver: Workspace::ConfigResolver.new(project_settings: project_settings)) }
       let(:project_config) { Workspace::ProjectConfig.new(config: config, output: StringIO.new, git: Workspace::Git.new, agent_commands: agent_commands) }
-      let(:both_halves) { "claude-dev --dangerously-skip-permissions --continue || claude-dev --dangerously-skip-permissions" }
+      let(:both_halves) { "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude-dev --dangerously-skip-permissions --continue || CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude-dev --dangerously-skip-permissions" }
 
       before do
         allow(project_settings).to receive(:load).and_return({})

@@ -188,6 +188,7 @@ require_relative "workspace/workspace_leftovers"
 require_relative "workspace/gone_workspaces"
 require_relative "workspace/agent_recovery_config"
 require_relative "workspace/claude_trust_config"
+require_relative "workspace/claude_prompt_suggestion_config"
 require_relative "workspace/agentd_config"
 require_relative "workspace/handoff_config"
 require_relative "workspace/context_reasons"
@@ -1014,9 +1015,10 @@ module Workspace
     agent_commands = AgentCommands.new(config_resolver: config_resolver)
     tmuxinator_config_writer = TmuxinatorConfigWriter.new(config: config)
     library = nil # built below over project_config, which resolves its tmuxinator templates through it
+    claude_prompt_suggestion_config = ClaudePromptSuggestionConfig.new(config_resolver: config_resolver, error_output: error_output)
     # The `-> { library }` lambda is nil until Library.new below: ProjectConfig must not call it while it is constructed.
     project_config = ProjectConfig.new(config: config, git: git, output: output, agent_commands: agent_commands,
-      writer: tmuxinator_config_writer, library: -> { library })
+      writer: tmuxinator_config_writer, library: -> { library }, prompt_suggestion: claude_prompt_suggestion_config)
     window_positions = WindowPositions.new(dir: config.state_dir, logger: logger)
     window_layout = WindowLayout.new(window_manager: window_manager, config: config, width_percent: -> { project_settings.load_global.dig("launch", "window_width_percent") }, output: output, error_output: error_output, logger: logger)
     hook_runner = HookRunner.new(project_settings: project_settings, project_config: project_config, output: output, error_output: error_output, logger: logger)
@@ -1353,7 +1355,7 @@ module Workspace
     protected_branch = ProtectedBranch.new(git: git)
     branch_inputs = WorkflowBranchInputs.new(git: git, start_ref: start_ref, protected_branch: protected_branch, pull_request_status: PullRequestStatus.new)
     tmuxinator_report = TmuxinatorReport.new(config: config, tmux: tmux, agent_commands: agent_commands)
-    agent_resume_command = AgentResumeCommand.new(tmuxinator_report: tmuxinator_report, agent_commands: agent_commands)
+    agent_resume_command = AgentResumeCommand.new(tmuxinator_report: tmuxinator_report, agent_commands: agent_commands, prompt_suggestion: claude_prompt_suggestion_config)
     workflow_recover = WorkflowRecover.new(caller_identity: caller_identity, store: workflow_store, engine: workflow_engine,
       restore: Commands::Restore.new(ledger: session_ledger, tmux: tmux, pane_bindings: pane_bindings, tmuxinator_report: tmuxinator_report,
         process_tree: process_tree, agent_ensurer: ensure_agent_command, agent_commands: agent_commands,

@@ -110,6 +110,16 @@ RSpec.describe Workspace::Commands::UpdatePaneCommand do
       expect(writer.current?("myproject")).to be(false) # the file was edited before the patch, so it stays modified
     end
 
+    it "writes a long agent pane line on one line, as a render does, however long the env prefix makes it" do
+      command.call(project: "myproject",
+        command: "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude-dev --dangerously-skip-permissions --continue || CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude-dev --dangerously-skip-permissions",
+        pane_index: 2)
+
+      text = File.read(config_path)
+      expect(text).to include("- CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude-dev --dangerously-skip-permissions --continue || CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude-dev --dangerously-skip-permissions")
+      expect(YAML.safe_load(text)&.dig("windows", 0)).to be_a(Hash) # the folded form would still parse, so assert the byte shape above
+    end
+
     it "leaves the record as it is for an edit of another pane, so the file reads as modified" do
       recorded = writer.record("myproject")
 

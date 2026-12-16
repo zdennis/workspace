@@ -1451,6 +1451,40 @@
       ]
     },
     {
+      "key": "agent.claude.prompt_suggestion",
+      "scope": "project",
+      "type": "boolean",
+      "value": null,
+      "masked": false,
+      "default": false,
+      "effective": false,
+      "source": "default",
+      "source_file": null,
+      "line": null,
+      "column": null,
+      "resolve": "layered",
+      "target_layer": "project",
+      "affects": [
+        "main",
+        "main.worktree-a"
+      ],
+      "applies": "next_call",
+      "settable": true,
+      "sensitive": false,
+      "overridable_in": [
+        "global",
+        "project",
+        "worktree"
+      ],
+      "layers": [],
+      "doc": "`true` or `false`: whether the Claude Code main agent pane starts with `CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=true`, which turns its inline prompt suggestions on. When `false` (the default) or unset, the pane starts with the variable set to `false` explicitly, so a value from your shell cannot reach the agent. The variable is set on every rendered pane line and every resume or restart line (default `false`; ignored when `agent.kind` isn't `claude`)",
+      "problems": [],
+      "choices": [
+        "true",
+        "false"
+      ]
+    },
+    {
       "key": "agent.permissions.default",
       "scope": "project",
       "type": "enum",

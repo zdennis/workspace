@@ -196,6 +196,11 @@ RSpec.describe Workspace::AgentCommands do
       expect(described_class.program_words("exec bundle exec claude-dev -p")).to eq(%w[claude-dev -p])
     end
 
+    it "starts past the prompt-suggestion prefix a claude pane line carries" do
+      expect(described_class.program_words("CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=true claude --dangerously-skip-permissions --continue")).to eq(%w[claude --dangerously-skip-permissions --continue])
+      expect(described_class.program_for("CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude --continue || claude")).to eq("claude")
+    end
+
     it "is empty for a command with no program" do
       expect(described_class.program_words("  ")).to eq([])
       expect(described_class.program_words("FOO=1")).to eq([])

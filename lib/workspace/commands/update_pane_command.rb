@@ -170,15 +170,14 @@ module Workspace
       end
 
       # Emits a properly-escaped YAML pane entry. Multi-line commands use a block
-      # scalar; single-line commands use the YAML library to quote only when needed
-      # (handles shell metacharacters like &&, ||, quotes, colons safely).
+      # scalar; single-line commands use the same scalar rule a render writes
+      # ({ProjectConfig.yaml_item}), so an edit of today's render reads byte-equal
+      # to it (a long agent pane line, prefixed or not, stays on one line).
       def build_pane_lines(command, indent)
         if command.include?("\n")
           ["#{indent}- |\n"] + command.lines.map { |l| "#{indent}  #{l.chomp}\n" }
         else
-          # YAML.dump(["cmd"]) produces "---\n- cmd\n"; extract just the scalar.
-          scalar = YAML.dump([command]).lines.drop(1).first.sub(/^- /, "").rstrip
-          ["#{indent}- #{scalar}\n"]
+          ["#{indent}- #{Workspace::ProjectConfig.yaml_item(command)}\n"]
         end
       end
 

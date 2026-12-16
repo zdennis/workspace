@@ -1296,6 +1296,12 @@ RSpec.describe Workspace::Doctor do
         expect(pane_rows(doctor_with.report(headless: true))).to be_empty
       end
 
+      it "does not report a config whose pane line carries the prompt-suggestion prefix" do
+        write_config("myapp", "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false #{pane.gsub("claude", "claude-dev")}")
+
+        expect(pane_rows(doctor_with.report(headless: true))).to be_empty
+      end
+
       it "reports nothing when no command is configured" do
         global.clear
         write_config("myapp", pane)
@@ -1319,7 +1325,7 @@ RSpec.describe Workspace::Doctor do
 
         result = doctor_with.report(headless: true, fix: true)
 
-        expect(File.read(path)).to include("- claude-dev --dangerously-skip-permissions --continue || claude-dev --dangerously-skip-permissions")
+        expect(File.read(path)).to include("- CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude-dev --dangerously-skip-permissions --continue || CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude-dev --dangerously-skip-permissions")
         expect(File.read(path)).to include("- echo hi")
         backups = Dir.glob("#{path}.workspace-backup-*")
         expect(backups.size).to eq(1)
@@ -1339,7 +1345,7 @@ RSpec.describe Workspace::Doctor do
 
         expect(writer.current?("myapp")).to be(true)
         expect(writer.record("myapp").inputs).to include(agent_kind: "claude",
-          agent_command: "claude-dev --dangerously-skip-permissions --continue || claude-dev --dangerously-skip-permissions")
+          agent_command: "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude-dev --dangerously-skip-permissions --continue || CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude-dev --dangerously-skip-permissions")
       end
 
       it "rewrites the text the writer reads when the file changed after the check" do
@@ -1350,7 +1356,7 @@ RSpec.describe Workspace::Doctor do
 
         doctor_with(file_backup: file_backup).report(headless: true, fix: true)
 
-        expect(File.read(path)).to include("echo changed").and include("- claude-dev --dangerously-skip-permissions")
+        expect(File.read(path)).to include("echo changed").and include("- CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude-dev --dangerously-skip-permissions")
       end
 
       it "writes the config alone when it has no render record" do
@@ -1369,7 +1375,7 @@ RSpec.describe Workspace::Doctor do
 
         doctor_with.report(headless: true, fix: true)
 
-        expect(File.read(path)).to include("- claude-dev --continue || claude-dev --continue")
+        expect(File.read(path)).to include("- CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude-dev --continue || CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude-dev --continue")
         backups = Dir.glob("#{path}.workspace-backup-*")
         expect(backups.size).to eq(1)
         expect(File.read(backups.first)).to eq(original)
@@ -1431,7 +1437,7 @@ RSpec.describe Workspace::Doctor do
         expect(result[:rows].find { |row| row[:id] == "fix" }).to include(status: "fail")
         expect(result[:rows].find { |row| row[:id] == "fix" }[:message]).to include("aaa's agent pane not rewritten")
         expect(File.read(first)).to include("- claude --dangerously")
-        expect(File.read(second)).to include("- claude-dev --dangerously")
+        expect(File.read(second)).to include("- CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude-dev --dangerously")
         expect(pane_rows(result).map { |row| [row[:project], row[:status]] }).to contain_exactly(["aaa", "warn"], ["bbb", "ok"])
       end
 
@@ -1455,6 +1461,16 @@ RSpec.describe Workspace::Doctor do
         result = doctor_with.report(headless: true, fix: true)
 
         expect(result[:rows].map { |row| row[:id] }).not_to include("fix")
+      end
+
+      it "re-renders a prefixed pane line with exactly one prefix, whatever value it held" do
+        path = write_config("myapp", "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=true claude --dangerously-skip-permissions --continue || claude --dangerously-skip-permissions")
+
+        doctor_with.report(headless: true, fix: true)
+
+        text = File.read(path)
+        expect(text).to include("- CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude-dev --dangerously-skip-permissions --continue || CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude-dev --dangerously-skip-permissions")
+        expect(text.scan("CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=").size).to eq(2)
       end
     end
   end

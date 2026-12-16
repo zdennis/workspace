@@ -33,6 +33,22 @@ RSpec.describe Workspace::ProjectConfig do
     @stubbed_templates.fetch(kind)
   end
 
+  # The rendered command line or config content with the prompt-suggestion variable put ahead of each
+  # `||` half that runs a claude program.
+  def prompt_prefixed(line_or_content)
+    lines = line_or_content.lines
+    return prompt_prefixed_halves(line_or_content.chomp) + (line_or_content.end_with?("\n") ? "\n" : "") if lines.one?
+
+    lines.map do |line|
+      item = line.chomp[/\A\s*- (.+)\z/, 1]
+      item ? line.sub(item, prompt_prefixed_halves(item)) : line
+    end.join
+  end
+
+  def prompt_prefixed_halves(halves)
+    halves.split(" || ").map { |half| half.include?("claude") ? "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false #{half}" : half }.join(" || ")
+  end
+
   describe "#resolve_project_arg" do
     subject(:pc) { described_class.new(config: config, output: output, git: git) }
 
@@ -223,7 +239,7 @@ RSpec.describe Workspace::ProjectConfig do
         File.write(path, "panes:\n  - claude --dangerously-skip-permissions --continue || claude --dangerously-skip-permissions  \n")
         stub_template(:worktree, path)
 
-        expect(pc.agent_pane_command("claude")).to eq("claude --dangerously-skip-permissions --continue || claude --dangerously-skip-permissions")
+        expect(pc.agent_pane_command("claude")).to eq(prompt_prefixed("claude --dangerously-skip-permissions --continue || claude --dangerously-skip-permissions"))
         expect(pc.agent_pane_command("codex")).to eq("codex")
         expect(pc.agent_pane_command("vim")).to be_nil
       end
@@ -245,24 +261,71 @@ RSpec.describe Workspace::ProjectConfig do
       subject(:pc) { described_class.new(config: config, output: output, git: git, agent_commands: agent_commands) }
 
       it "swaps the program in each half of the chain, keeping flags and other halves" do
-        expect(pc.with_configured_program("claude --a --continue || claude --a", "claude", "app")).to eq("claude-dev --a --continue || claude-dev --a")
-        expect(pc.with_configured_program("claude-dev --continue || claude", "claude", "app")).to eq("claude-dev --continue || claude-dev")
-        expect(pc.with_configured_program("claude || echo failed", "claude", "app")).to eq("claude-dev || echo failed")
+        expect(pc.with_configured_program("claude --a --continue || claude --a", "claude", "app")).to eq(prompt_prefixed("claude-dev --a --continue || claude-dev --a"))
+        expect(pc.with_configured_program("claude-dev --continue || claude", "claude", "app")).to eq(prompt_prefixed("claude-dev --continue || claude-dev"))
+        expect(pc.with_configured_program("claude || echo failed", "claude", "app")).to eq(prompt_prefixed("claude-dev || echo failed"))
+      end
+
+      it "sets the prompt-suggestion variable explicitly on each claude half, and keeps a non-claude half clean" do
+        expect(pc.with_configured_program("claude --a --continue || claude --a", "claude", "app")).to eq(
+          "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude-dev --a --continue || CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude-dev --a"
+        )
+        expect(pc.with_configured_program("claude || echo failed", "claude", "app")).to eq(
+          "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude-dev || echo failed"
+        )
+      end
+
+      it "renders with exactly one prefix when the line is already prefixed, whatever the old value" do
+        once = pc.with_configured_program("CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=true claude --x", "claude", "app")
+        expect(once).to eq("CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude-dev --x")
+        expect(pc.with_configured_program(once, "claude", "app")).to eq(once)
+        settings.replace("agent" => {"commands" => {"claude" => "mycl --flag"}})
+        expect(pc.with_configured_program("CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=1 claude --x", "claude", "app")).to eq("CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false mycl --flag --x")
       end
 
       it "applies a command with extra words once, however often a line is passed through" do
         settings.replace("agent" => {"commands" => {"claude" => "mycl --flag"}})
 
         once = pc.with_configured_program("claude --x", "claude", "app")
-        expect(once).to eq("mycl --flag --x")
+        expect(once).to eq("CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false mycl --flag --x")
         expect(pc.with_configured_program(once, "claude", "app")).to eq(once)
-        expect(pc.with_configured_program("mycl --flag --x", "claude", "app")).to eq("mycl --flag --x")
+        expect(pc.with_configured_program("mycl --flag --x", "claude", "app")).to eq(once)
+      end
+
+      it "passes a prefixed half that already runs a multi-word configured command through unchanged" do
+        settings.replace("agent" => {"commands" => {"claude" => "claude --model opus"}})
+
+        prefixed = "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude --model opus --dangerously-skip-permissions --continue"
+        expect(pc.with_configured_program(prefixed, "claude", "app")).to eq(prefixed)
+      end
+
+      it "does not grow a rendered half that carries another env word ahead of the configured command" do
+        settings.replace("agent" => {"commands" => {"claude" => "mycl --flag"}})
+
+        rendered = "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false FOO=1 mycl --flag --x"
+        expect(pc.with_configured_program(rendered, "claude", "app")).to eq(rendered)
+      end
+
+      it "does not grow a rendered half that wraps the configured command in a program word" do
+        settings.replace("agent" => {"commands" => {"claude" => "mycl --flag"}})
+
+        rendered = "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false env mycl --flag --x"
+        expect(pc.with_configured_program(rendered, "claude", "app")).to eq(rendered)
+      end
+
+      it "sets the variable to true when the workspace's setting is on" do
+        reader = instance_double(Workspace::ClaudePromptSuggestionConfig, enabled?: true)
+        on = described_class.new(config: config, output: output, git: git, agent_commands: agent_commands, prompt_suggestion: reader)
+
+        expect(on.with_configured_program("claude --a --continue || claude || echo failed", "claude", "app")).to eq(
+          "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=true claude-dev --a --continue || CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=true claude-dev || echo failed"
+        )
       end
 
       it "returns the text for another kind and the executable when nothing is configured" do
         expect(pc.with_configured_program("codex --yolo", "codex", "app")).to eq("codex --yolo")
         settings.clear
-        expect(pc.with_configured_program("claude --a", "claude", "app")).to eq("claude --a")
+        expect(pc.with_configured_program("claude --a", "claude", "app")).to eq("CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude --a")
       end
     end
 
@@ -340,7 +403,7 @@ RSpec.describe Workspace::ProjectConfig do
         it "replaces claude in both halves of the chain" do
           pc.create_worktree("myapp", "PROJ-123", "/tmp/wt", "PROJ-123")
 
-          expect(pane).to eq("claude-dev --dangerously-skip-permissions --continue || claude-dev --dangerously-skip-permissions")
+          expect(pane).to eq(prompt_prefixed("claude-dev --dangerously-skip-permissions --continue || claude-dev --dangerously-skip-permissions"))
         end
 
         it "types an absolute-path command verbatim in both halves of the chain" do
@@ -348,7 +411,7 @@ RSpec.describe Workspace::ProjectConfig do
 
           pc.create_worktree("myapp", "PROJ-123", "/tmp/wt", "PROJ-123")
 
-          expect(pane).to eq("/abs/claude-dev --dangerously-skip-permissions --continue || /abs/claude-dev --dangerously-skip-permissions")
+          expect(pane).to eq(prompt_prefixed("/abs/claude-dev --dangerously-skip-permissions --continue || /abs/claude-dev --dangerously-skip-permissions"))
         end
 
         it "types a path with a space as written, without shell quoting" do
@@ -356,7 +419,7 @@ RSpec.describe Workspace::ProjectConfig do
 
           pc.create_worktree("myapp", "PROJ-123", "/tmp/wt", "PROJ-123")
 
-          expect(pane).to eq("/Users/me/my bin/claude-dev --dangerously-skip-permissions --continue || /Users/me/my bin/claude-dev --dangerously-skip-permissions")
+          expect(pane).to eq(prompt_prefixed("/Users/me/my bin/claude-dev --dangerously-skip-permissions --continue || /Users/me/my bin/claude-dev --dangerously-skip-permissions"))
         end
 
         it "reads the project layer over the global one" do
@@ -364,7 +427,7 @@ RSpec.describe Workspace::ProjectConfig do
 
           pc.create_worktree("myapp", "PROJ-123", "/tmp/wt", "PROJ-123")
 
-          expect(pane).to start_with("claude-proj --dangerously")
+          expect(pane).to start_with("CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude-proj --dangerously")
         end
       end
 
@@ -391,7 +454,7 @@ RSpec.describe Workspace::ProjectConfig do
 
             pc.create_worktree("myapp", "PROJ-123", "/tmp/wt", "PROJ-123")
 
-            expect(pane).to eq(claude_line.gsub("claude ", "#{value} "))
+            expect(pane).to eq(prompt_prefixed(claude_line.gsub("claude ", "#{value} ")))
           end
         end
 
@@ -422,13 +485,13 @@ RSpec.describe Workspace::ProjectConfig do
         it "runs claude-dev on both sides of || in a worktree config (start)" do
           pc.create_worktree("myapp", "PROJ-123", "/tmp/wt", "PROJ-123", agent_kind: "claude")
 
-          expect(pane).to eq("claude-dev --continue || claude-dev")
+          expect(pane).to eq(prompt_prefixed("claude-dev --continue || claude-dev"))
         end
 
         it "runs claude-dev on both sides of || in a project config (add)" do
           pc.create("myapp", "/tmp/myapp")
 
-          expect(project_pane).to eq("claude-dev --continue || claude-dev")
+          expect(project_pane).to eq(prompt_prefixed("claude-dev --continue || claude-dev"))
         end
 
         it "does the same for a bare claude line with no kind given" do
@@ -437,8 +500,8 @@ RSpec.describe Workspace::ProjectConfig do
           pc.create_worktree("myapp", "PROJ-123", "/tmp/wt", "PROJ-123")
           pc.create("myapp", "/tmp/myapp")
 
-          expect(pane).to eq("claude-dev --continue || claude-dev")
-          expect(project_pane).to eq("claude-dev --continue || claude-dev")
+          expect(pane).to eq(prompt_prefixed("claude-dev --continue || claude-dev"))
+          expect(project_pane).to eq(prompt_prefixed("claude-dev --continue || claude-dev"))
         end
       end
 
@@ -446,7 +509,7 @@ RSpec.describe Workspace::ProjectConfig do
         let(:settings) { {"agent" => {"commands" => {"claude" => "claude-dev", "codex" => "codex-x"}}} }
 
         it "uses the configured command for the workspace, the executable without one" do
-          expect(pc.agent_pane_command("claude", "myapp")).to eq(claude_line.gsub("claude ", "claude-dev "))
+          expect(pc.agent_pane_command("claude", "myapp")).to eq(prompt_prefixed(claude_line.gsub("claude ", "claude-dev ")))
           expect(pc.agent_pane_command("codex", "myapp")).to eq("codex-x")
           expect(pc.agent_pane_command("codex")).to eq("codex")
         end
@@ -457,38 +520,38 @@ RSpec.describe Workspace::ProjectConfig do
           it "finds it and swaps the program in each half that runs Claude Code" do
             template("claude-dev --continue || claude")
 
-            expect(pc.agent_pane_command("claude", "myapp")).to eq("claude-dev --continue || claude-dev")
+            expect(pc.agent_pane_command("claude", "myapp")).to eq(prompt_prefixed("claude-dev --continue || claude-dev"))
             expect { pc.check_agent_kind!("codex") }.not_to raise_error
           end
 
           it "finds it for a nil workspace through the bare executable in its second half, leaving the first half" do
             template("claude-dev --continue || claude")
 
-            expect(pc.agent_pane_command("claude")).to eq("claude-dev --continue || claude")
+            expect(pc.agent_pane_command("claude")).to eq("claude-dev --continue || CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude")
           end
 
           it "finds it for a nil workspace through its first program" do
             template("claude --continue || echo failed")
 
-            expect(pc.agent_pane_command("claude")).to eq("claude --continue || echo failed")
+            expect(pc.agent_pane_command("claude")).to eq("CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude --continue || echo failed")
           end
 
           it "finds a line whose first half runs another program" do
             template("echo x || claude")
 
-            expect(pc.agent_pane_command("claude", "myapp")).to eq("echo x || claude-dev")
+            expect(pc.agent_pane_command("claude", "myapp")).to eq("echo x || CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude-dev")
           end
 
           it "prefers the flagged pane over an earlier plain Claude Code line" do
             File.write(template_path, "panes:\n  - claude --version\n  - #{claude_line}\n")
 
-            expect(pc.agent_pane_command("claude", "myapp")).to eq(claude_line.gsub("claude ", "claude-dev "))
+            expect(pc.agent_pane_command("claude", "myapp")).to eq(prompt_prefixed(claude_line.gsub("claude ", "claude-dev ")))
           end
 
           it "does not take a Claude Code entry of a hook list before panes:" do
             File.write(template_path, "pre_window:\n  - claude --version\npanes:\n  - echo hi\n  - #{claude_line}\n")
 
-            expect(pc.agent_pane_command("claude", "myapp")).to eq(claude_line.gsub("claude ", "claude-dev "))
+            expect(pc.agent_pane_command("claude", "myapp")).to eq(prompt_prefixed(claude_line.gsub("claude ", "claude-dev ")))
           end
 
           it "finds no pane when only a hook list runs Claude Code" do
@@ -507,7 +570,7 @@ RSpec.describe Workspace::ProjectConfig do
           it "rewrites a codex pane through the template fallback" do
             template("claude --continue || claude")
 
-            expect(pc.rewrite_agent_pane("panes:\n  - codex\n", "claude", "myapp")).to eq("panes:\n  - claude-dev --continue || claude-dev\n")
+            expect(pc.rewrite_agent_pane("panes:\n  - codex\n", "claude", "myapp")).to eq(prompt_prefixed("panes:\n  - claude-dev --continue || claude-dev\n"))
           end
 
           it "does not take a line of another program for the template's pane" do
@@ -529,14 +592,14 @@ RSpec.describe Workspace::ProjectConfig do
           stale = pc.stale_agent_pane("myapp", "claude")
 
           expect(stale).to include(path: path, running: "claude", wanted: "claude-new",
-            content: "panes:\n  - claude-new --dangerously-skip-permissions\n")
+            content: prompt_prefixed("panes:\n  - claude-new --dangerously-skip-permissions\n"))
         end
 
         it "is stale when a fallback half runs another program, naming the fallback's program" do
           File.write(path, "panes:\n  - claude-new --continue || claude --continue\n")
 
           expect(pc.stale_agent_pane("myapp", "claude")).to include(running: "claude", wanted: "claude-new",
-            content: "panes:\n  - claude-new --continue || claude-new --continue\n")
+            content: prompt_prefixed("panes:\n  - claude-new --continue || claude-new --continue\n"))
         end
 
         it "is not stale for flag differences or a non-agent fallback" do
@@ -582,37 +645,37 @@ RSpec.describe Workspace::ProjectConfig do
           def rewrite(line) = pc.rewrite_agent_pane("panes:\n  - #{line}\n", "claude", "myapp")
 
           it "swaps the fallback half too and adds no flag" do
-            expect(rewrite("claude-dev --continue || claude")).to eq("panes:\n  - claude-dev --continue || claude-dev\n")
+            expect(rewrite("claude-dev --continue || claude")).to eq(prompt_prefixed("panes:\n  - claude-dev --continue || claude-dev\n"))
           end
 
           it "swaps a plain claude line" do
-            expect(rewrite("claude --continue || claude")).to eq("panes:\n  - claude-dev --continue || claude-dev\n")
+            expect(rewrite("claude --continue || claude")).to eq(prompt_prefixed("panes:\n  - claude-dev --continue || claude-dev\n"))
           end
 
           it "keeps different flags in each half" do
-            expect(rewrite("claude --resume || claude --model opus")).to eq("panes:\n  - claude-dev --resume || claude-dev --model opus\n")
+            expect(rewrite("claude --resume || claude --model opus")).to eq(prompt_prefixed("panes:\n  - claude-dev --resume || claude-dev --model opus\n"))
           end
 
           it "keeps a half that runs another program" do
-            expect(rewrite("claude-dev --continue || echo failed")).to eq("panes:\n  - claude-dev --continue || echo failed\n")
+            expect(rewrite("claude-dev --continue || echo failed")).to eq(prompt_prefixed("panes:\n  - claude-dev --continue || echo failed\n"))
           end
 
           it "returns the same content when the line is already right" do
-            content = "panes:\n  - claude-dev --continue || claude-dev\n"
+            content = prompt_prefixed("panes:\n  - claude-dev --continue || claude-dev\n")
 
             expect(pc.rewrite_agent_pane(content, "claude", "myapp")).to eq(content)
           end
 
           it "keeps a quoted path and VAR=value words" do
-            expect(rewrite("\x27FOO=1 \"/my bin/claude\" --continue || claude\x27")).to eq("panes:\n  - FOO=1 claude-dev --continue || claude-dev\n")
+            expect(rewrite("\x27FOO=1 \"/my bin/claude\" --continue || claude\x27")).to eq(prompt_prefixed("panes:\n  - FOO=1 claude-dev --continue || claude-dev\n"))
           end
 
           it "takes the template line for a line of another agent" do
             expect(pc.rewrite_agent_pane("panes:\n  - codex --x || claude --y\n", "claude", "myapp")).to eq(
-              "panes:\n  - claude-dev --dangerously-skip-permissions --continue || claude-dev --dangerously-skip-permissions\n"
+              prompt_prefixed("panes:\n  - claude-dev --dangerously-skip-permissions --continue || claude-dev --dangerously-skip-permissions\n")
             )
             expect(pc.rewrite_agent_pane("panes:\n  - codex --x\n", "claude", "myapp")).to eq(
-              "panes:\n  - claude-dev --dangerously-skip-permissions --continue || claude-dev --dangerously-skip-permissions\n"
+              prompt_prefixed("panes:\n  - claude-dev --dangerously-skip-permissions --continue || claude-dev --dangerously-skip-permissions\n")
             )
           end
 
@@ -624,7 +687,7 @@ RSpec.describe Workspace::ProjectConfig do
             pc.create("myapp", "/tmp/myapp")
 
             expect(output.string).not_to include("Warning")
-            expect(File.read(File.join(tmpdir, "workspace.myapp.yml"))).to eq("panes:\n  - claude-dev --continue || claude-dev\n")
+            expect(File.read(File.join(tmpdir, "workspace.myapp.yml"))).to eq(prompt_prefixed("panes:\n  - claude-dev --continue || claude-dev\n"))
           end
         end
 
@@ -632,7 +695,7 @@ RSpec.describe Workspace::ProjectConfig do
           content = "panes:\n  - echo hi\n  - claude-old --dangerously-skip-permissions --continue || claude-old --dangerously-skip-permissions\n"
 
           expect(pc.rewrite_agent_pane(content, "claude", "myapp")).to eq(
-            "panes:\n  - echo hi\n  - claude-new --dangerously-skip-permissions --continue || claude-new --dangerously-skip-permissions\n"
+            prompt_prefixed("panes:\n  - echo hi\n  - claude-new --dangerously-skip-permissions --continue || claude-new --dangerously-skip-permissions\n")
           )
         end
 
@@ -653,14 +716,14 @@ RSpec.describe Workspace::ProjectConfig do
           content = "panes:\n  - '\"/my bin/claude-old\" --continue || claude-old --dangerously-skip-permissions'\n"
 
           expect(pc.rewrite_agent_pane(content, "claude", "myapp")).to eq(
-            "panes:\n  - claude-new --continue || claude-new --dangerously-skip-permissions\n"
+            prompt_prefixed("panes:\n  - claude-new --continue || claude-new --dangerously-skip-permissions\n")
           )
         end
 
         it "replaces a program past VAR=value words and a trailing backslash" do
           content = "panes:\n  - 'FOO=1 claude-old --dangerously-skip-permissions \\'\n"
 
-          expect(pc.rewrite_agent_pane(content, "claude", "myapp")).to eq("panes:\n  - FOO=1 claude-new --dangerously-skip-permissions \\\n")
+          expect(pc.rewrite_agent_pane(content, "claude", "myapp")).to eq(prompt_prefixed("panes:\n  - FOO=1 claude-new --dangerously-skip-permissions \\\n"))
         end
 
         it "is nil when no line runs an agent" do
@@ -688,7 +751,7 @@ RSpec.describe Workspace::ProjectConfig do
           pc.create("myapp", "/tmp/myapp")
 
           expect(YAML.safe_load_file(File.join(tmpdir, "workspace.myapp.yml"))).to eq(
-            "panes" => ["claude-dev --note 'a # b' --dangerously-skip-permissions --continue || claude-dev --note 'a # b' --dangerously-skip-permissions"]
+            "panes" => [prompt_prefixed("claude-dev --note 'a # b' --dangerously-skip-permissions --continue || claude-dev --note 'a # b' --dangerously-skip-permissions")]
           )
         end
 
@@ -1028,7 +1091,7 @@ RSpec.describe Workspace::ProjectConfig do
       expect(worktree.template_sha).to eq(Digest::SHA256.hexdigest(File.read(stubbed_template(:worktree))))
       expect(worktree.inputs).to include(workspace_name: "myapp.worktree-proj-123", worktree_branch: "PROJ-123",
         task_id: "t_abc123", agent_kind: "claude",
-        agent_command: "claude-dev --dangerously-skip-permissions --continue || claude-dev --dangerously-skip-permissions")
+        agent_command: prompt_prefixed("claude-dev --dangerously-skip-permissions --continue || claude-dev --dangerously-skip-permissions"))
       expect(writer.current?("myapp")).to be(true)
       expect(writer.current?("myapp.worktree-proj-123")).to be(true)
       expect(pc.render(project.kind, project.inputs, File.read(stubbed_template(:project)))).to eq(written("myapp"))
@@ -1061,7 +1124,7 @@ RSpec.describe Workspace::ProjectConfig do
     describe "the {{AGENT_COMMAND}} placeholder" do
       let(:legacy) { File.join(PROJECT_ROOT, "spec", "fixtures", "legacy_templates") }
       let(:placeholder_templates) { File.join(PROJECT_ROOT, "lib", "library", "template", "default") }
-      let(:flagged) { "claude --dangerously-skip-permissions --continue || claude --dangerously-skip-permissions" }
+      let(:flagged) { prompt_prefixed("claude --dangerously-skip-permissions --continue || claude --dangerously-skip-permissions") }
 
       def template_file(dir, kind)
         File.join(dir, "#{kind}.yml")
@@ -1120,7 +1183,7 @@ RSpec.describe Workspace::ProjectConfig do
             pc.create_worktree("myapp", "PROJ-123", "/src/myapp/.worktrees/PROJ-123", "PROJ-123")
 
             text = written("myapp.worktree-proj-123")
-            expect(text).to include(%(- "my cl: #x --dangerously-skip-permissions --continue || my cl: #x --dangerously-skip-permissions"))
+            expect(text).to include(%(- "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false my cl: #x --dangerously-skip-permissions --continue || CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false my cl: #x --dangerously-skip-permissions"))
             expect(text).to eq(pc.rewrite_agent_pane(pinned("worktree.yml"), "claude", "myapp.worktree-proj-123"))
           end
 
@@ -1129,7 +1192,7 @@ RSpec.describe Workspace::ProjectConfig do
 
             expect(pc.agent_pane_command("claude")).to eq(flagged)
             expect(pc.agent_pane_command("codex")).to eq("codex")
-            expect(main_agent.spawn_command("myapp", "claude")).to eq("claude --dangerously-skip-permissions")
+            expect(main_agent.spawn_command("myapp", "claude")).to eq(prompt_prefixed("claude --dangerously-skip-permissions"))
             expect(main_agent.spawn_command("myapp", "codex")).to eq("codex")
           end
 
@@ -1153,7 +1216,7 @@ RSpec.describe Workspace::ProjectConfig do
         expect(pc.agent_pane_command("claude")).to eq(flagged)
         File.write(File.join(tmpdir, "literal.yml"), "panes:\n  - claude --model opus\n")
         stub_template(:worktree, File.join(tmpdir, "literal.yml"))
-        expect(pc.agent_pane_command("claude")).to eq("claude --model opus")
+        expect(pc.agent_pane_command("claude")).to eq(prompt_prefixed("claude --model opus"))
       end
 
       it "raises the swap error for an unknown kind when no AgentCommands is wired, under either template style" do
@@ -1228,7 +1291,7 @@ RSpec.describe Workspace::ProjectConfig do
           lines = pc.render(:project, project_inputs, with_monitor).lines.map(&:strip)
 
           expect(lines).to include("- workspace ai monitor")
-          expect(lines.index("- workspace ai monitor")).to eq(lines.index { |l| l.start_with?("- claude ") } + 1)
+          expect(lines.index("- workspace ai monitor")).to eq(lines.index { |l| l.start_with?("- CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude ") } + 1)
         end
 
         it "renders a template without it as before" do
@@ -1324,14 +1387,14 @@ RSpec.describe Workspace::ProjectConfig do
       expect(File.read(File.join(tmpdir, "workspace.myapp.worktree-feat.yml"))).to eq("name: myapp-wt-feat\npanes:\n  - codex\n")
       expect(writer.record("myapp").template).to eq("team")
       expect(writer.record("myapp.worktree-feat").template).to eq("team")
-      expect(pc.agent_pane_command("claude", "myapp")).to eq(described_class::DEFAULT_CLAUDE_PANE)
+      expect(pc.agent_pane_command("claude", "myapp")).to eq(prompt_prefixed(described_class::DEFAULT_CLAUDE_PANE))
     end
 
     it "reads the agent pane of the selected worktree template" do
       settings.replace("tmuxinator" => {"worktree_template" => "team"})
       global_set("team", project: "x\n", worktree: "panes:\n  - claude --model opus\n")
 
-      expect(pc.agent_pane_command("claude", "myapp")).to eq("claude --model opus")
+      expect(pc.agent_pane_command("claude", "myapp")).to eq(prompt_prefixed("claude --model opus"))
       expect { pc.check_agent_kind!("codex", "myapp") }.not_to raise_error
     end
 

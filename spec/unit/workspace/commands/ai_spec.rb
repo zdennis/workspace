@@ -47,7 +47,7 @@ RSpec.describe Workspace::Commands::Ai do
       expect(result[:results].map { |row| row["pane_id"] }).to eq(["%5", "%7"])
       claude, codex = result[:results]
       expect(claude).to include("restartable" => true, "mode" => "resume", "state" => "done")
-      expect(claude["restart_command"]).to eq("cd -- /work && claude --resume #{session_id}")
+      expect(claude["restart_command"]).to eq("cd -- /work && CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude --resume #{session_id}")
       expect(codex).to include("restartable" => true, "mode" => "continue", "state" => "working")
       expect(codex["restart_command"]).to eq("cd -- /work && codex resume --last")
     end
@@ -82,7 +82,7 @@ RSpec.describe Workspace::Commands::Ai do
     it "prints one line per pane without --json" do
       ai.list(name: "ws")
       lines = output.string.lines.map(&:chomp)
-      expect(lines.first).to eq("pane 0.1 (%5): claude, done — restart: cd -- /work && claude --resume #{session_id}")
+      expect(lines.first).to eq("pane 0.1 (%5): claude, done — restart: cd -- /work && CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude --resume #{session_id}")
       expect(lines).to contain_exactly(a_string_starting_with("pane 0.1"), a_string_starting_with("pane 0.2"))
     end
   end

@@ -434,6 +434,15 @@ RSpec.describe Workspace::WorkflowReviewRound do
 
         expect(round["failure"]["message"]).to include("and claude is not on this process's PATH")
       end
+
+      it "names the program past the prompt-suggestion prefix a pane line carries" do
+        allow(main_agent).to receive(:spawn_command).and_return("CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=true claude --verbose")
+
+        build_runner(which: ->(_program) {}).call("wr_1", pending)
+
+        expect(round["failure"]["message"]).to include("and claude is not on this process's PATH")
+        expect(round["failure"]["message"]).not_to include("CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION is not")
+      end
     end
 
     context "when the window's agent waits at a trust screen" do
