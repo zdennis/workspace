@@ -16,7 +16,7 @@ RSpec.describe Workspace::SkillLinks do
   end
 
   describe "#plan and #apply" do
-    it "links all seven whole directories, with no links per file, and creates the skills directory" do
+    it "links all eight whole directories, with no links per file, and creates the skills directory" do
       result = plan
       links.apply(result)
 
@@ -73,7 +73,7 @@ RSpec.describe Workspace::SkillLinks do
       expect(Dir.children(dir)).not_to include(a_string_matching(/backup|old/))
     end
 
-    it "refuses a real directory with other content, prints the mv, and links none of the seven" do
+    it "refuses a real directory with other content, prints the mv, and links none of the eight" do
       FileUtils.mkdir_p("#{dir}/workspace-inbox")
       File.write("#{dir}/workspace-inbox/SKILL.md", "mine")
 
@@ -141,7 +141,7 @@ RSpec.describe Workspace::SkillLinks do
       expect(File.symlink?("#{real}/workspace")).to be(true)
     end
 
-    it "refuses all seven when the skills directory path is a file" do
+    it "refuses all eight when the skills directory path is a file" do
       FileUtils.mkdir_p(File.dirname(dir))
       File.write(dir, "x")
 
