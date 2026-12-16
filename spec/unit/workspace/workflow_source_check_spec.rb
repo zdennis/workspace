@@ -130,11 +130,13 @@ RSpec.describe Workspace::WorkflowSourceCheck do
       expect(codes).to eq([])
     end
 
-    it "keeps the steps/ link refusals beside the tree-wide one" do
+    it "leaves the steps/ direct children to the library walk and covers what is deeper" do
       write("elsewhere.yml", "steps:\n  a:\n    prompt: P\n")
-      FileUtils.mkdir_p(File.join(@dir, "steps"))
+      FileUtils.mkdir_p(File.join(@dir, "steps", "sub"))
       File.symlink(File.join(@dir, "elsewhere.yml"), File.join(@dir, "steps", "link.yml"))
-      expect(tree_codes).to include(["steps/link.yml", "invalid_workflow"])
+      File.symlink(File.join(@dir, "elsewhere.yml"), File.join(@dir, "steps", "sub", "deep.yml"))
+      expect(codes).to eq([["steps/link.yml", "invalid_workflow"]])
+      expect(tree_codes).to eq([["steps/link.yml", "invalid_workflow"], ["steps/sub/deep.yml", "invalid_workflow"]])
     end
   end
 

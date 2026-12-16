@@ -58,9 +58,13 @@ module Workspace
     # the same tree alike. Auxiliary files are otherwise carried, never parsed and silent.
     def tree_problems(dir, local)
       Dir.glob("**/*", base: dir, flags: File::FNM_DOTMATCH).sort.filter_map do |rel|
+        # The `steps/` library walk already judges the directory itself and its direct
+        # children, with their own wording; the tree-wide link check covers what is deeper.
+        # A `manifest.json` refuses wherever it sits.
         path = File.join(dir, rel)
         next unless visible?(rel)
         if File.symlink?(path)
+          next if rel == "steps" || rel.match?(%r{\Asteps/[^/]+\z})
           problem(rel, "invalid_workflow", "is a link; a source's files must be real files")
         elsif File.basename(rel) == WorkflowSourceFetcher::MANIFEST && File.file?(path) && (rel.include?("/") || local)
           problem(rel, "invalid_workflow", "is a manifest.json; workspace writes its own, so a source may not carry one")
