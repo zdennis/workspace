@@ -9,7 +9,7 @@ A handoff moves this pane's work into a fresh conversation that resumes from a d
 
 ## When to check
 
-In your own pane, after each task — never from a sub-agent: the handoff clears this pane's conversation, and a sub-agent running it would restart the main agent mid-task. Check after each task rather than when the pane is already drowning: the doc is cheaper to write with room left.
+In your own pane, after each task — never from a sub-agent: the handoff clears this pane's conversation, and a sub-agent running it would restart the main agent mid-task. Check after each task rather than when the pane is already drowning: the doc is cheaper to write with room left. Both verbs need the workspace's agent daemon (`workspace agentd --ensure`): check reads the pane's context usage through it, and without it check cannot determine the usage.
 
 ```
 workspace handoff check --pane "$TMUX_PANE" --json
@@ -18,7 +18,7 @@ workspace handoff check --pane "$TMUX_PANE" --json
 | Exit | Meaning | Do |
 |---|---|---|
 | 0 | Under the threshold; or the pane is bound to a going run, which the result reports as status bound_to_run | Nothing was sent. Keep working; a run-owned pane never hands off. |
-| 1 | At or over the threshold | A save-state prompt was typed into your pane. Follow it, below. |
+| 1 | At or over the threshold | A save-state prompt was typed into your pane; if tmux could not deliver it the JSON says status handoff_send_failed, so look at the pane before doing anything. Follow the prompt, below. |
 | 2 | Usage cannot be determined | Nothing was sent. Check again after the next task; after three exit 2s in a row, treat the usage as over the threshold and hand off without a prompt: write the default doc (the workspace's plan when its notes directory has one, else HANDOFF.md there), then run `workspace handoff new --pane "$TMUX_PANE" --json`. |
 
 Read the exit code and the JSON (`next`, `doc`), not the text. `--threshold PCT` and `--context-pct N` exist for one-off runs; the configured threshold (handoff.threshold, default 11) is what you keep.
@@ -52,6 +52,7 @@ After a save-state prompt, a Claude Code pane in hook mode is watched: if the ag
 |---|---|---|
 | `pane_bound_to_run` | The pane a going workflow run owns: `handoff check` reports it as bound_to_run and exits 0; `handoff new` refuses it, nothing restarted | On your own pane: finish or record where the step stands, then end the turn — the run owns the handoff. On another pane: the refusal's `details.use` names the `workflow` command to use instead. |
 | `clear_not_confirmed` | `/clear` was typed but no new conversation showed | Look at the pane before deciding anything. |
+| `notes_dir_unresolved` | `handoff new`: the notes directory can't be worked out | Pass `--handoff-doc PATH` with the doc you wrote. |
 
 ## Never unasked
 
