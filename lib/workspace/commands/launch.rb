@@ -107,7 +107,11 @@ module Workspace
       #   session was already running) and +start_failures:+ (project => why
       #   its session could not be started, which also makes exit_code 1).
       #   The windowed path also adds +reused:+ (projects whose tmux session
-      #   was already running and so was attached to instead of started).
+      #   was already running and so was not started again).
+      #   On the windowed path a project whose session was already running is
+      #   focused, not started again: its iTerm window is brought to the front
+      #   (unless +reattach+, which types the attach command as before), and
+      #   +focused:+ lists those projects.
       #   With +bindings+, +bound_panes:+ maps each project whose pane was bound
       #   to that pane id; one that could not be bound is a warning, not a failure.
       #   The windowed path also adds +positions:+ (project => "restored" or "arranged") and +warnings:+
@@ -122,6 +126,7 @@ module Workspace
         @bound_panes = {}
         @delivered_panes = {}
         @already_open = []
+        @focused = []
         @positions = {}
         @position_warnings = []
         validate_configs(projects)
@@ -142,7 +147,7 @@ module Workspace
           reuse_projects = projects.select { |p| existing.key?(p) }
           new_projects = projects.reject { |p| existing.key?(p) }
 
-          relaunch_existing(reuse_projects, existing, new_projects, reattach: reattach)
+          relaunch_existing(reuse_projects, existing, new_projects, live_sessions: live_sessions, reattach: reattach)
           @already_open = reuse_projects - new_projects
           reused = create_new_panes(new_projects, reattach: reattach, live_sessions: live_sessions)
 
@@ -173,7 +178,7 @@ module Workspace
         unless failures.empty?
           @error_output.puts "Error: the prompt was not sent to: #{failures.keys.join(", ")}"
         end
-        with_bound_panes(exit_code: failures.empty? ? 0 : 1, prompt_failures: failures, reused: reused, positions: @positions, warnings: @position_warnings)
+        with_bound_panes(exit_code: failures.empty? ? 0 : 1, prompt_failures: failures, reused: reused, focused: @focused, positions: @positions, warnings: @position_warnings)
       end
 
       private
@@ -378,17 +383,40 @@ module Workspace
         raise Workspace::Error, "No tmuxinator config found for:\n#{messages.join("\n")}"
       end
 
-      def relaunch_existing(reuse_projects, existing, new_projects, reattach:)
+      # Reuses each project whose tmux session is already running. Without
+      # --reattach nothing is typed into its pane: the iTerm window the
+      # session lives in is brought to the front, through the same
+      # window-tool focus `Commands::Focus` uses. With --reattach the attach
+      # command is typed into the pane as before -- it is the explicit way
+      # back into the pane itself. A window that cannot be focused -- the
+      # session's window died since the running check, or the focus failed --
+      # falls back to a new pane (which attaches to the session when it is in
+      # fact still running).
+      #
+      # @param live_sessions [Hash{String => String}] iTerm session uid => window id,
+      #   already fetched when the running check was made
+      def relaunch_existing(reuse_projects, existing, new_projects, live_sessions:, reattach:)
         reuse_projects.each do |project|
           uid = existing[project]
-          log("Reusing existing pane for #{project}...")
-          cmd = @tmux.command_for(project, reattach: reattach)
-          result = @iterm.relaunch_in_session(uid, cmd)
-          if result != "ok"
-            @error_output.puts "  Warning: Session for #{project} disappeared, will create new pane"
-            new_projects << project
-            @state.delete(project)
+          if reattach
+            log("Reusing existing pane for #{project}...")
+            result = @iterm.relaunch_in_session(uid, @tmux.command_for(project, reattach: true))
+            if result != "ok"
+              @error_output.puts "  Warning: Session for #{project} disappeared, will create new pane"
+              new_projects << project
+              @state.delete(project)
+            end
+            next
           end
+          window_id = live_sessions[uid]
+          if window_id && @window_manager.focus_by_id(window_id)
+            log("Focusing #{project} (window already open).")
+            @focused << project
+            next
+          end
+          @error_output.puts "  Warning: Window for #{project} disappeared, will create new pane"
+          new_projects << project
+          @state.delete(project)
         end
       end
 
