@@ -1355,7 +1355,7 @@ module Workspace
     protected_branch = ProtectedBranch.new(git: git)
     branch_inputs = WorkflowBranchInputs.new(git: git, start_ref: start_ref, protected_branch: protected_branch, pull_request_status: PullRequestStatus.new)
     tmuxinator_report = TmuxinatorReport.new(config: config, tmux: tmux, agent_commands: agent_commands)
-    agent_resume_command = AgentResumeCommand.new(tmuxinator_report: tmuxinator_report, agent_commands: agent_commands)
+    agent_resume_command = AgentResumeCommand.new(tmuxinator_report: tmuxinator_report, agent_commands: agent_commands, prompt_suggestion: claude_prompt_suggestion_config)
     workflow_recover = WorkflowRecover.new(caller_identity: caller_identity, store: workflow_store, engine: workflow_engine,
       restore: Commands::Restore.new(ledger: session_ledger, tmux: tmux, pane_bindings: pane_bindings, tmuxinator_report: tmuxinator_report,
         process_tree: process_tree, agent_ensurer: ensure_agent_command, agent_commands: agent_commands,

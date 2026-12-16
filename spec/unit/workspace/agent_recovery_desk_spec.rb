@@ -1509,7 +1509,7 @@ RSpec.describe Workspace::AgentRecoveryDesk do
       due_entry
 
       result = desk.check("%5", entry)
-      expect(result).to have_attributes(answer: :go, mode: :restart, command: "cd -- /work && claude --resume #{sid}")
+      expect(result).to have_attributes(answer: :go, mode: :restart, command: "cd -- /work && CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude --resume #{sid}")
       expect(signals).to eq([])
     end
 
@@ -1846,7 +1846,7 @@ RSpec.describe Workspace::AgentRecoveryDesk do
     it "answers resume_only with the ledger at nil and a last record that isn't the error" do
       write_transcript(error_line, JSON.generate("type" => "user", "uuid" => "ours"))
 
-      expect(desk.check("%5", entry)).to have_attributes(answer: :go, mode: :resume_only, command: "cd -- /work && claude --resume #{sid}")
+      expect(desk.check("%5", entry)).to have_attributes(answer: :go, mode: :resume_only, command: "cd -- /work && CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude --resume #{sid}")
     end
 
     it "answers resume_only over a ledger whose start is older than the signal, which is every real resume" do
@@ -2148,7 +2148,7 @@ RSpec.describe Workspace::AgentRecoveryDesk do
         expect(seen[:entry]).to include("phase" => "attempting", "attempts" => 2, "stopped" => true,
           "attempt_session_id" => nil, "last_signal_at" => stamp(t0 + 65), "defer_since" => nil)
         expect(marker.marked?(sid)).to be(false)
-        expect(texts.first).to eq("cd -- /work && claude --resume #{sid}")
+        expect(texts.first).to eq("cd -- /work && CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude --resume #{sid}")
         expect(messages.size).to eq(1)
         expect(entry).to include("phase" => "watching", "stopped" => false, "last_signal_at" => nil, "agent_pid" => 21,
           "agent_started" => later, "attempts" => 2)
@@ -2577,7 +2577,7 @@ RSpec.describe Workspace::AgentRecoveryDesk do
         processes.find { |process| process[:pid] == 20 }[:args] = "claude #{skip}"
 
         expect(desk.check("%5", entry)).to have_attributes(answer: :go, mode: :restart,
-          command: "cd -- /work && claude #{skip} --resume #{sid}")
+          command: "cd -- /work && CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude #{skip} --resume #{sid}")
         expect(entry["agent_flags"]).to eq([skip])
       end
 
@@ -2587,7 +2587,7 @@ RSpec.describe Workspace::AgentRecoveryDesk do
         healthy_run
         desk.scan
 
-        expect(resumes).to eq(["cd -- /work && claude --resume #{sid}"])
+        expect(resumes).to eq(["cd -- /work && CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude --resume #{sid}"])
       end
 
       it "resumes a flagged agent with the flag, under a config without it" do
@@ -2596,7 +2596,7 @@ RSpec.describe Workspace::AgentRecoveryDesk do
         healthy_run
         desk.scan
 
-        expect(resumes).to eq(["cd -- /work && claude #{skip} --resume #{sid}"])
+        expect(resumes).to eq(["cd -- /work && CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude #{skip} --resume #{sid}"])
       end
 
       it "never asks the config" do
@@ -2628,7 +2628,7 @@ RSpec.describe Workspace::AgentRecoveryDesk do
         hooks[:deliver] = -> { agent_resumes }
         desk.scan
 
-        expect(resumes).to eq(["cd -- /work && claude #{skip} --resume #{sid}"])
+        expect(resumes).to eq(["cd -- /work && CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude #{skip} --resume #{sid}"])
       end
 
       it "keeps them through an attempt's failure when the last read fails" do
@@ -3174,7 +3174,7 @@ RSpec.describe Workspace::AgentRecoveryDesk do
         hooks[:deliver] = -> { agent_resumes }
         desk.scan
 
-        expect(resumes).to eq(["cd -- /work && claude --dangerously-skip-permissions --resume #{sid}"])
+        expect(resumes).to eq(["cd -- /work && CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude --dangerously-skip-permissions --resume #{sid}"])
       end
 
       describe ":stale, a pid reused after step 1's read" do

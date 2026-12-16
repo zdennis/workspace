@@ -29,7 +29,7 @@ RSpec.describe Workspace::UnmanagedAgents do
   end
 
   it "shows the continue command the pane would need, read-only" do
-    expect(agents.call[0]["restart_command"]).to eq("cd -- /code/growth-engine && claude --continue")
+    expect(agents.call[0]["restart_command"]).to eq("cd -- /code/growth-engine && CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude --continue")
   end
 
   it "leaves a session its daemon owns out" do

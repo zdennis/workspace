@@ -304,7 +304,7 @@ RSpec.describe Workspace::Commands::Restore do
 
       result = call
 
-      expect(tmux.delivered).to eq([["api", "%2", "cd -- #{cwd} && claude --dangerously-skip-permissions --resume #{sid(1)}"]])
+      expect(tmux.delivered).to eq([["api", "%2", "cd -- #{cwd} && CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude --dangerously-skip-permissions --resume #{sid(1)}"]])
       expect(rows(result)).to match([include("outcome" => "restored", "placement" => "existing", "pane" => "%2", "restored_slot" => "api:0.2", "rebound" => false)])
       expect(result).to include(exit_code: 0, warnings: [])
       expect(result).not_to have_key(:status)
@@ -355,7 +355,7 @@ RSpec.describe Workspace::Commands::Restore do
 
       expect(tmux.split_count).to eq(1)
       expect(tmux.layouts).to eq([["api", "0", layout(5)]])
-      expect(tmux.delivered).to eq([["api", "%4", "cd -- #{cwd} && claude --dangerously-skip-permissions --resume #{sid(1)}"]])
+      expect(tmux.delivered).to eq([["api", "%4", "cd -- #{cwd} && CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude --dangerously-skip-permissions --resume #{sid(1)}"]])
       expect(rows(result)).to match([include("outcome" => "restored", "placement" => "exact", "pane" => "%4", "restored_slot" => "api:0.4")])
     end
 
@@ -614,7 +614,7 @@ RSpec.describe Workspace::Commands::Restore do
 
       call
 
-      expect(tmux.delivered.first.last).to eq("cd -- #{Shellwords.escape(odd)} && claude --dangerously-skip-permissions --resume #{sid(1)}")
+      expect(tmux.delivered.first.last).to eq("cd -- #{Shellwords.escape(odd)} && CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude --dangerously-skip-permissions --resume #{sid(1)}")
       expect(tmux.delivered.first.last).to include("my\\ checkout\\;\\ \\$\\(x\\)")
     end
 
@@ -630,7 +630,7 @@ RSpec.describe Workspace::Commands::Restore do
 
       call
 
-      expect(tmux.delivered.first.last).to eq("cd -- #{cwd} && claude --resume #{sid(1)}")
+      expect(tmux.delivered.first.last).to eq("cd -- #{cwd} && CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude --resume #{sid(1)}")
     end
 
     it "starts plain claude when the config has no agent pane" do
@@ -639,7 +639,7 @@ RSpec.describe Workspace::Commands::Restore do
 
       call
 
-      expect(tmux.delivered.first.last).to eq("cd -- #{cwd} && claude --resume #{sid(1)}")
+      expect(tmux.delivered.first.last).to eq("cd -- #{cwd} && CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude --resume #{sid(1)}")
     end
 
     it "restores a running session whose config is gone" do
@@ -649,7 +649,7 @@ RSpec.describe Workspace::Commands::Restore do
       result = call
 
       expect(rows(result)).to match([include("outcome" => "restored")])
-      expect(tmux.delivered.first.last).to eq("cd -- #{cwd} && claude --resume #{sid(1)}")
+      expect(tmux.delivered.first.last).to eq("cd -- #{cwd} && CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude --resume #{sid(1)}")
     end
 
     it "says so when the ledger has nothing for the workspaces" do
@@ -707,7 +707,7 @@ RSpec.describe Workspace::Commands::Restore do
         include("slot" => "api:0.1", "outcome" => "skipped", "reason" => "config_pane", "pane" => "%1"),
         include("slot" => "api:0.4", "outcome" => "restored", "placement" => "exact", "pane" => "%4")
       ])
-      expect(tmux.delivered).to eq([["api", "%4", "cd -- #{cwd} && claude --dangerously-skip-permissions --resume #{sid(2)}"]])
+      expect(tmux.delivered).to eq([["api", "%4", "cd -- #{cwd} && CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude --dangerously-skip-permissions --resume #{sid(2)}"]])
       expect(output.string).to include("api: launched\n")
     end
 
@@ -1244,7 +1244,7 @@ RSpec.describe Workspace::Commands::Restore do
 
       call
 
-      expect(tmux.delivered).to eq([["api", "%2", "cd -- #{cwd} && claude-dev --dangerously-skip-permissions --resume #{sid(1)}"]])
+      expect(tmux.delivered).to eq([["api", "%2", "cd -- #{cwd} && CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude-dev --dangerously-skip-permissions --resume #{sid(1)}"]])
     end
 
     context "with an absolute-path command" do
@@ -1260,7 +1260,7 @@ RSpec.describe Workspace::Commands::Restore do
 
         call
 
-        expect(tmux.delivered).to eq([["api", "%2", "cd -- #{cwd} && /abs/claude-dev --dangerously-skip-permissions --resume #{sid(1)}"]])
+        expect(tmux.delivered).to eq([["api", "%2", "cd -- #{cwd} && CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false /abs/claude-dev --dangerously-skip-permissions --resume #{sid(1)}"]])
       end
 
       it "does not skip a slot whose ledger kind is the program's basename" do

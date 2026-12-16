@@ -50,9 +50,12 @@ module Workspace
     # @param tmuxinator_report [Workspace::TmuxinatorReport] reads the panes a workspace's config defines
     # @param agent_commands [Workspace::AgentCommands, nil] the command that starts Claude Code per
     #   workspace; nil means `claude` alone
-    def initialize(tmuxinator_report:, agent_commands: nil)
+    # @param prompt_suggestion [#enabled?, nil] reads `agent.claude.prompt_suggestion` for a workspace;
+    #   nil resumes with the variable set to `false`
+    def initialize(tmuxinator_report:, agent_commands: nil, prompt_suggestion: nil)
       @tmuxinator_report = tmuxinator_report
       @agent_commands = agent_commands
+      @prompt_suggestion = prompt_suggestion
     end
 
     # @param workspace [String] a workspace name
@@ -96,7 +99,8 @@ module Workspace
 
       option = (mode == :resume) ? ["--resume", session_id] : ["--continue"]
       program = @agent_commands ? @agent_commands.command_for(workspace, "claude") : "claude"
-      "cd -- #{Shellwords.escape(cwd)} && #{[program, *flags, *option].join(" ")}"
+      value = @prompt_suggestion&.enabled?(workspace) ? "true" : "false"
+      "cd -- #{Shellwords.escape(cwd)} && #{["CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=#{value}", program, *flags, *option].join(" ")}"
     end
 
     # Codex's forms: `resume <session-id>` when the snapshot has one, else
