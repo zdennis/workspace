@@ -215,7 +215,7 @@ RSpec.describe Workspace::WorkflowEngine do
 
         log = File.join(worktree, ".workflow", "wr_1", "steps", "verify.1.check.log")
         env = ENV.keys.grep(/\AGIT_/).to_h { |name| [name, nil] }.merge("WORKSPACE_RUN_ID" => "wr_1", "WORKSPACE_RUN_ARTIFACTS" => File.join(worktree, ".workflow", "wr_1"),
-          "WORKSPACE_RUN_BASE_SHA" => `git -C #{worktree} rev-parse HEAD`.strip)
+          "WORKSPACE_RUN_BASE_SHA" => `git -C #{worktree} rev-parse HEAD`.strip, "WORKSPACE_WORKFLOW_DIR" => "/defs")
         expect(check_calls).to eq([{command: "bundle exec rspec", cwd: worktree, timeout: 300.0, log: log, env: env, state_during: "checking"}])
         expect(run["steps"]["verify"]["attempts"].last["check"]).to eq("started_at" => "2026-10-04T12:00:00Z", "log" => log, "command" => "bundle exec rspec",
           "ended_at" => "2026-10-04T12:00:00Z", "exit_code" => 0, "timed_out" => false)
