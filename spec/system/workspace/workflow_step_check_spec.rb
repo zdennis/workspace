@@ -14,10 +14,11 @@ RSpec.describe Workspace::WorkflowStepCheck do
   let(:tmp_root) { File.join(@dir, "tmp").tap { |path| FileUtils.mkdir_p(path) } }
   let(:plan) { {"workflow" => "flow", "step" => "s", "command" => "true", "timeout" => 30, "base_sha" => "abc", "run" => "wr_preview", "in_checkout" => true} }
   let(:engine) { instance_double(Workspace::WorkflowEngine, check_plan: plan) }
+  let(:definition) { double("definition", path: nil) }
   subject(:step_check) { described_class.new(engine: engine, checker: Workspace::WorkflowCheck.new, tmp_root: tmp_root) }
 
   def check(**options)
-    step_check.call(definition: :definition, step: "s", worktree: checkout, **options)
+    step_check.call(definition: definition, step: "s", worktree: checkout, **options)
   end
 
   it "runs the command in the checkout with the run's environment and the given artifacts directory" do
@@ -40,6 +41,13 @@ RSpec.describe Workspace::WorkflowStepCheck do
     expect(result["log"]).to start_with(tmp_root)
   end
 
+  it "gives the command the directory of the definition it checks" do
+    allow(definition).to receive(:path).and_return(File.join(@dir, "cache", "ship.yml"))
+    plan["command"] = 'test "$WORKSPACE_WORKFLOW_DIR" = ' + File.join(@dir, "cache")
+
+    expect(check).to include("passed" => true)
+  end
+
   it "reports a failing command and a timeout as not passed" do
     plan["command"] = "echo bad; exit 3"
     expect(check).to include("passed" => false, "exit_code" => 3)
@@ -50,7 +58,7 @@ RSpec.describe Workspace::WorkflowStepCheck do
   end
 
   it "reports a checkout that is gone without raising" do
-    result = step_check.call(definition: :definition, step: "s", worktree: File.join(@dir, "gone"))
+    result = step_check.call(definition: definition, step: "s", worktree: File.join(@dir, "gone"))
 
     expect(result).to include("passed" => false, "exit_code" => nil)
     expect(result["error"]).to include("could not run the check")
@@ -88,7 +96,7 @@ RSpec.describe Workspace::WorkflowStepCheck do
 
   it "does not read a timed-out check as passed even when the checker reports exit 0" do
     liar = Class.new { def call(**) = {exit_code: 0, timed_out: true} }.new
-    result = described_class.new(engine: engine, checker: liar, tmp_root: tmp_root).call(definition: :definition, step: "s", worktree: checkout)
+    result = described_class.new(engine: engine, checker: liar, tmp_root: tmp_root).call(definition: definition, step: "s", worktree: checkout)
 
     expect(result["passed"]).to be false
   end
@@ -113,7 +121,7 @@ RSpec.describe Workspace::WorkflowStepCheck do
       lstat = ->(path) { (path == foreign) ? stat : File.lstat(path) }
       step_check = described_class.new(engine: engine, checker: Workspace::WorkflowCheck.new, tmp_root: tmp_root, lstat: lstat)
 
-      step_check.call(definition: :definition, step: "s", worktree: checkout, artifacts: File.join(holding, "artifacts"))
+      step_check.call(definition: definition, step: "s", worktree: checkout, artifacts: File.join(holding, "artifacts"))
 
       expect([holding, notes, foreign].map { |path| File.exist?(path) }).to eq([true, true, true])
     end
@@ -123,7 +131,7 @@ RSpec.describe Workspace::WorkflowStepCheck do
       old = File.join(odd, "workspace-check-20200101-1-abc123").tap { |path| FileUtils.mkdir_p(path) }
       File.utime(now - 2 * 86_400, now - 2 * 86_400, old)
 
-      described_class.new(engine: engine, checker: Workspace::WorkflowCheck.new, tmp_root: odd, wall_clock: -> { now }).call(definition: :definition, step: "s", worktree: checkout)
+      described_class.new(engine: engine, checker: Workspace::WorkflowCheck.new, tmp_root: odd, wall_clock: -> { now }).call(definition: definition, step: "s", worktree: checkout)
 
       expect(File.exist?(old)).to be false
     end

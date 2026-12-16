@@ -45,7 +45,8 @@ module Workspace
       scratch = Dir.mktmpdir("workspace-check-", @tmp_root)
       dir = given || File.join(scratch, "artifacts").tap { |path| FileUtils.mkdir_p(path) }
       log = File.join(scratch, "check.log")
-      env = WorkflowCheck.env_for("id" => plan["run"], "artifacts_dir" => dir, "base_sha" => plan["base_sha"])
+      env = WorkflowCheck.env_for("id" => plan["run"], "artifacts_dir" => dir, "base_sha" => plan["base_sha"],
+        "definition_path" => definition.path)
       started = @clock.call
       result = @checker.call(command: plan["command"], cwd: worktree, timeout: plan["timeout"], log: log, env: env)
       plan.merge("passed" => result[:exit_code] == 0 && !result[:timed_out], "exit_code" => result[:exit_code], "timed_out" => result[:timed_out],
