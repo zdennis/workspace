@@ -80,7 +80,7 @@ RSpec.describe Workspace::SkillLinks do
       result = plan
       links.apply(result)
 
-      expect(outcomes(result)).to eq("workspace" => "skipped", "workspace-agent-run" => "skipped", "workspace-go" => "skipped", "workspace-inbox" => "refused", "workspace-lifecycle" => "skipped", "workspace-template" => "skipped", "workspace-workflow" => "skipped")
+      expect(outcomes(result)).to eq("workspace" => "skipped", "workspace-agent-run" => "skipped", "workspace-go" => "skipped", "workspace-handoff" => "skipped", "workspace-inbox" => "refused", "workspace-lifecycle" => "skipped", "workspace-template" => "skipped", "workspace-workflow" => "skipped")
       refused = result.steps.find { |s| s.outcome == "refused" }
       expect(refused.code).to eq("skill_path_exists")
       expect(refused.mv).to eq("mkdir -p #{File.join(state_dir, "skill-backups/20261030-120000", dir.gsub(/[^A-Za-z0-9._-]+/, "_")).shellescape} && mv #{"#{dir}/workspace-inbox".shellescape} #{File.join(state_dir, "skill-backups/20261030-120000", dir.gsub(/[^A-Za-z0-9._-]+/, "_")).shellescape}/")

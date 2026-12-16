@@ -32,6 +32,7 @@ FILES = %w[
   workspace/references/machine-contract.md
   workspace-agent-run/SKILL.md
   workspace-go/SKILL.md
+  workspace-handoff/SKILL.md
   workspace-inbox/SKILL.md
   workspace-lifecycle/SKILL.md
   workspace-template/SKILL.md
