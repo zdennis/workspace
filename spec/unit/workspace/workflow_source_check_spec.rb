@@ -34,6 +34,8 @@ RSpec.describe Workspace::WorkflowSourceCheck do
 
   def codes = check.problems(@dir).map { |p| [p["file"], p["code"]] }
 
+  def tree_codes(**opts) = check.problems(@dir, tree_refusals: true, **opts).map { |p| [p["file"], p["code"]] }
+
   it "lists the ids of the yml files, sorted" do
     write("b.yml", "")
     write("a.yml", "")
@@ -79,6 +81,61 @@ RSpec.describe Workspace::WorkflowSourceCheck do
     FileUtils.mkdir_p(File.join(@dir, "real"))
     File.symlink(File.join(@dir, "real"), File.join(@dir, "steps"))
     expect(codes).to eq([["steps", "invalid_workflow"]])
+  end
+
+  describe "auxiliary files and the tree-wide refusals" do
+    it "stays silent about carried non-yml files, whatever the tree_refusals keyword" do
+      write("README.md", "read me")
+      write("support/helper.rb", "x = 1")
+      write("support/nested.yml", "title: T\n")
+      expect(codes).to eq([])
+      expect(tree_codes).to eq([])
+    end
+
+    it "refuses a symlink outside steps/ only when the tree refusals are asked" do
+      write("real.yml", "title: T\nsteps:\n  a:\n    prompt: P\n")
+      File.symlink(File.join(@dir, "real.yml"), File.join(@dir, "linked.yml"))
+      expect(codes).to eq([])
+      expect(tree_codes).to eq([["linked.yml", "invalid_workflow"]])
+      expect(check.problems(@dir, tree_refusals: true).first["message"])
+        .to eq("is a link; a source's files must be real files")
+    end
+
+    it "refuses a nested manifest.json whatever the source kind, and a root one only for a local source" do
+      write("support/manifest.json", "{}")
+      expect(tree_codes).to eq([["support/manifest.json", "invalid_workflow"]])
+      expect(tree_codes(local: true)).to eq([["support/manifest.json", "invalid_workflow"]])
+    end
+
+    it "refuses a root manifest.json only when the directory is a local source" do
+      write("manifest.json", "{}")
+      expect(tree_codes).to eq([])
+      expect(tree_codes(local: true)).to eq([["manifest.json", "invalid_workflow"]])
+      expect(check.problems(@dir, tree_refusals: true, local: true).first["message"])
+        .to eq("is a manifest.json; workspace writes its own, so a source may not carry one")
+    end
+
+    it "skips dot-prefixed names at every level, as the fetch of the same tree would" do
+      write("real.yml", "title: T\nsteps:\n  a:\n    prompt: P\n")
+      FileUtils.mkdir_p(File.join(@dir, ".github"))
+      File.symlink(File.join(@dir, "real.yml"), File.join(@dir, ".github", "gone"))
+      write(".hidden/manifest.json", "{}")
+      expect(tree_codes(local: true)).to eq([])
+    end
+
+    it "reports nothing for a bare problems call on a tree with a nested manifest.json or a symlink" do
+      write("support/manifest.json", "{}")
+      write("real.yml", "title: T\nsteps:\n  a:\n    prompt: P\n")
+      File.symlink(File.join(@dir, "real.yml"), File.join(@dir, "linked.yml"))
+      expect(codes).to eq([])
+    end
+
+    it "keeps the steps/ link refusals beside the tree-wide one" do
+      write("elsewhere.yml", "steps:\n  a:\n    prompt: P\n")
+      FileUtils.mkdir_p(File.join(@dir, "steps"))
+      File.symlink(File.join(@dir, "elsewhere.yml"), File.join(@dir, "steps", "link.yml"))
+      expect(tree_codes).to include(["steps/link.yml", "invalid_workflow"])
+    end
   end
 
   describe "#shadowing" do

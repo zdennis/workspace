@@ -129,7 +129,7 @@ module Workspace
     def check(index, entry, staged, catalog)
       source_check = WorkflowSourceCheck.new(catalog: catalog, layer: "source:#{index}")
       names = source_check.names(staged.dir)
-      problems = source_check.problems(staged.dir)
+      problems = source_check.problems(staged.dir, tree_refusals: true, local: staged.local)
       row = {"index" => index, "source" => entry, "kind" => staged.local ? "local" : "github", "path" => staged.local ? staged.dir : staged.target,
              "ref" => staged.manifest&.fetch("ref", nil), "commit" => staged.manifest&.fetch("commit", nil),
              "workflows" => names, "installed" => [], "changed" => [], "removed" => [],

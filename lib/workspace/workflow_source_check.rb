@@ -3,8 +3,12 @@ require "yaml"
 module Workspace
   # Checks one staged directory of workflow definitions (and its `steps/` library) as a
   # workflow source layer: every `.yml` file through {WorkflowDefinition.parse} against a
-  # {WorkflowCatalog}, no `prompt_file:` anywhere, no link in `steps/`. Also says which
-  # ids the layer would hide from a layer below it. Reads files; writes nothing.
+  # {WorkflowCatalog}, no `prompt_file:` anywhere, no link in `steps/`. Any other file a
+  # source carries is auxiliary: it is never parsed and produces no problem. With
+  # `tree_refusals:` it also walks the whole tree for the refusals a carried source answers
+  # to — a link anywhere, and a source-owned `manifest.json` — which is how a local source,
+  # read in place, plays by the same rules as a fetched one. Also says which ids the layer
+  # would hide from a layer below it. Reads files; writes nothing.
   class WorkflowSourceCheck
     # Code of a problem entry for a definition that sets `prompt_file:`.
     PROMPT_FILE_CODE = "workflow_source_prompt_file".freeze
@@ -23,9 +27,16 @@ module Workspace
     end
 
     # @param dir [String] a staged directory
+    # @param tree_refusals [Boolean] when true, also walks the whole tree for the refusals a carried
+    #   source answers to: a link anywhere, and a source-owned `manifest.json`. A caller that only
+    #   checks definitions (a bundle's `workflows/` tree) passes no keyword and keeps the narrower check
+    # @param local [Boolean] whether +dir+ is a local source read in place, where the fetcher wrote
+    #   nothing; a `manifest.json` at the root is then source-owned, while for a fetched tree it is
+    #   workspace's own and only a nested one refuses
     # @return [Array<Hash{String=>String}>] "file", "code" and "message" for every problem in its definitions and its `steps/` library; empty when it is sound
-    def problems(dir)
-      names(dir).flat_map { |id| problems_of(id, dir) } + library_problems_of(dir)
+    def problems(dir, tree_refusals: false, local: false)
+      base = names(dir).flat_map { |id| problems_of(id, dir) } + library_problems_of(dir)
+      tree_refusals ? base + tree_problems(dir, local) : base
     end
 
     # @param dir [String] a staged directory
@@ -38,6 +49,28 @@ module Workspace
     end
 
     private
+
+    # The tree-wide refusals a fetched source gets at fetch time and a local source gets here, so a
+    # source plays by the same rules whatever its kind: a link anywhere refuses, and so does a
+    # `manifest.json`, which workspace writes itself — at any depth below the root always, at the
+    # root only for a local source, whose directory holds no fetcher-written manifest. Paths a
+    # fetch skips (a dot-prefixed name at any level) are skipped here too, so the two kinds judge
+    # the same tree alike. Auxiliary files are otherwise carried, never parsed and silent.
+    def tree_problems(dir, local)
+      Dir.glob("**/*", base: dir, flags: File::FNM_DOTMATCH).sort.filter_map do |rel|
+        path = File.join(dir, rel)
+        next unless visible?(rel)
+        if File.symlink?(path)
+          problem(rel, "invalid_workflow", "is a link; a source's files must be real files")
+        elsif File.basename(rel) == WorkflowSourceFetcher::MANIFEST && File.file?(path) && (rel.include?("/") || local)
+          problem(rel, "invalid_workflow", "is a manifest.json; workspace writes its own, so a source may not carry one")
+        end
+      end
+    end
+
+    def visible?(rel)
+      rel.split(File::SEPARATOR).none? { |part| part.start_with?(".") }
+    end
 
     def hidden_by_ids(dir, ids)
       ids.filter_map do |id|
