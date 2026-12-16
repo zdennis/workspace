@@ -562,7 +562,7 @@ New per-file detail goes there, never here.
 - `lib/workspace/commands/groups.rb` — `projects group create|add|list|show`: named groups of repositories ({Workspace::ProjectGroups}).
 - `lib/workspace/commands/instructions.rb` — `workspace instructions compose`: prints the instructions built from library packs for the pane and project it is run in.
 - `lib/workspace/commands/kill.rb` — Kills a worktree-based workspace project by stopping its session, removing its git worktree, and cleaning up its tmuxinator config.
-- `lib/workspace/commands/launch.rb` — `Commands::Launch`: creates a workspace's tmuxinator session and iTerm window, or reattaches to an existing one.
+- `lib/workspace/commands/launch.rb` — `Commands::Launch`: creates a workspace's tmuxinator session and iTerm window, or focuses an already-running one's existing window.
 - `lib/workspace/commands/library.rb` — The `workspace library` verbs over named plays, prompts, recipes, agents and skills, in the global store or one project's.
 - `lib/workspace/commands/lookup.rb` — Finds workspace project names by worktree path or branch name.
 - `lib/workspace/commands/parent.rb` — Prints the parent workspace of the current (or given) workspace.
