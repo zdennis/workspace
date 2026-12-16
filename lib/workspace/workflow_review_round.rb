@@ -210,10 +210,10 @@ module Workspace
       failed(run, pending, kept, "agent_not_ready", message, close: false)
     end
 
+    # The program of a pane command, past env-assignment words and wrappers, so a pane line that
+    # carries `CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=...` still reports `claude`.
     def program_of(command)
-      Shellwords.split(command.to_s).first
-    rescue ArgumentError
-      nil
+      AgentCommands.program_for(command)
     end
 
     def installed?(program)

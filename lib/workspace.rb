@@ -1015,9 +1015,10 @@ module Workspace
     agent_commands = AgentCommands.new(config_resolver: config_resolver)
     tmuxinator_config_writer = TmuxinatorConfigWriter.new(config: config)
     library = nil # built below over project_config, which resolves its tmuxinator templates through it
+    claude_prompt_suggestion_config = ClaudePromptSuggestionConfig.new(config_resolver: config_resolver, error_output: error_output)
     # The `-> { library }` lambda is nil until Library.new below: ProjectConfig must not call it while it is constructed.
     project_config = ProjectConfig.new(config: config, git: git, output: output, agent_commands: agent_commands,
-      writer: tmuxinator_config_writer, library: -> { library })
+      writer: tmuxinator_config_writer, library: -> { library }, prompt_suggestion: claude_prompt_suggestion_config)
     window_positions = WindowPositions.new(dir: config.state_dir, logger: logger)
     window_layout = WindowLayout.new(window_manager: window_manager, config: config, width_percent: -> { project_settings.load_global.dig("launch", "window_width_percent") }, output: output, error_output: error_output, logger: logger)
     hook_runner = HookRunner.new(project_settings: project_settings, project_config: project_config, output: output, error_output: error_output, logger: logger)

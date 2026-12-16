@@ -21,6 +21,6 @@ windows:
           tmux resize-pane -t myapp-wt-proj-123:0.0 -y 15% &&
           tmux resize-pane -t myapp-wt-proj-123:0.2 -y 35% &&
           ascii-banner "myapp PROJ 123" --rainbow --random -W --center --minimal
-        - claude-dev --dangerously-skip-permissions --continue || claude-dev --dangerously-skip-permissions
+        - CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude-dev --dangerously-skip-permissions --continue || CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude-dev --dangerously-skip-permissions
         - echo 'Worktree — PROJ-123 (myapp)'
         - workspace agentd --debug

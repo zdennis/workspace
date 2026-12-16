@@ -169,7 +169,7 @@ RSpec.describe Workspace::MainAgent do
         allow(project_config).to receive(:agent_pane_command).and_return(nil)
 
         expect(main_agent.kind("app")).to eq("claude")
-        expect(main_agent.spawn_command("app", "claude")).to eq("/abs/claude-dev --dangerously-skip-permissions")
+        expect(main_agent.spawn_command("app", "claude")).to eq("CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false /abs/claude-dev --dangerously-skip-permissions")
       end
     end
 
@@ -191,13 +191,13 @@ RSpec.describe Workspace::MainAgent do
       it "swaps the stale fallback half for the configured command" do
         config_with(["claude-dev --continue || claude"])
 
-        expect(main_agent.spawn_command("app", "claude")).to eq("claude-dev")
+        expect(main_agent.spawn_command("app", "claude")).to eq("CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude-dev")
       end
 
       it "swaps the program of a plain claude pane, keeping its flags" do
         config_with(["claude --flag --continue || claude --flag"])
 
-        expect(main_agent.spawn_command("app", "claude")).to eq("claude-dev --flag")
+        expect(main_agent.spawn_command("app", "claude")).to eq("CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude-dev --flag")
       end
 
       it "still reads an old config with a plain claude second half as claude" do
@@ -209,7 +209,7 @@ RSpec.describe Workspace::MainAgent do
       it "recognizes the configured program in the workspace's own pane and drops the resuming part" do
         config_with(["claude-dev --dangerously-skip-permissions --continue || claude-dev --dangerously-skip-permissions"])
 
-        expect(main_agent.spawn_command("app", "claude")).to eq("claude-dev --dangerously-skip-permissions")
+        expect(main_agent.spawn_command("app", "claude")).to eq("CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude-dev --dangerously-skip-permissions")
       end
 
       it "asks the project config for the workspace's template command" do
@@ -243,7 +243,7 @@ RSpec.describe Workspace::MainAgent do
     it "spawns the pane's fresh part with its flags when the program is plain claude" do
       config_with(["claude --flag --continue || claude --flag"])
 
-      expect(main_agent.spawn_command("app", "claude")).to eq("claude --flag")
+      expect(main_agent.spawn_command("app", "claude")).to eq("CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude --flag")
     end
 
     it "returns a codex pane's fresh part unchanged" do
@@ -283,13 +283,13 @@ RSpec.describe Workspace::MainAgent do
     end
 
     it "reads claude's template line, resume half dropped" do
-      expect(main_agent.spawn_command("app", "claude")).to eq("claude --dangerously-skip-permissions")
+      expect(main_agent.spawn_command("app", "claude")).to eq("CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude --dangerously-skip-permissions")
     end
 
     it "swaps in a configured claude program" do
       settings.replace("agent" => {"commands" => {"claude" => "claude-dev"}})
 
-      expect(main_agent.spawn_command("app", "claude")).to eq("claude-dev --dangerously-skip-permissions")
+      expect(main_agent.spawn_command("app", "claude")).to eq("CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude-dev --dangerously-skip-permissions")
     end
 
     it "is the bare executable for codex" do
