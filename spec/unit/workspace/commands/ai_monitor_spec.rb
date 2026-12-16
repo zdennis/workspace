@@ -33,11 +33,15 @@ RSpec.describe Workspace::Commands::AiMonitor do
     monitor.call(workspace: "ws", pane: "%7", cwd: "/work", **opts)
   end
 
-  it "execs Claude Code with a /loop 5m prompt, never the --continue form, keeping configured flags" do
+  it "execs the agent with a prose, harness-agnostic prompt, never the --continue form, keeping configured flags" do
     run
     argv = execed.fetch(0)
     expect(argv.first(3)).to eq(%w[claude --model opus])
-    expect(argv.last).to eq("/loop 5m Read \"/lib/library/play/ai-monitor.md\" and follow it.")
+    expect(argv.last).to start_with('Read "/lib/library/play/ai-monitor.md" and follow it.')
+    expect(argv.last).to include("recurring schedule of five minutes or less")
+    expect(argv.last).to include("workspace inbox add")
+    expect(argv.last).not_to include("/loop")
+    expect(argv.last).not_to match(/claude|codex/i)
     expect(argv.join(" ")).not_to include("--continue")
   end
 
@@ -88,22 +92,18 @@ RSpec.describe Workspace::Commands::AiMonitor do
     expect(execed).to be_empty
   end
 
-  context "with a kind that has no scheduler" do
+  context "with a kind that has no scheduler, such as codex" do
     let(:kind) { "codex" }
     let(:command) { "codex" }
 
-    it "raises monitor_no_scheduler without force" do
-      expect { run }.to raise_error(Workspace::Error) { |e|
-        expect(e.code).to eq("monitor_no_scheduler")
-        expect(e.message).to include("--force")
-      }
-      expect(execed).to be_empty
-    end
-
-    it "warns and execs the plain prompt with force" do
-      run(force: true)
-      expect(error_output.string).to include("tick once")
-      expect(execed.fetch(0)).to eq(["codex", "Read \"/lib/library/play/ai-monitor.md\" and follow it."])
+    it "starts the monitor anyway, with the same prose prompt" do
+      run
+      argv = execed.fetch(0)
+      expect(argv.first).to eq("codex")
+      expect(argv.last).to start_with('Read "/lib/library/play/ai-monitor.md" and follow it.')
+      expect(argv.last).to include("recurring schedule of five minutes or less")
+      expect(argv.last).to include("workspace inbox add")
+      expect(error_output.string).to be_empty
     end
   end
 
@@ -120,7 +120,8 @@ RSpec.describe Workspace::Commands::AiMonitor do
   it "prints the argv on a dry run and neither execs nor binds" do
     run(dry_run: true)
     expect(output.string).to start_with("claude --model opus ")
-    expect(output.string).to include("/loop\\ 5m")
+    expect(output.string).to include("ai-monitor.md")
+    expect(output.string).not_to include("/loop")
     expect(execed).to be_empty
     expect(binder).not_to have_received(:bind)
   end

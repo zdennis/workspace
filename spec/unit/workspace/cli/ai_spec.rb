@@ -47,16 +47,20 @@ RSpec.describe Workspace::CLI::Ai do
 
   describe "monitor" do
     it "passes the name, the pane from the env, the options and the working directory" do
-      run("monitor", "--name", "myapp", "--main-pane", "%3", "--dry-run", "--force")
+      run("monitor", "--name", "myapp", "--main-pane", "%3", "--dry-run")
       expect(ai_monitor).to have_received(:call)
-        .with(workspace: "myapp", pane: "%7", main_pane: "%3", dry_run: true, force: true, cwd: "/tmp")
+        .with(workspace: "myapp", pane: "%7", main_pane: "%3", dry_run: true, cwd: "/tmp")
+    end
+
+    it "refuses --force, which belonged to the removed scheduler gate" do
+      expect { run("monitor", "--force") }.to raise_error(OptionParser::InvalidOption)
     end
 
     it "defaults the options and detects the workspace" do
       allow(project_detector).to receive(:detect).and_return("detected")
       run("monitor")
       expect(ai_monitor).to have_received(:call)
-        .with(workspace: "detected", pane: "%7", main_pane: nil, dry_run: false, force: false, cwd: "/tmp")
+        .with(workspace: "detected", pane: "%7", main_pane: nil, dry_run: false, cwd: "/tmp")
     end
 
     it "passes a missing pane through for the command to refuse" do
