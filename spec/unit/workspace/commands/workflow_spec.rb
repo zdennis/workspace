@@ -515,7 +515,8 @@ RSpec.describe Workspace::Commands::Workflow do
       command.graph(id: "flow", json: true)
 
       expect(output.string).to eq(first)
-      expect(json).to eq("schema_version" => 1, "ok" => true, "graph" => JSON.parse(JSON.generate(model)))
+      expect(json).to eq("schema_version" => 1, "ok" => true, "graph" => JSON.parse(JSON.generate(model)),
+        "source" => "global", "path" => "/defs/flow.yml")
     end
 
     it "uses the renderers it was given" do
