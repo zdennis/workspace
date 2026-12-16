@@ -26,12 +26,12 @@ module Workspace
   #    equal that text, or be exactly one Claude Code `[Pasted text #N]`
   #    placeholder for a long or multi-line paste (`input_changed` otherwise):
   #    a menu row or a draft there means Enter would answer or send something else.
-  #    Given a {StyledScreen}, `Try "` is no placeholder (typed text can start
-  #    with it); text drawn entirely faint (SGR 2) on every
-  #    line of the input, with every one of those lines proven, is Claude
-  #    Code's suggestion and counts as empty. Only the empty check reads
-  #    styling; `pasted:` and `exact:` use the plain text, so faint text
-  #    in the box counts as text and can only refuse.
+  #    Given a {StyledScreen}, text drawn entirely in the agent's hint
+  #    styling (faint, or an explicit non-default foreground colour), with
+  #    every one of those lines proven, is the agent's suggestion or
+  #    placeholder and counts as empty. Only the empty check reads
+  #    styling; `pasted:` and `exact:` use the plain text, so hint-styled
+  #    text in the box counts as text and can only refuse.
   #
   # A `working` pane passes: Claude Code queues text typed during a turn.
   #
@@ -127,9 +127,13 @@ module Workspace
       last.post_match.lines.first.to_s.chomp.gsub(/[[:space:] ]+/, " ").strip
     end
 
-    # Whether the input is Claude Code's suggestion: at least one visible
-    # character, all of them faint, on the prompt line and on any line down
-    # to the closing rule, and every one of those lines proven.
+    # Whether the input is the agent's hint, a suggestion or a placeholder:
+    # at least one visible character, all of them drawn in the agent's hint
+    # styling (faint, or an explicit non-default foreground colour) on the
+    # prompt line and on any line down to the closing rule, and every one of
+    # those lines proven. Typed text is drawn in the default colour, so a
+    # draft that begins like the placeholder still refuses, and an agent
+    # release that recolours its hints still reads as a hint.
     def suggestion?(last, styled)
       return false unless styled
 
@@ -147,7 +151,7 @@ module Workspace
         lines[index].each_char.with_index do |char, position|
           next if index == line && position < column
           next if char.match?(/[[:space:]]/)
-          return false unless styled.faint?(index, position)
+          return false unless styled.hint?(index, position)
 
           seen = true
         end
@@ -156,8 +160,10 @@ module Workspace
       seen
     end
 
-    # Whether the input box is empty. A suggestion drawn faint counts. Text on
-    # any row between the prompt row and the closing rule is a draft, though
+    # Whether the input box is empty. A hint drawn in the agent's hint
+    # styling — a suggestion, or the `Try "` placeholder however the release
+    # colours it — counts. Text on any row between the prompt row and the
+    # closing rule is a draft, though
     # only when that rule is on screen; without one the prompt row decides.
     # `Try "` is the placeholder only on a plain String, which has no styling
     # to tell it from a typed draft.
