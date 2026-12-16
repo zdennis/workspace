@@ -118,6 +118,7 @@ module Workspace
           opts.separator "`run` and `start` really start a run (start also makes a worktree); --dry-run checks and starts nothing."
           opts.separator "`start` may leave out the ID: config names it (workflows.by_ref.<kind>, else workflows.default)."
           opts.separator "`run --file PATH` and `start --file PATH` run a definition file that is not installed (no ID with it); it names its own id (an `id:` key, or the file name), and you vouch for the file."
+          opts.separator "Every verb that takes a workflow ID also takes a path to a definition file in its place: an existing file wins over the id lookup (relative paths from the current directory, ~ expands), and the file must name its id. A path that is not there falls back to the id lookup and fails as unknown_workflow. stats, compare, insights, edit, add, update, remove and validate do not take a path."
           opts.separator "RUN is a workflow run id (see `workspace workflow status`)."
           opts.separator ""
           opts.on("--name WORKSPACE", "run: the workspace to run in; render, check: the workspace whose packs and commands are read; show, validate, render, check, simulate, add, update, remove: the workspace whose project's definitions are read first (default: the current workspace); status: that workspace's runs still going (default: the current workspace); sweep: only that workspace's runs (default: every run going)") { |v| options[:name] = v }
