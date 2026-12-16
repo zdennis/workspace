@@ -156,6 +156,16 @@ RSpec.describe Workspace::CLI do
         end
       end
 
+      it "never reads - or a step import as a file argument" do
+        expect { real_cli.run(["workflow", "show", "-"]) }.to raise_error(FakeSystemExit) { |e| expect(e.status).to eq(1) }
+        expect(out.string + err.string).to include('No workflow named "-"')
+
+        out.truncate(0)
+        out.rewind
+        expect { real_cli.run(["workflow", "show", "steps/verify.yml#verify"]) }.to raise_error(FakeSystemExit) { |e| expect(e.status).to eq(1) }
+        expect(out.string + err.string).to include('No workflow named "steps/verify.yml#verify"')
+      end
+
       it "render reads a file argument through the resolver, not a catalog id" do
         Dir.mktmpdir do |dir|
           path = File.join(dir, "mine.yml")
