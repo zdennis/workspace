@@ -684,16 +684,17 @@ module Workspace
         opts.banner = "Usage: workspace launch [options] <project1> [project2] ..."
         opts.separator ""
         opts.separator "Launch tmuxinator projects in iTerm2, each in its own window."
-        opts.separator "Reuses existing launcher panes when available."
-        opts.separator "Windows are arranged left-to-right with slight overlap."
+        opts.separator "A workspace that is already running has its window brought to the front;"
+        opts.separator "only the missing ones are created. New windows are arranged left-to-right"
+        opts.separator "with slight overlap."
         opts.separator "Before each agent pane starts, missing or stale agent session hooks are installed"
         opts.separator "into the checkout's untracked .claude/settings.local.json; nothing is written when"
         opts.separator "they are current. A stale tracked .claude/settings.json is not rewritten and gets"
         opts.separator "a Note. codex.hooks.install still governs ~/.codex/hooks.json."
         opts.separator ""
         opts.separator "Options:"
-        opts.on("--reattach", "Reuse a launcher pane's existing tmux session instead of relaunching",
-          "into it (see docs/README.launch.md).") do
+        opts.on("--reattach", "Attach to an existing pane's tmux session instead of focusing the",
+          "workspace's window (see docs/README.launch.md).") do
           reattach = true
         end
         opts.on("--[no-]headless", "Start each session in the background with plain tmux: no iTerm2,",
@@ -729,8 +730,9 @@ module Workspace
           "whose main agent is neither fails before anything launches (handoff_unsupported_agent)") do |v|
           handoff = v
         end
-        opts.on("--arrange", "Tile the new windows, ignoring the window positions saved when they were",
-          "stopped (launch.restore_window_position false does the same on every launch)") do
+        opts.on("--arrange", "Tile every window for this launch, already-open ones included, ignoring the",
+          "window positions saved when they were stopped (launch.restore_window_position false",
+          "does the same on every launch)") do
           arrange = true
         end
         opts.on("--json", "Print one action document (see docs/README.json.md) instead of progress text;",
@@ -738,8 +740,8 @@ module Workspace
           json = true
         end
         opts.separator ""
-        opts.separator "Headless: a session already running is reused as it is; attach with"
-        opts.separator "'tmux attach -t <session>'. --reattach has no effect headless."
+        opts.separator "Headless: a session already running is reused as it is (there is no window to"
+        opts.separator "focus); attach with 'tmux attach -t <session>'. --reattach has no effect headless."
         opts.separator ""
         opts.separator "Note: --reattach uses tmux -CC attach which may trigger an iTerm dialog."
         opts.separator "To suppress it, set iTerm > Settings > General > tmux >"
@@ -753,7 +755,7 @@ module Workspace
         opts.separator "  workspace launch my-project    # launch one project by name"
         opts.separator "  workspace launch my-notes work-notes billing    # launch several projects"
         opts.separator "  workspace launch ~/Code/my-project    # launch from a directory path (creates a config)"
-        opts.separator "  workspace launch --reattach my-project    # reuse the pane's existing tmux session"
+        opts.separator "  workspace launch --reattach my-project    # attach to the pane's existing tmux session"
         opts.separator "  workspace launch --arrange my-project    # tile the window, ignoring its saved position"
         opts.separator "  workspace launch --prompt \"Review the README\" my-project    # send the agent an initial prompt"
         opts.separator "  workspace launch --play kickoff my-project    # point the agent at a library play"

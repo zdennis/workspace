@@ -12,7 +12,7 @@ workspace launch [options] <project1> [project2] ...
 
 | Option | Description |
 |--------|-------------|
-| `--reattach` | Reattach to an existing pane's tmux session instead of relaunching tmuxinator into it, preserving session state (a new pane already does this on its own when its session is running; `--reattach` matters for a pane `launch` is reusing) |
+| `--reattach` | Attach to an existing pane's tmux session instead of focusing the workspace's window, preserving session state (a new pane already does this on its own when its session is running; without `--reattach` a running workspace is only focused, its pane never typed into) |
 | `--headless` / `--no-headless` | Start each session in the background with plain tmux (no iTerm2, AppleScript or window-tool), or force iTerm2. See [Headless](#headless) for the default |
 | `--prompt PROMPT` | Send an initial prompt to the coding agent in each project, once it is ready (up to 60s); exits 1 if it can't be sent |
 | `--play NAME[,NAME...]` | Send each project's agent a line pointing at a [library](README.library.md) play, then any `--prompt` text; the play is looked up per project. Repeat the flag or separate names with commas to send several. See [Plays](#details) |
@@ -24,10 +24,13 @@ workspace launch [options] <project1> [project2] ...
 
 ## Details
 
-Launches one or more tmuxinator projects, each in its own iTerm2 window. Windows are arranged left-to-right with slight overlap on the active display.
+Launches one or more tmuxinator projects, each in its own iTerm2 window. New windows are arranged left-to-right with slight overlap on the active display.
 
-Reuses existing launcher panes when available instead of creating new windows.
+An already-running workspace is not typed into — its window is focused; see below.
 
+- A workspace that is already running is not typed into: `launch` brings its existing iTerm window to the front (`Focusing <name> (window already open).`) and leaves its panes alone. Its prompts, plays and packs are still delivered, over tmux, after the focus.
+- A workspace whose session or window is actually gone (a stale state entry) falls back to creating a new pane, which attaches to the session when it is in fact still running.
+- `--reattach` still types the `tmux -CC attach` chain into the existing pane — it is the explicit way back into the pane itself.
 - A new pane whose project's tmux session is already running (left over from a headless launch, or from a window that was closed without killing the session) attaches to it instead of running tmuxinator into it again, the same way a headless launch reuses a running session; `launch` prints a one-line note that it's reusing the session.
 - If the session is killed before the new pane attaches, the pane runs tmuxinator to start it instead.
 - If the project was tracked as headless, its state entry loses the `headless` flag and gains the new iTerm window/pane ids.
@@ -56,8 +59,8 @@ If a prompt can't be sent, `launch` still finishes the launch and runs `post_lau
 
 [`stop`](README.stop.md) saves where each window sat, and `launch` puts a new window back there, so a workspace you stop and start again comes back where you left it. A window is moved back only when its title bar (the top 30 pixels) is still on a connected screen, as `window-tool screens --json` reports them. Windows without a usable saved position are tiled as above; saved and unsaved windows can mix in one launch.
 
-- A window that was already open (a reused pane) is never moved to a saved position.
-- `launch --arrange` tiles every window for this launch. The next `stop` saves the tiled position.
+- A window that was already open (a reused pane) is never moved: a plain launch leaves it where it is — its `position` reads `left_alone` in `--json` — and `--arrange` is what tiles it.
+- `launch --arrange` tiles every window for this launch, already-open ones included. The next `stop` saves the tiled position.
 - `workspace config set launch.restore_window_position false` does the same on every launch; `stop` still saves positions.
 - `workspace config set launch.window_width_percent 66` sets how wide a tiled window is, as a percent of the active screen's width (default 22). A restored window keeps its saved size, so an existing workspace takes the new width from `launch --arrange`.
 - A saved position on no connected screen prints `Warning: saved_window_offscreen: ...` on stderr and the window is tiled. A `window.json` that cannot be read prints `Warning: window_position_unreadable: ...`, the window is tiled and the file is left alone. Under `--json` both are also in `warnings`.
@@ -74,7 +77,7 @@ Without a flag, `launch` decides like this, and the first rule that applies wins
 3. headless when this isn't macOS, when `osascript` isn't on `PATH`, or when the `CI` environment variable is set (to anything but `false` or `0`)
 4. otherwise iTerm2
 
-A headless project whose tmux session is already running is reused as it is, not started again. Two headless launches of one project at once start it only once; the second reuses the session the first started. `launch` prints `Attach with: tmux attach -t <session>` for each project. `--reattach` has no effect headless.
+A headless project whose tmux session is already running is reused as it is, not started again — there is no window to focus headless, so reuse is all that happens. Two headless launches of one project at once start it only once; the second reuses the session the first started. `launch` prints `Attach with: tmux attach -t <session>` for each project. `--reattach` has no effect headless.
 
 The project is recorded as headless in the state file (`"headless": true`; a reused session that was launched in iTerm2 loses its window ids, and its old launcher window is closed), so `stop`, `kill`, `finish`, `list`, `status`, `cleanup` and `relaunch` work as usual, and `sessions`, `agent`, `pipeline`, `run`, `capture`, `resize` and `layout` target its tmux panes the same way. `relaunch` brings headless projects back headless. `focus` and `tile` have no window to act on, so they exit 1 with a message naming the tmux session to attach to.
 
@@ -125,4 +128,4 @@ tmux attach -t my-project
 
 ## JSON output
 
-`--json` prints an action document (see [README.json.md](README.json.md#actions)) with one row per project (each row has `position`: `restored` when the window went back to its saved position, `arranged` when it was tiled, `null` when headless or no window was found): `launched` or `reused` (a headless session that was already running) with `iterm_window_id` and `headless`, or `failed` with `reason` `session_not_started`, `not_launched` or `prompt_not_sent`. With `--play`, every row has a `play` object (`ref`, `scope`, `path`, `sha256`, `delivered`, `pane`) for the first play that project resolved, and a `plays` array of the same objects for all of them (both are absent without `--play`); see [`start`](README.start.md#--json-output). Every row also has `packs`, one object per pack sent (`name`, `source` `config` or `flag`, `delivered`, `pane`), empty when none applied; a pack that was left out has `delivered: false`, `pane: null` and a `reason` (`handoff_unsupported_agent`). Every row also has `prompt_sent` and `pane`: `prompt_sent` is `true` when the prompt (the `--prompt` text, the `--play` line or the packs) reached the agent, `false` when there was one and it did not (a failed row, or an optional pack that was skipped), and `null` when there was nothing to send; `pane` is the tmux id of the pane that got it (for example `%4`), or `null` when `prompt_sent` is not `true`. A caller can use `pane` directly with `agent-run send --pane` or `binding show --pane` without comparing two `sessions` reads. `relaunch` rows carry both as `null`; `restore` rows have neither key. The progress text goes to stderr. Exit 0, 3 when some projects failed, 1 when all did.
+`--json` prints an action document (see [README.json.md](README.json.md#actions)) with one row per project (each row has `position`: `restored` when the window went back to its saved position, `arranged` when it was tiled, `left_alone` when it was already open and the launch left it where it was, `null` when headless or no window was found): `launched` or `reused` (a headless session that was already running) with `iterm_window_id` and `headless`, or `failed` with `reason` `session_not_started`, `not_launched` or `prompt_not_sent`. With `--play`, every row has a `play` object (`ref`, `scope`, `path`, `sha256`, `delivered`, `pane`) for the first play that project resolved, and a `plays` array of the same objects for all of them (both are absent without `--play`); see [`start`](README.start.md#--json-output). Every row also has `packs`, one object per pack sent (`name`, `source` `config` or `flag`, `delivered`, `pane`), empty when none applied; a pack that was left out has `delivered: false`, `pane: null` and a `reason` (`handoff_unsupported_agent`). Every row also has `prompt_sent` and `pane`: `prompt_sent` is `true` when the prompt (the `--prompt` text, the `--play` line or the packs) reached the agent, `false` when there was one and it did not (a failed row, or an optional pack that was skipped), and `null` when there was nothing to send; `pane` is the tmux id of the pane that got it (for example `%4`), or `null` when `prompt_sent` is not `true`. A caller can use `pane` directly with `agent-run send --pane` or `binding show --pane` without comparing two `sessions` reads. `relaunch` rows carry both as `null`; `restore` rows have neither key. The progress text goes to stderr. Exit 0, 3 when some projects failed, 1 when all did.

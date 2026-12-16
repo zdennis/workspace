@@ -87,18 +87,36 @@ RSpec.describe Workspace::Commands::Launch do
 
         allow(iterm).to receive(:session_map).and_return({"uid-1" => "100"})
         allow(iterm).to receive(:find_existing_sessions).and_return({"proj1" => "uid-1"})
-        allow(iterm).to receive(:relaunch_in_session).with("uid-1", "tmuxinator start proj1 --attach").and_return("ok")
+        allow(window_manager).to receive(:focus_by_id).and_return(true)
         allow(iterm).to receive(:find_launcher_window_id).and_return(nil)
         allow(window_manager).to receive(:iterm_windows).and_return({200 => "workspace-proj1"})
         allow(window_layout).to receive(:arrange)
       end
 
-      it "reuses existing panes instead of creating new ones" do
+      it "focuses the existing window instead of typing into the pane" do
         command.call(["proj1"])
 
-        expect(iterm).to have_received(:relaunch_in_session).with("uid-1", "tmuxinator start proj1 --attach")
-        expect(output.string).to include("Reusing existing pane for proj1")
+        expect(window_manager).to have_received(:focus_by_id).with("100")
+        expect(output.string).to include("Focusing proj1 (window already open)")
         expect(output.string).not_to include("Creating")
+      end
+
+      it "reports the focused project additively and exits 0" do
+        result = command.call(["proj1"])
+
+        expect(result).to include(exit_code: 0, prompt_failures: {}, reused: [], focused: ["proj1"])
+      end
+
+      it "types the attach command with --reattach instead of focusing" do
+        attach = "tmux -CC attach -t proj1 || tmux has-session -t proj1 2>/dev/null || tmuxinator start proj1 --attach"
+        allow(tmux).to receive(:command_for).with("proj1", reattach: true).and_return(attach)
+        allow(iterm).to receive(:relaunch_in_session).and_return("ok")
+
+        command.call(["proj1"], reattach: true)
+
+        expect(iterm).to have_received(:relaunch_in_session).with("uid-1", attach)
+        expect(window_manager).not_to have_received(:focus_by_id)
+        expect(output.string).to include("Reusing existing pane for proj1")
       end
 
       it "drops a saved window id whose window can't be found, keeping the rest of the entry" do
@@ -289,18 +307,69 @@ RSpec.describe Workspace::Commands::Launch do
 
         allow(iterm).to receive(:session_map).and_return({"old-uid" => "100", "new-uid" => "400"})
         allow(iterm).to receive(:find_existing_sessions).and_return({"proj1" => "old-uid"})
-        allow(iterm).to receive(:relaunch_in_session).and_return("not_found")
+        allow(window_manager).to receive(:focus_by_id).and_return(false)
         allow(iterm).to receive(:find_launcher_window_id).and_return(nil)
         allow(iterm).to receive(:create_launcher_panes).and_return({"proj1" => "new-uid"})
         allow(window_manager).to receive(:iterm_windows).and_return({400 => "workspace-proj1"})
         allow(window_layout).to receive(:arrange)
       end
 
-      it "falls through to creating a new pane" do
+      it "falls through to creating a new pane when the window cannot be focused" do
         command.call(["proj1"])
 
         expect(iterm).to have_received(:create_launcher_panes)
         expect(error_output.string).to include("disappeared")
+      end
+
+      it "replaces the stale state entry with the new pane's" do
+        command.call(["proj1"])
+
+        state.load
+        expect(state["proj1"]).to eq("unique_id" => "new-uid", "iterm_window_id" => 400)
+      end
+
+      it "still types the attach command with --reattach and keeps its own fallback" do
+        allow(tmux).to receive(:command_for).with("proj1", reattach: true).and_return("tmux -CC attach -t proj1")
+        allow(iterm).to receive(:relaunch_in_session).and_return("not_found")
+
+        command.call(["proj1"], reattach: true)
+
+        expect(iterm).to have_received(:relaunch_in_session).with("old-uid", "tmux -CC attach -t proj1")
+        expect(iterm).to have_received(:create_launcher_panes)
+        expect(error_output.string).to include("Session for proj1 disappeared")
+      end
+    end
+
+    context "with a mix of running and new projects" do
+      before do
+        allow(project_config).to receive(:exists?).and_return(true)
+        allow(tmux).to receive(:start_server)
+        allow(tmux).to receive(:command_for).with("proj2", reattach: false).and_return("tmuxinator start proj2 --attach")
+        allow(tmux).to receive(:session_name_for).with("proj1").and_return("proj1")
+        allow(tmux).to receive(:session_name_for).with("proj2").and_return("proj2")
+        allow(tmux).to receive(:sessions).and_return([], %w[proj1 proj2])
+        allow(tmux).to receive(:rename_window)
+
+        state["proj1"] = {"unique_id" => "uid-1"}
+        state.save
+
+        allow(iterm).to receive(:session_map).and_return({"uid-1" => "100", "new-uid" => "300"})
+        allow(iterm).to receive(:find_existing_sessions).and_return({"proj1" => "uid-1"})
+        allow(window_manager).to receive(:focus_by_id).and_return(true)
+        allow(iterm).to receive(:find_launcher_window_id).and_return(nil)
+        allow(iterm).to receive(:create_launcher_panes).and_return({"proj2" => "new-uid"})
+        allow(window_manager).to receive(:iterm_windows).and_return({100 => "workspace-proj1", 300 => "workspace-proj2"})
+        allow(window_layout).to receive(:arrange)
+      end
+
+      it "focuses the running project and creates a pane for the other" do
+        result = command.call(%w[proj1 proj2])
+
+        expect(window_manager).to have_received(:focus_by_id).with("100")
+        expect(iterm).to have_received(:create_launcher_panes).with(["proj2"], {"proj2" => "tmuxinator start proj2 --attach"}, launcher_wid: nil)
+        expect(output.string).to include("Focusing proj1 (window already open)")
+        expect(output.string).to include("Creating 1 new launcher pane(s)")
+        expect(result).to include(focused: ["proj1"])
       end
     end
     context "with prompts" do
@@ -327,9 +396,9 @@ RSpec.describe Workspace::Commands::Launch do
         allow(tmux).to receive(:session_name_for) { |name| "tmux-#{name}" }
         allow(tmux).to receive(:sessions).and_return(["tmux-proj1", "tmux-proj2"])
         allow(tmux).to receive(:rename_window)
-        allow(iterm).to receive(:session_map).and_return({})
+        allow(iterm).to receive(:session_map).and_return({"uid-1" => "10", "uid-2" => "20"})
         allow(iterm).to receive(:find_existing_sessions).and_return({"proj1" => "uid-1", "proj2" => "uid-2"})
-        allow(iterm).to receive(:relaunch_in_session).and_return("ok")
+        allow(window_manager).to receive(:focus_by_id).and_return(true)
         allow(window_manager).to receive(:iterm_windows).and_return({1 => "workspace-tmux-proj1", 2 => "workspace-tmux-proj2"})
         allow(window_layout).to receive(:arrange)
         allow(config).to receive(:agent_running?).and_return(true)
@@ -346,7 +415,8 @@ RSpec.describe Workspace::Commands::Launch do
         expect(agent_readiness).to have_received(:wait).with("tmux-proj2", deadline: 60.0)
         expect(tmux).to have_received(:deliver).with("tmux-proj1", "0.1", "fix it")
         expect(tmux).to have_received(:deliver).with("tmux-proj2", "0.1", "test it")
-        expect(result).to include(exit_code: 0, prompt_failures: {}, reused: [])
+        expect(result).to include(exit_code: 0, prompt_failures: {}, reused: [], focused: %w[proj1 proj2])
+        expect(output.string).to include("Focusing proj1 (window already open)")
         expect(output.string).to include("Sending prompt to proj1 (Claude Code, pane 0.1)")
         expect(error_output.string).to be_empty
       end
@@ -721,7 +791,7 @@ RSpec.describe Workspace::Commands::Launch, "window position restore" do
     allow(iterm).to receive(:find_existing_sessions).and_return(existing)
     allow(iterm).to receive(:find_launcher_window_id).and_return(nil)
     allow(iterm).to receive(:create_launcher_panes).and_return({"proj1" => "uid-1", "proj2" => "uid-2"})
-    allow(iterm).to receive(:relaunch_in_session).and_return("ok")
+    allow(window_manager).to receive(:focus_by_id).and_return(true)
     allow(window_manager).to receive(:iterm_windows).and_return({301 => "workspace-proj1", 302 => "workspace-proj2"})
     positions.write("proj1", saved, screens.first)
   end
@@ -801,15 +871,37 @@ RSpec.describe Workspace::Commands::Launch, "window position restore" do
   context "when the window is already open" do
     let(:existing) { {"proj1" => "uid-1"} }
 
-    it "does not move it to the saved position" do
+    it "does not move it to the saved position, and leaves it where it is" do
       state["proj1"] = {"unique_id" => "uid-1"}
       state.save
 
       result = launch
 
       expect(window_manager).not_to have_received(:set_window_bounds)
+      expect(window_layout).not_to have_received(:arrange)
+      expect(result[:positions]).to eq("proj1" => "left_alone")
+    end
+
+    it "tiles it with arrange: true" do
+      state["proj1"] = {"unique_id" => "uid-1"}
+      state.save
+
+      result = launch(arrange: true)
+
+      expect(window_layout).to have_received(:arrange).with([{project: "proj1", window_id: "301"}], quiet: false)
       expect(result[:positions]).to eq("proj1" => "arranged")
     end
+  end
+
+  it "leaves an already-open window out of the tiling of a mixed launch" do
+    state["proj1"] = {"unique_id" => "uid-1"}
+    state.save
+    allow(iterm).to receive(:find_existing_sessions).and_return({"proj1" => "uid-1"})
+
+    result = launch(%w[proj1 proj2])
+
+    expect(window_layout).to have_received(:arrange).with([{project: "proj2", window_id: "302"}], quiet: false)
+    expect(result[:positions]).to eq("proj1" => "left_alone", "proj2" => "arranged")
   end
 
   it "tiles a window whose move failed" do
