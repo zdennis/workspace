@@ -12,14 +12,14 @@ Start a workflow with one argument. `go` reads the argument, picks the workflow,
 ## Usage
 
 ```sh
-workspace go [REF | "TEXT"] [--workflow ID | --file PATH] [--input KEY=VALUE]... [--project NAME] [--here] [--text] [--base REF] [--[no-]headless] [--dry-run] [--json]
+workspace go [REF | "TEXT"] [--workflow ID | PATH | --file PATH] [--input KEY=VALUE]... [--project NAME] [--here] [--text] [--base REF] [--[no-]headless] [--dry-run] [--json]
 ```
 
 ## Options
 
 | Option | Description |
 |--------|-------------|
-| `--workflow ID` | Use this workflow instead of the configured one |
+| `--workflow ID` | Use this workflow instead of the configured one: an id, or a path to a definition file (an existing file wins over the id lookup and runs as `--file` does) |
 | `--file PATH` | Run the workflow definition in this YAML file instead of an installed one. The file must name itself (an `id:` key or an id-shaped file name). Not with `--workflow`. Only you can give it: `go` never reads a path out of a ref, ticket or pull request. See [Running a definition file](README.workflow.md#running-a-definition-file) |
 | `--input KEY=VALUE` | Set a workflow input; repeatable. Needed only for an input nothing else fills: see [Free text and `task`](#free-text-and-task) |
 | `--here` | Run free text in this worktree workspace instead of making a new one. If a run is already going here, add the text to its plan as a task instead: see [Adding to a run already going](#adding-to-a-run-already-going). Refused with `go_here_unavailable` where `go` can't run here, and as a usage error with a ref for another branch |
@@ -181,7 +181,7 @@ Every explicit ref gets this check. Bare `go` and free text with `--here` run in
 
 The document is the row `workflow run` or `workflow start` prints, plus:
 
-- `decision`: `workflow`, `source` (`flag`, `file` for `--file` (its `reason` is `read from --file`), a config key such as `workflows.by_ref.jira`, or `built_in`), `kind` (a ref kind such as `jira`, `github_pr`, `github_issue` or `branch`, or `prompt` for free text; a sentence that held a ref has the ref's kind, not `prompt`), `extracted` (the canonical URL or uppercase key read out of the sentence; `null` when nothing was, so a script tells a ref typed alone from one found in text), `ref` (the ref `go` settled on, typed alone or found in text, such as `PROJ-101` for `go proj-101`; `null` for free text), `route` (`run` in place, `start` for a new or reused checkout, where nothing is typed into the calling pane, or `task` when `--here` added the text to the plan of a run already going, where nothing is typed into any pane) and `reason`
+- `decision`: `workflow`, `source` (`flag`, `file` for `--file` or for a `--workflow` that names an existing definition file (its `reason` is `read from a definition file`), a config key such as `workflows.by_ref.jira`, or `built_in`), `kind` (a ref kind such as `jira`, `github_pr`, `github_issue` or `branch`, or `prompt` for free text; a sentence that held a ref has the ref's kind, not `prompt`), `extracted` (the canonical URL or uppercase key read out of the sentence; `null` when nothing was, so a script tells a ref typed alone from one found in text), `ref` (the ref `go` settled on, typed alone or found in text, such as `PROJ-101` for `go proj-101`; `null` for free text), `route` (`run` in place, `start` for a new or reused checkout, where nothing is typed into the calling pane, or `task` when `--here` added the text to the plan of a run already going, where nothing is typed into any pane) and `reason`
 - `warnings`: strings, including those from `workflow start`
 
 With `--dry-run` the outcome is `dry_run` and nothing was created.

@@ -6187,7 +6187,7 @@ module Workspace
         opts.separator "then built in: pr-feedback for a pull request, else rpiv) before it acts. A sentence that holds one pull"
         opts.separator "request, issue or ticket (a key in uppercase) is read as that ref, with the sentence as the task; --text keeps it plain."
         opts.separator ""
-        opts.on("--workflow ID", "Use this workflow instead of the configured one") { |v| options[:workflow] = v }
+        opts.on("--workflow ID", "Use this workflow instead of the configured one: an id, or a path to a definition file (an existing file wins over the id lookup; it must name its id)") { |v| options[:workflow] = v }
         opts.on("--file PATH", "Run the workflow definition in this YAML file instead of an installed one (needs an `id:` key or an ID.yml name); not with --workflow") { |v| options[:file] = v }
         opts.on("--input KEY=VALUE", "Set a workflow input; repeatable") { |v| options[:inputs] << v }
         opts.on("--here", "Run free text in this worktree workspace instead of making a new one; refused where go can't run in place") { options[:here] = true }

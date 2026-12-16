@@ -6,7 +6,7 @@ Run a workflow in a workspace: an ordered list of steps, each done by the agent 
 
 ```sh
 workspace workflow list [--table] [--json]
-workspace workflow show [ID] [--source] [--json]
+workspace workflow show [ID | PATH] [--source] [--json]
 workspace workflow validate PATH|- [--id ID] [--json]
 workspace workflow add ID PATH|- [--dry-run] [--json]
 workspace workflow update ID PATH|- --if-sha256 SHA [--dry-run] [--json]
@@ -14,11 +14,11 @@ workspace workflow remove ID [--yes] [--dry-run] [--json]
 workspace workflow edit ID [--name WORKSPACE] [--json]
 workspace workflow install [--source N] [--json]
 workspace workflow uninstall [--yes] [--dry-run] [--json]
-workspace workflow run ID | --file PATH [--name WORKSPACE] [--input KEY=VALUE]... [--note TEXT] [--pane PANE] [--dry-run] [--json]
-workspace workflow render ID STEP [--name WORKSPACE] [--input KEY=VALUE]... [--json]
-workspace workflow check ID STEP [--artifacts DIR] [--name WORKSPACE] [--json]
-workspace workflow simulate ID --script FILE [--input KEY=VALUE]... [--json]
-workspace workflow start [ID | --file PATH] [REF | --prompt TEXT] [--branch BRANCH] [--slug] [--base REF] [--input KEY=VALUE]... [--note TEXT]
+workspace workflow run ID | PATH | --file PATH [--name WORKSPACE] [--input KEY=VALUE]... [--note TEXT] [--pane PANE] [--dry-run] [--json]
+workspace workflow render ID | PATH STEP [--name WORKSPACE] [--input KEY=VALUE]... [--json]
+workspace workflow check ID | PATH STEP [--artifacts DIR] [--name WORKSPACE] [--json]
+workspace workflow simulate ID | PATH --script FILE [--input KEY=VALUE]... [--json]
+workspace workflow start [ID | PATH | --file PATH] [REF | --prompt TEXT] [--branch BRANCH] [--slug] [--base REF] [--input KEY=VALUE]... [--note TEXT]
                          [--agent-kind KIND] [--[no-]headless] [--prompt-timeout DURATION] [--force] [--dry-run] [--json]
 workspace workflow status [RUN | --name WORKSPACE | --project [NAME] | --all] [--going | --since DURATION] [--table] [--json]
 workspace workflow status --needs-me [--name WORKSPACE | --project [NAME]] [--json]
@@ -380,10 +380,12 @@ Once the workspace exists, a failure never removes it. The error keeps its code 
 
 ### Running a definition file
 
+Every command that takes a workflow id also takes a path to a definition file in its place: `workflow show`, `graph`, `render`, `check`, `simulate`, `run`, `start` (as its lone positional) and `go --workflow`. An argument that names an existing file wins over the id lookup — `workspace workflow graph ./my-experiment.yml` and `workspace workflow graph rpiv` both work. A relative path is read from the current directory and a leading `~` expands; a path that is not there falls back to the id lookup and fails as `unknown_workflow`, naming the known ids. A `PATH.yml#NAME` step import and `validate`'s `-` (stdin) are never read as files. The verbs that stay id-only: `stats`, `compare` and `insights` (they aggregate stored runs, keyed by id), `edit`, `add`, `update` and `remove` (they write the global store by id), and `validate` (already path-first). A file's provenance shows in the JSON documents: `show --json` carries `source: "file"` and the file's path, and `graph --json` names `source` and `path` beside the graph.
+
 `workflow run --file PATH` and `workflow start --file PATH` run a definition that is not installed, such as one you are still writing or were handed. Give `--file` in place of the `ID` (and not with `--ref`); naming both is a usage error. Everything else is as for an installed definition: the same checks, the same run, and `--dry-run` checks and starts nothing.
 
 - **The file names itself.** The id is its `id:` key, or else its file name when that is an id (`review-fix.yml` is `review-fix`). A file with neither is refused, so a run is never stored under a made-up id.
-- **A shadow warns.** `workflow start --file` warns when an installed definition has the same id: the file wins for this run only, and the installed one is not touched.
+- **A shadow warns.** `workflow start --file` — and `workflow start ./file.yml` — warns when an installed definition has the same id: the file wins for this run only, and the installed one is not touched.
 - **`extends:` reads installed definitions.** A file's parents resolve through the project, user, source and preset layers, never from a path next to the file.
 - **You vouch for the file.** A definition is YAML that carries shell commands (a step's `status:` runs in your checkout), so `--file` is read only when you type it, as `workflow validate PATH` reads one. `workspace` never loads a path found in a ref, a ticket or a pull request.
 

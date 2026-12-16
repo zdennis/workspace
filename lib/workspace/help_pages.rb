@@ -27,6 +27,8 @@ module Workspace
 
     NAME_OPT = name_opt
     RUN_ID = "RUN is a workflow run id (see `workspace workflow status`).".freeze
+    # What a workflow argument may be, for the verbs that read one through the catalog's resolution.
+    WORKFLOW_ARG = "ID may also be a path to a definition file: an existing file wins over the id lookup (a relative path is read from the current directory, ~ expands), and the file must name its id (an `id:` key, or an ID.yml name). A path that is not there falls back to the id lookup and fails as unknown_workflow.".freeze
     # The defaulting rule the run-id verbs' pages share: a left-out RUN resolves as {Commands::Workflow#default_run}.
     DEFAULT_RUN = "With RUN left out, the run this pane is bound to is used, else the one run going in this checkout; several going runs refuse with ambiguous_run and RUN is needed.".freeze
     PANE_OPT = ["--pane PANE", "The pane to run in (%19 or 0.1) instead of the workspace's Claude pane"].freeze
@@ -360,11 +362,13 @@ module Workspace
         ]
       },
       "show" => {
-        usage: ["workflow show [ID] [--source] [--json]"],
+        usage: ["workflow show [ID | PATH] [--source] [--json]"],
         summary: "Print one workflow (its inputs and steps)",
         about: [
           "With ID left out, every definition is listed. Bare `show` never defaults to a run's workflow:",
           "a listing command cannot fail because two runs are going.",
+          "",
+          WORKFLOW_ARG,
           "",
           "--source gives the file's text, its sha256 and its problems even when it is invalid (exit 0), for",
           "an editor.",
@@ -399,7 +403,7 @@ module Workspace
         ]
       },
       "graph" => {
-        usage: ["workflow graph [ID] [--run RUN [--watch [--interval SECONDS]]] [--format mermaid|dot|ascii|line|json] [--json]"],
+        usage: ["workflow graph [ID | PATH] [--run RUN [--watch [--interval SECONDS]]] [--format mermaid|dot|ascii|line|json] [--json]"],
         summary: "Draw a workflow's steps, gates, reviews and loops",
         about: [
           "With ID left out and --run RUN, that run's workflow is the ID. With ID left out and no --run, the",
@@ -407,6 +411,10 @@ module Workspace
           "--json, with a now block, exactly as if its RUN had been passed; when nothing resolves, ID is needed.",
           "An id reached through a run that is not stored fails as unknown_run.",
           "",
+          WORKFLOW_ARG,
+          "",
+          "--json (or --format json) also names where the definition came from: \"source\" (file, project, global,",
+          "source:N, bundle:ID or builtin) and \"path\". A --run graph carries neither.",
           "Draws the definition as a graph: a node for each step, a gate node after a step with gate: approve,",
           "a review node after a step with review:, and an edge for each way a run moves between them (next,",
           "fail with its max, reject, review_rejected). With an ID and no --run this reads the definition only;",
@@ -605,9 +613,11 @@ module Workspace
         ]
       },
       "run" => {
-        usage: ["workflow run [ID | --file PATH] [--name WORKSPACE] [--input KEY=VALUE]... [--note TEXT] [--pane PANE] [--dry-run] [--json]"],
+        usage: ["workflow run [ID | PATH | --file PATH] [--name WORKSPACE] [--input KEY=VALUE]... [--note TEXT] [--pane PANE] [--dry-run] [--json]"],
         summary: "Start a run of a workflow in a workspace",
         about: [
+          WORKFLOW_ARG,
+          "",
           "A run is an ordered list of steps, each done by the agent in the workspace's Claude pane. --dry-run",
           "checks the inputs, the project's commands and the pane, and starts nothing.",
           "",
@@ -641,9 +651,11 @@ module Workspace
         ]
       },
       "render" => {
-        usage: ["workflow render ID STEP [--input KEY=VALUE]... [--name WORKSPACE] [--json]"],
+        usage: ["workflow render [ID | PATH] STEP [--input KEY=VALUE]... [--name WORKSPACE] [--json]"],
         summary: "Print the instructions a step's agent would be sent, without a run",
         about: [
+          WORKFLOW_ARG,
+          "",
           "Composes the packs, the workflow's text and the step's prompt as a delivered attempt does (the same code),",
           "for the step's first attempt, and prints them. Writes nothing: no run, event, binding, lock, worktree or",
           "file, and no call to tmux or the agent daemon, so it works outside a tmux session. Packs and commands are",
@@ -669,9 +681,11 @@ module Workspace
         ]
       },
       "check" => {
-        usage: ["workflow check ID STEP [--artifacts DIR] [--name WORKSPACE] [--json]"],
+        usage: ["workflow check [ID | PATH] STEP [--artifacts DIR] [--name WORKSPACE] [--json]"],
         summary: "Run one step's status: check once, without a run",
         about: [
+          WORKFLOW_ARG,
+          "",
           "Runs the step's `status:` command in this workspace's checkout (--name picks another) through the code a run's",
           "check goes through: `sh -c` in the checkout's root, the step's timeout, and WORKSPACE_RUN_ID (wr_preview), WORKSPACE_RUN_ARTIFACTS,",
           "WORKSPACE_RUN_BASE_SHA (the checkout's HEAD, so a BASE..HEAD check sees no commits) and WORKSPACE_WORKFLOW_DIR (the definition's directory) set. A `status:` command is never rendered, so it takes no inputs. The command is a shell command from the definition, so it has",
@@ -695,9 +709,11 @@ module Workspace
         ]
       },
       "simulate" => {
-        usage: ["workflow simulate ID --script FILE [--input KEY=VALUE]... [--json]"],
+        usage: ["workflow simulate [ID | PATH] --script FILE [--input KEY=VALUE]... [--json]"],
         summary: "Play a workflow through the real engine with a scripted fake agent and print the transitions",
         about: [
+          WORKFLOW_ARG,
+          "",
           "Tests a workflow's loops, gates, retries and token budget without spending a run. The real engine moves the",
           "run; a fake agent acts when a step waits for it: it writes the step's `produces` files, reports if the script",
           "says so, and ends its turn. A fake person approves or rejects each gate. The simulation ends when the run",
@@ -730,10 +746,13 @@ module Workspace
         ]
       },
       "start" => {
-        usage: ["workflow start --ref REF [--force] [--dry-run] [--json]", "workflow start [ID | --file PATH] [REF | --prompt TEXT] [--branch BRANCH] [--slug] [--base REF] [--input KEY=VALUE]... [--note TEXT] [--agent-kind KIND] [--[no-]headless] [--prompt-timeout DURATION] [--force] [--dry-run] [--json]"],
+        usage: ["workflow start --ref REF [--force] [--dry-run] [--json]", "workflow start [ID | PATH | --file PATH] [REF | --prompt TEXT] [--branch BRANCH] [--slug] [--base REF] [--input KEY=VALUE]... [--note TEXT] [--agent-kind KIND] [--[no-]headless] [--prompt-timeout DURATION] [--force] [--dry-run] [--json]"],
         summary: "Make a workspace from a ticket, pull request or prompt and run a workflow in it",
         about: [
           "Run it inside the project's git checkout; the main agent must be Claude Code.",
+          "",
+          WORKFLOW_ARG,
+          "A lone positional that names an existing file is the workflow, before it is read as a REF.",
           "",
           "With no ID, the workflow comes from config: `workflows.by_ref.<kind>` for the kind of REF (jira,",
           "github_pr, github_issue, branch, or prompt for --prompt), else `workflows.default`. A lone word that is",

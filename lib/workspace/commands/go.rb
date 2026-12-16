@@ -77,8 +77,8 @@ module Workspace
       end
 
       # @param argument [String, nil] a ticket, pull request, issue or branch; a sentence (any whitespace inside it) that is free text, or holds one pull request, issue or ticket that is then the ref; nil for none
-      # @param workflow [String, nil] the workflow, from `--workflow`
-      # @param file [String, nil] a workflow definition file to run (`--file`); it outranks config and the built-in choice,
+      # @param workflow [String, nil] the workflow, from `--workflow`: an id, or a path to a definition file, which takes the +file+ path below (an existing file wins over an id lookup)
+      # @param file [String, nil] a workflow definition file to run (`--file`, or a `--workflow` that named an existing file); it outranks config and the built-in choice,
       #   and is refused with +workflow+ (the CLI refuses that pair at parse time too)
       # @param inputs [Hash{String=>String}] values from `--input`
       # @param headless [Boolean]
@@ -101,6 +101,15 @@ module Workspace
       # @raise [Workspace::Error] outside a git repository; code `go_here_unavailable` (`--here` where this checkout can't run in place), `unknown_project`, `unknown_ref`, `unknown_base`, `branch_not_allowed`, `branch_exists`, `workflow_needs_claude`, or any of {WorkflowStart#call} and {Workflow#run}
       def call(argument: nil, workflow: nil, inputs: {}, headless: false, dry_run: false, caller_pane: nil, here: false, base: nil, text: false, file: nil, checkout: nil, note: nil, project: nil, branch: nil)
         raise Workspace::UsageError, "--file takes the place of --workflow: use one." if file && workflow
+        # A --workflow that names an existing definition file is that file, the resolution every
+        # workflow command applies (an existing file wins over an id lookup): it takes the --file
+        # path from here on, which hands the loaded definition to the run and warns when an
+        # installed definition of the same id shadows it.
+        if file.nil? && workflow && @catalog.file_argument?(workflow)
+          file = workflow
+          file_flag = "--workflow"
+          workflow = nil
+        end
         argument = argument&.gsub(/\A[[:space:]]+|[[:space:]]+\z/, "")
         raise Workspace::UsageError, "go was given an empty argument. Name a ref, or quote free text." if argument == ""
         if text && (argument.nil? || !argument.match?(/[[:space:]]/))
@@ -143,7 +152,7 @@ module Workspace
         end
         in_place = checkout && (reading.ref ? same_branch : (reading.text.nil? || here))
         if reading.text && here && (run = @go_task.run_for(checkout))
-          return @go_task.add(run, reading.text, checkout, flags: {workflow: workflow, file: file, inputs: inputs, base: base}, dry_run: dry_run)
+          return @go_task.add(run, reading.text, checkout, flags: {workflow: workflow, file: file, file_flag: file_flag, inputs: inputs, base: base}, dry_run: dry_run)
         end
         check_base!(base, root, in_place)
         # In place the worktree is known, so its own setting counts; a new checkout has none yet.
@@ -492,18 +501,19 @@ module Workspace
           code: "branch_exists", details: {"branch" => match, "path" => path, "worktree" => @git.worktree_exists?(path)})
       end
 
-      # @return [Array] the id, its source and the definition; `Catalog#find` refuses before anything prints
+      # @return [Array] the id, its source and the definition; `Catalog#resolve` refuses before anything prints
       def choose(flag, file, kind, workspace, tied)
         return choose_file(file, tied) if file
 
         found = @workflow_defaults.lookup(kind, workspace: workspace, project: tied) unless flag
         id = flag || found&.fetch(:id) || BUILT_IN.fetch(kind, BUILT_IN_OTHERWISE)
         source = flag ? "flag" : found&.fetch(:key) || "built_in"
-        [id, source, @catalog.find(id, project: tied)]
+        [id, source, @catalog.resolve(id, project: tied)]
       end
 
-      # `--file` skips the id lookup: the definition names its own id, read through
-      # {WorkflowCatalog#load_file!}, which refuses a file that names none.
+      # A file (`--file`, or a `--workflow` that named an existing file) skips the id lookup: the
+      # definition names its own id, read through {WorkflowCatalog#load_file!}, which refuses a file
+      # that names none.
       def choose_file(file, tied)
         definition = @catalog.load_file!(file, project: tied)
         [definition.id, "file", definition]
@@ -512,7 +522,7 @@ module Workspace
       def reason_for(source, kind)
         case source
         when "flag" then "named with --workflow"
-        when "file" then "read from --file"
+        when "file" then "read from a definition file"
         when "built_in" then "built in for #{kind}"
         else "set by #{source}"
         end

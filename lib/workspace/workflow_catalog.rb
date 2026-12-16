@@ -109,6 +109,35 @@ module Workspace
       raise UsageError, "#{path} has no workflow id: add an `id:` key to the YAML, or name the file after its id (ID.yml)."
     end
 
+    # Whether a workflow argument names a file, so {#resolve} reads the definition from it instead of
+    # looking an id up. `-` (the stdin convention of `workflow validate`) is never a file, and nothing
+    # holding `#` is one either — a step's `import: PATH.yml#NAME` syntax must stay unambiguous against
+    # file arguments. A relative path is expanded against the current directory and a leading `~`
+    # expands, the way {#load_file} reads a path.
+    #
+    # @param arg [String] a workflow argument: an id or a path
+    # @return [Boolean]
+    def file_argument?(arg)
+      text = arg.to_s
+      return false if text == "-" || text.include?("#")
+      File.file?(File.expand_path(text))
+    end
+
+    # The definition a workflow argument names. A path to an existing file wins over the catalog's id
+    # lookup, so `workflow graph ./mine.yml` reads the file and `workflow graph rpiv` the installed
+    # definition; the file is read through {#load_file!}, so it must name an id. An argument that is
+    # no file — an unknown id, or a path that is not there (a typo) — falls through to {#find},
+    # which reports `unknown_workflow` with the ids it knows.
+    #
+    # @param id_or_path [String] a workflow id or a path to a definition file
+    # @param project [String, nil] the project whose definitions come first
+    # @return [Workspace::WorkflowDefinition]
+    # @raise [Workspace::UsageError] when a file can't be read or names no id
+    # @raise [Workspace::Error] code `unknown_workflow` or `invalid_workflow`
+    def resolve(id_or_path, project: nil)
+      file_argument?(id_or_path) ? load_file!(id_or_path, project: project) : find(id_or_path, project: project)
+    end
+
     # The file an id is read from: the project's, else a user's, else a preset.
     #
     # @param id [String]

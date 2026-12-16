@@ -141,7 +141,12 @@ module Workspace
           id, routed = route_ref(ref, root: root, force: force, dry_run: dry_run)
           definition = @catalog.find(id, project: project)
         elsif id
-          definition = @catalog.find(id, project: project)
+          definition = @catalog.resolve(id, project: project)
+          # A file path positional names the workflow its definition does, as `--file` does, and
+          # carries the same warning when an installed definition of that id shadows it.
+          shadow = file_shadow(definition, project) if definition.source == "file"
+          warnings << shadow if shadow
+          id = definition.id
           check_usage!(ref, prompt, branch, definition: definition, inputs: inputs, own: own_branch)
           where = locate_project(root)
         else
@@ -240,15 +245,26 @@ module Workspace
       end
 
       # The definition in a `--file`, read through {WorkflowCatalog#load_file!}, which refuses a file that names
-      # no id. An installed definition of the same id is said so in +warnings+, since `workflow run ID` and the
-      # run's recovery lines read that one, not this file.
+      # no id. An installed definition of the same id is said so in +warnings+ (see {#file_shadow}), since
+      # `workflow run ID` and the run's recovery lines read that one, not this file.
       def load_file!(file, project, warnings)
         definition = @catalog.load_file!(file, project: project)
-        installed = @catalog.locate(definition.id, project: project)
-        if installed && File.expand_path(installed.last) != definition.path
-          warnings << "A #{installed.first} definition of #{definition.id} (#{installed.last}) is installed; this run uses #{definition.path} instead, and `workflow run #{definition.id}` would read the installed one."
-        end
+        shadow = file_shadow(definition, project)
+        warnings << shadow if shadow
         definition
+      end
+
+      # The line saying an installed definition of the id a file names is shadowed by the file: the run
+      # uses the file, but `workflow run ID` and the run's recovery lines read the installed one.
+      #
+      # @param definition [Workspace::WorkflowDefinition] one read from a file
+      # @param project [String, nil] the project whose definitions are searched for the id
+      # @return [String, nil]
+      def file_shadow(definition, project)
+        installed = @catalog.locate(definition.id, project: project)
+        return unless installed && File.expand_path(installed.last) != definition.path
+
+        "A #{installed.first} definition of #{definition.id} (#{installed.last}) is installed; this run uses #{definition.path} instead, and `workflow run #{definition.id}` would read the installed one."
       end
 
       # What a run of a file's definition is handed, so `workflow run` does not look the id up again.
@@ -256,10 +272,13 @@ module Workspace
         (plan.definition.source == "file") ? {definition: plan.definition} : {}
       end
 
-      # A lone positional that is a known workflow is the id. Otherwise it is the ref, except that
-      # a branch-shaped one beside a prompt stays an id (a mistyped one, `unknown_workflow`).
+      # A lone positional that names an existing definition file, or is a known workflow, is the
+      # workflow argument (an existing file wins over an id lookup, the way every workflow command
+      # reads it). Otherwise it is the ref, except that a branch-shaped one beside a prompt stays an
+      # id (a mistyped one, `unknown_workflow`).
       def split(id, ref, positional, prompt, project)
         return [id, ref] unless positional
+        return [positional, nil] if @catalog.file_argument?(positional)
         return [positional, nil] if @catalog.known?(positional, project: project)
         return [nil, positional] if prompt.nil? || @start_ref.kind(positional) != "branch"
 

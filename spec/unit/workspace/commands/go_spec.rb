@@ -27,7 +27,7 @@ RSpec.describe Workspace::Commands::Go do
   let(:workflow_start) { instance_double(Workspace::Commands::WorkflowStart, catalog_project: tied, check_agent!: nil, check_agent_kind!: nil, locate_project: {root: root, project: project, project_workspace: "app"}) }
   let(:workflow) { instance_double(Workspace::Commands::Workflow) }
   let(:workflow_defaults) { instance_double(Workspace::WorkflowDefaults) }
-  let(:catalog) { instance_double(Workspace::WorkflowCatalog, known_ids: %w[pr-feedback rpiv], find: definition) }
+  let(:catalog) { instance_double(Workspace::WorkflowCatalog, known_ids: %w[pr-feedback rpiv], file_argument?: false, resolve: definition) }
   let(:project_detector) { instance_double(Workspace::ProjectDetector, detect: detected) }
   let(:project_config) { instance_double(Workspace::ProjectConfig, project_root_for: configured_root) }
   let(:output) { StringIO.new }
@@ -321,7 +321,7 @@ RSpec.describe Workspace::Commands::Go do
     end
 
     it "refuses an unknown workflow before asking for a name" do
-      allow(catalog).to receive(:find).and_raise(Workspace::Error.new("nope", code: "unknown_workflow"))
+      allow(catalog).to receive(:resolve).and_raise(Workspace::Error.new("nope", code: "unknown_workflow"))
 
       expect(refusal(argument: "fix the bug", workflow: "nope").code).to eq("unknown_workflow")
       expect(picker).not_to have_received(:call)
@@ -345,7 +345,7 @@ RSpec.describe Workspace::Commands::Go do
       row = command.call(argument: "also this", here: true, workflow: "investigate", inputs: {"a" => "b"}, dry_run: true)
 
       expect(row).to eq(task_row)
-      expect(go_task).to have_received(:add).with(running, "also this", an_object_having_attributes(workspace: detected), flags: {workflow: "investigate", file: nil, inputs: {"a" => "b"}, base: nil}, dry_run: true)
+      expect(go_task).to have_received(:add).with(running, "also this", an_object_having_attributes(workspace: detected), flags: {workflow: "investigate", file: nil, file_flag: nil, inputs: {"a" => "b"}, base: nil}, dry_run: true)
       expect(workflow_defaults).not_to have_received(:lookup)
       expect_nothing_ran
     end
@@ -810,10 +810,10 @@ RSpec.describe Workspace::Commands::Go do
       row = command.call(argument: "other", file: "/tmp/mine.yml")
 
       expect(catalog).to have_received(:load_file!).with("/tmp/mine.yml", project: "app")
-      expect(catalog).not_to have_received(:find)
+      expect(catalog).not_to have_received(:resolve)
       expect(workflow_defaults).not_to have_received(:lookup)
-      expect(output.string).to include("go: mine (read from --file)")
-      expect(row["decision"]).to include("workflow" => "mine", "source" => "file", "reason" => "read from --file")
+      expect(output.string).to include("go: mine (read from a definition file)")
+      expect(row["decision"]).to include("workflow" => "mine", "source" => "file", "reason" => "read from a definition file")
     end
 
     it "hands the file, not an id, to WorkflowStart" do
@@ -855,13 +855,25 @@ RSpec.describe Workspace::Commands::Go do
       expect(workflow_start).to have_received(:call).with(hash_including(ref: "newword", file: "/tmp/mine.yml"))
     end
 
+    it "takes a --workflow that names an existing file as that file" do
+      allow(catalog).to receive(:file_argument?).with("/tmp/mine.yml").and_return(true)
+
+      row = command.call(argument: "other", workflow: "/tmp/mine.yml")
+
+      expect(catalog).to have_received(:load_file!).with("/tmp/mine.yml", project: "app")
+      expect(catalog).not_to have_received(:resolve)
+      expect(workflow_start).to have_received(:call).with(hash_including(file: "/tmp/mine.yml", ref: "other"))
+      expect(output.string).to include("go: mine (read from a definition file)")
+      expect(row["decision"]).to include("workflow" => "mine", "source" => "file", "reason" => "read from a definition file")
+    end
+
     it "carries file to the task path's flags" do
       allow(go_task).to receive(:run_for).and_return({"id" => "wr_1"})
       allow(go_task).to receive(:add).and_return({})
 
       command.call(argument: "also this", here: true, file: "/tmp/mine.yml")
 
-      expect(go_task).to have_received(:add).with(anything, "also this", anything, flags: {workflow: nil, file: "/tmp/mine.yml", inputs: {}, base: nil}, dry_run: false)
+      expect(go_task).to have_received(:add).with(anything, "also this", anything, flags: {workflow: nil, file: "/tmp/mine.yml", file_flag: nil, inputs: {}, base: nil}, dry_run: false)
     end
 
     it "names --file in the branch_exists recovery command" do
@@ -928,7 +940,7 @@ RSpec.describe Workspace::Commands::Go do
     end
 
     it "refuses an unknown workflow before anything prints" do
-      allow(catalog).to receive(:find).with("nope", project: "app").and_raise(Workspace::Error.new("No workflow.", code: "unknown_workflow"))
+      allow(catalog).to receive(:resolve).with("nope", project: "app").and_raise(Workspace::Error.new("No workflow.", code: "unknown_workflow"))
 
       expect(refusal(argument: "free text", workflow: "nope").code).to eq("unknown_workflow")
       expect(output.string).to eq("")

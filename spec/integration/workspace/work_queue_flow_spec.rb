@@ -145,6 +145,7 @@ RSpec.describe "a work queue from add to history over real runs" do
       define_method(:find) do |id, project: nil|
         Workspace::WorkflowDefinition.parse(texts.fetch(id), id: id, source: "global", path: "/defs/#{id}.yml")
       end
+      define_method(:resolve) { |id, project: nil| find(id, project: project) }
     end.new
   end
 
