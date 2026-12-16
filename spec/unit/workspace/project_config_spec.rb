@@ -291,6 +291,15 @@ RSpec.describe Workspace::ProjectConfig do
         expect(pc.with_configured_program("mycl --flag --x", "claude", "app")).to eq(once)
       end
 
+      it "sets the variable to true when the workspace's setting is on" do
+        reader = instance_double(Workspace::ClaudePromptSuggestionConfig, enabled?: true)
+        on = described_class.new(config: config, output: output, git: git, agent_commands: agent_commands, prompt_suggestion: reader)
+
+        expect(on.with_configured_program("claude --a --continue || claude || echo failed", "claude", "app")).to eq(
+          "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=true claude-dev --a --continue || CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=true claude-dev || echo failed"
+        )
+      end
+
       it "returns the text for another kind and the executable when nothing is configured" do
         expect(pc.with_configured_program("codex --yolo", "codex", "app")).to eq("codex --yolo")
         settings.clear
