@@ -201,8 +201,10 @@ RSpec.describe Workspace::TypingSafety do
       expect(safety.check(facts, styled("\e[39m❯ \e[2mdim\e[0m more"))).to include(reason: "input_not_empty")
     end
 
-    it "refuses a grey foreground, which is not faint" do
-      expect(safety.check(facts, styled("\e[39m❯ \e[38;5;244mgrey text\e[0m"))).to include(reason: "input_not_empty")
+    it "reads a grey-drawn hint as empty, as v2.1.348 draws the placeholder" do
+      expect(safety.check(facts, styled("\e[39m❯ \e[38;5;240mgrey hint\e[39m"))).to be_nil
+      expect(safety.check(facts, styled("\e[39m❯ \e[38;5;244mgrey\e[39m \e[2mfaint\e[0m"))).to be_nil
+      expect(safety.check(facts, styled("\e[39m❯ \e[38;2;120;120;120mrgb hint\e[39m"))).to be_nil
     end
 
     it "refuses a dialog row" do
@@ -211,10 +213,16 @@ RSpec.describe Workspace::TypingSafety do
 
     it "reads Claude Code's live placeholder as empty" do
       expect(safety.check(facts, fixture("placeholder_fresh"))).to be_nil
+      expect(safety.check(facts, fixture("placeholder_grey"))).to be_nil
     end
 
-    it "refuses a typed draft that starts with Try, which is not faint" do
+    it "refuses a typed draft that starts with Try, which is not hint-styled" do
       expect(safety.check(facts, styled("\e[39m❯ Try \"write a test\""))).to include(reason: "input_not_empty")
+      expect(safety.check(facts, styled("\e[39m❯ \e[38;5;240mgrey\e[39m \e[39mtyped\e[39m"))).to include(reason: "input_not_empty")
+    end
+
+    it "refuses an unproven line, even when its text is hint-styled" do
+      expect(safety.check(facts, styled("\e[39m❯ \e[38;5;240mTry \"x\e[2xm\e[39m"))).to include(reason: "input_not_empty")
     end
 
     it "refuses a multi-line draft whose first row is blank" do

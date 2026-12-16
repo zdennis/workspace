@@ -119,6 +119,47 @@ RSpec.describe Workspace::StyledScreen do
     end
   end
 
+  describe "#hint?" do
+    def hint_columns(screen, line)
+      (0...screen.text.lines[line].chomp.length).select { |column| screen.hint?(line, column) }
+    end
+
+    it "counts faint as a hint" do
+      screen = parse("\e[2mabc\e[0m d\n")
+      expect(hint_columns(screen, 0)).to eq([0, 1, 2])
+    end
+
+    it "counts an explicit foreground that is not the default" do
+      ["\e[38;5;240m", "\e[38;5;2m", "\e[38;2;120;120;120m", "\e[38:5:240m", "\e[38:2::120:120:120m", "\e[30m", "\e[36m", "\e[91m"].each do |sgr|
+        expect(parse("#{sgr}text\n").hint?(0, 0)).to be(true), sgr.inspect
+      end
+    end
+
+    it "does not count the default foreground" do
+      expect(parse("\e[39mtext\n").hint?(0, 0)).to be(false)
+      expect(parse("\e[38;5;240mg\e[39mtext\n").hint?(0, 1)).to be(false)
+    end
+
+    it "does not count a background colour" do
+      expect(parse("\e[48;5;2mtext\n").hint?(0, 0)).to be(false)
+    end
+
+    it "clears with reset and 39" do
+      screen = parse("\e[38;5;240ma\e[0mb\e[39mc\n")
+      expect([screen.hint?(0, 0), screen.hint?(0, 1), screen.hint?(0, 2)]).to eq([true, false, false])
+    end
+
+    it "carries the state to the next line" do
+      screen = parse("\e[38;5;240ma\nb\n")
+      expect(screen.hint?(1, 0)).to be(true)
+    end
+
+    it "is false off the screen" do
+      screen = parse("\e[38;5;240ma\n")
+      expect([screen.hint?(0, 5), screen.hint?(0, -1), screen.hint?(9, 0)]).to eq([false, false, false])
+    end
+  end
+
   describe "#proven?" do
     it "is true for lines of understood styling" do
       screen = parse("\e[39m❯ \e[2mgo\e[0m\nplain\n")

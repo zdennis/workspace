@@ -3,8 +3,12 @@
 module Workspace
   # A pane's screen read from `tmux capture-pane -e -p`, which keeps the
   # styling: for each character it knows whether the text was drawn faint
-  # (SGR 2), as a suggestion is. Only SGR 2 counts; a grey foreground is
-  # an ordinary colour and does not.
+  # (SGR 2), as a suggestion is, and whether it was drawn as a hint at all:
+  # faint, or in an explicit foreground colour that is not the default (39).
+  # Coding agents draw placeholders and suggestions in such a hint styling
+  # and typed text in the default one, so {#hint?} tells one from the other
+  # whatever colour an agent release picks for its hints; {#faint?} stays
+  # the narrower SGR-2-only reading.
   #
   # A line is "proven" when every escape on it was understood. A link
   # (OSC 8) is dropped and has no effect on that. A shift character
@@ -45,14 +49,16 @@ module Workspace
     def initialize(raw, history_rows: 0)
       @history_rows = [history_rows.to_i, 0].max
       @faint = []
+      @hint = []
       @proven = []
       @text = +""
-      state = {faint: false, reverse: false}
+      state = {faint: false, reverse: false, fg: :default}
       raw.scrub.split("\n", -1).each_with_index do |line, index|
         cells, proven = read_line(line, state)
-        @faint << cells.map(&:first)
+        @faint << cells.map { |cell| cell[0] }
+        @hint << cells.map { |cell| cell[1] }
         @proven << proven
-        @text << cells.map(&:last).join.rstrip
+        @text << cells.map { |cell| cell[2] }.join.rstrip
         @text << "\n" if index < raw.count("\n")
       end
     end
@@ -64,6 +70,21 @@ module Workspace
     # @return [Boolean] false for a position that is not on the screen
     def faint?(line, column)
       cells = @faint[line]
+      return false if cells.nil? || column.negative?
+
+      cells[column] == true
+    end
+
+    # Whether the character at a position was drawn as a hint: faint, or in
+    # an explicit foreground colour that is not the default. Typed text is
+    # drawn in the default colour, so this is what tells a placeholder or a
+    # suggestion from a draft, whatever colour an agent release picks.
+    #
+    # @param line [Integer] zero-based line of the screen
+    # @param column [Integer] zero-based character position on that line
+    # @return [Boolean] false for a position that is not on the screen
+    def hint?(line, column)
+      cells = @hint[line]
       return false if cells.nil? || column.negative?
 
       cells[column] == true
@@ -141,11 +162,15 @@ module Workspace
             proven = false
           else
             proven = false if state[:reverse] && !state[:faint]
-            cells << [state[:faint], char]
+            cells << [state[:faint], hint_cell?(state), char]
           end
         end
       end
       [cells, proven]
+    end
+
+    def hint_cell?(state)
+      state[:faint] || state[:fg] != :default
     end
 
     def apply_sgr(params, state)
@@ -159,6 +184,7 @@ module Workspace
           extra = color_arguments(groups, index, parts)
           return false if extra.nil?
 
+          state[:fg] = :explicit if first == "38" && (extra > 0 || parts.size > 1)
           index += extra
         elsif parts.size > 1
           return false unless first == "4"
@@ -191,12 +217,15 @@ module Workspace
       when 22 then state[:faint] = false
       when 7 then state[:reverse] = true
       when 27 then state[:reverse] = false
+      when 30..37, 90..97 then state[:fg] = :named
+      when 39 then state[:fg] = :default
       end
     end
 
     def reset(state)
       state[:faint] = false
       state[:reverse] = false
+      state[:fg] = :default
     end
   end
 end
