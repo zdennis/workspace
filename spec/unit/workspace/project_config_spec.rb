@@ -299,6 +299,20 @@ RSpec.describe Workspace::ProjectConfig do
         expect(pc.with_configured_program(prefixed, "claude", "app")).to eq(prefixed)
       end
 
+      it "does not grow a rendered half that carries another env word ahead of the configured command" do
+        settings.replace("agent" => {"commands" => {"claude" => "mycl --flag"}})
+
+        rendered = "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false FOO=1 mycl --flag --x"
+        expect(pc.with_configured_program(rendered, "claude", "app")).to eq(rendered)
+      end
+
+      it "does not grow a rendered half that wraps the configured command in a program word" do
+        settings.replace("agent" => {"commands" => {"claude" => "mycl --flag"}})
+
+        rendered = "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false env mycl --flag --x"
+        expect(pc.with_configured_program(rendered, "claude", "app")).to eq(rendered)
+      end
+
       it "sets the variable to true when the workspace's setting is on" do
         reader = instance_double(Workspace::ClaudePromptSuggestionConfig, enabled?: true)
         on = described_class.new(config: config, output: output, git: git, agent_commands: agent_commands, prompt_suggestion: reader)

@@ -300,10 +300,11 @@ module Workspace
       names = claude_names(workspace)
       value = prompt_suggestion_value(workspace)
       text.split(" || ").map do |half|
-        # The env word every claude half carries stands before the configured command's words, so the
-        # "already applied" comparison reads past it, or a multi-word command would be swapped in twice.
-        words = half.split.drop_while { |word| word.start_with?("#{PROMPT_SUGGESTION_ENV}=") }
-        (words.first(wanted.size) == wanted) ? with_prompt_suggestion(half, value) : claude_line(half, command, names, prompt_suggestion: value)
+        # A half that already runs the configured command passes through: the comparison reads from the
+        # half's program on, past the env and wrapper words a rendered line leads with, so no word of a
+        # multi-word command is swapped in a second time on a re-render.
+        applied = AgentCommands.program_words(half).first(wanted.size) == wanted
+        applied ? with_prompt_suggestion(half, value) : claude_line(half, command, names, prompt_suggestion: value)
       end.join(" || ")
     end
 
