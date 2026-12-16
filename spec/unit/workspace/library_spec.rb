@@ -178,6 +178,52 @@ RSpec.describe Workspace::Library do
     it "keeps Bash calls to one plain command" do
       expect(text).to match(/keep each Bash call to one plain command/i)
     end
+
+    it "deliberates with a supportive and a skeptical subagent for at most 2 iterations before the safer choice" do
+      expect(text).to match(/one supportive and one skeptical/i)
+      expect(text).to match(/at most 2 iterations/i)
+      expect(text).to match(/take the safer choice/i)
+    end
+
+    it "notifies the person and cancels its schedule when the work is done" do
+      expect(text).to include("send-message")
+      expect(text).to include("workspace inbox add")
+      expect(text).to match(/delete the schedule/i)
+      expect(text).to include("`completed`, `cancelled` or `failed`")
+      expect(text).to include("`done: true`")
+      expect(text).to match(/fall back to `workspace inbox add`/i)
+      writes = text.index("`done: true`")
+      notifies = text.index("send-message")
+      deletes = text.index("delete the schedule")
+      expect(writes).to be < notifies
+      expect(notifies).to be < deletes
+    end
+
+    it "detects a done run only by a terminal workflow status, never a stale binding" do
+      expect(text).to include("workspace workflow status --json")
+      expect(text).to match(/never done/i)
+    end
+
+    it "stops re-creating the schedule and notifying once the memory file records the work done" do
+      first = text.lines.find { |line| line.start_with?("- ") }
+
+      expect(first).to match(/memory file/i)
+      expect(first).to match(/work done/i)
+      expect(first).to match(/notify no one again/i)
+      expect(first).to match(/end the turn/i)
+    end
+
+    it "carries the monitor instructions into every handoff doc or prompt it writes" do
+      expect(text).to match(/handoff doc you write or prompt you compose/i)
+      expect(text).to match(/schedule to re-create/i)
+      expect(text).to match(/which main pane to watch/i)
+    end
+
+    it "answers an ask on the person's behalf only on a pane not bound to a run" do
+      expect(text).to include("ask answer")
+      expect(text).to match(/not bound to a run/i)
+      expect(text).to match(/never run `workflow resume`, `approve` or `reject`/i)
+    end
   end
 
   describe "#play and #play_prompt" do
