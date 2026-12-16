@@ -66,6 +66,23 @@ RSpec.describe Workspace::CLI do
         expect(JSON.parse(first)["graph"].keys).to eq(%w[nodes edges legend])
       end
 
+      it "names where the definition came from beside the graph" do
+        real_cli.run(["workflow", "graph", "rpiv", "--json"])
+
+        expect(JSON.parse(out.string)).to include("source" => "builtin", "path" => File.join(Workspace::Config.new.builtin_workflows_dir, "rpiv.yml"))
+
+        Dir.mktmpdir do |dir|
+          path = File.join(dir, "mine.yml")
+          File.write(path, "id: mine\nsteps:\n  a:\n    prompt: Do it.\n")
+          out.truncate(0)
+          out.rewind
+
+          real_cli.run(["workflow", "graph", path, "--json"])
+
+          expect(JSON.parse(out.string)).to include("source" => "file", "path" => path)
+        end
+      end
+
       it "tags the steps an extending preset inherited with the parent's id" do
         real_cli.run(["workflow", "graph", "rpiv-auto-approve-v2", "--json"])
         origins = JSON.parse(out.string)["graph"]["nodes"].to_h { |node| [node["id"], node["annotations"]["origin"]] }
@@ -210,6 +227,7 @@ RSpec.describe Workspace::CLI do
         nodes = JSON.parse(out.string)["graph"]["nodes"]
         expect(nodes.map { |node| node["id"] }).to eq(%w[.start research plan plan.gate implement verify .end])
         expect(nodes.find { |node| node["id"] == "implement" }).to include("state" => "passed", "passes" => 3, "attempts" => 3)
+        expect(JSON.parse(out.string).keys).to eq(%w[schema_version ok graph])
       end
 
       describe "now, over the run fixtures the engine wrote" do

@@ -151,7 +151,8 @@ module Workspace
       end
 
       # Draws one definition's steps, gates, reviews and loops. The default format is ascii; `json: true`
-      # is `format: "json"` and prints the model under `graph` in one document. With +run+ it draws the
+      # is `format: "json"` and prints the model under `graph` in one document, with the definition's
+      # `source` and `path` beside it (absent for a run's stored definition). With +run+ it draws the
       # definition that run stored, marked with where the run stands ({WorkflowGraphStates}).
       #
       # @param id [String]
@@ -170,6 +171,7 @@ module Workspace
         raise UsageError, "Unknown graph format #{format.inspect}: use #{GRAPH_FORMATS.join(", ")} (default ascii)." if format && !GRAPH_FORMATS.include?(format)
         raise UsageError, "--json prints the graph as json: drop --format #{format}, or use --format json." if json && format && format != "json"
         format ||= json ? "json" : "ascii"
+        definition = nil
         model = if run
           stored = @store.run(run)
           run_graph(id, stored, now: format == "json")
@@ -177,7 +179,10 @@ module Workspace
           definition = @catalog.resolve(id, project: project)
           WorkflowGraph.build(definition.to_h, origins: definition.origins).to_h
         end
-        return document("graph" => model) if format == "json"
+        if format == "json"
+          return document({"graph" => model}) unless definition
+          return document("graph" => model, "source" => definition.source, "path" => definition.path)
+        end
         color = graph_color?(run, format, no_color)
         marks = color ? @graph_renderers.fetch(format).render(model, color: true) : @graph_renderers.fetch(format).render(model)
         @output.puts((format == "line") ? "#{TerminalText.escape(id)} #{marks}" : marks)
