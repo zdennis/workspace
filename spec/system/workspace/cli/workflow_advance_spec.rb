@@ -104,7 +104,7 @@ RSpec.describe Workspace::CLI do
 
     describe "a run started from its own pane" do
       let(:definition) { Workspace::WorkflowDefinition.parse("steps:\n  a:\n    prompt: A\n", id: "flow", source: "global", path: "/defs/flow.yml") }
-      let(:catalog) { instance_double(Workspace::WorkflowCatalog, find: definition) }
+      let(:catalog) { instance_double(Workspace::WorkflowCatalog, resolve: definition, file_argument?: false) }
       let(:status) do
         instance_double(Workspace::WorkflowStatus).tap do |double|
           allow(double).to receive(:run) do |id|

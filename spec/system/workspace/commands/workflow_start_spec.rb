@@ -7,7 +7,7 @@ RSpec.describe Workspace::Commands::WorkflowStart do
   let(:git) { Workspace::Git.new(output: StringIO.new, input: StringIO.new) }
   let(:lineage) { instance_double(Workspace::WorkspaceLineage, resolve: Workspace::WorkspaceLineage::Lineage.new(name: "app")) }
   let(:start_ref) { Workspace::StartRef.new(git: git, lineage: lineage) }
-  let(:catalog) { instance_double(Workspace::WorkflowCatalog, known?: false, known_ids: %w[flow rpiv]) }
+  let(:catalog) { instance_double(Workspace::WorkflowCatalog, file_argument?: false, known?: false, known_ids: %w[flow rpiv]) }
   let(:workflow_defaults) { instance_double(Workspace::WorkflowDefaults, id_for: nil) }
   let(:ticket_source) { instance_double(Workspace::TicketSource) }
   let(:engine) { instance_double(Workspace::WorkflowEngine) }
@@ -96,6 +96,9 @@ RSpec.describe Workspace::Commands::WorkflowStart do
     allow(engine).to receive(:preflight) do |definition:, inputs:, **|
       {"workflow" => "flow", "workspace" => "app", "project" => "app", "step" => "plan", "pane" => nil, "inputs" => inputs, "packs" => ["play/binding"]}
     end
+    # The explicit-id branch resolves through the catalog's one resolution point; the double
+    # answers it the way its find stubs do.
+    allow(catalog).to receive(:resolve) { |id, project:| catalog.find(id, project: project) }
   end
 
   it "reads no project's definitions, and asks no resolver, outside a git checkout" do
@@ -1938,6 +1941,34 @@ RSpec.describe Workspace::Commands::WorkflowStart do
 
     it "starts a known id with --prompt" do
       expect(command.call(positional: "rpiv", prompt: "add a script", dry_run: true)).to include("workflow" => "rpiv")
+    end
+
+    it "starts the workflow a positional file path names, before it could be a ref" do
+      filed = Workspace::WorkflowDefinition.parse(yaml, id: "filed", source: "file", path: "/src/app/my.yml")
+      allow(catalog).to receive(:file_argument?).with("./my.yml").and_return(true)
+      allow(catalog).to receive(:resolve).with("./my.yml", project: anything).and_return(filed)
+      allow(catalog).to receive(:locate).and_return(nil)
+
+      expect(command.call(positional: "./my.yml", prompt: "add a script", dry_run: true)).to include("workflow" => "filed")
+    end
+
+    it "warns that an installed definition shadows a positional file's, as --file does" do
+      filed = Workspace::WorkflowDefinition.parse(yaml, id: "rpiv", source: "file", path: "/src/app/rpiv")
+      allow(catalog).to receive(:file_argument?).with("./rpiv").and_return(true)
+      allow(catalog).to receive(:resolve).with("./rpiv", project: anything).and_return(filed)
+      allow(catalog).to receive(:locate).with("rpiv", project: anything).and_return(["global", "/defs/rpiv.yml"])
+
+      row = command.call(positional: "./rpiv", prompt: "add a script", dry_run: true)
+
+      expect(row["warnings"]).to eq(["A global definition of rpiv (/defs/rpiv.yml) is installed; this run uses /src/app/rpiv instead, and `workflow run rpiv` would read the installed one."])
+    end
+
+    it "reads a positional path that names no file as the ref it looks like" do
+      allow(catalog).to receive(:file_argument?).with("./typo.yml").and_return(false)
+      allow(workflow_defaults).to receive(:id_for).and_return("rpiv")
+      allow(catalog).to receive(:find).with("rpiv", project: anything).and_return(rpiv)
+
+      expect(command.call(positional: "./typo.yml", dry_run: true)).to include("workflow" => "rpiv", "branch" => "./typo.yml")
     end
 
     it "reads a ticket-shaped word beside --prompt as the ref, with its kind" do
