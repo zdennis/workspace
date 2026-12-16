@@ -616,6 +616,29 @@ RSpec.describe Workspace::WorkflowCatalog do
       expect { catalog.resolve(path) }.to raise_error(Workspace::UsageError, /has no workflow id/)
     end
 
+    it "reads a file argument as the bytes say, with the id the file claims" do
+      path = file("mine.yml", "id: mine\ntitle: Mine\nsteps:\n  a:\n    prompt: P\n")
+
+      found = catalog.source(path)
+
+      expect(found).to include("id" => "mine", "source" => "file", "path" => path, "text" => File.read(path), "problems" => [])
+      expect(found["sha256"]).to eq(Digest::SHA256.hexdigest(File.binread(path)))
+    end
+
+    it "reports a file argument's problems instead of raising" do
+      path = file("broken.yml", "extends: no-such-parent\n")
+
+      found = catalog.source(path)
+
+      expect(found).to include("id" => "broken", "source" => "file", "problems" => ["extends no-such-parent: no workflow has that id"])
+    end
+
+    it "still reports unknown_workflow for a path that is not there" do
+      expect { catalog.source("./typo.yml") }.to raise_error(Workspace::Error, 'No workflow named "./typo.yml". Known: rpiv.') { |error|
+        expect(error.code).to eq("unknown_workflow")
+      }
+    end
+
     def with_home(dir)
       old_home = ENV.fetch("HOME", nil)
       ENV["HOME"] = dir

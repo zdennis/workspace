@@ -2337,15 +2337,16 @@ module Workspace
 
       def show_source(id, json, project)
         found = @catalog.source(id, project: project)
-        data = {"id" => id}.merge(found)
+        shown_id = found["id"] || id
+        data = {"id" => shown_id}.merge(found)
         if found["problems"].empty?
-          definition = WorkflowDefinition.parse(found["text"], id: id, source: found["source"], path: found["path"], parent_lookup: parent_lookup,
+          definition = (found["source"] == "file") ? @catalog.load_file(id, project: project) : WorkflowDefinition.parse(found["text"], id: shown_id, source: found["source"], path: found["path"], parent_lookup: parent_lookup,
             import_lookup: @catalog.import_lookup(project), confine_dir: @catalog.confine_dir(found["source"], project))
           data = definition.to_h.merge(data)
         end
         return document("workflow" => data) if json
         @output.print found["text"] if found["text"]
-        found["problems"].each { |problem| @error_output.puts TerminalText.escape("#{id}: #{problem}") }
+        found["problems"].each { |problem| @error_output.puts TerminalText.escape("#{shown_id}: #{problem}") }
       end
 
       # A step's facts, joined with ` · ` for `show`'s steps section.

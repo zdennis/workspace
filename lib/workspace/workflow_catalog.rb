@@ -354,17 +354,20 @@ module Workspace
     end
 
     # One definition's file as the bytes say, valid or not: for a reader that
-    # loads a broken file into an editor. Never raises `invalid_workflow`.
+    # loads a broken file into an editor. Never raises `invalid_workflow`. A path to an existing
+    # file wins over the id lookup, the way {#resolve} reads one: the file's own hash comes back,
+    # with the id its `id:` key claims or its file name carries.
     #
-    # @param id [String]
+    # @param id_or_path [String] a workflow id or a path to a definition file
     # @param project [String, nil]
     # @return [Hash{String=>Object}] "source", "project", "path", "text" (nil when the bytes are not UTF-8),
-    #   "sha256" (of the raw bytes) and "problems" (empty when valid)
+    #   "sha256" (of the raw bytes) and "problems" (empty when valid); a file also carries "id"
     # @raise [Workspace::Error] code `unknown_workflow` when no file has that id
-    def source(id, project: nil)
-      found, path = locate(id.to_s, project: project)
-      raise_unknown(id, project) unless path
-      read_file(id.to_s, found, path, project)
+    def source(id_or_path, project: nil)
+      return file_source(id_or_path, project: project) if file_argument?(id_or_path)
+      found, path = locate(id_or_path.to_s, project: project)
+      raise_unknown(id_or_path, project) unless path
+      read_file(id_or_path.to_s, found, path, project)
     end
 
     # Every definition visible, a project's file hiding a user's and a user's hiding the
@@ -519,6 +522,28 @@ module Workspace
         e.details["problems"] || [e.message]
       end
       {"source" => source, "project" => (source == "project") ? project : nil, "path" => path, "text" => text, "sha256" => Digest::SHA256.hexdigest(bytes), "problems" => problems}
+    end
+
+    # One definition file read by path, as the bytes say, valid or not: the same hash {#source}
+    # returns for an id, with source "file", the expanded path and the id {#load_file} claims.
+    # The parse problems come from {#load_file}, so a file's own imports resolve the way a run of
+    # it would.
+    def file_source(path, project: nil)
+      bytes = begin
+        File.binread(File.expand_path(path.to_s))
+      rescue SystemCallError => e
+        raise UsageError, "Can't read #{path}: #{e.message.sub(/ (@ .*)?- .*\z/, "")}"
+      end
+      text = bytes.dup.force_encoding(Encoding::UTF_8)
+      text = nil unless text.valid_encoding?
+      id = IdPatterns.claimed_id(text) || IdPatterns.file_id(File.expand_path(path.to_s))
+      problems = begin
+        load_file(path, project: project)
+        []
+      rescue Workspace::Error => e
+        e.details["problems"] || [e.message]
+      end
+      {"id" => id, "source" => "file", "project" => nil, "path" => File.expand_path(path.to_s), "text" => text, "sha256" => Digest::SHA256.hexdigest(bytes), "problems" => problems}
     end
   end
 end

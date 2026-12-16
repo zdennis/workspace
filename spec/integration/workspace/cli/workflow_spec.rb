@@ -135,7 +135,7 @@ RSpec.describe Workspace::CLI do
       let(:err) { StringIO.new }
       let(:real_cli) do
         catalog = Workspace::WorkflowCatalog.new(config: instance_double(Workspace::Config, workflows_dir: "/nonexistent/workflows", builtin_workflows_dir: Workspace::Config.new.builtin_workflows_dir))
-        command = Workspace::Commands::Workflow.new(lint: nil, catalog: catalog, engine: nil, status: nil, store: nil, panes: nil, files: nil, run_files: nil, process_tree: nil, lock_holder: nil, output: out)
+        command = Workspace::Commands::Workflow.new(lint: nil, catalog: catalog, engine: nil, status: nil, store: nil, panes: nil, files: nil, run_files: nil, process_tree: nil, lock_holder: nil, output: out, error_output: err)
         build_test_cli(workflow_command: command, output: out, error_output: err)[0]
       end
 
@@ -153,6 +153,26 @@ RSpec.describe Workspace::CLI do
           real_cli.run(["workflow", "show", "rpiv", "--json"])
           doc = JSON.parse(out.string)
           expect(doc["workflow"]["source"]).to eq("builtin")
+        end
+      end
+
+      it "show --source reads a file argument as the bytes say, valid or not" do
+        Dir.mktmpdir do |dir|
+          path = File.join(dir, "mine.yml")
+          File.write(path, "id: mine\ntitle: Mine\nsteps:\n  a:\n    prompt: Do it.\n")
+
+          real_cli.run(["workflow", "show", path, "--source", "--json"])
+          doc = JSON.parse(out.string)
+          expect(doc["workflow"]).to include("id" => "mine", "source" => "file", "path" => path, "text" => File.read(path), "problems" => [])
+
+          out.truncate(0)
+          out.rewind
+          err.truncate(0)
+          err.rewind
+          File.write(path, "extends: no-such-parent\nsteps:\n  a:\n    prompt: Do it.\n")
+          real_cli.run(["workflow", "show", path, "--source"])
+          expect(out.string).to eq(File.read(path))
+          expect(err.string).to include("extends no-such-parent: no workflow has that id")
         end
       end
 
