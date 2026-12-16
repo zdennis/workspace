@@ -15,7 +15,8 @@ If a row matches, load that skill now, before running anything.
 
 | The task | Go to |
 |---|---|
-| Message, queue for, or ask another agent in a pane; type a command into a pane and wait (`run`); hand off when context is full; bind a pane | skill `workspace-agent-run` |
+| Message, queue for, or ask another agent in a pane; type a command into a pane and wait (`run`); bind a pane | skill `workspace-agent-run` |
+| Hand off when context is full; save state and continue in a fresh conversation | skill `workspace-handoff` |
 | Leave something for the person; record a question when running unattended | skill `workspace-inbox` |
 | Start a run with `go` or `/workspace-go` from a ref, PR, ticket or text ("workspace go this") | skill `workspace-go` |
 | Start a workflow with `workflow start` or `workflow run`, read `workflow status`, any other `workflow` verb; gates stay under Safety | skill `workspace-workflow` |
