@@ -24,6 +24,9 @@ RSpec.describe "workflow install over a real cache directory" do
     ->(argv, chdir:, timeout:) do
       calls << argv
       next ["#{commit}\n", "", true] if argv.last.include?("/commits/")
+      if !argv.include?("-H") && responses[:dir_listings]&.key?(argv.last.sub(/\?.*/, ""))
+        next [JSON.generate(responses[:dir_listings].fetch(argv.last.sub(/\?.*/, ""))), "", true]
+      end
       next [JSON.generate(responses.fetch(:steps_listing)), "", true] if !argv.include?("-H") && argv.last.include?("contents/wf/steps?")
       next [JSON.generate(responses.fetch(:listing)), "", true] unless argv.include?("-H")
       [responses.fetch(:files).fetch(argv.last.split("/").last.sub(/\?.*/, "")), "", true]
@@ -356,6 +359,84 @@ RSpec.describe "workflow install over a real cache directory" do
       end
     end
 
+    describe "auxiliary files" do
+      let(:responses) do
+        {listing: [{"type" => "file", "name" => "ship.yml", "path" => "wf/ship.yml", "sha" => "s1"},
+          {"type" => "file", "name" => "README.md", "path" => "wf/README.md", "sha" => "md1"},
+          {"type" => "dir", "name" => "support", "path" => "wf/support", "sha" => "d1"},
+          {"type" => "dir", "name" => "steps", "path" => "wf/steps", "sha" => "d2"}],
+         dir_listings: {
+           "repos/acme/widgets/contents/wf/support" => [
+             {"type" => "file", "name" => "foo.rb", "path" => "wf/support/foo.rb", "sha" => "rb1"},
+             {"type" => "file", "name" => "nested.yml", "path" => "wf/support/nested.yml", "sha" => "n1"}
+           ],
+           "repos/acme/widgets/contents/wf/steps" => [
+             {"type" => "file", "name" => "research.yml", "path" => "wf/steps/research.yml", "sha" => "r1"},
+             {"type" => "file", "name" => "helpers.rb", "path" => "wf/steps/helpers.rb", "sha" => "h1"},
+             {"type" => "dir", "name" => "sub", "path" => "wf/steps/sub", "sha" => "d3"}
+           ],
+           "repos/acme/widgets/contents/wf/steps/sub" => [
+             {"type" => "file", "name" => "nested.yml", "path" => "wf/steps/sub/nested.yml", "sha" => "n2"}
+           ]
+         },
+         files: {"ship.yml" => step_yaml, "README.md" => "readme", "foo.rb" => "aux script",
+                 "nested.yml" => "title: T\n", "helpers.rb" => "helper",
+                 "research.yml" => "schema_version: 0.1\nsteps:\n  research:\n    prompt: R\n"}}
+      end
+
+      it "lands every carried file under the cache dir and reports the aux buckets" do
+        source = command.install["sources"].first
+
+        expect(File.read(File.join(cache, "support", "foo.rb"))).to eq("aux script")
+        expect(File.read(File.join(cache, "README.md"))).to eq("readme")
+        expect(File.read(File.join(cache, "steps", "helpers.rb"))).to eq("helper")
+        expect(File.read(File.join(cache, "steps", "sub", "nested.yml"))).to eq("title: T\n")
+        expect(JSON.parse(File.read(File.join(cache, "manifest.json")))["files"].keys.sort)
+          .to eq(%w[README.md ship.yml steps/helpers.rb steps/research.yml steps/sub/nested.yml support/foo.rb support/nested.yml])
+        expect(source).to include("installed" => ["ship"], "steps_installed" => ["research"],
+          "aux_installed" => %w[README.md steps/helpers.rb steps/sub/nested.yml support/foo.rb support/nested.yml].sort,
+          "aux_changed" => [], "aux_removed" => [])
+      end
+
+      it "reports a nested stray yml and a root non-yml file in no workflow or step bucket" do
+        source = command.install["sources"].first
+
+        expect(source["workflows"]).to eq(["ship"])
+        expect(source["installed"] + source["changed"] + source["removed"]).to eq(["ship"])
+        expect(source["steps_installed"] + source["steps_changed"] + source["steps_removed"]).to eq(["research"])
+        expect(source["aux_installed"]).to include("support/nested.yml", "steps/sub/nested.yml", "README.md", "steps/helpers.rb")
+      end
+
+      it "survives an unchanged re-install swap" do
+        command.install
+
+        row = command.install
+
+        expect(row["sources"].first).to include("outcome" => "unchanged", "aux_installed" => [], "aux_changed" => [], "aux_removed" => [])
+        expect(File.read(File.join(cache, "support", "foo.rb"))).to eq("aux script")
+      end
+
+      it "reports an aux change alone as installed, in the aux bucket only" do
+        command.install
+        responses[:dir_listings]["repos/acme/widgets/contents/wf/support"][0]["sha"] = "rb2"
+
+        source = command.install["sources"].first
+
+        expect(source).to include("outcome" => "installed", "installed" => [], "changed" => [], "removed" => [],
+          "steps_changed" => [], "aux_changed" => ["support/foo.rb"])
+      end
+
+      it "drops an aux file the source no longer has, in the aux bucket" do
+        command.install
+        responses[:dir_listings]["repos/acme/widgets/contents/wf/support"].delete_at(0)
+
+        source = command.install["sources"].first
+
+        expect(source).to include("aux_removed" => ["support/foo.rb"], "removed" => [])
+        expect(File.exist?(File.join(cache, "support", "foo.rb"))).to be(false)
+      end
+    end
+
     it "keeps the previous cache when the new version has an invalid file" do
       command.install
       before = File.read(File.join(cache, "ship.yml"))
@@ -435,8 +516,12 @@ RSpec.describe "workflow install over a real cache directory" do
     let(:entries) { ["acme/widgets/wf", local("src")] }
     let(:cache) { Workspace::WorkflowSourceDirs.cache_dir(state, "acme/widgets/wf") }
     let(:responses) do
-      {listing: [{"type" => "file", "name" => "ship.yml", "path" => "wf/ship.yml", "sha" => "s1"}],
-       files: {"ship.yml" => step_yaml}}
+      {listing: [{"type" => "file", "name" => "ship.yml", "path" => "wf/ship.yml", "sha" => "s1"},
+        {"type" => "dir", "name" => "support", "path" => "wf/support", "sha" => "d1"}],
+       dir_listings: {"repos/acme/widgets/contents/wf/support" => [
+         {"type" => "file", "name" => "foo.rb", "path" => "wf/support/foo.rb", "sha" => "rb1"}
+       ]},
+       files: {"ship.yml" => step_yaml, "foo.rb" => "aux"}}
     end
 
     before do
@@ -446,6 +531,7 @@ RSpec.describe "workflow install over a real cache directory" do
     end
 
     it "removes each GitHub source's cache and leaves the local source in place" do
+      expect(File.exist?(File.join(cache, "support", "foo.rb"))).to be(true)
       row = command.uninstall(yes: true)
 
       expect(row["outcome"]).to eq("uninstalled")

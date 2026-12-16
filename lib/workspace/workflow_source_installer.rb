@@ -6,7 +6,8 @@ module Workspace
   # Installs the `workflows.sources` entries: fetches each one into a staging directory
   # (a local one is read in place), checks every `.yml` file in it through
   # {WorkflowDefinition.parse} against a staged {WorkflowCatalog} whose layers are in the
-  # order a run will use, and only then swaps a GitHub source's staging directory into its
+  # order a run will use (every other file is carried as an auxiliary file, never parsed),
+  # and only then swaps a GitHub source's staging directory into its
   # cache directory. A source with any invalid file is refused whole and the cache keeps
   # the version it had. Writes only to the state-directory cache.
   class WorkflowSourceInstaller
@@ -27,7 +28,8 @@ module Workspace
 
     # @param only [Integer, nil] the 1-based position of the one source to install; nil installs every one
     # @return [Hash{String=>Object}] "sources" (a row per source: "index", "source", "kind", "ref" and "commit" (nil for a local source), "outcome"
-    #   `installed`, `unchanged`, `local` or `refused`, "path", "workflows", "installed", "changed", "removed", "steps_installed", "steps_changed", "steps_removed", "problems"),
+    #   `installed`, `unchanged`, `local` or `refused`, "path", "workflows", "installed", "changed", "removed", "steps_installed", "steps_changed",
+    #   "steps_removed", "aux_installed", "aux_changed", "aux_removed", "problems"),
     #   "warnings" and "failed" (true when a source was refused)
     # @raise [Workspace::UsageError] when +only+ is not a position in the list
     # @raise [Workspace::Error] `workflow_source_invalid`, `workflow_source_local_missing`, `workflow_source_gh_missing`
@@ -133,7 +135,8 @@ module Workspace
       row = {"index" => index, "source" => entry, "kind" => staged.local ? "local" : "github", "path" => staged.local ? staged.dir : staged.target,
              "ref" => staged.manifest&.fetch("ref", nil), "commit" => staged.manifest&.fetch("commit", nil),
              "workflows" => names, "installed" => [], "changed" => [], "removed" => [],
-             "steps_installed" => [], "steps_changed" => [], "steps_removed" => [], "problems" => problems, "outcome" => nil}
+             "steps_installed" => [], "steps_changed" => [], "steps_removed" => [],
+             "aux_installed" => [], "aux_changed" => [], "aux_removed" => [], "problems" => problems, "outcome" => nil}
       return row.merge("outcome" => "refused") unless problems.empty?
       return row.merge("outcome" => "local") if staged.local
       diff(row, previous_files(staged.target), staged.manifest.fetch("files"))
@@ -147,15 +150,27 @@ module Workspace
       {}
     end
 
+    # Classifies each manifest key by extension first, path shape second: a root `*.yml`
+    # (no `/`) is a definition, a `.yml` file directly in `steps/` is a step-library file,
+    # and every other key — a root non-`.yml` file, a nested `.yml` at any depth, a
+    # non-`.yml` file under `steps/` — is auxiliary, reported as its full relative path.
+    # The shape test for `steps/` runs before the steps lambda applies, so a nested
+    # `steps/sub/x.yml` is auxiliary, not step-library id `x`.
     def diff(row, before, after)
       ids = ->(names) { names.reject { |name| name.start_with?("steps/") }.map { |name| File.basename(name, ".yml") } }
       steps = ->(names) { names.select { |name| name.start_with?("steps/") }.map { |name| File.basename(name, ".yml") } }
+      definition = ->(name) { !name.include?("/") && name.end_with?(".yml") }
+      step = ->(name) { name.end_with?(".yml") && name.match?(%r{\Asteps/[^/]+\z}) }
+      aux = ->(name) { !definition.call(name) && !step.call(name) }
       added = after.keys - before.keys
       altered = (after.keys & before.keys).reject { |name| after[name] == before[name] }
       dropped = before.keys - after.keys
       same = (added + altered + dropped).empty?
-      row.merge("installed" => ids.call(added), "changed" => ids.call(altered), "removed" => ids.call(dropped),
-        "steps_installed" => steps.call(added), "steps_changed" => steps.call(altered), "steps_removed" => steps.call(dropped),
+      row.merge("installed" => ids.call(added.select(&definition)), "changed" => ids.call(altered.select(&definition)),
+        "removed" => ids.call(dropped.select(&definition)),
+        "steps_installed" => steps.call(added.select(&step)), "steps_changed" => steps.call(altered.select(&step)),
+        "steps_removed" => steps.call(dropped.select(&step)),
+        "aux_installed" => added.select(&aux), "aux_changed" => altered.select(&aux), "aux_removed" => dropped.select(&aux),
         "outcome" => same ? "unchanged" : "installed")
     end
 
