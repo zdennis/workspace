@@ -2169,6 +2169,9 @@ module Workspace
         {"steps_installed" => "new step", "steps_changed" => "changed step", "steps_removed" => "removed step"}.each do |key, label|
           row[key].each { |name| @output.puts "  #{label}: #{TerminalText.escape(name)} (source:#{row["index"]})" }
         end
+        {"aux_installed" => "new file", "aux_changed" => "changed file", "aux_removed" => "removed file"}.each do |key, label|
+          row[key].each { |path| @output.puts "  #{label}: #{TerminalText.escape(path)} (source:#{row["index"]})" }
+        end
         @output.puts "  workflows: #{row["workflows"].map { |id| TerminalText.escape(id) }.join(", ")}" if row["workflows"].any? && row["outcome"] != "installed"
       end
 

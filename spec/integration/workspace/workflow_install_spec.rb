@@ -249,6 +249,29 @@ RSpec.describe "workflow install over a real cache directory" do
 
       expect(problems.map { |p| p["code"] }).to eq(["workflow_source_prompt_file"])
     end
+
+    it "refuses a local source whose tree holds a root manifest.json, and answers the aux keys on the refused row" do
+      write(local("src"), "ship", step_yaml)
+      File.write(File.join(local("src"), "manifest.json"), "{}")
+
+      source = command.install["sources"].first
+
+      expect(source).to include("outcome" => "refused", "aux_installed" => [], "aux_changed" => [], "aux_removed" => [])
+      expect(source["problems"].map { |p| [p["file"], p["message"]] })
+        .to eq([["manifest.json", "is a manifest.json; workspace writes its own, so a source may not carry one"]])
+      expect(out.string).to include("manifest.json")
+    end
+
+    it "refuses a local source carrying a symlink outside steps/" do
+      write(local("src"), "ship", step_yaml)
+      FileUtils.mkdir_p(File.join(@dir, "target"))
+      File.symlink(File.join(@dir, "target"), File.join(local("src"), "support"))
+
+      problems = command.install["sources"].first["problems"]
+
+      expect(problems.map { |p| [p["file"], p["message"]] })
+        .to eq([["support", "is a link; a source's files must be real files"]])
+    end
   end
 
   describe "a GitHub source" do
@@ -396,6 +419,7 @@ RSpec.describe "workflow install over a real cache directory" do
         expect(source).to include("installed" => ["ship"], "steps_installed" => ["research"],
           "aux_installed" => %w[README.md steps/helpers.rb steps/sub/nested.yml support/foo.rb support/nested.yml].sort,
           "aux_changed" => [], "aux_removed" => [])
+        expect(out.string).to include("new file: support/foo.rb (source:1)")
       end
 
       it "reports a nested stray yml and a root non-yml file in no workflow or step bucket" do
