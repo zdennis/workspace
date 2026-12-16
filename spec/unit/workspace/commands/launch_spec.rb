@@ -930,7 +930,7 @@ RSpec.describe Workspace::Commands::Launch, "agent pane refresh" do
 
       launch
 
-      expect(File.read(path)).to include("- claude-dev --continue || claude-dev --continue")
+      expect(File.read(path)).to include("- CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude-dev --continue || CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude-dev --continue")
       expect(event_log).to have_received(:record).with(hash_including(type: "agent_pane_refreshed",
         data: hash_including("running" => "claude", "wanted" => "claude-dev")))
     end
@@ -962,7 +962,7 @@ RSpec.describe Workspace::Commands::Launch, "agent pane refresh" do
       launch
 
       expect(writer.current?("proj1")).to be(true)
-      expect(writer.record("proj1").inputs).to include(agent_kind: "claude", agent_command: "claude-dev --continue || claude-dev")
+      expect(writer.record("proj1").inputs).to include(agent_kind: "claude", agent_command: "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude-dev --continue || CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude-dev")
     end
 
     it "rewrites the text the writer reads, not the text read before it" do
@@ -972,7 +972,7 @@ RSpec.describe Workspace::Commands::Launch, "agent pane refresh" do
 
       launch
 
-      expect(File.read(path)).to eq(changed.sub("claude --continue || claude", "claude-dev --continue || claude-dev"))
+      expect(File.read(path)).to eq(changed.sub("claude --continue || claude", "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude-dev --continue || CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude-dev"))
       expect(writer.current?("proj1")).to be(false) # the file was edited before the patch, so it stays modified
     end
 
@@ -982,7 +982,7 @@ RSpec.describe Workspace::Commands::Launch, "agent pane refresh" do
 
       launch
 
-      expect(File.read(path)).to include("claude-dev --continue || claude-dev")
+      expect(File.read(path)).to include("CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude-dev --continue || CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude-dev")
       expect(File.exist?(writer.record_path("proj1"))).to be(false)
     end
   end

@@ -126,8 +126,7 @@ RSpec.describe Workspace::AgentResumeCommand do
     it "carries the prompt-suggestion value the reader holds, and false without one" do
       expect(line).to eq("cd -- /work/ws && CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude --resume #{id}")
 
-      reader = Workspace::ClaudePromptSuggestionConfig.allocate
-      allow(reader).to receive(:enabled?).with("ws").and_return(true)
+      reader = instance_double(Workspace::ClaudePromptSuggestionConfig, enabled?: true)
       enabled = described_class.new(tmuxinator_report: report, agent_commands: agent_commands, prompt_suggestion: reader)
       expect(enabled.call(workspace: "ws", cwd: "/work/ws", session_id: id, flags: [])).to eq("cd -- /work/ws && CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=true claude --resume #{id}")
     end
@@ -152,8 +151,7 @@ RSpec.describe Workspace::AgentResumeCommand do
     end
 
     it "never carries the prompt-suggestion prefix" do
-      reader = Workspace::ClaudePromptSuggestionConfig.allocate
-      allow(reader).to receive(:enabled?).with("ws").and_return(true)
+      reader = instance_double(Workspace::ClaudePromptSuggestionConfig, enabled?: true)
       enabled = described_class.new(tmuxinator_report: report, agent_commands: agent_commands, prompt_suggestion: reader)
       expect(enabled.call(workspace: "ws", cwd: "/work/ws", kind: "codex", session_id: id, mode: :resume, flags: [])).to eq("cd -- /work/ws && codex resume #{id}")
     end
