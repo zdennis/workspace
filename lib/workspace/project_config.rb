@@ -300,7 +300,9 @@ module Workspace
       names = claude_names(workspace)
       value = prompt_suggestion_value(workspace)
       text.split(" || ").map do |half|
-        words = half.split
+        # The env word every claude half carries stands before the configured command's words, so the
+        # "already applied" comparison reads past it, or a multi-word command would be swapped in twice.
+        words = half.split.drop_while { |word| word.start_with?("#{PROMPT_SUGGESTION_ENV}=") }
         (words.first(wanted.size) == wanted) ? with_prompt_suggestion(half, value) : claude_line(half, command, names, prompt_suggestion: value)
       end.join(" || ")
     end

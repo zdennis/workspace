@@ -288,7 +288,15 @@ RSpec.describe Workspace::ProjectConfig do
 
         once = pc.with_configured_program("claude --x", "claude", "app")
         expect(once).to eq("CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false mycl --flag --x")
+        expect(pc.with_configured_program(once, "claude", "app")).to eq(once)
         expect(pc.with_configured_program("mycl --flag --x", "claude", "app")).to eq(once)
+      end
+
+      it "passes a prefixed half that already runs a multi-word configured command through unchanged" do
+        settings.replace("agent" => {"commands" => {"claude" => "claude --model opus"}})
+
+        prefixed = "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude --model opus --dangerously-skip-permissions --continue"
+        expect(pc.with_configured_program(prefixed, "claude", "app")).to eq(prefixed)
       end
 
       it "sets the variable to true when the workspace's setting is on" do
