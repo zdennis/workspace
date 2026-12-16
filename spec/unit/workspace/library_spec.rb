@@ -202,6 +202,7 @@ RSpec.describe Workspace::Library do
     it "detects a done run only by a terminal workflow status, never a stale binding" do
       expect(text).to include("workspace workflow status --json")
       expect(text).to match(/never done/i)
+      expect(text).to match(/going run is not done/i)
     end
 
     it "stops re-creating the schedule and notifying once the memory file records the work done" do
@@ -211,6 +212,7 @@ RSpec.describe Workspace::Library do
       expect(first).to match(/work done/i)
       expect(first).to match(/notify no one again/i)
       expect(first).to match(/end the turn/i)
+      expect(first).to match(/clear the done mark/i)
     end
 
     it "carries the monitor instructions into every handoff doc or prompt it writes" do
@@ -222,6 +224,8 @@ RSpec.describe Workspace::Library do
     it "answers an ask on the person's behalf only on a pane not bound to a run" do
       expect(text).to include("ask answer")
       expect(text).to match(/not bound to a run/i)
+      expect(text).to match(/neither `waiting` nor `working`/)
+      expect(text).to match(/--deliver/)
       expect(text).to match(/never run `workflow resume`, `approve` or `reject`/i)
     end
   end
