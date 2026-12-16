@@ -94,6 +94,65 @@ RSpec.describe Workspace::CLI do
         expect(out.string).to eq(plain)
         expect(out.string).not_to include("\e")
       end
+
+      it "draws a definition read from a file path in place of the id" do
+        Dir.mktmpdir do |dir|
+          path = File.join(dir, "mine.yml")
+          File.write(path, "id: mine\ntitle: Mine\nsteps:\n  a:\n    prompt: Do it.\n")
+
+          real_cli.run(["workflow", "graph", path, "--json"])
+
+          expect(JSON.parse(out.string)["graph"]["nodes"].map { |node| node["id"] }).to eq([".start", "a", ".end"])
+        end
+      end
+
+      it "keeps reading the catalog for an id-shaped argument beside a same-named file nowhere" do
+        real_cli.run(["workflow", "graph", "rpiv", "--format", "mermaid"])
+
+        expect(out.string).to eq(File.read(File.join(PROJECT_ROOT, "spec/fixtures/workflow_graph_golden/rpiv.mmd")))
+      end
+    end
+
+    context "a definition file in place of an id" do
+      let(:out) { StringIO.new }
+      let(:err) { StringIO.new }
+      let(:real_cli) do
+        catalog = Workspace::WorkflowCatalog.new(config: instance_double(Workspace::Config, workflows_dir: "/nonexistent/workflows", builtin_workflows_dir: Workspace::Config.new.builtin_workflows_dir))
+        command = Workspace::Commands::Workflow.new(lint: nil, catalog: catalog, engine: nil, status: nil, store: nil, panes: nil, files: nil, run_files: nil, process_tree: nil, lock_holder: nil, output: out)
+        build_test_cli(workflow_command: command, output: out, error_output: err)[0]
+      end
+
+      it "show reads a file argument with source file and the expanded path, and an id from its catalog layer" do
+        Dir.mktmpdir do |dir|
+          path = File.join(dir, "mine.yml")
+          File.write(path, "id: mine\ntitle: Mine\nsteps:\n  a:\n    prompt: Do it.\n")
+
+          real_cli.run(["workflow", "show", path, "--json"])
+          doc = JSON.parse(out.string)
+          expect(doc["workflow"]).to include("id" => "mine", "title" => "Mine", "source" => "file", "path" => path)
+
+          out.truncate(0)
+          out.rewind
+          real_cli.run(["workflow", "show", "rpiv", "--json"])
+          doc = JSON.parse(out.string)
+          expect(doc["workflow"]["source"]).to eq("builtin")
+        end
+      end
+
+      it "render reads a file argument through the resolver, not a catalog id" do
+        Dir.mktmpdir do |dir|
+          path = File.join(dir, "mine.yml")
+          File.write(path, "id: mine\ntitle: Mine\nsteps:\n  a:\n    prompt: Do it.\n")
+          engine = instance_double(Workspace::WorkflowEngine, render: {"workflow" => "mine", "step" => "a", "workspace" => nil, "worktree" => "/w", "inputs" => {}, "gate" => nil, "packs" => [], "instructions" => "/i", "in_checkout" => true, "text" => "Do it.\n", "run" => "wr_1", "artifacts_dir" => "/a"})
+          command = Workspace::Commands::Workflow.new(lint: nil, catalog: Workspace::WorkflowCatalog.new(config: instance_double(Workspace::Config, workflows_dir: "/nonexistent/workflows", builtin_workflows_dir: Workspace::Config.new.builtin_workflows_dir)), engine: engine, status: nil, store: nil, panes: nil, files: nil, run_files: nil, process_tree: nil, lock_holder: nil, output: out)
+          cli = build_test_cli(workflow_command: command, output: out, error_output: err)[0]
+
+          cli.run(["workflow", "render", path, "a", "--json"])
+
+          doc = JSON.parse(out.string)
+          expect(doc).to include("workflow" => "mine", "step" => "a", "text" => "Do it.\n")
+        end
+      end
     end
 
     context "graph --run" do

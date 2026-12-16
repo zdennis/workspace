@@ -124,6 +124,13 @@ RSpec.describe Workspace::Commands::GoTask do
       expect(error.message).to include("--file would be ignored")
     end
 
+    it "names --workflow when the file came in by a file-path --workflow" do
+      error = refusal(flags: {file: "a.yml", file_flag: "--workflow", inputs: {}})
+
+      expect(error).to be_a(Workspace::UsageError)
+      expect(error.message).to include("--workflow would be ignored")
+    end
+
     it "refuses a dry run as the real call does" do
       stored["current"] = "verify"
 

@@ -75,7 +75,7 @@ RSpec.describe Workspace::Commands::Workflow do
     let(:unsafe) { Workspace::Error.new("unsafe", code: "unsafe_checkout_path") }
 
     before do
-      allow(catalog).to receive(:find).with("flow", project: anything).and_return(definition)
+      allow(catalog).to receive(:resolve).with("flow", project: anything).and_return(definition)
       allow(engine).to receive(:preflight).and_raise(unsafe)
     end
 
@@ -362,7 +362,7 @@ RSpec.describe Workspace::Commands::Workflow do
 
     it "prints the version after use_when, and has it in the JSON" do
       data = Workspace::WorkflowDefinition.parse("use_when: Go.\nversion: 4\nsteps:\n  a:\n    prompt: Go.\n", id: "flow", source: "global", path: "/defs/flow.yml")
-      allow(catalog).to receive(:find).with("flow", project: anything).and_return(data)
+      allow(catalog).to receive(:resolve).with("flow", project: anything).and_return(data)
 
       command.show(id: "flow")
       expect(output.string).to include("Use when: Go.\nVersion: 4\n")
@@ -375,7 +375,7 @@ RSpec.describe Workspace::Commands::Workflow do
 
     it "prints no Version line when unset" do
       data = Workspace::WorkflowDefinition.parse("steps:\n  a:\n    prompt: Go.\n", id: "flow", source: "global", path: "/defs/flow.yml")
-      allow(catalog).to receive(:find).with("flow", project: anything).and_return(data)
+      allow(catalog).to receive(:resolve).with("flow", project: anything).and_return(data)
 
       command.show(id: "flow")
 
@@ -384,7 +384,7 @@ RSpec.describe Workspace::Commands::Workflow do
 
     it "prints one Needs line when the definition declares needs, and none otherwise" do
       with = Workspace::WorkflowDefinition.parse("needs:\n  programs: [gh]\n  remotes: [origin]\n  workspace: {workflow: 70}\nsteps:\n  a:\n    prompt: Go.\n", id: "flow", source: "global", path: "/defs/flow.yml")
-      allow(catalog).to receive(:find).with("flow", project: anything).and_return(with)
+      allow(catalog).to receive(:resolve).with("flow", project: anything).and_return(with)
       command.show(id: "flow")
       expect(output.string).to include("Needs: programs gh; remotes origin; workspace workflow 70\n")
 
@@ -396,7 +396,7 @@ RSpec.describe Workspace::Commands::Workflow do
       output.truncate(0)
       output.rewind
       without = Workspace::WorkflowDefinition.parse("steps:\n  a:\n    prompt: Go.\n", id: "plain", source: "global", path: "/defs/plain.yml")
-      allow(catalog).to receive(:find).with("plain", project: anything).and_return(without)
+      allow(catalog).to receive(:resolve).with("plain", project: anything).and_return(without)
       command.show(id: "plain")
       expect(output.string).not_to include("Needs:")
     end
@@ -421,7 +421,7 @@ RSpec.describe Workspace::Commands::Workflow do
   describe "#show" do
     it "prints use_when and applies_to of one definition" do
       data = Workspace::WorkflowDefinition.parse("use_when: Feedback to act on.\napplies_to: [github_pr, branch]\nsteps:\n  a:\n    prompt: Go.\n", id: "flow", source: "global", path: "/defs/flow.yml")
-      allow(catalog).to receive(:find).with("flow", project: anything).and_return(data)
+      allow(catalog).to receive(:resolve).with("flow", project: anything).and_return(data)
 
       command.show(id: "flow")
 
@@ -437,7 +437,7 @@ RSpec.describe Workspace::Commands::Workflow do
     end
 
     it "prints one definition: where it came from, its inputs and what each step does" do
-      allow(catalog).to receive(:find).with("flow", project: anything).and_return(definition)
+      allow(catalog).to receive(:resolve).with("flow", project: anything).and_return(definition)
 
       command.show(id: "flow")
 
@@ -458,7 +458,7 @@ RSpec.describe Workspace::Commands::Workflow do
 
     it "says which steps continue on a repeated failure" do
       data = Workspace::WorkflowDefinition.parse("steps:\n  a:\n    prompt: Go.\n    on_repeat: continue\n  b:\n    prompt: Go.\n    on_repeat: stop\n", id: "flow", source: "global", path: "/defs/flow.yml")
-      allow(catalog).to receive(:find).with("flow", project: anything).and_return(data)
+      allow(catalog).to receive(:resolve).with("flow", project: anything).and_return(data)
 
       command.show(id: "flow")
 
@@ -466,7 +466,7 @@ RSpec.describe Workspace::Commands::Workflow do
     end
 
     it "prints one definition as a document, with its source, path and hash" do
-      allow(catalog).to receive(:find).with("flow", project: anything).and_return(definition)
+      allow(catalog).to receive(:resolve).with("flow", project: anything).and_return(definition)
 
       command.show(id: "flow", json: true)
 
@@ -476,7 +476,7 @@ RSpec.describe Workspace::Commands::Workflow do
   end
 
   describe "#graph" do
-    before { allow(catalog).to receive(:find).with("flow", project: anything).and_return(definition) }
+    before { allow(catalog).to receive(:resolve).with("flow", project: anything).and_return(definition) }
 
     let(:model) { Workspace::WorkflowGraph.build(definition.to_h).to_h }
 
@@ -500,7 +500,7 @@ RSpec.describe Workspace::Commands::Workflow do
     end
 
     it "escapes the id it prefixes to the line" do
-      allow(catalog).to receive(:find).with("a\e[31mb", project: anything).and_return(definition)
+      allow(catalog).to receive(:resolve).with("a\e[31mb", project: anything).and_return(definition)
 
       command.graph(id: "a\e[31mb", format: "line")
 
@@ -529,11 +529,11 @@ RSpec.describe Workspace::Commands::Workflow do
     end
 
     it "passes the project to the catalog" do
-      allow(catalog).to receive(:find).with("flow", project: "web").and_return(definition)
+      allow(catalog).to receive(:resolve).with("flow", project: "web").and_return(definition)
 
       command.graph(id: "flow", project: "web")
 
-      expect(catalog).to have_received(:find).with("flow", project: "web")
+      expect(catalog).to have_received(:resolve).with("flow", project: "web")
     end
 
     it "refuses an unknown format, naming the formats" do
@@ -564,7 +564,7 @@ RSpec.describe Workspace::Commands::Workflow do
     end
 
     it "raises the catalog's unknown_workflow for an unknown id" do
-      allow(catalog).to receive(:find).with("nope", project: anything).and_raise(Workspace::Error.new("No workflow nope.", code: "unknown_workflow"))
+      allow(catalog).to receive(:resolve).with("nope", project: anything).and_raise(Workspace::Error.new("No workflow nope.", code: "unknown_workflow"))
 
       expect { command.graph(id: "nope") }.to raise_error(Workspace::Error) { |e| expect(e.code).to eq("unknown_workflow") }
     end
@@ -576,12 +576,12 @@ RSpec.describe Workspace::Commands::Workflow do
 
       it "draws the run's stored definition marked with its states, without reading the catalog" do
         allow(store).to receive(:run).with("wr_simulated").and_return(looped_run)
-        allow(catalog).to receive(:find)
+        allow(catalog).to receive(:resolve)
 
         command.graph(id: "rpiv", run: "wr_simulated")
 
         expect(output.string).to eq(Workspace::WorkflowGraphAscii.render(marked))
-        expect(catalog).not_to have_received(:find)
+        expect(catalog).not_to have_received(:resolve)
       end
 
       describe "with --json" do
@@ -804,7 +804,7 @@ RSpec.describe Workspace::Commands::Workflow do
   describe "#show stall" do
     def stall_definition(stall)
       Workspace::WorkflowDefinition.parse("#{"stall: #{stall}\n" if stall}steps:\n  a:\n    prompt: Go.\n", id: "flow", source: "global", path: "/defs/flow.yml").tap do |defn|
-        allow(catalog).to receive(:find).with("flow", project: anything).and_return(defn)
+        allow(catalog).to receive(:resolve).with("flow", project: anything).and_return(defn)
       end
     end
 
@@ -864,7 +864,7 @@ RSpec.describe Workspace::Commands::Workflow do
   describe "#show wrapping" do
     def narrow_definition(yaml)
       Workspace::WorkflowDefinition.parse(yaml, id: "flow", source: "global", path: "/defs/flow.yml").tap do |defn|
-        allow(catalog).to receive(:find).with("flow", project: anything).and_return(defn)
+        allow(catalog).to receive(:resolve).with("flow", project: anything).and_return(defn)
       end
     end
 
@@ -972,7 +972,7 @@ RSpec.describe Workspace::Commands::Workflow do
   describe "#show marking inputs a branch fills" do
     def shown_inputs(yaml)
       defn = Workspace::WorkflowDefinition.parse(yaml, id: "flow", source: "global", path: "/defs/flow.yml")
-      allow(catalog).to receive(:find).with("flow", project: anything).and_return(defn)
+      allow(catalog).to receive(:resolve).with("flow", project: anything).and_return(defn)
       before = Marshal.load(Marshal.dump(defn.to_h))
       command.show(id: "flow", json: true)
       expect(defn.to_h).to eq(before)
@@ -1002,7 +1002,7 @@ RSpec.describe Workspace::Commands::Workflow do
     let(:project_definition) { Workspace::WorkflowDefinition.parse("title: Team\nsteps:\n  a:\n    prompt: P\n", id: "team", source: "project", path: "/cfg/projects/app/workflows/team.yml") }
 
     it "names the project in the document, and the scope in the text" do
-      allow(catalog).to receive(:find).with("team", project: "app").and_return(project_definition)
+      allow(catalog).to receive(:resolve).with("team", project: "app").and_return(project_definition)
 
       command.show(id: "team", json: true, project: "app")
       expect(json["workflow"]).to include("source" => "project", "project" => "app", "path" => "/cfg/projects/app/workflows/team.yml")
@@ -1015,7 +1015,7 @@ RSpec.describe Workspace::Commands::Workflow do
   end
 
   describe "#run" do
-    before { allow(catalog).to receive(:find).with("flow", project: anything).and_return(definition) }
+    before { allow(catalog).to receive(:resolve).with("flow", project: anything).and_return(definition) }
 
     it "starts the run in the workspace's Claude pane and reports where it stands" do
       allow(panes).to receive(:default_pane).with("app").and_return("%5")
@@ -1031,21 +1031,21 @@ RSpec.describe Workspace::Commands::Workflow do
 
     it "starts the run from a definition it is given without asking the catalog" do
       other = instance_double(Workspace::WorkflowDefinition, to_h: {"id" => "flow"})
-      allow(catalog).to receive(:find).and_raise("catalog must not be asked")
+      allow(catalog).to receive(:resolve).and_raise("catalog must not be asked")
       allow(panes).to receive(:default_pane).with("app").and_return("%5")
       allow(engine).to receive(:start).and_return("id" => "wr_1", "workspace" => "app")
       allow(status).to receive(:run).with("wr_1").and_return("runs" => [shown], "warnings" => [])
 
       command.run(id: "flow", workspace: "app", worktree: "/src/app", definition: other)
 
-      expect(catalog).not_to have_received(:find)
+      expect(catalog).not_to have_received(:resolve)
       expect(engine).to have_received(:start).with(hash_including(definition: other))
     end
 
     it "loads a definition file through the catalog and runs it without a find" do
       loaded = instance_double(Workspace::WorkflowDefinition, id: "from-file", to_h: {"id" => "from-file"})
       allow(catalog).to receive(:load_file!).with("x/f.yml", project: "proj").and_return(loaded)
-      allow(catalog).to receive(:find).and_raise("catalog must not be asked")
+      allow(catalog).to receive(:resolve).and_raise("catalog must not be asked")
       allow(panes).to receive(:default_pane).with("app").and_return("%5")
       allow(engine).to receive(:start).and_return("id" => "wr_1", "workspace" => "app")
       allow(status).to receive(:run).with("wr_1").and_return("runs" => [shown], "warnings" => [])
@@ -1245,7 +1245,7 @@ RSpec.describe Workspace::Commands::Workflow do
     end
 
     before do
-      allow(catalog).to receive(:find).with("flow", project: anything).and_return(definition)
+      allow(catalog).to receive(:resolve).with("flow", project: anything).and_return(definition)
       allow(engine).to receive(:render).and_return(rendered)
     end
 
@@ -1259,13 +1259,13 @@ RSpec.describe Workspace::Commands::Workflow do
     end
 
     it "looks the workflow up in the project it is given, and in none without one" do
-      allow(catalog).to receive(:find).and_return(definition)
+      allow(catalog).to receive(:resolve).and_return(definition)
 
       build(output).render(id: "flow", step: "plan", workspace: "app.worktree-fix", worktree: "/w/app", project: "app")
       build(output).render(id: "flow", step: "plan", workspace: nil, worktree: "/w/app")
 
-      expect(catalog).to have_received(:find).with("flow", project: "app")
-      expect(catalog).to have_received(:find).with("flow", project: nil)
+      expect(catalog).to have_received(:resolve).with("flow", project: "app")
+      expect(catalog).to have_received(:resolve).with("flow", project: nil)
     end
 
     it "escapes control characters, keeping tabs and lines, when the output is a terminal" do
@@ -1294,7 +1294,7 @@ RSpec.describe Workspace::Commands::Workflow do
     end
 
     it "lets an unknown workflow through as the catalog's error" do
-      allow(catalog).to receive(:find).with("nope", project: anything).and_raise(Workspace::Error.new("No workflow nope.", code: "unknown_workflow"))
+      allow(catalog).to receive(:resolve).with("nope", project: anything).and_raise(Workspace::Error.new("No workflow nope.", code: "unknown_workflow"))
 
       expect { build(output).render(id: "nope", step: "plan", workspace: "app", worktree: "/w/app") }.to raise_error(Workspace::Error) { |e| expect(e.code).to eq("unknown_workflow") }
     end

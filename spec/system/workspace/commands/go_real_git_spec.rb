@@ -10,7 +10,7 @@ RSpec.describe Workspace::Commands::Go, "against a real repository" do
   let(:workflow_start) { instance_double(Workspace::Commands::WorkflowStart, catalog_project: nil, call: {"outcome" => "started"}, check_agent!: nil, check_agent_kind!: nil, locate_project: {project_workspace: "app"}) }
   let(:workflow) { instance_double(Workspace::Commands::Workflow, run: {"outcome" => "started"}) }
   let(:definition) { Workspace::WorkflowDefinition.parse("inputs:\n  task:\nsteps:\n  plan:\n    prompt: Plan.\n", id: "rpiv", source: "global", path: "/defs/rpiv.yml") }
-  let(:catalog) { instance_double(Workspace::WorkflowCatalog, find: definition, known_ids: %w[rpiv]) }
+  let(:catalog) { instance_double(Workspace::WorkflowCatalog, resolve: definition, find: definition, file_argument?: false, known_ids: %w[rpiv]) }
   let(:workflow_defaults) { instance_double(Workspace::WorkflowDefaults, lookup: nil) }
   let(:state) { instance_double(Workspace::State, load: nil, keys: []) }
   let(:project_config) { instance_double(Workspace::ProjectConfig) }

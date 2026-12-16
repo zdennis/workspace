@@ -127,7 +127,7 @@ module Workspace
       def show(id: nil, json: false, source: false, project: nil)
         return list(json: json, project: project) unless id
         return show_source(id, json, project) if source
-        definition = @catalog.find(id, project: project)
+        definition = @catalog.resolve(id, project: project)
         data = definition.to_h
         if json
           return document("workflow" => with_branch_fills(data).merge(stall_fields(data)).merge("source" => definition.source, "path" => definition.path, "sha256" => definition.sha256, "resolved_sha256" => definition.resolved_sha256).merge("project" => (definition.source == "project") ? project : nil).merge(extends_field(definition)).merge(imports_field(definition)))
@@ -174,7 +174,7 @@ module Workspace
           stored = @store.run(run)
           run_graph(id, stored, now: format == "json")
         else
-          definition = @catalog.find(id, project: project)
+          definition = @catalog.resolve(id, project: project)
           WorkflowGraph.build(definition.to_h, origins: definition.origins).to_h
         end
         return document("graph" => model) if format == "json"
@@ -316,7 +316,7 @@ module Workspace
       # @return [void]
       # @raise [Workspace::Error] code `unknown_workflow`, `invalid_workflow`, `unknown_step`, `input_required`, `invalid_input`, or a pack's
       def render(id:, step:, workspace:, worktree:, inputs: {}, json: false, project: nil)
-        definition = @catalog.find(id, project: project)
+        definition = @catalog.resolve(id, project: project)
         preview_workspace = workspace.nil?
         result = @engine.render(definition: definition, step: step, workspace: workspace || RENDER_WORKSPACE, worktree: worktree, inputs: inputs)
         previews = [{"name" => "run", "value" => result["run"]}, {"name" => "artifacts", "value" => result["artifacts_dir"]}]
@@ -355,7 +355,7 @@ module Workspace
       #   `step_without_status`, `workflow_command_unset`, `artifacts_not_directory`
       def check(id:, step:, worktree:, artifacts: nil, json: false, project: nil)
         raise Workspace::Error, "workflow check is not available: no step check was wired" unless @step_check
-        result = @step_check.call(definition: @catalog.find(id, project: project), step: step, worktree: worktree, artifacts: artifacts)
+        result = @step_check.call(definition: @catalog.resolve(id, project: project), step: step, worktree: worktree, artifacts: artifacts)
         tail = log_tail(result["log"])
         if json
           document("workflow" => result["workflow"], "step" => result["step"], "worktree" => worktree, "passed" => result["passed"], "command" => result["command"],
@@ -386,7 +386,7 @@ module Workspace
       # @raise [Workspace::UsageError] when the script can't be read
       def simulate(id:, script:, inputs: {}, json: false, project: nil)
         raise Workspace::Error, "workflow simulate is not available: no simulator was wired" unless @simulator
-        definition = @catalog.find(id, project: project)
+        definition = @catalog.resolve(id, project: project)
         parsed = WorkflowSimScript.parse(read_script(script), definition: definition.to_h, source: script)
         result = @simulator.call(definition: definition, script: parsed, inputs: inputs)
         return document(result.merge("script" => script)) if json
@@ -614,7 +614,7 @@ module Workspace
       #   `outcome` is "parked" for a run parked from its own pane
       # @raise [Workspace::Error] see {Workspace::WorkflowEngine#preflight}
       def run(workspace:, worktree:, id: nil, inputs: {}, pane: nil, note: nil, dry_run: false, caller_pane: nil, project: nil, fill_from_branch: false, definition: nil, file: nil)
-        definition ||= file ? @catalog.load_file!(file, project: project) : @catalog.find(id, project: project)
+        definition ||= file ? @catalog.load_file!(file, project: project) : @catalog.resolve(id, project: project)
         id ||= definition.to_h["id"]
         warn_sweep_missing(definition)
         filled, from = (fill_from_branch && @branch_inputs) ? @branch_inputs.call(definition, worktree, inputs) : [inputs, {}]

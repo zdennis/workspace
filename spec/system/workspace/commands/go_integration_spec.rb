@@ -15,7 +15,7 @@ RSpec.describe Workspace::Commands::Go, "with a real WorkflowStart and Git" do
   let(:active) { [] }
   let(:project_config) { instance_double(Workspace::ProjectConfig, existing_name: nil) }
   let(:definition) { Workspace::WorkflowDefinition.parse("inputs:\n  task:\nsteps:\n  plan:\n    prompt: Plan.\n", id: "rpiv", source: "global", path: "/defs/rpiv.yml") }
-  let(:catalog) { instance_double(Workspace::WorkflowCatalog, find: definition, known?: false, known_ids: %w[rpiv pr-feedback]) }
+  let(:catalog) { instance_double(Workspace::WorkflowCatalog, resolve: definition, find: definition, file_argument?: false, known?: false, known_ids: %w[rpiv pr-feedback]) }
   let(:workflow_defaults) { instance_double(Workspace::WorkflowDefaults, lookup: nil, id_for: nil) }
   let(:ticket_source) { instance_double(Workspace::TicketSource) }
   let(:project_catalog) { instance_double(Workspace::ProjectCatalog) }
