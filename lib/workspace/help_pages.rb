@@ -488,7 +488,8 @@ module Workspace
           "A step's guard: (unchanged or config) checks the checkout when the turn ends, on_fail's context: (fresh or continue)",
           "sets the conversation of the step it goes back to, a skip_when: {INPUT: VALUE-or-list} skips the step when the run's",
           "input equals a value, \"\" for one left out (skip_reason: says why), and a status: check gets WORKSPACE_RUN_ID,",
-          "WORKSPACE_RUN_ARTIFACTS and WORKSPACE_RUN_BASE_SHA. See docs/README.workflow.md."
+          "WORKSPACE_RUN_ARTIFACTS, WORKSPACE_RUN_BASE_SHA and WORKSPACE_WORKFLOW_DIR (the directory holding the run's",
+          "definition, so a step can read a file its source installed beside it). See docs/README.workflow.md."
         ],
         options: [["--id ID", "Check the text as this workflow id"],
           name_opt("The workspace whose project's definitions the scope and shadowed check read (default: the current workspace)"), JSON_OPT],
@@ -582,20 +583,25 @@ module Workspace
         summary: "Fetch and check the workflows.sources definitions",
         about: [
           "Reads each entry of the workflows.sources config key (a local directory, or a GitHub repository read",
-          "with gh), checks every .yml file in it with the lookup a run will use, so an extends: finds a preset or",
-          "a sibling as it will later, and caches a GitHub source under the state directory. A local source is",
-          "checked in place and never copied. One invalid file refuses its whole source (the report lists each",
-          "problem, and the cache keeps its previous version); the other sources still install. A definition may",
-          "not set prompt_file:. The report names the workflows new, changed or gone since the cached version,",
-          "and warns when a source hides a preset. Run it again to update. Only the cache is written, never",
+          "with gh), carries its whole source tree (every file and subdirectory, any extension; hidden files and",
+          "directories are skipped, and a link, a submodule or a source-owned manifest.json refuses the source),",
+          "checks every .yml file in it with the lookup a run will use, so an extends: finds a preset or a sibling",
+          "as it will later, and caches a GitHub source under the state directory. Other files are auxiliary:",
+          "carried but never parsed. A local source is checked in place and never copied. One invalid file refuses",
+          "its whole source (the report lists each problem, and the cache keeps its previous version); the other",
+          "sources still install. A definition may not set prompt_file:. The report names the workflows new,",
+          "changed or gone since the cached version, and warns when a source hides a preset. A step's status:",
+          "command gets WORKSPACE_WORKFLOW_DIR, the directory holding its run's definition, so it can read an",
+          "auxiliary file installed beside it. Run it again to update. Only the cache is written, never",
           "~/.config/workspace/workflows/. To drop a source, remove it from workflows.sources and delete its",
-          "cache directory (the report prints the path)."
+          "cache directory (the report prints the path). Each carried file costs one gh call, so a big tree",
+          "installs slowly."
         ],
         options: [["--source N", "Install only the source at position N of workflows.sources (1 is the first); write the number after the flag"], JSON_OPT],
         examples: [
           ["workspace workflow install", "fetch, check and cache every listed source"],
           ["workspace workflow install --source 2", "update only the second source"],
-          ["workspace workflow install --json", "the per-source rows (installed, changed, removed, problems) and warnings as one document, for a script"]
+          ["workspace workflow install --json", "the per-source rows (installed, changed, removed, aux_installed, problems) and warnings as one document, for a script"]
         ]
       },
       "run" => {
@@ -667,8 +673,8 @@ module Workspace
         summary: "Run one step's status: check once, without a run",
         about: [
           "Runs the step's `status:` command in this workspace's checkout (--name picks another) through the code a run's",
-          "check goes through: `sh -c` in the checkout's root, the step's timeout, and WORKSPACE_RUN_ID (wr_preview), WORKSPACE_RUN_ARTIFACTS and",
-          "WORKSPACE_RUN_BASE_SHA (the checkout's HEAD, so a BASE..HEAD check sees no commits) set. A `status:` command is never rendered, so it takes no inputs. The command is a shell command from the definition, so it has",
+          "check goes through: `sh -c` in the checkout's root, the step's timeout, and WORKSPACE_RUN_ID (wr_preview), WORKSPACE_RUN_ARTIFACTS,",
+          "WORKSPACE_RUN_BASE_SHA (the checkout's HEAD, so a BASE..HEAD check sees no commits) and WORKSPACE_WORKFLOW_DIR (the definition's directory) set. A `status:` command is never rendered, so it takes no inputs. The command is a shell command from the definition, so it has",
           "the same trust as a run. It takes no lock (a step's `uses:` is not held) and writes no run file, event or",
           "binding. Prints the last 40 lines of its output; the summary, the log path and the artifacts path go to stderr.",
           "",

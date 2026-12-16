@@ -13,13 +13,23 @@ RSpec.describe Workspace::WorkflowSourceFetcher do
       {"type" => "file", "name" => "a.yml", "path" => "wf/a.yml", "sha" => "sha-a"},
       {"type" => "file", "name" => "README.md", "path" => "wf/README.md", "sha" => "sha-r"},
       {"type" => "file", "name" => ".hidden.yml", "path" => "wf/.hidden.yml", "sha" => "sha-h"},
-      {"type" => "dir", "name" => "sub.yml", "path" => "wf/sub.yml", "sha" => "sha-d"}]
+      {"type" => "dir", "name" => "support", "path" => "wf/support", "sha" => "sha-d"}]
   end
+  let(:support_listing) { [] }
   let(:responses) { {} }
 
   def sha(ref) = Digest::SHA1.hexdigest(ref)
+
+  def listing_for(key)
+    case key.sub(/\?.*\z/, "")
+    when "repos/acme/widgets/contents/wf" then listing
+    when "repos/acme/widgets/contents/wf/support" then support_listing
+    else []
+    end
+  end
+
   let(:runner) do
-    ->(argv, chdir:, timeout:) do
+    lambda { |argv, chdir:, timeout:|
       calls << argv
       if argv.last.include?("/commits/")
         next responses.fetch(argv.last) if responses.key?(argv.last)
@@ -27,9 +37,9 @@ RSpec.describe Workspace::WorkflowSourceFetcher do
       end
       key = argv.last.sub("?ref=#{sha("HEAD")}", "")
       next responses.fetch(key) if responses.key?(key)
-      next [JSON.generate(listing), "", true] unless argv.include?("-H")
+      next [JSON.generate(listing_for(key)), "", true] unless argv.include?("-H")
       ["body of #{key}\n", "", true]
-    end
+    }
   end
   let(:entry) { "acme/widgets/wf" }
   subject(:fetcher) { described_class.new(runner: runner, clock: -> { now }) }
@@ -37,12 +47,12 @@ RSpec.describe Workspace::WorkflowSourceFetcher do
   after { FileUtils.rm_rf(state) }
 
   describe "a GitHub source" do
-    it "writes the yml files and a manifest into the given directory" do
+    it "writes every file of the tree and a manifest into the given directory" do
       result = fetcher.fetch(entry, into: stage)
 
       expect(result.dir).to eq(stage)
       expect(result.local).to be(false)
-      expect(Dir.children(stage).sort).to eq(%w[a.yml b.yml manifest.json])
+      expect(Dir.children(stage).sort).to eq(%w[README.md a.yml b.yml manifest.json])
       expect(File.read(File.join(stage, "a.yml"))).to eq("body of repos/acme/widgets/contents/wf/a.yml\n")
     end
 
@@ -52,7 +62,8 @@ RSpec.describe Workspace::WorkflowSourceFetcher do
       fetcher.fetch(url, into: ref_stage)
 
       manifest = JSON.parse(File.read(File.join(ref_stage, "manifest.json")))
-      expect(manifest).to eq("source" => url, "ref" => "v2", "commit" => sha("v2"), "files" => {"a.yml" => "sha-a", "b.yml" => "sha-b"},
+      expect(manifest).to eq("source" => url, "ref" => "v2", "commit" => sha("v2"),
+        "files" => {"a.yml" => "sha-a", "b.yml" => "sha-b", "README.md" => "sha-r"},
         "installed_at" => "2026-11-09T12:00:00Z")
     end
 
@@ -91,7 +102,7 @@ RSpec.describe Workspace::WorkflowSourceFetcher do
       fetcher.fetch(entry, into: stage)
 
       raw = calls.select { |argv| argv.include?("-H") && !argv.last.include?("/commits/") }
-      expect(raw.size).to eq(2)
+      expect(raw.size).to eq(3)
       expect(raw).to all(include("Accept: application/vnd.github.raw"))
     end
 
@@ -106,24 +117,25 @@ RSpec.describe Workspace::WorkflowSourceFetcher do
       fetcher.fetch(entry, into: stage)
 
       reads = calls.reject { |argv| argv.last.include?("/commits/") }.map(&:last)
-      expect(reads.size).to eq(3)
+      expect(reads.size).to eq(5)
       expect(reads).to all(end_with("?ref=#{sha("HEAD")}"))
     end
 
     it "gives one commit's files even when the branch moves after the lookup" do
       ref_url = "https://github.com/acme/widgets/tree/main/wf"
-      moved = ->(argv, chdir:, timeout:) do
+      moved = lambda { |argv, chdir:, timeout:|
         calls << argv
         next ["#{sha("old")}\n", "", true] if argv.last.include?("/commits/")
         next ["", "gh: Not Found", false] unless argv.last.end_with?("?ref=#{sha("old")}")
+        next ["[]", "", true] if argv.last.include?("contents/wf/support?")
         next [JSON.generate(listing), "", true] unless argv.include?("-H")
         ["body\n", "", true]
-      end
+      }
 
       result = described_class.new(runner: moved, clock: -> { now }).fetch(ref_url, into: stage)
 
       expect(result.manifest["commit"]).to eq(sha("old"))
-      expect(Dir.children(stage).sort).to eq(%w[a.yml b.yml manifest.json])
+      expect(Dir.children(stage).sort).to eq(%w[README.md a.yml b.yml manifest.json])
     end
 
     it "refuses a reply that is not a commit id" do
@@ -136,10 +148,105 @@ RSpec.describe Workspace::WorkflowSourceFetcher do
       expect(calls.size).to eq(1)
     end
 
-    it "skips dot-files, directories and non-yml files in the listing" do
-      fetcher.fetch(entry, into: stage)
+    describe "carrying the whole tree" do
+      let(:support_listing) do
+        [{"type" => "file", "name" => "helper.rb", "path" => "wf/support/helper.rb", "sha" => "sha-h"},
+          {"type" => "dir", "name" => "deep", "path" => "wf/support/deep", "sha" => "sha-deep"}]
+      end
+      let(:deep_listing) do
+        [{"type" => "file", "name" => "x.rb", "path" => "wf/support/deep/x.rb", "sha" => "sha-x"}]
+      end
 
-      expect(Dir.children(stage).sort).to eq(%w[a.yml b.yml manifest.json])
+      before do
+        responses["repos/acme/widgets/contents/wf/support/deep"] = [JSON.generate(deep_listing), "", true]
+      end
+
+      it "carries nested directories and non-yml files, keyed by full relative path" do
+        result = fetcher.fetch(entry, into: stage)
+
+        expect(File.read(File.join(stage, "support", "helper.rb")))
+          .to eq("body of repos/acme/widgets/contents/wf/support/helper.rb\n")
+        expect(File.read(File.join(stage, "support", "deep", "x.rb")))
+          .to eq("body of repos/acme/widgets/contents/wf/support/deep/x.rb\n")
+        expect(result.manifest["files"]).to eq(
+          "a.yml" => "sha-a", "b.yml" => "sha-b", "README.md" => "sha-r",
+          "support/helper.rb" => "sha-h", "support/deep/x.rb" => "sha-x"
+        )
+      end
+
+      it "writes every carried file 0o644" do
+        fetcher.fetch(entry, into: stage)
+
+        expect(File.stat(File.join(stage, "support", "helper.rb")).mode).to eq(0o100644)
+        expect(File.stat(File.join(stage, "b.yml")).mode).to eq(0o100644)
+      end
+
+      it "lists one directory per directory in the tree, then one raw read per file" do
+        fetcher.fetch(entry, into: stage)
+
+        listing_reads = calls.reject { |argv| argv.last.include?("/commits/") || argv.include?("-H") }.map(&:last)
+        expect(listing_reads).to eq([
+          "repos/acme/widgets/contents/wf?ref=#{sha("HEAD")}",
+          "repos/acme/widgets/contents/wf/support?ref=#{sha("HEAD")}",
+          "repos/acme/widgets/contents/wf/support/deep?ref=#{sha("HEAD")}"
+        ])
+      end
+
+      it "skips hidden files and directories at every level, without recursing into them" do
+        support_listing << {"type" => "file", "name" => ".DS_Store", "path" => "wf/support/.DS_Store", "sha" => "sha-ds"}
+        listing << {"type" => "dir", "name" => ".github", "path" => "wf/.github", "sha" => "sha-gh"}
+        responses["repos/acme/widgets/contents/wf/.github"] =
+          [JSON.generate([{"type" => "file", "name" => "ci.yml", "path" => "wf/.github/ci.yml", "sha" => "sha-ci"},
+            {"type" => "symlink", "name" => "gone", "path" => "wf/.github/gone", "sha" => "sha-g"}]), "", true]
+
+        fetcher.fetch(entry, into: stage)
+
+        expect(Dir.glob("**/*", base: stage).sort)
+          .to eq(%w[README.md a.yml b.yml manifest.json support support/deep support/deep/x.rb support/helper.rb])
+        expect(calls.map(&:last)).not_to include(a_string_including("contents/wf/.github"))
+      end
+
+      it "refuses a symlink anywhere the walk looks" do
+        support_listing << {"type" => "symlink", "name" => "l.rb", "path" => "wf/support/l.rb", "sha" => "sha-l"}
+
+        expect { fetcher.fetch(entry, into: stage) }.to raise_error(Workspace::Error) { |e|
+          expect(e.code).to eq("workflow_source_failed")
+          expect(e.message).to include("support/l.rb is a link; a source's files must be real files")
+        }
+      end
+
+      it "refuses a symlink at the root" do
+        listing << {"type" => "symlink", "name" => "l.yml", "path" => "wf/l.yml", "sha" => "sha-l"}
+
+        expect { fetcher.fetch(entry, into: stage) }.to raise_error(Workspace::Error, /l\.yml is a link/)
+      end
+
+      it "refuses a submodule (type commit) anywhere the walk looks" do
+        support_listing << {"type" => "commit", "name" => "vendored", "path" => "wf/support/vendored", "sha" => "sha-s"}
+
+        expect { fetcher.fetch(entry, into: stage) }.to raise_error(Workspace::Error) { |e|
+          expect(e.code).to eq("workflow_source_failed")
+          expect(e.message).to include("support/vendored is a submodule; a source's files must be real files")
+        }
+      end
+
+      it "refuses a source-owned manifest.json at the root" do
+        listing << {"type" => "file", "name" => "manifest.json", "path" => "wf/manifest.json", "sha" => "sha-m"}
+
+        expect { fetcher.fetch(entry, into: stage) }.to raise_error(Workspace::Error) { |e|
+          expect(e.code).to eq("workflow_source_failed")
+          expect(e.message).to include("manifest.json")
+        }
+      end
+
+      it "refuses a source-owned manifest.json nested in the tree" do
+        support_listing << {"type" => "file", "name" => "manifest.json", "path" => "wf/support/manifest.json", "sha" => "sha-m"}
+
+        expect { fetcher.fetch(entry, into: stage) }.to raise_error(Workspace::Error) { |e|
+          expect(e.code).to eq("workflow_source_failed")
+          expect(e.message).to include("support/manifest.json is a manifest.json")
+        }
+      end
     end
 
     describe "a steps/ directory" do
@@ -155,12 +262,13 @@ RSpec.describe Workspace::WorkflowSourceFetcher do
         responses["repos/acme/widgets/contents/wf/steps"] = [JSON.generate(steps_listing), "", true]
       end
 
-      it "fetches the .yml files into steps/ at the one commit and keys the manifest by steps/NAME.yml" do
+      it "carries every file of steps/ at the one commit and keys the manifest by steps/NAME" do
         result = fetcher.fetch(entry, into: stage)
 
-        expect(Dir.children(File.join(stage, "steps"))).to eq(%w[z.yml])
+        expect(Dir.children(File.join(stage, "steps")).sort).to eq(%w[notes.md z.yml])
         expect(File.read(File.join(stage, "steps", "z.yml"))).to eq("body of repos/acme/widgets/contents/wf/steps/z.yml\n")
-        expect(result.manifest["files"]).to eq("a.yml" => "sha-a", "b.yml" => "sha-b", "steps/z.yml" => "sha-z")
+        expect(File.read(File.join(stage, "steps", "notes.md"))).to eq("body of repos/acme/widgets/contents/wf/steps/notes.md\n")
+        expect(result.manifest["files"]).to include("steps/z.yml" => "sha-z", "steps/notes.md" => "sha-n")
         reads = calls.reject { |argv| argv.last.include?("/commits/") }.map(&:last)
         expect(reads).to all(end_with("?ref=#{sha("HEAD")}"))
       end
@@ -182,11 +290,12 @@ RSpec.describe Workspace::WorkflowSourceFetcher do
         expect { fetcher.fetch(entry, into: stage) }.to raise_error(Workspace::Error, /steps is a file/)
       end
 
-      it "refuses a .yml link inside steps/" do
-        responses["repos/acme/widgets/contents/wf/steps"] = [JSON.generate(steps_listing + [{"type" => "symlink", "name" => "l.yml", "path" => "wf/steps/l.yml", "sha" => "x"}]), "", true]
+      it "refuses a link inside steps/" do
+        responses["repos/acme/widgets/contents/wf/steps"] =
+          [JSON.generate(steps_listing + [{"type" => "symlink", "name" => "l.yml", "path" => "wf/steps/l.yml", "sha" => "x"}]), "", true]
 
-        expect { fetcher.fetch(entry, into: stage) }.to raise_error(Workspace::Error, /steps\/l.yml is a link/)
-        expect(File.exist?(File.join(stage, "a.yml"))).to be(false)
+        expect { fetcher.fetch(entry, into: stage) }.to raise_error(Workspace::Error, /steps\/l\.yml is a link/)
+        expect(File.exist?(File.join(stage, "steps", "l.yml"))).to be(false)
       end
     end
 

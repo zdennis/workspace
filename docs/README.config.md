@@ -156,6 +156,8 @@ workspace config set dev.up 'FOO="bar baz" ./start-dev'
 workspace config set workflows.sources 'acme/workflows/presets, ~/workflows'
 ```
 
+A source may not hold a link or a `manifest.json` of its own (workspace writes that one), wherever they sit in its tree; see [Installing from sources](README.workflow.md#installing-from-sources).
+
 `workflows.permission_wait_limit` is a hard stop for a workflow step that waits at an agent permission dialog (default `1h`, counted without the time the machine was off): past it, `workflow sweep` fails the step with `permission_wait_timeout` and stops the run, whatever `on_fail` says. It presses no key and types nothing, and the dialog stays open for a person to answer or close. A review round whose review pane waits at such a dialog that long is decided on the verdicts already written, with no reviewer run again, and stops `review_incomplete` with its window kept when they fall short. Turn the limit off with `workspace config set workflows.permission_wait_limit off` (or `0`); the step or round then waits at a dialog for as long as it stays.
 
 A client that wants to know where to keep notes for a workspace reads `notes.dir`; a worktree reads only its own value, and the main checkout reads the project's:

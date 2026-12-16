@@ -137,9 +137,9 @@ New per-file detail goes there, never here.
 - `lib/workspace/github_source_client.rb` — The `gh api` mechanics a source fetcher shares: runner and timeout, `/tree/` split resolution, endpoints, listings and the manifest shape.
 - `lib/workspace/library_source_fetcher.rb` — Gets the files of one `library.sources` entry: one body file per entry of each library kind.
 - `lib/workspace/library_source_installer.rb` — Installs the `library.sources` entries into the global library, refusing a bad or conflicting source whole.
-- `lib/workspace/workflow_source_fetcher.rb` — Gets the files of one `workflows.sources` entry.
-- `lib/workspace/workflow_source_installer.rb` — Installs the `workflows.sources` entries: stages each one, checks every `.yml` file in it and refuses a source with any bad file whole.
-- `lib/workspace/workflow_source_check.rb` — Checks one staged directory of workflow definitions as a named catalog layer, and says which ids it would shadow.
+- `lib/workspace/workflow_source_fetcher.rb` — Gets the files of one `workflows.sources` entry, carrying the source's whole tree (hidden files skipped; a link, a submodule or a source-owned `manifest.json` refuses).
+- `lib/workspace/workflow_source_installer.rb` — Installs the `workflows.sources` entries: stages each one, checks every `.yml` file in it and refuses a source with any bad file whole; other files are carried as auxiliary files, reported in `aux_*` diff buckets.
+- `lib/workspace/workflow_source_check.rb` — Checks one staged directory of workflow definitions as a named catalog layer (auxiliary files are never parsed), and says which ids it would shadow.
 
 ### Agent daemon (`docs/architecture/agentd.md`)
 

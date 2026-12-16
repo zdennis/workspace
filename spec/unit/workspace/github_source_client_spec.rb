@@ -132,5 +132,13 @@ RSpec.describe Workspace::GithubSourceClient do
       expect(client.manifest(entry, parsed, {"a.yml" => "s"})).to eq("source" => entry, "ref" => "main", "commit" => commit,
         "files" => {"a.yml" => "s"}, "installed_at" => "2026-11-09T12:00:00Z")
     end
+
+    it "carries nested file paths as the files map's keys" do
+      parsed, = client.resolve(entry, parse(entry)) { |candidate| candidate }
+
+      expect(client.manifest(entry, parsed, {"a.yml" => "s", "support/helper.rb" => "t", "steps/z.yml" => "u"})).to include(
+        "files" => {"a.yml" => "s", "support/helper.rb" => "t", "steps/z.yml" => "u"}
+      )
+    end
   end
 end
