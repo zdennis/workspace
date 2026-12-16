@@ -371,7 +371,7 @@ module Workspace
           WORKFLOW_ARG,
           "",
           "--source gives the file's text, its sha256 and its problems even when it is invalid (exit 0), for",
-          "an editor.",
+          "an editor. With a path it is the file's own, and the problems a run of it would find.",
           "",
           "Definitions are YAML files, found in this order: ~/.config/workspace/projects/NAME/workflows/ID.yml (the",
           "project of the current workspace or --name; a worktree reads its parent project's), then",
@@ -393,12 +393,13 @@ module Workspace
           "definition's own stall: differs from the workflows.default_stall config value. --json adds \"effective_stall\"",
           "(seconds, or null when off) and \"stall_source\" (definition or default)."
         ],
-        options: [["--source", "The file's text, sha256 of its bytes and problems, valid or not (needs ID)"],
+        options: [["--source", "The file's text, sha256 of its bytes and problems, valid or not (needs ID or PATH)"],
           name_opt("The workspace whose project's definitions are read first (default: the current workspace)"), JSON_OPT],
         examples: [
           ["workspace workflow show rpiv", "see the inputs and steps of one before running it"],
           ["workspace workflow show rpiv --source", "read the file's text, to start your own copy"],
           ["workspace workflow show rpiv --source --json", "the text and its sha256 as one document, for a script"],
+          ["workspace workflow show ./scratch/mine.yml --source", "read a definition file's text without installing it"],
           ["workspace workflow show --json", "every definition as one document, for a script"]
         ]
       },
