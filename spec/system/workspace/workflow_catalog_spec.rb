@@ -523,6 +523,108 @@ RSpec.describe Workspace::WorkflowCatalog do
     end
   end
 
+  describe "#file_argument? and #resolve" do
+    def file(name, yaml)
+      path = File.join(@dir, name)
+      File.write(path, yaml)
+      path
+    end
+
+    it "says an existing file is a file argument and an id is not" do
+      path = file("mine.yml", "id: mine\nsteps:\n  a:\n    prompt: P\n")
+
+      expect(catalog.file_argument?(path)).to be(true)
+      expect(catalog.file_argument?("rpiv")).to be(false)
+      expect(catalog.file_argument?("./no-such.yml")).to be(false)
+      expect(catalog.file_argument?(builtin_dir)).to be(false)
+    end
+
+    it "never says - or a #-holding argument is a file, even when one exists" do
+      file("-", "steps:\n  a:\n    prompt: P\n")
+      hash_path = file("a.yml#b", "steps:\n  a:\n    prompt: P\n")
+
+      expect(catalog.file_argument?("-")).to be(false)
+      expect(catalog.file_argument?("lib.yml#verify")).to be(false)
+      expect(catalog.file_argument?(hash_path)).to be(false)
+    end
+
+    it "resolves a file to a file-sourced definition and an id to its catalog layer" do
+      path = file("mine.yml", "id: mine\nsteps:\n  a:\n    prompt: P\n")
+
+      resolved = catalog.resolve(path)
+      expect([resolved.source, resolved.path, resolved.id]).to eq(["file", path, "mine"])
+
+      found = catalog.resolve("rpiv")
+      expect([found.source, found.path]).to eq(["builtin", File.join(builtin_dir, "rpiv.yml")])
+    end
+
+    it "resolves a relative path against the current directory" do
+      file("mine.yml", "id: mine\nsteps:\n  a:\n    prompt: P\n")
+
+      definition = Dir.chdir(@dir) { catalog.resolve("./mine.yml") }
+
+      expect(definition.source).to eq("file")
+      expect(definition.path).to eq(File.realpath(File.join(@dir, "mine.yml")))
+    end
+
+    it "expands a leading ~" do
+      home_file = File.join(@dir, "home-mine.yml")
+      File.write(home_file, "id: home-mine\nsteps:\n  a:\n    prompt: P\n")
+
+      definition = with_home(@dir) { catalog.resolve("~/home-mine.yml") }
+
+      expect([definition.source, definition.path]).to eq(["file", home_file])
+    end
+
+    it "lets an existing file win over a catalog id of the same name" do
+      write(global_dir, "rpiv", "title: Installed\nsteps:\n  a:\n    prompt: P\n")
+      path = file("rpiv", "id: rpiv\ntitle: From the file\nsteps:\n  a:\n    prompt: P\n")
+
+      resolved = catalog.resolve(path)
+
+      expect([resolved.source, resolved.to_h["title"]]).to eq(["file", "From the file"])
+    end
+
+    it "lets a bare name that exists in the current directory win over the id, too" do
+      write(global_dir, "rpiv", "title: Installed\nsteps:\n  a:\n    prompt: P\n")
+      file("rpiv", "id: rpiv\ntitle: From the file\nsteps:\n  a:\n    prompt: P\n")
+
+      resolved = Dir.chdir(@dir) { catalog.resolve("rpiv") }
+
+      expect([resolved.source, resolved.to_h["title"]]).to eq(["file", "From the file"])
+    end
+
+    it "resolves a file's extends: with the project's layer first" do
+      write(File.join(@dir, "projects", "proj", "workflows"), "rpiv", "title: Project's\nsteps:\n  p:\n    prompt: P\n")
+      path = file("child.yml", "extends: rpiv\n")
+
+      definition = catalog.resolve(path, project: "proj")
+
+      expect(definition.to_h["steps"].map { |step| step["id"] }).to eq(["p"])
+      expect(catalog.resolve(path).to_h["steps"].map { |step| step["id"] }).to eq(["a"])
+    end
+
+    it "falls through to find for a path that is not there, which reports unknown_workflow" do
+      expect { catalog.resolve("./typo.yml") }.to raise_error(Workspace::Error, 'No workflow named "./typo.yml". Known: rpiv.') { |error|
+        expect(error.code).to eq("unknown_workflow")
+      }
+    end
+
+    it "refuses a file argument that names no id, as a run must" do
+      path = file("My Flow.yml", "steps:\n  a:\n    prompt: P\n")
+
+      expect { catalog.resolve(path) }.to raise_error(Workspace::UsageError, /has no workflow id/)
+    end
+
+    def with_home(dir)
+      old_home = ENV.fetch("HOME", nil)
+      ENV["HOME"] = dir
+      yield
+    ensure
+      ENV["HOME"] = old_home
+    end
+  end
+
   describe "#load_file" do
     def file(name, yaml)
       path = File.join(@dir, name)
