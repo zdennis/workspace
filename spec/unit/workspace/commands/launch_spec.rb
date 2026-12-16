@@ -871,15 +871,37 @@ RSpec.describe Workspace::Commands::Launch, "window position restore" do
   context "when the window is already open" do
     let(:existing) { {"proj1" => "uid-1"} }
 
-    it "does not move it to the saved position" do
+    it "does not move it to the saved position, and leaves it where it is" do
       state["proj1"] = {"unique_id" => "uid-1"}
       state.save
 
       result = launch
 
       expect(window_manager).not_to have_received(:set_window_bounds)
+      expect(window_layout).not_to have_received(:arrange)
+      expect(result[:positions]).to eq("proj1" => "left_alone")
+    end
+
+    it "tiles it with arrange: true" do
+      state["proj1"] = {"unique_id" => "uid-1"}
+      state.save
+
+      result = launch(arrange: true)
+
+      expect(window_layout).to have_received(:arrange).with([{project: "proj1", window_id: "301"}], quiet: false)
       expect(result[:positions]).to eq("proj1" => "arranged")
     end
+  end
+
+  it "leaves an already-open window out of the tiling of a mixed launch" do
+    state["proj1"] = {"unique_id" => "uid-1"}
+    state.save
+    allow(iterm).to receive(:find_existing_sessions).and_return({"proj1" => "uid-1"})
+
+    result = launch(%w[proj1 proj2])
+
+    expect(window_layout).to have_received(:arrange).with([{project: "proj2", window_id: "302"}], quiet: false)
+    expect(result[:positions]).to eq("proj1" => "left_alone", "proj2" => "arranged")
   end
 
   it "tiles a window whose move failed" do

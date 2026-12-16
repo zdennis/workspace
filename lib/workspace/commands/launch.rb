@@ -114,7 +114,8 @@ module Workspace
       #   +focused:+ lists those projects.
       #   With +bindings+, +bound_panes:+ maps each project whose pane was bound
       #   to that pane id; one that could not be bound is a warning, not a failure.
-      #   The windowed path also adds +positions:+ (project => "restored" or "arranged") and +warnings:+
+      #   The windowed path also adds +positions:+ (project => "restored", "arranged" or "left_alone",
+      #   the last for an already-open window a plain launch did not move) and +warnings:+
       #   (sentences for a saved position that was off screen or unreadable).
       # @raise [Workspace::Error] if any project configs are missing
       def call(projects, reattach: false, prompts: {}, prompt_timeout: @prompt_timeout, headless: false, quiet: false, bindings: {}, report_panes: false, optional: {}, arrange: false)
@@ -728,6 +729,10 @@ module Workspace
         @error_output.puts "Warning: the #{fields["kind"]} sent to #{project} was not bound to its pane: #{e.message}"
       end
 
+      # Tiles the windows of the launch, left to right, unless every window
+      # was restored or left alone. A window that was already open is left
+      # where it is unless --arrange tiles it; --arrange ignores saved
+      # positions too.
       def arrange_windows(projects, arrange: false)
         log("Arranging windows...")
         project_window_ids = projects.filter_map do |project|
@@ -736,8 +741,17 @@ module Workspace
         end
         restored = arrange ? [] : restore_positions(project_window_ids)
         remaining = project_window_ids.reject { |entry| restored.include?(entry[:project]) }
-        @window_layout.arrange(remaining, quiet: @quiet) unless remaining.empty? && restored.any?
-        project_window_ids.each { |entry| @positions[entry[:project]] = restored.include?(entry[:project]) ? "restored" : "arranged" }
+        remaining = remaining.reject { |entry| @already_open.include?(entry[:project]) } unless arrange
+        @window_layout.arrange(remaining, quiet: @quiet) unless remaining.empty?
+        project_window_ids.each do |entry|
+          @positions[entry[:project]] = if restored.include?(entry[:project])
+            "restored"
+          elsif !arrange && @already_open.include?(entry[:project])
+            "left_alone"
+          else
+            "arranged"
+          end
+        end
       end
 
       # Puts each new window back at its saved bounds when its title bar is still on a connected
