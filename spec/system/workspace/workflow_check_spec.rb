@@ -30,6 +30,15 @@ RSpec.describe Workspace::WorkflowCheck do
     it "gives an empty base for a run with no recorded commit" do
       expect(described_class.env_for({"id" => "wr_1", "base_sha" => nil})).to include("WORKSPACE_RUN_BASE_SHA" => "", "WORKSPACE_RUN_ARTIFACTS" => "")
     end
+
+    it "names the directory holding the run's definition" do
+      env = described_class.env_for({"id" => "wr_1", "definition_path" => "/x/cache/ship.yml"})
+      expect(env).to include("WORKSPACE_WORKFLOW_DIR" => "/x/cache")
+    end
+
+    it "leaves WORKSPACE_WORKFLOW_DIR unset when no definition path is known" do
+      expect(described_class.env_for({"id" => "wr_1"})).to include("WORKSPACE_WORKFLOW_DIR" => nil)
+    end
   end
 
   it "runs the command through the shell in the checkout and reports a pass" do
@@ -69,6 +78,16 @@ RSpec.describe Workspace::WorkflowCheck do
 
     expect(result).to eq(exit_code: 0, timed_out: false)
   end
+
+  it "carries WORKSPACE_WORKFLOW_DIR from the run's definition into a spawned command" do
+    env = described_class.env_for({"id" => "wr_1", "definition_path" => File.join(@dir, "cache", "ship.yml")})
+
+    result = check.call(command: 'test "$WORKSPACE_WORKFLOW_DIR" = ' + File.join(@dir, "cache"),
+      cwd: @dir, timeout: 30, log: log, env: env)
+
+    expect(result).to eq(exit_code: 0, timed_out: false)
+  end
+
   it "removes a variable given as nil, so an inherited GIT_DIR never reaches the command" do
     saved = ENV["GIT_DIR"]
     ENV["GIT_DIR"] = "/elsewhere"

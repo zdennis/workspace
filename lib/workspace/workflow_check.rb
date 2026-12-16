@@ -37,16 +37,19 @@ module Workspace
     end
 
     # What a check is told about its run: `WORKSPACE_RUN_ID`, `WORKSPACE_RUN_ARTIFACTS` and `WORKSPACE_RUN_BASE_SHA`
-    # (empty for a run with no recorded commit), and every inherited `GIT_*` variable removed, so a caller's
+    # (empty for a run with no recorded commit), `WORKSPACE_WORKFLOW_DIR` (the directory holding the run's
+    # definition, so a step command can reach a file installed beside it; unset when no definition path is
+    # known), and every inherited `GIT_*` variable removed, so a caller's
     # `GIT_DIR`, `GIT_INDEX_FILE` or `GIT_CONFIG_*` can't steer the check.
     #
     # @param run [WorkflowRun, Hash{String=>Object}] a stored run
     # @return [Hash{String=>String, nil}]
     def self.env_for(run)
       run = WorkflowRun.from_h(run)
+      workflow_dir = run.definition_path && File.dirname(run.definition_path)
       ENV.keys.select { |name| name.start_with?("GIT_") }.to_h { |name| [name, nil] }.merge(
         "WORKSPACE_RUN_ID" => run.id, "WORKSPACE_RUN_ARTIFACTS" => run.artifacts_dir.to_s,
-        "WORKSPACE_RUN_BASE_SHA" => run.base_sha.to_s
+        "WORKSPACE_RUN_BASE_SHA" => run.base_sha.to_s, "WORKSPACE_WORKFLOW_DIR" => workflow_dir
       )
     end
 
