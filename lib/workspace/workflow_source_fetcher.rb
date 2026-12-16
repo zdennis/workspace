@@ -4,11 +4,14 @@ require "json"
 module Workspace
   # Gets the files of one `workflows.sources` entry. A local entry is checked and
   # answered in place: nothing is copied. A GitHub entry is read with `gh api`
-  # (one directory listing, a second for a `steps/` directory, then one raw fetch per `.yml` file) and written, with
-  # a `manifest.json`, into the directory the caller gives (`into:`; the installer
-  # stages there and owns the swap into the cache directory
-  # `<state_dir>/.workflows-sources/<sha256-of-entry>/`). Credentials stay with
-  # `gh`; none is read here. The `gh` mechanics are {GithubSourceClient}'s.
+  # (one directory listing per directory in the tree, then one raw fetch per file) and
+  # written, with a `manifest.json`, into the directory the caller gives (`into:`; the
+  # installer stages there and owns the swap into the cache directory
+  # `<state_dir>/.workflows-sources/<sha256-of-entry>/`). The whole source tree is
+  # carried, every extension: hidden files and directories are skipped, and a link, a
+  # submodule or a source-owned `manifest.json` anywhere the walk looks refuses the
+  # source. Credentials stay with `gh`; none is read here. The `gh` mechanics are
+  # {GithubSourceClient}'s.
   class WorkflowSourceFetcher
     # Seconds one `gh` call may take.
     DEFAULT_TIMEOUT = GithubSourceClient::DEFAULT_TIMEOUT
@@ -73,44 +76,45 @@ module Workspace
 
     def remote(entry, parsed, dir)
       FileUtils.mkdir_p(dir)
-      files = {}
-      parsed, (items, step_items) = @client.resolve(entry, parsed) { |candidate| listing(entry, candidate) }
-      items.each do |item|
-        AtomicFile.write(File.join(dir, item["name"]), @client.raw(entry, parsed, item["path"]), perm: 0o644)
-        files[item["name"]] = item["sha"]
-      end
-      FileUtils.mkdir_p(File.join(dir, "steps")) unless step_items.empty?
-      step_items.each do |item|
-        AtomicFile.write(File.join(dir, "steps", item["name"]), @client.raw(entry, parsed, item["path"]), perm: 0o644)
-        files["steps/#{item["name"]}"] = item["sha"]
-      end
+      parsed, files = @client.resolve(entry, parsed) { |candidate| walk(entry, candidate, candidate.path, dir, "") }
       manifest = @client.manifest(entry, parsed, files)
       AtomicFile.write(File.join(dir, MANIFEST), JSON.pretty_generate(manifest) + "\n", perm: 0o644)
       Result.new(dir: dir, local: false, manifest: manifest)
     end
 
-    def listing(entry, parsed)
-      doc = @client.directory(entry, parsed)
-      steps = doc.find { |item| item.is_a?(Hash) && item["name"] == "steps" }
-      files = doc.select { |item| usable_file?(item) }.sort_by { |item| item["name"] }
-      [files, steps ? step_files(entry, parsed, steps) : []]
-    end
-
-    # The `.yml` files of the source's `steps/` directory, listed at the same commit. A `steps` that
-    # is a link or a file, or a `.yml` item in it that is a link, refuses the source.
-    def step_files(entry, parsed, steps)
-      unless steps["type"] == "dir" && steps["path"].is_a?(String)
-        raise @client.failed(entry, "#{parsed.path}/steps is a #{(steps["type"] == "symlink") ? "link" : steps["type"]}; a source's steps/ must be a real directory", nil)
+    # Mirrors one directory of the source into +stage_dir+, under +prefix+ (its path
+    # relative to the source's root), and answers the files it carried as
+    # `{relative path => sha}`. Hidden files and directories are skipped silently and
+    # hidden directories are not recursed into; a link, a submodule or a source-owned
+    # `manifest.json` anywhere the walk looks refuses the source.
+    def walk(entry, parsed, dir, stage_dir, prefix)
+      doc = @client.directory(entry, parsed, dir)
+      if prefix.empty?
+        steps = doc.find { |item| item.is_a?(Hash) && item["name"] == "steps" }
+        if steps && steps["type"] != "dir"
+          raise @client.failed(entry, "#{parsed.path}/steps is a #{(steps["type"] == "symlink") ? "link" : steps["type"]}; a source's steps/ must be a real directory", nil)
+        end
       end
-      items = @client.directory(entry, parsed, steps["path"]).select { |item| item.is_a?(Hash) && item["name"].to_s.end_with?(".yml") }
-      link = items.find { |item| item["type"] == "symlink" }
-      raise @client.failed(entry, "steps/#{link["name"]} is a link; a source's step library files must be real files", nil) if link
-      items.select { |item| usable_file?(item) }.sort_by { |item| item["name"] }
-    end
+      doc.select { |item| item.is_a?(Hash) }.sort_by { |item| item["name"].to_s }.each_with_object({}) do |item, files|
+        name = item["name"].to_s
+        next if name.start_with?(".")
+        rel = prefix.empty? ? name : "#{prefix}/#{name}"
+        case item["type"]
+        when "dir"
+          files.merge!(walk(entry, parsed, item["path"], stage_dir, rel))
+        when "file"
+          raise @client.failed(entry, "#{rel} is a manifest.json; workspace writes its own, so a source may not carry one", nil) if name == MANIFEST
 
-    def usable_file?(item)
-      item.is_a?(Hash) && item["type"] == "file" && item["name"].to_s.end_with?(".yml") &&
-        item["name"] !~ %r{[/\\]} && !item["name"].start_with?(".") && item["path"].is_a?(String)
+          target = File.join(stage_dir, rel)
+          FileUtils.mkdir_p(File.dirname(target))
+          AtomicFile.write(target, @client.raw(entry, parsed, item["path"]), perm: 0o644)
+          files[rel] = item["sha"]
+        when "symlink"
+          raise @client.failed(entry, "#{rel} is a link; a source's files must be real files", nil)
+        when "commit"
+          raise @client.failed(entry, "#{rel} is a submodule; a source's files must be real files", nil)
+        end
+      end
     end
   end
 end
