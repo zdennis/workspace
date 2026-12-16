@@ -536,7 +536,7 @@ module Workspace
       end
       text = bytes.dup.force_encoding(Encoding::UTF_8)
       text = nil unless text.valid_encoding?
-      id = IdPatterns.claimed_id(text) || IdPatterns.file_id(File.expand_path(path.to_s))
+      id = (text && IdPatterns.claimed_id(text)) || IdPatterns.file_id(File.expand_path(path.to_s))
       problems = begin
         load_file(path, project: project)
         []

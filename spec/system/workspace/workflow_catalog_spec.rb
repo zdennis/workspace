@@ -633,6 +633,16 @@ RSpec.describe Workspace::WorkflowCatalog do
       expect(found).to include("id" => "broken", "source" => "file", "problems" => ["extends no-such-parent: no workflow has that id"])
     end
 
+    it "reads a non-UTF-8 file argument as text nil, with the id its name gives" do
+      path = File.join(@dir, "binary.yml")
+      File.binwrite(path, "id: bin\xFF".b)
+
+      found = catalog.source(path)
+
+      expect(found).to include("id" => "binary", "source" => "file", "text" => nil)
+      expect(found["sha256"]).to eq(Digest::SHA256.hexdigest(File.binread(path)))
+    end
+
     it "still reports unknown_workflow for a path that is not there" do
       expect { catalog.source("./typo.yml") }.to raise_error(Workspace::Error, 'No workflow named "./typo.yml". Known: rpiv.') { |error|
         expect(error.code).to eq("unknown_workflow")
