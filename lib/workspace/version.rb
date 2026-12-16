@@ -1,3 +1,3 @@
 module Workspace
-  VERSION = "0.262.0"
+  VERSION = "0.263.0"
 end
