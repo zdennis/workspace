@@ -34,15 +34,17 @@ module Workspace
     #
     # @param data [Hash] the definition as a hash (`WorkflowDefinition#to_h`)
     # @param inputs [Hash, nil] the values given, keyed by name
+    # @param fix_hints [Boolean] when true, each missing-required sentence also names the fix
+    #   (` Pass --input <name>=VALUE.`), the tail {check} puts on its `input_required` error
     # @return [Array<String>] one sentence for each unknown name, then each missing required
     #   input, then each value that is not UTF-8 text or misses its pattern; empty when all is well
-    def self.problems(data, inputs)
+    def self.problems(data, inputs, fix_hints: false)
       inputs = (inputs || {}).transform_keys(&:to_s)
       # Set aside first: stripping or matching a value that is not valid text raises.
       unreadable, readable = data["inputs"].partition { |name, _| !utf8?(inputs[name].to_s) }.map(&:to_h)
       declared = data.merge("inputs" => readable)
       unknown_names(data, inputs).map { |name| unknown_message(data, name) } +
-        missing_inputs(declared, inputs).keys.map { |name| "Workflow #{data["id"]} needs input #{name}." } +
+        missing_inputs(declared, inputs).keys.map { |name| missing_message(data, name, fix_hints) } +
         unreadable.keys.map { |name| "Input #{name} of workflow #{data["id"]} is not valid UTF-8 text." } +
         readable.select { |name, spec| mismatched?(spec, inputs[name]) }.map { |name, spec| mismatch_message(data, name, spec) }
     end
@@ -54,6 +56,11 @@ module Workspace
     def self.unknown_message(data, name)
       "Workflow #{data["id"]} has no input #{name[0, 60].inspect} " \
         "(inputs: #{data["inputs"].keys.join(", ").then { |list| list.empty? ? "none" : list }})."
+    end
+
+    def self.missing_message(data, name, fix_hints)
+      sentence = "Workflow #{data["id"]} needs input #{name}."
+      fix_hints ? "#{sentence} Pass --input #{name}=VALUE." : sentence
     end
 
     def self.missing_inputs(data, inputs)
@@ -86,6 +93,6 @@ module Workspace
       false
     end
 
-    private_class_method :unknown_names, :unknown_message, :missing_inputs, :mismatched?, :mismatch_message, :utf8?, :matches?
+    private_class_method :unknown_names, :unknown_message, :missing_message, :missing_inputs, :mismatched?, :mismatch_message, :utf8?, :matches?
   end
 end
