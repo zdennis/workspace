@@ -284,6 +284,7 @@ New per-file detail goes there, never here.
 
 - `lib/workspace/work_queue_history.rb` — Age-pruned `work-queue-history.jsonl` of finished queue items: append, filtered reads, id-prefix lookup and clear.
 - `lib/workspace/work_queue_item.rb` — Pure reads of one queue item Hash: its one-line summary and the next actions it offers.
+- `lib/workspace/work_queue_inputs.rb` — The queue-time input problems of one stored item against the definition its run will start.
 - `lib/workspace/work_queue_graph.rb` — Draws a queue's needs as text.
 - `lib/workspace/work_queue_needs.rb` — Pure rule for whether a queue item's needs let it start.
 - `lib/workspace/work_queue_merged_check.rb` — Says which commits are on the default branch, fetching at most once in 30 seconds.

@@ -366,7 +366,8 @@ RSpec.describe Workspace::WorkQueueProjectAdvance do
         checkout: instance_double(Workspace::WorkspaceCheckout), go: instance_double(Workspace::Commands::Go),
         status_scope: Workspace::StatusScope.new(project_detector: instance_double(Workspace::ProjectDetector), catalog: catalog),
         agent_ensurer: instance_double(Workspace::Commands::EnsureAgent), agent_running: ->(name) { daemons_up.include?(name) },
-        clock: queue_clock, working_dir: @dir, output: gate, error_output: err)
+        clock: queue_clock, working_dir: @dir, output: gate, error_output: err,
+        workflow_catalog: instance_double(Workspace::WorkflowCatalog), workflow_project: instance_double(Workspace::WorkflowProject, for_directory: nil))
       Workspace::CLI::WorkQueue.new(work_queue_command: command, common: Workspace::CLI::Common.new)
     end
 

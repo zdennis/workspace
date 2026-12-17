@@ -102,5 +102,34 @@ RSpec.describe Workspace::WorkflowInputs do
         "Input topic of workflow demo is not valid UTF-8 text."
       ])
     end
+
+    it "leaves every sentence alone when fix_hints is off, the default" do
+      expect(described_class.problems(data, {"topic" => "Bad Value", "nope" => "1"}, fix_hints: false)).to eq([
+        'Workflow demo has no input "nope" (inputs: task, topic).',
+        "Workflow demo needs input task.",
+        "Input topic of workflow demo does not match its pattern [a-z]+."
+      ])
+      expect(described_class.problems(data, {"task" => "  "}, fix_hints: false)).to eq(["Workflow demo needs input task."])
+    end
+
+    it "names the fix on each missing-required sentence when fix_hints is on" do
+      many = {"id" => "demo", "inputs" => {"a" => {"required" => true}, "b" => {"required" => true}}}
+      expect(described_class.problems(data, nil, fix_hints: true)).to eq(["Workflow demo needs input task. Pass --input task=VALUE."])
+      expect(described_class.problems(many, nil, fix_hints: true)).to eq([
+        "Workflow demo needs input a. Pass --input a=VALUE.",
+        "Workflow demo needs input b. Pass --input b=VALUE."
+      ])
+    end
+
+    it "does not change the other problem kinds when fix_hints is on" do
+      expect(described_class.problems(data, {"topic" => "Bad Value", "nope" => "1"}, fix_hints: true)).to eq([
+        'Workflow demo has no input "nope" (inputs: task, topic).',
+        "Workflow demo needs input task. Pass --input task=VALUE.",
+        "Input topic of workflow demo does not match its pattern [a-z]+."
+      ])
+      expect(described_class.problems(data, {"task" => "\xff"}, fix_hints: true)).to eq([
+        "Input task of workflow demo is not valid UTF-8 text."
+      ])
+    end
   end
 end

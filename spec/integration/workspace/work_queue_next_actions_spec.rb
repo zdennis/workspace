@@ -165,7 +165,9 @@ RSpec.describe "the next actions of the work queue" do
       checkout: double("checkout", resolve: {"workspace" => "api-w", "path" => @work_path, "branch" => "feature/x"}),
       go: double("go", in_place_checkout: true), task_lists: task_lists, status_scope: double("status_scope", resolve: Workspace::StatusScope::Scope.new(kind: :project, project: @project)),
       agent_ensurer: ->(name:) { Workspace::Commands::EnsureAgent::Result.new(:running) }, agent_running: ->(_name) { false },
-      clock: @queue_clock, working_dir: @work_path, output: out, error_output: err, input: Workspace::PromptInput.new(StringIO.new("y\n")))
+      clock: @queue_clock, working_dir: @work_path, output: out, error_output: err, input: Workspace::PromptInput.new(StringIO.new("y\n")),
+      workflow_catalog: double("workflow_catalog").tap { |catalog| allow(catalog).to receive(:find).and_raise(Workspace::Error, "no definitions are wired here") },
+      workflow_project: instance_double(Workspace::WorkflowProject, for_directory: nil))
   end
 
   # What starts an item: it makes a run file, as the real starters do, unless the spec says it fails or the item is
