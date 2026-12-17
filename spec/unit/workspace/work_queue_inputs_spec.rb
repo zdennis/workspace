@@ -26,19 +26,27 @@ RSpec.describe Workspace::WorkQueueInputs do
     ])
   end
 
-  it "seeds task from the prompt, so a prompt-only item passes" do
-    expect(problems({"workflow" => "demo", "prompt" => "Do it", "inputs" => {"topic" => "abc"}})).to eq([])
-  end
-
-  it "lets given inputs keep the task name from being seeded" do
-    expect(problems({"workflow" => "demo", "prompt" => "", "inputs" => {"task" => " "}})).to eq([
-      "Workflow demo needs input task. Pass --input task=VALUE.",
-      "Workflow demo needs input topic. Pass --input topic=VALUE."
+  it "seeds a whitespace-only prompt too, which stays missing" do
+    expect(problems({"workflow" => "demo", "prompt" => "  ", "inputs" => {"topic" => "abc"}})).to eq([
+      "Workflow demo needs input task. Pass --input task=VALUE."
     ])
   end
 
-  it "relaxes every required input when the item names a ref" do
+  it "lets given inputs keep the task name from being seeded" do
+    expect(problems({"workflow" => "demo", "prompt" => "Do it", "inputs" => {"task" => "  ", "topic" => "abc"}})).to eq([
+      "Workflow demo needs input task. Pass --input task=VALUE."
+    ])
+  end
+
+  it "relaxes every required input when the item names a ref, without touching the definition" do
     expect(problems({"workflow" => "demo", "ref" => "origin/main", "prompt" => "Do it", "inputs" => nil})).to eq([])
+    expect(definition["inputs"]["task"]["required"]).to eq(true)
+  end
+
+  it "treats an empty ref as no ref, and judges the prompt path instead" do
+    expect(problems({"workflow" => "demo", "ref" => "", "prompt" => "Do it", "inputs" => nil})).to eq([
+      "Workflow demo needs input topic. Pass --input topic=VALUE."
+    ])
   end
 
   it "still judges an unknown input name on a ref item" do
@@ -62,6 +70,11 @@ RSpec.describe Workspace::WorkQueueInputs do
     expect(problems({"workflow" => "bare", "prompt" => "Do it", "inputs" => {"topic" => "abc"}}, definition: bare)).to eq([
       'workflow bare has no input "task", so the task\'s text would be lost'
     ])
+  end
+
+  it "does not flag a nil prompt on a workflow that declares no task input" do
+    bare = {"id" => "bare", "inputs" => {"topic" => {"required" => true}}}
+    expect(problems({"workflow" => "bare", "inputs" => {"topic" => "abc"}}, definition: bare)).to eq([])
   end
 
   it "flags an unknown input name" do
