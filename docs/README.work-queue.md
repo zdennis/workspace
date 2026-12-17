@@ -226,6 +226,10 @@ None of this applies with `--worktree`, which runs nothing in place: `add go ARG
 
 `add workflow ID` with no `--ref` and no `--worktree` starts the run in the workspace's checkout, on its current branch. The task comes from `--prompt` (when the workflow declares a `task` input), and the `task` and `pr` inputs are filled from the branch as `workflow start --here` fills them. With `--ref`, it starts as `workflow start --here` with that ref does: also in this checkout, which must be the one for the ref's branch. The run is never typed into the pane that runs the pass.
 
+### The inputs are checked when the item is queued
+
+`add workflow` and `edit` check the item's inputs against the workflow's definition before they write anything: a missing required input, an input name the workflow does not declare, a value that misses its `pattern:`, or a `--prompt` on a workflow that declares no `task` input are each refused, naming the input and the fix, and nothing is queued or changed. A prompt counts as the `task` input, and an item with `--ref` skips the missing-required rule, since the ref seeds the inputs at start — an unknown name or a bad pattern is still refused. A workflow that is not installed is only warned about (`Warning: could not check the inputs of workflow 'ID': ...`) and the item queues as before, to fail at start. Items added with `--project` are not checked.
+
 ### An item with its own worktree
 
 `add --worktree` runs an item in a new worktree workspace instead of the queue's checkout, so it does not start on top of what earlier items left. `add` makes nothing. The pass that starts the item fetches `origin`, makes the worktree and starts the run there. The workspace opens in a window as [`launch`](README.launch.md#headless) decides; `--headless` on the item keeps it in the background. Items still run one at a time, and a run going in the queue's own workspace still blocks the start.
