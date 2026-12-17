@@ -61,6 +61,9 @@ module Workspace
       # @param member_rule [Workspace::WorkQueueMemberRule, nil] which members of a project an item may run in, the rule
       #   +project_advance+ picks by; needed with +project_store_factory+
       # @param task_lists [Workspace::WorkQueueTaskListSource, nil] finds the task list `add_list` queues; nil refuses it
+      # @param workflow_catalog [Workspace::WorkflowCatalog] finds a workflow item's definition at add time, to check its
+      #   inputs before the item is queued
+      # @param workflow_project [Workspace::WorkflowProject] resolves the checkout's project scope for that lookup
       # @param decisions [Workspace::WorkflowDecisions] cancels a run
       # @param run_store [Workspace::WorkflowRunStore] reads a run's state
       # @param checkout [Workspace::WorkspaceCheckout] names a workspace and its checkout
@@ -76,7 +79,7 @@ module Workspace
       # @param input [IO, Workspace::PromptInput] where `history clear` reads its answer
       # @param watch_loop [Workspace::WatchLoop, nil] redraws the frames of `watch_list` and `watch_active`; nil builds one over +output+ and `sleep`
       def initialize(store_factory:, history_factory:, advance:, decisions:, run_store:, checkout:, go:, status_scope:,
-        agent_ensurer:, agent_running:, clock: Time, working_dir: Dir.pwd, output: $stdout, error_output: $stderr, input: $stdin,
+        agent_ensurer:, agent_running:, workflow_catalog:, workflow_project:, clock: Time, working_dir: Dir.pwd, output: $stdout, error_output: $stderr, input: $stdin,
         project_advance: nil, project_store_factory: nil, member_rule: nil, watch_loop: nil, task_lists: nil, caller_identity: CallerIdentity::Person.new)
         @caller_identity = caller_identity
         @store_factory = store_factory
@@ -86,6 +89,8 @@ module Workspace
         @project_store_factory = project_store_factory
         @member_rule = member_rule
         @task_lists = task_lists
+        @workflow_catalog = workflow_catalog
+        @workflow_project = workflow_project
         @decisions = decisions
         @run_store = run_store
         @checkout = checkout
@@ -151,6 +156,7 @@ module Workspace
           raise Workspace::Error.new("go can't run in place in '#{workspace}' (#{found["path"]}): it works only in a linked worktree workspace off the default branch, so this item could only fail. Nothing was queued.",
             code: "go_here_unavailable", details: {"path" => found["path"]})
         end
+        check_workflow_inputs(spec, found["path"]) if kind == "workflow"
         store = @store_factory.call(workspace)
         outcome, item, place = store.add(kind: kind, spec: spec, position: position, headless: headless,
           on_fail: on_fail, dedupe_key: dedupe_key, added_by: added_by, added_via: acting[:via], worktree: worktree, base: base, needs: needs)
@@ -597,6 +603,28 @@ module Workspace
       end
 
       private
+
+      # Checks a workflow item's inputs against the definition its run would start, before it is queued, so an item
+      # that could not start is refused here and not left in the queue to fail at start. A definition that can't be
+      # resolved is only warned about: the item queues as before. `go` items and a project's queue are not checked.
+      #
+      # @param spec [Hash] the item's spec, as {Workspace::WorkQueueStarters} reads it
+      # @param path [String] the checkout the item would run in
+      # @return [void]
+      # @raise [Workspace::UsageError] when the inputs would not start the workflow; nothing is queued then
+      def check_workflow_inputs(spec, path)
+        id = spec["workflow"]
+        return unless id.is_a?(String) && !id.empty?
+        scope = @workflow_project.for_directory(path)&.project
+        begin
+          definition = @workflow_catalog.find(id, project: scope).to_h
+        rescue Workspace::Error => e
+          @error_output.puts "Warning: could not check the inputs of workflow '#{id}': #{e.message}"
+          return
+        end
+        problems = WorkQueueInputs.problems(spec: spec, definition: definition)
+        raise UsageError, problems.join("\n") if problems.any?
+      end
 
       # Who runs this command, as the `actor:` and `via:` the store and the engine take.
       def acting

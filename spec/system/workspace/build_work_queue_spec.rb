@@ -59,9 +59,17 @@ RSpec.describe "Workspace.build_cli work queue wiring" do
       ).once.and_return(source)
       rule = instance_double(Workspace::WorkQueueMemberRule)
       expect(Workspace::WorkQueueMemberRule).to receive(:new).once.and_return(rule)
-      expect(Workspace::Commands::WorkQueue).to receive(:new).with(hash_including(task_lists: source, member_rule: rule)).and_return(instance_double(Workspace::Commands::WorkQueue))
+      given = nil
+      expect(Workspace::Commands::WorkQueue).to receive(:new) { |**kwargs|
+        given = kwargs
+        instance_double(Workspace::Commands::WorkQueue)
+      }
 
       Workspace.build_cli(output: StringIO.new, error_output: StringIO.new, input: StringIO.new, env: {"HOME" => home}, exit_handler: FakeExitHandler)
+
+      expect(given).to include(task_lists: source, member_rule: rule)
+      expect(given[:workflow_catalog]).to be_a(Workspace::WorkflowCatalog)
+      expect(given[:workflow_project]).to be_a(Workspace::WorkflowProject)
     end
   end
 

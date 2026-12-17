@@ -54,11 +54,20 @@ RSpec.describe Workspace::Commands::WorkQueue do
   let(:agent_running) { ->(workspace) { daemons_up.fetch(workspace, false) } }
   let(:output) { StringIO.new }
   let(:error_output) { StringIO.new }
+  # A definition that declares no inputs, so a plain add has nothing to check.
+  let(:workflow_definition) { {"id" => "rpiv", "inputs" => {}} }
+  let(:workflow_catalog) do
+    double("workflow_catalog", to_h: nil).tap do |catalog|
+      allow(catalog).to receive(:find).and_return(double("definition", to_h: workflow_definition))
+    end
+  end
+  let(:workflow_project) { double("workflow_project", for_directory: nil) }
   let(:command) do
     described_class.new(store_factory: ->(name) { stores[name] }, history_factory: ->(name) { histories[name] },
       advance: advance, decisions: decisions, run_store: run_store, checkout: checkout, go: go, status_scope: status_scope,
       agent_ensurer: agent_ensurer, agent_running: agent_running, clock: clock, working_dir: "/repo/api-w", output: output, error_output: error_output, input: input,
-      project_store_factory: ->(name) { project_stores[name] }, member_rule: member_rule, task_lists: task_lists, caller_identity: caller_identity)
+      project_store_factory: ->(name) { project_stores[name] }, member_rule: member_rule, task_lists: task_lists, caller_identity: caller_identity,
+      workflow_catalog: workflow_catalog, workflow_project: workflow_project)
   end
   let(:task_lists) { nil }
   let(:caller_identity) { FixedCaller.person }
@@ -150,6 +159,109 @@ RSpec.describe Workspace::Commands::WorkQueue do
 
     it "queues a go item when it can run in place" do
       expect(command.add(kind: "go", spec: {"text" => "fix it"}).first).to include("outcome" => "added", "kind" => "go")
+    end
+
+    it "refuses a workflow item whose required input is missing, and queues nothing" do
+      definition = double("definition", to_h: {"id" => "rpiv", "inputs" => {"task" => {}, "pr" => {"required" => true}}})
+      allow(workflow_catalog).to receive(:find).and_return(definition)
+
+      expect { command.add(kind: "workflow", spec: {"workflow" => "rpiv", "prompt" => "do it"}) }
+        .to raise_error(Workspace::UsageError) { |e|
+          expect(e.message).to include("needs input pr").and include("Pass --input pr=VALUE.")
+        }
+      expect(store.snapshot["items"]).to be_empty
+    end
+
+    it "refuses an input the workflow does not declare" do
+      definition = double("definition", to_h: {"id" => "rpiv", "inputs" => {}})
+      allow(workflow_catalog).to receive(:find).and_return(definition)
+
+      expect { command.add(kind: "workflow", spec: {"workflow" => "rpiv", "inputs" => {"prx" => "1"}}) }
+        .to raise_error(Workspace::UsageError, /has no input "prx"/)
+      expect(store.snapshot["items"]).to be_empty
+    end
+
+    it "refuses an input value that misses its pattern" do
+      definition = double("definition", to_h: {"id" => "rpiv", "inputs" => {"pr" => {"pattern" => "\\d+"}}})
+      allow(workflow_catalog).to receive(:find).and_return(definition)
+
+      expect { command.add(kind: "workflow", spec: {"workflow" => "rpiv", "inputs" => {"pr" => "no"}}) }
+        .to raise_error(Workspace::UsageError, /Input pr of workflow rpiv does not match its pattern/)
+      expect(store.snapshot["items"]).to be_empty
+    end
+
+    it "queues a workflow item whose inputs check out, as today" do
+      definition = double("definition", to_h: {"id" => "rpiv", "inputs" => {"task" => {}, "pr" => {"pattern" => "\\d+"}}})
+      allow(workflow_catalog).to receive(:find).and_return(definition)
+
+      rows = command.add(kind: "workflow", spec: {"workflow" => "rpiv", "inputs" => {"pr" => "12"}, "prompt" => "do it"})
+
+      expect(rows.first).to eq({"outcome" => "added", "id" => "aaaa1111", "position" => 1, "kind" => "workflow"})
+      expect(store.snapshot["items"].first["spec"]).to eq({"workflow" => "rpiv", "inputs" => {"pr" => "12"}, "prompt" => "do it"})
+    end
+
+    it "warns and queues anyway when the workflow's definition cannot be resolved" do
+      allow(workflow_catalog).to receive(:find).and_raise(Workspace::Error.new("No workflow definition has that id.", code: "unknown_workflow"))
+
+      rows = command.add(kind: "workflow", spec: {"workflow" => "rpiv"})
+
+      expect(rows.first).to include("outcome" => "added", "id" => "aaaa1111")
+      expect(error_output.string).to include("Warning: could not check the inputs of workflow 'rpiv': No workflow definition has that id.")
+    end
+
+    it "skips the missing-required check for a ref item, which seeds the inputs at start" do
+      definition = double("definition", to_h: {"id" => "rpiv", "inputs" => {"pr" => {"required" => true}}})
+      allow(workflow_catalog).to receive(:find).and_return(definition)
+
+      rows = command.add(kind: "workflow", spec: {"workflow" => "rpiv", "ref" => "PROJ-1", "inputs" => {}})
+
+      expect(rows.first).to include("outcome" => "added", "id" => "aaaa1111")
+    end
+
+    it "still refuses a ref item whose input name is not declared" do
+      definition = double("definition", to_h: {"id" => "rpiv", "inputs" => {"pr" => {"required" => true}}})
+      allow(workflow_catalog).to receive(:find).and_return(definition)
+
+      expect { command.add(kind: "workflow", spec: {"workflow" => "rpiv", "ref" => "PROJ-1", "inputs" => {"prx" => "1"}}) }
+        .to raise_error(Workspace::UsageError, /has no input "prx"/)
+      expect(store.snapshot["items"]).to be_empty
+    end
+
+    it "refuses a prompt-only add whose workflow has no task input to take the text" do
+      definition = double("definition", to_h: {"id" => "rpiv", "inputs" => {}})
+      allow(workflow_catalog).to receive(:find).and_return(definition)
+
+      expect { command.add(kind: "workflow", spec: {"workflow" => "rpiv", "prompt" => "do it"}) }
+        .to raise_error(Workspace::UsageError, 'workflow rpiv has no input "task", so the task\'s text would be lost')
+      expect(store.snapshot["items"]).to be_empty
+    end
+
+    it "does not ask the catalog for a go item" do
+      command.add(kind: "go", spec: {"text" => "fix it"})
+
+      expect(workflow_catalog).not_to have_received(:find)
+    end
+
+    it "does not ask the catalog for an item without a workflow id, nor for a project add" do
+      command.add(kind: "workflow", spec: {})
+      command.add(kind: "workflow", spec: {"workflow" => "rpiv"}, project: "api")
+
+      expect(workflow_catalog).not_to have_received(:find)
+    end
+
+    it "checks against the project's definitions when the checkout belongs to one" do
+      resolved = Workspace::WorkflowProject::Resolved.new(project: "api", registered: true)
+      allow(workflow_project).to receive(:for_directory).with("/repo/api-w").and_return(resolved)
+
+      command.add(kind: "workflow", spec: {"workflow" => "rpiv"})
+
+      expect(workflow_catalog).to have_received(:find).with("rpiv", project: "api")
+    end
+
+    it "checks against the global definitions when the checkout is in no project" do
+      command.add(kind: "workflow", spec: {"workflow" => "rpiv"})
+
+      expect(workflow_catalog).to have_received(:find).with("rpiv", project: nil)
     end
   end
 
@@ -266,7 +378,8 @@ RSpec.describe Workspace::Commands::WorkQueue do
       project_command = described_class.new(store_factory: ->(name) { stores[name] }, history_factory: ->(name) { histories[name] },
         advance: advance, project_advance: project_advance, project_store_factory: ->(name) { project_stores[name] }, member_rule: member_rule, decisions: decisions,
         run_store: run_store, checkout: checkout, go: go, status_scope: status_scope, agent_ensurer: agent_ensurer, agent_running: agent_running,
-        clock: clock, working_dir: "/repo/api-w", output: output, error_output: error_output, input: input)
+        clock: clock, working_dir: "/repo/api-w", output: output, error_output: error_output, input: input,
+        workflow_catalog: workflow_catalog, workflow_project: workflow_project)
 
       expect(project_command.advance(project: "api").first).to include("worktree_kept" => true, "position" => nil)
       expect(output.string).to eq("aaaa1111 ended failed.\n#{kept_line}")
@@ -298,7 +411,8 @@ RSpec.describe Workspace::Commands::WorkQueue do
       described_class.new(store_factory: ->(name) { stores[name] }, history_factory: ->(name) { histories[name] },
         advance: advance, decisions: decisions, run_store: run_store, checkout: checkout, go: go, status_scope: status_scope,
         agent_ensurer: agent_ensurer, agent_running: agent_running, clock: clock, working_dir: "/repo/api-w",
-        output: output, error_output: error_output, input: input, project_store_factory: ->(name) { project_stores[name] }, member_rule: member_rule)
+        output: output, error_output: error_output, input: input, project_store_factory: ->(name) { project_stores[name] }, member_rule: member_rule,
+        workflow_catalog: workflow_catalog, workflow_project: workflow_project)
     end
 
     it "lands the item in the project's own file with target any, and not in the workspace's" do
@@ -468,7 +582,7 @@ RSpec.describe Workspace::Commands::WorkQueue do
       bare = described_class.new(store_factory: ->(name) { stores[name] }, history_factory: ->(name) { histories[name] },
         advance: advance, decisions: decisions, run_store: run_store, checkout: checkout, go: go, status_scope: status_scope,
         agent_ensurer: agent_ensurer, agent_running: agent_running, clock: clock, working_dir: "/repo/api-w",
-        output: output, error_output: error_output, input: input)
+        output: output, error_output: error_output, input: input, workflow_catalog: workflow_catalog, workflow_project: workflow_project)
       expect { bare.add(kind: "workflow", spec: {}, project: "api") }
         .to raise_error(Workspace::Error, /no project queue was wired/)
       expect(stores).not_to have_key("api")
@@ -871,7 +985,8 @@ RSpec.describe Workspace::Commands::WorkQueue do
       failing = ->(name:) { raise Workspace::Error, "no tmux" }
       cmd = described_class.new(store_factory: ->(name) { stores[name] }, history_factory: ->(name) { histories[name] },
         advance: advance, decisions: decisions, run_store: run_store, checkout: checkout, go: go, status_scope: status_scope,
-        agent_ensurer: failing, agent_running: agent_running, clock: clock, working_dir: "/repo/api-w", output: output, error_output: error_output, input: input)
+        agent_ensurer: failing, agent_running: agent_running, clock: clock, working_dir: "/repo/api-w", output: output, error_output: error_output, input: input,
+        workflow_catalog: workflow_catalog, workflow_project: workflow_project)
       rows = cmd.add(kind: "workflow", spec: {}, needs: [{"item" => first, "until" => "completed"}])
 
       expect(rows.first["warnings"].map { |w| w["code"] }).to eq(%w[need_failed daemon_not_started])
@@ -1190,11 +1305,13 @@ RSpec.describe Workspace::Commands::WorkQueue do
         invalid = described_class.new(store_factory: ->(name) { stores[name] }, history_factory: ->(name) { histories[name] },
           advance: advance, decisions: decisions, run_store: run_store, checkout: checkout, go: go, status_scope: status_scope,
           agent_ensurer: ->(name:) { Workspace::Commands::EnsureAgent::Result.new(:invalid_config) }, agent_running: agent_running,
-          clock: clock, working_dir: "/repo/api-w", output: output, error_output: error_output, input: input)
+          clock: clock, working_dir: "/repo/api-w", output: output, error_output: error_output, input: input,
+          workflow_catalog: workflow_catalog, workflow_project: workflow_project)
         raising = described_class.new(store_factory: ->(name) { stores[name] }, history_factory: ->(name) { histories[name] },
           advance: advance, decisions: decisions, run_store: run_store, checkout: checkout, go: go, status_scope: status_scope,
           agent_ensurer: ->(name:) { raise Workspace::Error, "unknown workspace\nmore" }, agent_running: agent_running,
-          clock: clock, working_dir: "/repo/api-w", output: output, error_output: error_output, input: input)
+          clock: clock, working_dir: "/repo/api-w", output: output, error_output: error_output, input: input,
+          workflow_catalog: workflow_catalog, workflow_project: workflow_project)
 
         expect(invalid.add(kind: "workflow", spec: {}).first["warnings"].first["message"]).to include("(its pipeline config can't be used)")
         expect(raising.enable.first["warnings"].first["message"]).to include("(unknown workspace)")
@@ -1597,7 +1714,8 @@ RSpec.describe Workspace::Commands::WorkQueue do
       invocation = Workspace::CLI::Invocation.new(output: Workspace::OutputGate.new(out), error_output: err, exit_handler: FakeExitHandler, help_asked: false, quiet: true, env: {})
       gated = described_class.new(store_factory: ->(name) { stores[name] }, history_factory: ->(name) { histories[name] }, advance: advance, decisions: decisions,
         run_store: run_store, checkout: checkout, go: go, status_scope: status_scope, agent_ensurer: agent_ensurer, agent_running: agent_running,
-        clock: clock, working_dir: "/repo/api-w", output: invocation.output, error_output: err, input: input)
+        clock: clock, working_dir: "/repo/api-w", output: invocation.output, error_output: err, input: input,
+        workflow_catalog: workflow_catalog, workflow_project: workflow_project)
 
       Workspace::CLI::WorkQueue.new(work_queue_command: gated, common: Workspace::CLI::Common.new).call("work-queue", ["skip", "--json"], invocation)
 
@@ -1840,7 +1958,7 @@ RSpec.describe Workspace::Commands::WorkQueue do
         advance: advance, project_advance: project_advance, project_store_factory: ->(name) { stores[name] },
         decisions: decisions, run_store: run_store, checkout: checkout, go: go, status_scope: status_scope,
         agent_ensurer: agent_ensurer, agent_running: agent_running, clock: clock, working_dir: "/repo/api-w",
-        output: output, error_output: error_output, input: input)
+        output: output, error_output: error_output, input: input, workflow_catalog: workflow_catalog, workflow_project: workflow_project)
     end
 
     def project_row(outcome, reason: nil, id: "aaaa1111")
@@ -1916,7 +2034,7 @@ RSpec.describe Workspace::Commands::WorkQueue do
       bare = described_class.new(store_factory: ->(name) { stores[name] }, history_factory: ->(name) { histories[name] },
         advance: advance, decisions: decisions, run_store: run_store, checkout: checkout, go: go, status_scope: status_scope,
         agent_ensurer: agent_ensurer, agent_running: agent_running, clock: clock, working_dir: "/repo/api-w",
-        output: output, error_output: error_output, input: input)
+        output: output, error_output: error_output, input: input, workflow_catalog: workflow_catalog, workflow_project: workflow_project)
 
       expect { bare.advance(project: "api") }.to raise_error(Workspace::Error, /no project pass was wired/)
     end
@@ -2039,7 +2157,8 @@ RSpec.describe Workspace::Commands::WorkQueue do
       down = described_class.new(store_factory: ->(name) { stores[name] }, history_factory: ->(name) { histories[name] },
         advance: advance, decisions: decisions, run_store: run_store, checkout: checkout, go: go, status_scope: status_scope,
         agent_ensurer: agent_ensurer, agent_running: ->(_workspace) { raise Workspace::Error, "socket dir is too deep" },
-        clock: clock, working_dir: "/repo/api-w", output: output, error_output: error_output, input: input)
+        clock: clock, working_dir: "/repo/api-w", output: output, error_output: error_output, input: input,
+        workflow_catalog: workflow_catalog, workflow_project: workflow_project)
 
       expect(down.list["queues"].first["daemon_running"]).to be(false)
     end
@@ -2514,7 +2633,8 @@ RSpec.describe Workspace::Commands::WorkQueue do
       described_class.new(store_factory: ->(name) { stores[name] }, history_factory: ->(name) { histories[name] },
         advance: advance, decisions: decisions, run_store: run_store, checkout: checkout, go: go, status_scope: status_scope,
         agent_ensurer: agent_ensurer, agent_running: agent_running, clock: clock, watch_loop: Workspace::WatchLoop.new(output: output, sleeper: sleeper), working_dir: "/repo/api-w",
-        output: output, error_output: error_output, input: input, project_store_factory: ->(name) { project_stores[name] }, member_rule: member_rule)
+        output: output, error_output: error_output, input: input, project_store_factory: ->(name) { project_stores[name] }, member_rule: member_rule,
+        workflow_catalog: workflow_catalog, workflow_project: workflow_project)
     end
 
     it "draws the list as one frame, sleeps the interval and returns exit 0 on Ctrl-C" do
@@ -2656,7 +2776,7 @@ RSpec.describe Workspace::Commands::WorkQueue do
           advance: advance, project_advance: project_advance, project_store_factory: ->(name) { project_stores[name] },
           decisions: decisions, run_store: run_store, checkout: checkout, go: go, status_scope: status_scope,
           agent_ensurer: agent_ensurer, agent_running: agent_running, clock: clock, working_dir: "/repo/api-w",
-          output: output, error_output: error_output, input: input)
+          output: output, error_output: error_output, input: input, workflow_catalog: workflow_catalog, workflow_project: workflow_project)
       end
 
       def hold_in_project(detail)
@@ -2837,7 +2957,7 @@ RSpec.describe Workspace::Commands::WorkQueue do
       cmd = described_class.new(store_factory: ->(name) { stores[name] }, history_factory: ->(name) { histories[name] },
         advance: advance, decisions: decisions, run_store: run_store, checkout: checkout, go: go, status_scope: status_scope,
         agent_ensurer: agent_ensurer, agent_running: agent_running, clock: clock, working_dir: "/repo/api-w", output: output,
-        error_output: error_output, input: input, watch_loop: loop)
+        error_output: error_output, input: input, watch_loop: loop, workflow_catalog: workflow_catalog, workflow_project: workflow_project)
       cmd.watch_list(name: "api-w")
 
       expect(io.string).to include("  #{follower}: it needs #{first}")
@@ -2896,7 +3016,8 @@ RSpec.describe Workspace::Commands::WorkQueue do
       described_class.new(store_factory: ->(name) { stores[name] }, history_factory: ->(name) { histories[name] },
         advance: advance, project_advance: project_advance, project_store_factory: ->(name) { project_stores[name] }, member_rule: member_rule, decisions: decisions,
         run_store: run_store, checkout: checkout, go: go, status_scope: status_scope, agent_ensurer: agent_ensurer, agent_running: agent_running,
-        clock: clock, working_dir: "/repo/api-w", output: output, error_output: error_output, input: input)
+        clock: clock, working_dir: "/repo/api-w", output: output, error_output: error_output, input: input,
+        workflow_catalog: workflow_catalog, workflow_project: workflow_project)
     end
 
     def project_item(**options)

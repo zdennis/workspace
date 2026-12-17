@@ -204,7 +204,10 @@ RSpec.describe "a work queue from add to history over real runs" do
       look: look, branch_of: ->(path) { checkout_git.head_name(path) }, clock: queue_clock)
     command = Workspace::Commands::WorkQueue.new(store_factory: store_for, history_factory: history_for, advance: advance, decisions: engine, run_store: runs,
       checkout: checkout, go: go, status_scope: instance_double(Workspace::StatusScope), agent_ensurer: ->(name:) { Workspace::Commands::EnsureAgent::Result.new(:running) },
-      agent_running: ->(_workspace) { false }, clock: queue_clock, working_dir: elsewhere, output: gate, error_output: err)
+      agent_running: ->(_workspace) { false }, clock: queue_clock, working_dir: elsewhere, output: gate, error_output: err,
+      # A catalog that resolves nothing, so the add-time input check warns and every item queues as before.
+      workflow_catalog: double("workflow_catalog").tap { |catalog| allow(catalog).to receive(:find).and_raise(Workspace::Error, "no definitions are wired here") },
+      workflow_project: double("workflow_project", for_directory: nil))
     Workspace::CLI::WorkQueue.new(work_queue_command: command, common: Workspace::CLI::Common.new)
   end
 

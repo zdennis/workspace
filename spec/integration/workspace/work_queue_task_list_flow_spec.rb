@@ -122,7 +122,8 @@ RSpec.describe "a work queue filled from a task list" do
       task_lists: Workspace::WorkQueueTaskListSource.new(catalog: catalog, workflow_project: workflow_project, run_store: store, evidence: evidence),
       checkout: Workspace::WorkspaceCheckout.new(git: git, project_config: project_config, project_detector: instance_double(Workspace::ProjectDetector, detect: nil)),
       go: go, status_scope: instance_double(Workspace::StatusScope), agent_ensurer: ->(name:) { Workspace::Commands::EnsureAgent::Result.new(:running) },
-      agent_running: ->(_workspace) { true }, clock: queue_clock, working_dir: elsewhere, output: gate, error_output: err)
+      agent_running: ->(_workspace) { true }, clock: queue_clock, working_dir: elsewhere, output: gate, error_output: err,
+      workflow_catalog: catalog, workflow_project: workflow_project)
   end
   # The whole CLI, so a refusal is read as the error document and exit code a caller gets. No other verb has a command.
   let(:cli) do
