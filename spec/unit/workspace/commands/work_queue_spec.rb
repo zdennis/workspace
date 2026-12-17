@@ -1181,6 +1181,10 @@ RSpec.describe Workspace::Commands::WorkQueue do
   end
 
   describe "#edit" do
+    # An edit is checked the way an add is, so the definition here declares the inputs the
+    # items below are given or seeded, and no example but the checked ones overrides `find`.
+    let(:workflow_definition) { {"id" => "rpiv", "inputs" => {"task" => {}, "a" => {}, "b" => {}}} }
+
     it "changes a queued workflow item's prompt, inputs and on_fail, keeping its place" do
       first = queue_item
       second = store.add(kind: "workflow", spec: {"workflow" => "rpiv", "inputs" => {"a" => "1"}}, on_fail: "stop")[1]["id"]
@@ -1259,6 +1263,77 @@ RSpec.describe Workspace::Commands::WorkQueue do
     it "refuses a starting item with item_starting" do
       id = claim_only
       expect { command.edit(id: id, prompt: "x") }.to raise_error(Workspace::Error) { |e| expect(e.code).to eq("item_starting") }
+    end
+
+    it "refuses an edit that leaves a required input missing, and changes nothing" do
+      definition = double("definition", to_h: {"id" => "rpiv", "inputs" => {"pr" => {"required" => true}, "task" => {}}})
+      allow(workflow_catalog).to receive(:find).and_return(definition)
+      id = queue_item
+
+      expect { command.edit(id: id, prompt: "New text") }
+        .to raise_error(Workspace::UsageError) { |e|
+          expect(e.message).to include("needs input pr").and include("Pass --input pr=VALUE.")
+        }
+      expect(store.snapshot["items"].first["spec"]).to eq("workflow" => "rpiv")
+    end
+
+    it "lands an edit that satisfies the inputs" do
+      definition = double("definition", to_h: {"id" => "rpiv", "inputs" => {"pr" => {"required" => true}}})
+      allow(workflow_catalog).to receive(:find).and_return(definition)
+      id = queue_item
+
+      rows = command.edit(id: id, inputs: {"pr" => "12"})
+
+      expect(rows.first).to include("outcome" => "edited", "id" => id)
+      expect(store.snapshot["items"].first["spec"]["inputs"]).to eq("pr" => "12")
+    end
+
+    it "checks the merged inputs, the stored ones beside the new" do
+      definition = double("definition", to_h: {"id" => "rpiv", "inputs" => {"pr" => {"pattern" => "\\d+"}, "mode" => {"pattern" => "[a-z]+"}}})
+      allow(workflow_catalog).to receive(:find).and_return(definition)
+      id = store.add(kind: "workflow", spec: {"workflow" => "rpiv", "inputs" => {"pr" => "12"}}, on_fail: "stop")[1]["id"]
+
+      expect { command.edit(id: id, inputs: {"mode" => "12"}) }
+        .to raise_error(Workspace::UsageError, /Input mode of workflow rpiv does not match its pattern/)
+      expect(store.snapshot["items"].first["spec"]["inputs"]).to eq("pr" => "12")
+    end
+
+    it "lands an edit whose new prompt seeds the declared task input" do
+      id = queue_item
+
+      rows = command.edit(id: id, prompt: "New text")
+
+      expect(rows.first).to include("outcome" => "edited", "id" => id)
+      expect(store.snapshot["items"].first["spec"]["prompt"]).to eq("New text")
+    end
+
+    it "skips the missing-required check for a ref item but still refuses an unknown input name" do
+      definition = double("definition", to_h: {"id" => "rpiv", "inputs" => {"pr" => {"required" => true}}})
+      allow(workflow_catalog).to receive(:find).and_return(definition)
+      id = store.add(kind: "workflow", spec: {"workflow" => "rpiv", "ref" => "PROJ-1", "inputs" => {}}, on_fail: "stop")[1]["id"]
+
+      expect(command.edit(id: id, on_fail: "continue").first).to include("outcome" => "edited", "id" => id)
+      expect { command.edit(id: id, inputs: {"prx" => "1"}) }
+        .to raise_error(Workspace::UsageError, /has no input "prx"/)
+    end
+
+    it "warns and lands anyway when the workflow's definition cannot be resolved" do
+      allow(workflow_catalog).to receive(:find).and_raise(Workspace::Error.new("No workflow definition has that id.", code: "unknown_workflow"))
+      id = queue_item
+
+      rows = command.edit(id: id, prompt: "New text")
+
+      expect(rows.first).to include("outcome" => "edited", "id" => id)
+      expect(error_output.string).to include("Warning: could not check the inputs of workflow 'rpiv': No workflow definition has that id.")
+    end
+
+    it "does not check an edit of a project's own queue" do
+      project_stores["api"].add(kind: "workflow", spec: {"workflow" => "rpiv"}, target: "any")
+      id = project_stores["api"].snapshot["items"].first["id"]
+
+      expect(command.edit(id: id, project: "api", prompt: "Text").first).to include("outcome" => "edited", "project" => "api")
+
+      expect(workflow_catalog).not_to have_received(:find)
     end
   end
 

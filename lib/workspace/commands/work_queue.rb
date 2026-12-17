@@ -264,7 +264,9 @@ module Workspace
       end
 
       # Changes what a queued item will run: its prompt (a `workflow` item's prompt, a `go` item's text), inputs
-      # (merged by key) and `on_fail`. An item on hold stays on hold.
+      # (merged by key) and `on_fail`. An item on hold stays on hold. Before a workflow item's edit lands, its
+      # inputs are checked the way {#add} checks them, over the spec the edit would store; a definition that
+      # can't be resolved only warns, and a project's own queue is not checked.
       #
       # @param id [String] an id or unique prefix
       # @param prompt [String, nil] the new text
@@ -275,9 +277,12 @@ module Workspace
       #   an older `task` input, which the run takes as its task instead
       # @raise [Workspace::Error] `stale_revision`, `item_starting`, `item_active`, `item_not_editable`,
       #   `unknown_queue_item` or `ambiguous_queue_item`
-      # @raise [Workspace::UsageError] when the new text of a `go` item is one word
+      # @raise [Workspace::UsageError] when the new text of a `go` item is one word, or when the inputs the edit
+      #   would leave the item with would not start its workflow; nothing is written then
       def edit(id:, name: nil, project: nil, prompt: nil, inputs: {}, on_fail: nil, if_revision: nil)
-        owner, label, store, _, flags = queue_of(name, project, "edit")
+        found = project ? nil : checkout_of(name, allow_detached: true)
+        owner, label, store, _, flags = queue_of(found&.dig("workspace"), project, "edit")
+        check_edit_workflow_inputs(store, id, found, prompt, inputs)
         outcome, item = store.edit(id, prompt: prompt, inputs: inputs, on_fail: on_fail, if_revision: if_revision, **acting)
         place = store.snapshot["items"].index { |i| i["id"] == item["id"] }&.+(1)
         warnings = (outcome == :edited && prompt && !inputs.key?("task")) ? task_input_warnings(item, flags) : []
@@ -604,9 +609,10 @@ module Workspace
 
       private
 
-      # Checks a workflow item's inputs against the definition its run would start, before it is queued, so an item
-      # that could not start is refused here and not left in the queue to fail at start. A definition that can't be
-      # resolved is only warned about: the item queues as before. `go` items and a project's queue are not checked.
+      # Checks a workflow item's inputs against the definition its run would start, before it is queued or its
+      # edit lands, so an item that could not start is refused here and not left in the queue to fail at start.
+      # A definition that can't be resolved is only warned about: the item queues as before. `go` items and a
+      # project's queue are not checked.
       #
       # @param spec [Hash] the item's spec, as {Workspace::WorkQueueStarters} reads it
       # @param path [String] the checkout the item would run in
@@ -624,6 +630,26 @@ module Workspace
         end
         problems = WorkQueueInputs.problems(spec: spec, definition: definition)
         raise UsageError, problems.join("\n") if problems.any?
+      end
+
+      # The input check an edit of a workflow item runs before it lands, over the spec the edit would store, for
+      # the same reason {#add} checks: an edit should not be able to sneak in values that fail at start. Only a
+      # member's queue is checked (`found` is nil for a project's own, which has no checkout to look the
+      # definition up from), and a `go` item's spec is never rebuilt, as {WorkQueueItem.edited} can refuse it.
+      #
+      # @param store [Workspace::WorkQueueStore] the queue the item is in
+      # @param id [String] the item's id or unique prefix
+      # @param found [Hash, nil] the checkout {Workspace::WorkspaceCheckout#resolve} gave, or nil for a project's queue
+      # @param prompt [String, nil] the edit's new text
+      # @param inputs [Hash{String=>String}] the edit's inputs to set
+      # @return [void]
+      # @raise [Workspace::UsageError] when the inputs the edit would leave would not start the workflow
+      def check_edit_workflow_inputs(store, id, found, prompt, inputs)
+        return unless found
+        item = store.find(id)
+        return unless item["kind"] == "workflow"
+        would_be, = WorkQueueItem.edited(item, prompt: prompt, inputs: inputs)
+        check_workflow_inputs(would_be, found["path"])
       end
 
       # Who runs this command, as the `actor:` and `via:` the store and the engine take.
