@@ -4136,10 +4136,12 @@ module Workspace
       project = nil
       scope = nil
       json = false
+      force = false
       parser = OptionParser.new do |opts|
         opts.on("--project NAME", "--name NAME") { |v| project = v }
         opts.on("--scope SCOPE") { |v| scope = v }
         opts.on("--json") { json = true }
+        opts.on("-f", "--force") { force = true }
       end
       begin
         parser.parse!(args)
@@ -4152,9 +4154,39 @@ module Workspace
       raise UsageError, config_page("set") if key.nil? || value.nil? || args.any?
 
       run_action("config set", json: json) do
+        unless force || config_overwrite_confirmed?(key, value, project: project, scope: config_scope(scope), json: json)
+          next {results: []}
+        end
         result = @config_command.set(key, value, project: project, scope: config_scope(scope), cwd: @working_dir)
         {results: json ? [config_write_row(result, "set", project, value: value)] : []}
       end
+    end
+
+    # Whether `config set` may replace a list key's stored entries: true when there is nothing to
+    # lose (not a list key, nothing stored, same entries), else the answer to the overwrite prompt.
+    def config_overwrite_confirmed?(key, value, project:, scope:, json:)
+      return true unless ConfigSchema.settable?(key) && ConfigSchema.key(key).list?
+      current = begin
+        @config_command.entries(key, project: project, scope: scope, cwd: @working_dir)
+      rescue UsageError
+        return true # the stored list is invalid: nothing valid to lose, and set is how it is repaired
+      end
+      return true if current.empty?
+      begin
+        return true if Array(ConfigSchema.parse(key, value)) == current
+      rescue ArgumentError, RegexpError
+        return true
+      end
+      question = "Overwrite #{key} (#{current.size} #{(current.size == 1) ? "entry" : "entries"}: #{current.join(", ")})?"
+      Prompt.refuse_if_no_input!(@input, question, retry_flags: ["--force"], destructive: true)
+      raise UsageError, "config set --json never prompts: pass --force to overwrite #{key}." if json
+      unless @input.respond_to?(:tty?) && @input.tty?
+        raise UsageError, "config set can't ask for confirmation without a terminal: pass --force to overwrite #{key}."
+      end
+      answer = Prompt.ask(@input, @output, "#{question} [y/N] ")&.strip
+      return true if answer&.match?(/\Ay(es)?\z/i)
+      @output.puts "Cancelled."
+      false
     end
 
     CONFIG_SCOPE_CHOICES = %w[global project workspace worktree].freeze

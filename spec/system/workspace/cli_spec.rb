@@ -3542,6 +3542,123 @@ RSpec.describe Workspace::CLI do
         end
       end
 
+      describe "config set over a list key that already holds entries" do
+        let(:dir) { Dir.mktmpdir("ws-config-set-cli") }
+        let(:settings) { Workspace::ProjectSettings.new(config: Struct.new(:workspace_config_dir).new(dir)) }
+        let(:raw) { StringIO.new }
+        let(:err) { StringIO.new }
+        let(:tty_class) { Class.new(StringIO) { def tty? = true } }
+        let(:answers) { "" }
+        let(:input) { tty_class.new(answers) }
+        let(:cli) do
+          gate = Workspace::OutputGate.new(raw)
+          command = Workspace::Commands::Config.new(project_settings: settings, lineage: LineageSupport.lineage, file_backup: Workspace::FileBackup.new(output: err),
+            output: gate, error_output: err)
+          project_config = instance_double(Workspace::ProjectConfig, available_projects: [], existing_name: nil, project_root_for: nil)
+          build_test_cli(output: gate, error_output: err, input: input, config_command: command, project_config: project_config).first
+        end
+
+        def stored_sources = settings.load_global.dig("workflows", "sources")
+
+        def seed
+          cli.run(["config", "add", "--scope", "global", "workflows.sources", "/a", "/b"])
+          raw.truncate(0)
+          raw.rewind
+        end
+
+        after { FileUtils.rm_rf(dir) }
+
+        it "does not ask when the layer is unset" do
+          cli.run(["config", "set", "--scope", "global", "workflows.sources", "/x"])
+          expect(raw.string).not_to include("Overwrite")
+          expect(stored_sources).to eq("/x")
+        end
+
+        it "does not ask when the value parses to the same entries" do
+          seed
+          cli.run(["config", "set", "--scope", "global", "workflows.sources", "/a,/b"])
+          expect(raw.string).not_to include("Overwrite")
+        end
+
+        it "does not ask for a key that is not a list" do
+          cli.run(["config", "set", "--scope", "global", "agent.kind", "claude"])
+          cli.run(["config", "set", "--scope", "global", "agent.kind", "codex"])
+          expect(raw.string).not_to include("Overwrite")
+          expect(settings.load_global.dig("agent", "kind")).to eq("codex")
+        end
+
+        context "when answered y" do
+          let(:answers) { "y\n" }
+
+          it "asks with the entries and writes" do
+            seed
+            cli.run(["config", "set", "--scope", "global", "workflows.sources", "/z"])
+            expect(raw.string).to include("Overwrite workflows.sources (2 entries: /a, /b)? [y/N] ")
+            expect(stored_sources).to eq("/z")
+          end
+        end
+
+        context "when answered n" do
+          let(:answers) { "n\n" }
+
+          it "prints Cancelled. and writes nothing" do
+            seed
+            cli.run(["config", "set", "--scope", "global", "workflows.sources", "/z"])
+            expect(raw.string).to include("Cancelled.")
+            expect(stored_sources).to eq(%w[/a /b])
+          end
+        end
+
+        it "writes without asking under --force and -f" do
+          seed
+          cli.run(["config", "set", "--scope", "global", "workflows.sources", "/z", "--force"])
+          expect(stored_sources).to eq("/z")
+          cli.run(["config", "add", "--scope", "global", "workflows.sources", "/y"])
+          cli.run(["config", "set", "-f", "--scope", "global", "workflows.sources", "/w"])
+          expect(stored_sources).to eq("/w")
+          expect(raw.string).not_to include("Overwrite")
+        end
+
+        context "when the stored list is invalid and input is not a terminal" do
+          let(:input) { StringIO.new("") }
+
+          it "writes a valid value without asking" do
+            File.write(settings.global_config_path, {"workflows" => {"sources" => [1, {"a" => "b"}]}}.to_yaml)
+            cli.run(["config", "set", "--scope", "global", "workflows.sources", "/z"])
+            expect(stored_sources).to eq("/z")
+          end
+        end
+
+        it "refuses under --json without --force" do
+          seed
+          expect { cli.run(["config", "set", "--scope", "global", "workflows.sources", "/z", "--json"]) }.to raise_error(FakeSystemExit)
+          expect(raw.string + err.string).to include("never prompts")
+          expect(stored_sources).to eq(%w[/a /b])
+        end
+
+        context "without a terminal" do
+          let(:input) { StringIO.new("y\n") }
+
+          it "refuses and writes nothing" do
+            seed
+            expect { cli.run(["config", "set", "--scope", "global", "workflows.sources", "/z"]) }.to raise_error(FakeSystemExit)
+            expect(err.string).to include("without a terminal")
+            expect(stored_sources).to eq(%w[/a /b])
+          end
+        end
+
+        context "with --no-input" do
+          let(:input) { Workspace::PromptInput.new(tty_class.new("y\n")) }
+
+          it "fails with confirmation_required and the --force retry flag" do
+            seed
+            expect { cli.run(["config", "set", "--no-input", "--json", "--scope", "global", "workflows.sources", "/z"]) }.to raise_error(FakeSystemExit)
+            expect(JSON.parse(raw.string)).to include("ok" => false, "code" => "confirmation_required", "retry" => include("flags" => ["--force"]))
+            expect(stored_sources).to eq(%w[/a /b])
+          end
+        end
+      end
+
       it "show --scope forwards the scope to the report" do
         calls = []
         report = ScriptedConfigReport.new { |name, **opts| calls << [name, opts] and {"ok" => true, "keys" => []} }

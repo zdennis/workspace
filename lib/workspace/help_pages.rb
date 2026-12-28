@@ -3566,7 +3566,7 @@ module Workspace
         ]
       },
       "set" => {
-        usage: ["config set [--scope SCOPE] [--name WS] [--json] [WS] KEY [--] VALUE"],
+        usage: ["config set [--scope SCOPE] [--name WS] [--json] [-f] [WS] KEY [--] VALUE"],
         summary: "Set a config key in one layer's file",
         about: [
           "Writes for real. With no --scope the highest layer the key allows at or below the workspace is written:",
@@ -3589,10 +3589,17 @@ module Workspace
           "effective value after the write. statusline.command, context.source, context.pattern and",
           "launch.headless are global (one per machine), not per project.",
           "",
-          "A value that starts with a dash goes after --:  workspace config set dev.up -- -x"
+          "A value that starts with a dash goes after --:  workspace config set dev.up -- -x",
+          "",
+          "A list key (such as workflows.sources) that already holds entries in the target layer asks",
+          "`Overwrite KEY (N entries: a, b)? [y/N]` before `set` replaces them; anything but y or yes prints",
+          "Cancelled. and writes nothing. No question is asked when the layer holds nothing, the value parses to",
+          "the same entries, or the key is not a list. Without a terminal, with --json or with --no-input the",
+          "command refuses instead of asking: pass --force. `config add` and `config remove` change one entry."
         ],
         options: [["--name NAME, --project NAME", "Workspace to configure instead of the one inferred from cwd (--name is the same)"],
           ["--scope SCOPE", "Layer to write: global, project or workspace (worktree is the same). A key that doesn't allow it fails with code scope_not_allowed"],
+          ["-f, --force", "Overwrite a list key's entries without asking"],
           ["--json", "Print one action document (see docs/README.json.md) instead of text, which goes to stderr"]],
         examples: [
           ["workspace config set dev.up \"./start-dev\"", "tell the workspace you are in how to start its dev environment"],
