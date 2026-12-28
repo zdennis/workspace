@@ -378,7 +378,7 @@ workspace config add commands.test_files 'spec/**/*_spec.rb' 'test/**/*_test.rb'
 workspace config remove --scope global library.sources owner/repo
 ```
 
-**`set` asks before it replaces a list.** When the target layer already holds a non-empty list that parses to different entries than the new value, `set` asks `Overwrite KEY (N entries: a, b)? [y/N]` first. Anything but `y` or `yes` prints `Cancelled.` and writes nothing. No question is asked when the layer holds nothing, when the value parses to the same entries, or when the key is not a list. `-f` or `--force` skips the question. Without a terminal, with `--json` or under `--no-input` the command refuses instead of asking, so a script that ran `config set workflows.sources ...` over an existing list must now pass `--force`, or use `add` and `remove`. Under `--no-input` the refusal is `confirmation_required`.
+**`set` asks before it replaces a list.** When the target layer already holds a non-empty list that parses to different entries than the new value, `set` asks `Overwrite KEY (N entries: a, b)? [y/N]` first. Anything but `y` or `yes` prints `Cancelled.` and writes nothing. No question is asked when the layer holds nothing, when the value parses to the same entries, or when the key is not a list. `-f` or `--force` skips the question. Without a terminal, with `--json` or under `--no-input` the command refuses instead of asking, so a script that ran `config set workflows.sources ...` over an existing list must now pass `--force`, or use `add` and `remove`. The refusal is `confirmation_required`, with `--force` as its retry flag.
 
 ### `config edit`
 

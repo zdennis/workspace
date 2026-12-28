@@ -3632,7 +3632,8 @@ RSpec.describe Workspace::CLI do
         it "refuses under --json without --force" do
           seed
           expect { cli.run(["config", "set", "--scope", "global", "workflows.sources", "/z", "--json"]) }.to raise_error(FakeSystemExit)
-          expect(raw.string + err.string).to include("never prompts")
+          expect(JSON.parse(raw.string)).to include("ok" => false, "code" => "confirmation_required", "retry" => include("flags" => ["--force"]))
+          expect(raw.string).to include("never prompts")
           expect(stored_sources).to eq(%w[/a /b])
         end
 

@@ -24,7 +24,7 @@ module Workspace
       "session_running" => "remove: the workspace's tmux session is up; stop it first. details.name, details.session.",
       "not_removable" => "remove: the workspace is a worktree project; kill, finish or prune removes those. details.name, details.root.",
       "not_submitted" => "Text reached the pane but wasn't confirmed submitted; check before resending.",
-      "confirmation_required" => "A prompt would have read stdin while --no-input or WORKSPACE_NO_INPUT was set, or plan delete was run without --yes, or bundle install without --yes for a bundle with new or changed commands.",
+      "confirmation_required" => "A prompt would have read stdin while --no-input or WORKSPACE_NO_INPUT was set, or plan delete was run without --yes, or bundle install without --yes for a bundle with new or changed commands, or config set would replace a list key's entries without --force under --json or without a terminal.",
       "no_session" => "The workspace has no running tmux session.",
       "bad_keys" => "--keys named something that isn't a tmux key name, or too many keys.",
       "no_pane" => "The question wasn't asked from a tmux pane, so there is nowhere to deliver an answer; or agent status post was run outside a tmux pane.",

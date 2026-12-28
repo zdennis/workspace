@@ -3595,7 +3595,8 @@ module Workspace
           "`Overwrite KEY (N entries: a, b)? [y/N]` before `set` replaces them; anything but y or yes prints",
           "Cancelled. and writes nothing. No question is asked when the layer holds nothing, the value parses to",
           "the same entries, or the key is not a list. Without a terminal, with --json or with --no-input the",
-          "command refuses instead of asking: pass --force. `config add` and `config remove` change one entry."
+          "command refuses with confirmation_required instead of asking: pass --force. `config add` and",
+          "`config remove` change one entry."
         ],
         options: [["--name NAME, --project NAME", "Workspace to configure instead of the one inferred from cwd (--name is the same)"],
           ["--scope SCOPE", "Layer to write: global, project or workspace (worktree is the same). A key that doesn't allow it fails with code scope_not_allowed"],

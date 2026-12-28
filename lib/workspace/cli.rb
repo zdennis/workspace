@@ -4179,14 +4179,21 @@ module Workspace
       end
       question = "Overwrite #{key} (#{current.size} #{(current.size == 1) ? "entry" : "entries"}: #{current.join(", ")})?"
       Prompt.refuse_if_no_input!(@input, question, retry_flags: ["--force"], destructive: true)
-      raise UsageError, "config set --json never prompts: pass --force to overwrite #{key}." if json
+      if json
+        raise config_overwrite_refusal("config set --json never prompts: pass --force to overwrite #{key}.", question)
+      end
       unless @input.respond_to?(:tty?) && @input.tty?
-        raise UsageError, "config set can't ask for confirmation without a terminal: pass --force to overwrite #{key}."
+        raise config_overwrite_refusal("config set can't ask for confirmation without a terminal: pass --force to overwrite #{key}.", question)
       end
       answer = Prompt.ask(@input, @output, "#{question} [y/N] ")&.strip
       return true if answer&.match?(/\Ay(es)?\z/i)
       @output.puts "Cancelled."
       false
+    end
+
+    def config_overwrite_refusal(message, question)
+      Error.new(message, code: "confirmation_required", details: {"prompt" => question},
+        retry_with: {"flags" => ["--force"], "destructive" => true})
     end
 
     CONFIG_SCOPE_CHOICES = %w[global project workspace worktree].freeze
