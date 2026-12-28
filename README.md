@@ -99,7 +99,7 @@ workspace <subcommand> [options]
 | capture | [README](docs/README.capture.md) | Print a tmux pane's scrollback buffer to stdout, or as JSON (`--json`, `--follow`) |
 | cleanup | [README](docs/README.cleanup.md) | Detect and remove zombie sessions from state, or close what gone workspaces left open |
 | cockpit | [README](docs/README.cockpit.md) | A full-pane, live view of the digest's open situations and a Work section of running and queued items, with keys to focus, peek, resume, unpause, approve, mark inbox items done, answer asks, and pause, hold, release, skip or move work; `--once` prints one frame |
-| config | [README](docs/README.config.md) | Show, validate, set, get, unset, edit or describe (keys) project or global configuration |
+| config | [README](docs/README.config.md) | Show, validate, set, get, unset, edit or describe (keys) project or global configuration, and list, add or remove the entries of a list key |
 | current | [README](docs/README.current.md) | Print the workspace project name for the current directory |
 | daemon | [README](docs/README.daemon.md) | List, show, restart (one or all), read the log of agent daemons, or `watch` a workspace's workflow runs as they happen |
 | deactivate | [README](docs/README.deactivate.md) | Deactivate Claude in a project's tmux pane (sends Ctrl-C) |
