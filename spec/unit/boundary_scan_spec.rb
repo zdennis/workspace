@@ -29,7 +29,7 @@ RSpec.describe BoundaryScan do
     end
 
     it "keeps code inside a string interpolation" do
-      expect(described_class.chains('"a #{Inside.call} b"')).to eq([[1, "Inside"]])
+      expect(described_class.chains('"a #{Inside.call} b"')).to eq([[1, "Inside"]]) # standard:disable Lint/InterpolationCheck
     end
 
     it "joins a qualified name and keeps the chains apart" do

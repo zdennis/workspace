@@ -40,7 +40,7 @@ module SpawnGuard
     token = Fiber[:spawn_guard]
     return unless token&.active
 
-    command = args.flatten.reject { |a| a.is_a?(Hash) }.map(&:to_s).join(" ")[0, 120]
+    command = args.flatten.reject { |a| a.is_a?(Hash) }.join(" ")[0, 120]
     site = caller_locations(2).find { |l| !l.path.end_with?("spawn_guard.rb") && !l.path.start_with?(RbConfig::CONFIG["rubylibdir"]) }
     token.violations << "#{kind} #{command.inspect} (#{site})"
     raise Violation, "#{token.tier} spec tried to start a process: #{kind} #{command}"

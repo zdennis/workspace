@@ -254,6 +254,9 @@ RSpec.describe Workspace::WorkQueueTaskList do
       broken = "the list has a \\u escape that is half of a character, or a NUL character"
       expect(problems('{"tasks": [{"text": "\udc00"}]}')).to eq([broken])
       expect(problems('{"\udc00": 1}')).to eq([broken])
+      expect(problems('{"tasks": [{"text": "\ud800"}]}')).to eq([broken])
+      expect(problems('{"tasks": [{"text": "\ud800x"}]}')).to eq([broken])
+      expect(problems('{"tasks": [{"text": "\ud800\u0041"}]}')).to eq([broken])
       expect(problems('{"tasks": [{"text": "a\u0000b"}]}')).to eq([broken])
     end
 

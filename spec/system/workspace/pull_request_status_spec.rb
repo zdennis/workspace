@@ -12,7 +12,7 @@ RSpec.describe Workspace::PullRequestStatus do
 
   def pr_json(rollup: [], **overrides)
     JSON.generate({"number" => 7, "url" => "https://github.com/o/r/pull/7", "title" => "Fix it", "state" => "OPEN", "isDraft" => false,
-                   "reviewDecision" => "", "mergeable" => "MERGEABLE", "statusCheckRollup" => rollup}.merge(overrides))
+                   "reviewDecision" => "", "mergeable" => "MERGEABLE", "statusCheckRollup" => rollup}.merge(overrides.transform_keys(&:to_s)))
   end
 
   it "asks gh only to read the branch's pull request, in the checkout, with a timeout" do

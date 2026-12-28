@@ -15,7 +15,7 @@ RSpec.describe Workspace::WorkflowStats do
 
   def attempt(n, outcome, seconds: 60, usage: {"input_tokens" => 100, "output_tokens" => 50, "cache_creation_input_tokens" => 10, "cache_read_input_tokens" => 99_999}, **rest)
     started = Time.utc(2026, 10, 30, 9, 0, 0) + n * 1000
-    {"n" => n, "outcome" => outcome, "started_at" => started.iso8601, "ended_at" => (started + seconds).iso8601, "usage" => usage}.merge(rest)
+    {"n" => n, "outcome" => outcome, "started_at" => started.iso8601, "ended_at" => (started + seconds).iso8601, "usage" => usage}.merge(rest.transform_keys(&:to_s))
   end
 
   def put(id, steps:, created: "2026-10-30T09:00:00Z", archived: false, workflow: "rpiv", workspace: "app", events: [], order: steps.keys, extra: {})

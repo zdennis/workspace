@@ -245,7 +245,7 @@ module Workspace
       announced = false
       loop do
         others = other_group_members
-        return if others&.empty?
+        return if others && others.empty?
         unless announced
           what = others ? "#{others.size} process(es)" : "processes"
           @output.puts "[workspace] Command exited; waiting for #{what} left in process group #{Process.pid} " \

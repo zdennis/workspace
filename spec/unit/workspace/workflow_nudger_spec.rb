@@ -49,7 +49,7 @@ RSpec.describe Workspace::WorkflowNudger do
     def nudger_with(thread)
       described_class.new(store: store, panes: panes, executable: "/ws/bin/workspace", log_path: ->(w) { "/log/#{w}.log" },
         spawner: ->(*) { thread.respond_to?(:call) ? thread.call : thread }, waiter: ->(&block) { block.call },
-        clock: -> { (clock_time[:now] += 2.5) }, error_output: error_output)
+        clock: -> { clock_time[:now] += 2.5 }, error_output: error_output)
     end
 
     before { allow(panes).to receive(:bound_on).with("%5").and_return({run_id: "wr_1"}) }

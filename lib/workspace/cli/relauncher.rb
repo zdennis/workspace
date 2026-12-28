@@ -161,9 +161,9 @@ module Workspace
       # @return [Proc] given a workspace name, true when it is the caller's own
       def own_workspace(env, here, tally = nil)
         pane = env["TMUX_PANE"]
-        pane = nil if pane&.empty?
+        pane = nil if pane && pane.empty?
         client = env["TMUX"]
-        client = nil if client&.empty?
+        client = nil if client && client.empty?
         client_session = nil
         client_read = false
         lambda do |name|

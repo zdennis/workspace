@@ -48,7 +48,7 @@ RSpec.describe Workspace::WorkflowStatus do
       "definition" => {"steps" => [{"id" => "research", "title" => "Research", "timeout" => nil}, {"id" => "plan", "title" => "Plan", "timeout" => timeout}]},
       "steps" => {"research" => {"state" => "passed", "attempts" => [{"n" => 1}]},
                   "plan" => {"state" => step_state, "attempts" => [{"n" => 1, "started_at" => "2026-10-04T12:30:00Z"}, {"n" => 2, "started_at" => "2026-10-04T12:40:00Z"}]}}
-    }.merge(rest))
+    }.merge(rest.transform_keys(&:to_s)))
     panes.bind(workspace: workspace, pane: pane, run_id: run["id"]) if bound
     run
   end

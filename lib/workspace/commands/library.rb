@@ -463,7 +463,7 @@ module Workspace
         dir = content[:target] || content[:tree]
         result = @template_validator.call_set(dir)
         return if result.valid?
-        raise Error.new("The tmuxinator template #{ref} is not valid: #{result.errors.map(&:to_s).join("; ")}",
+        raise Error.new("The tmuxinator template #{ref} is not valid: #{result.errors.join("; ")}",
           code: "invalid_template", details: {"ref" => ref, "problems" => result.errors.map(&:to_h)})
       end
 

@@ -6082,10 +6082,10 @@ RSpec.describe Workspace::Commands::Workflow do
 
       expect { command.default_run(caller_pane: nil, workspace: "app", author_only: true) }
         .to raise_error(Workspace::Error, /Several workflow runs are going in workspace app: wr_new, wr_old/) do |error|
-          expect(error.code).to eq("ambiguous_run")
-          expect(error.details["runs"].map { |each| each["id"] }).to eq(%w[wr_new wr_old])
-          expect(error.details["runs"].first).to include("workflow" => "flow", "state" => "running", "created_at" => "2026-11-17T10:00:00Z")
-          expect(error.details["workspace"]).to eq("app")
+        expect(error.code).to eq("ambiguous_run")
+        expect(error.details["runs"].map { |each| each["id"] }).to eq(%w[wr_new wr_old])
+        expect(error.details["runs"].first).to include("workflow" => "flow", "state" => "running", "created_at" => "2026-11-17T10:00:00Z")
+        expect(error.details["workspace"]).to eq("app")
       end
     end
 

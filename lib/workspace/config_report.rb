@@ -461,7 +461,7 @@ module Workspace
       result = @template_validator.call_set(entry["path"])
       return if result.errors.empty?
       located(file, "warning", "invalid_tmuxinator_template", key,
-        "#{key} names '#{name}', which is not a valid tmuxinator template: #{result.errors.map(&:to_s).join("; ")}. Check it with: workspace template validate #{name}")
+        "#{key} names '#{name}', which is not a valid tmuxinator template: #{result.errors.join("; ")}. Check it with: workspace template validate #{name}")
     rescue Workspace::Error => e
       raise unless e.code == "unknown_template"
       located(file, "warning", "unknown_tmuxinator_template", key,
