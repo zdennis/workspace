@@ -859,6 +859,143 @@ RSpec.describe Workspace::Commands::Config do
     end
   end
 
+  describe "#list, #add and #remove" do
+    let(:output) { StringIO.new }
+    let(:error_output) { StringIO.new }
+    let(:built) { build_command(output: output, error_output: error_output, with_resolver: true) }
+    let(:command) { built[0] }
+    let(:project_settings) { built[1] }
+    let(:global_path) { project_settings.global_config_path }
+
+    def global_value(key = "workflows.sources")
+      project_settings.load_global.dig(*key.split("."))
+    end
+
+    describe "#add" do
+      it "writes a YAML array for an unset global key" do
+        result = command.add("workflows.sources", ["~/a"], scope: "global", cwd: Dir.pwd)
+
+        expect(global_value).to eq(["~/a"])
+        expect(result.changed).to be(true)
+        expect(output.string).to include("Added ~/a to workflows.sources.")
+      end
+
+      it "keeps the entries of a key stored as a comma string" do
+        project_settings.save_global({"workflows" => {"sources" => "~/a, ~/b"}})
+
+        command.add("workflows.sources", ["~/c"], scope: "global", cwd: Dir.pwd)
+
+        expect(global_value).to eq(["~/a", "~/b", "~/c"])
+      end
+
+      it "adds several entries at once" do
+        command.add("workflows.sources", ["~/a", "acme/workflows/presets"], scope: "global", cwd: Dir.pwd)
+
+        expect(global_value).to eq(["~/a", "acme/workflows/presets"])
+      end
+
+      it "changes nothing when the entry is already there" do
+        command.add("workflows.sources", ["~/a"], scope: "global", cwd: Dir.pwd)
+        before = File.read(global_path)
+        mtime = File.mtime(global_path)
+        sleep 0.01
+        backups = Dir.glob("#{global_path}.workspace-backup-*")
+        output.truncate(0)
+        output.rewind
+
+        result = command.add("workflows.sources", ["~/a"], scope: "global", cwd: Dir.pwd)
+
+        expect(result.changed).to be(false)
+        expect(File.read(global_path)).to eq(before)
+        expect(Dir.glob("#{global_path}.workspace-backup-*")).to eq(backups)
+        expect(output.string).to include("nothing changed")
+        expect(File.mtime(global_path)).to eq(mtime)
+      end
+
+      it "refuses an invalid entry and writes nothing" do
+        expect { command.add("workflows.sources", ["~/a", "relative"], scope: "global", cwd: Dir.pwd) }
+          .to raise_error(Workspace::UsageError, /Invalid workflows.sources/)
+        expect(File.exist?(global_path)).to be(false)
+      end
+
+      it "refuses a key that is not a list" do
+        expect { command.add("agent.kind", ["claude"], scope: "global", cwd: Dir.pwd) }
+          .to raise_error(Workspace::Error) { |e| expect(e.code).to eq("not_a_list_key") }
+      end
+
+      it "refuses a scope the key does not allow" do
+        expect { command.add("workflows.sources", ["~/a"], project: "app", scope: "project", cwd: Dir.pwd) }
+          .to raise_error(Workspace::Error) { |e| expect(e.code).to eq("scope_not_allowed") }
+      end
+
+      it "adds to workflows.defaults.include at project scope" do
+        result = command.add("workflows.defaults.include", ["binding", "commits"], project: "app", scope: "project", cwd: Dir.pwd)
+
+        expect(project_settings.load("app").dig("workflows", "defaults", "include")).to eq(["binding", "commits"])
+        expect(result.layer).to eq("project")
+        expect(output.string).to include("for 'app'")
+      end
+    end
+
+    describe "#remove" do
+      before { project_settings.save_global({"workflows" => {"sources" => ["~/a", "~/b"]}}) }
+
+      it "removes a present entry" do
+        result = command.remove("workflows.sources", ["~/a"], scope: "global", cwd: Dir.pwd)
+
+        expect(global_value).to eq(["~/b"])
+        expect(result.changed).to be(true)
+        expect(output.string).to include("Removed ~/a from workflows.sources.")
+      end
+
+      it "raises config_entry_not_found for a missing entry and writes nothing" do
+        expect { command.remove("workflows.sources", ["~/zzz"], scope: "global", cwd: Dir.pwd) }
+          .to raise_error(Workspace::Error) { |e| expect([e.code, e.details]).to eq(["config_entry_not_found", {"key" => "workflows.sources", "missing" => ["~/zzz"]}]) }
+        expect(global_value).to eq(["~/a", "~/b"])
+      end
+
+      it "removes an entry the parser normalizes, as add stores it" do
+        project_settings.save("app", {"start" => {"copy_files" => [".env", "config/a.yml"]}})
+
+        command.remove("start.copy_files", ["./.env"], project: "app", scope: "project", cwd: Dir.pwd)
+
+        expect(project_settings.load("app").dig("start", "copy_files")).to eq(["config/a.yml"])
+      end
+
+      it "deletes the key when the last entry goes" do
+        command.remove("workflows.sources", ["~/a", "~/b"], scope: "global", cwd: Dir.pwd)
+
+        expect(global_value).to be_nil
+      end
+
+      it "refuses a key that is not a list" do
+        expect { command.remove("agent.kind", ["claude"], scope: "global", cwd: Dir.pwd) }
+          .to raise_error(Workspace::Error) { |e| expect(e.code).to eq("not_a_list_key") }
+      end
+    end
+
+    describe "#list" do
+      it "prints one entry per line and returns them" do
+        project_settings.save_global({"workflows" => {"sources" => "~/a, ~/b"}})
+
+        expect(command.list("workflows.sources", scope: "global", cwd: Dir.pwd)).to eq(["~/a", "~/b"])
+        expect(output.string).to eq("~/a\n~/b\n")
+      end
+
+      it "says the key is not set when the layer holds nothing" do
+        expect(command.list("workflows.sources", scope: "global", cwd: Dir.pwd)).to eq([])
+        expect(error_output.string).to include("workflows.sources is not set.")
+        expect(output.string).to eq("")
+      end
+
+      it "returns the entries through #entries, empty when unset" do
+        expect(command.entries("workflows.sources", scope: "global", cwd: Dir.pwd)).to eq([])
+        project_settings.save_global({"workflows" => {"sources" => ["~/a"]}})
+        expect(command.entries("workflows.sources", scope: "global", cwd: Dir.pwd)).to eq(["~/a"])
+      end
+    end
+  end
+
   describe "#unset" do
     it "unsets a key without disturbing others" do
       command, project_settings = build_command

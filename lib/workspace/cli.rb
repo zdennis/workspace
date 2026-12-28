@@ -570,7 +570,7 @@ module Workspace
           capture         Print a tmux pane's scrollback buffer to stdout
           cleanup         Detect and remove zombie sessions from state (--dry-run reports only)
           cockpit         A full-pane view of the digest: what needs you, live, with keys to focus, peek, resume, approve and answer
-          config          Show, validate, set, get, unset, edit or describe (keys) project or global configuration (this workspace's, or config get [WS] KEY)
+          config          Show, validate, set, get, unset, list, add, remove, edit or describe (keys) project or global configuration (this workspace's, or config get [WS] KEY)
           current         Print the workspace project name for the current directory
           daemon          List, show, restart (one or all) or read the log of agent daemons
           work            Every piece of work in progress, as one list: goals, runs and queued items, each with its state and next actions
@@ -4106,6 +4106,15 @@ module Workspace
       when "unset"
         args.shift
         cmd_config_unset(args)
+      when "list"
+        args.shift
+        cmd_config_list(args)
+      when "add"
+        args.shift
+        cmd_config_list_change(args, "add")
+      when "remove"
+        args.shift
+        cmd_config_list_change(args, "remove")
       when "show"
         args.shift
         cmd_config_show(args)
@@ -4127,10 +4136,12 @@ module Workspace
       project = nil
       scope = nil
       json = false
+      force = false
       parser = OptionParser.new do |opts|
         opts.on("--project NAME", "--name NAME") { |v| project = v }
         opts.on("--scope SCOPE") { |v| scope = v }
         opts.on("--json") { json = true }
+        opts.on("-f", "--force") { force = true }
       end
       begin
         parser.parse!(args)
@@ -4143,9 +4154,46 @@ module Workspace
       raise UsageError, config_page("set") if key.nil? || value.nil? || args.any?
 
       run_action("config set", json: json) do
+        unless force || config_overwrite_confirmed?(key, value, project: project, scope: config_scope(scope), json: json)
+          next {results: []}
+        end
         result = @config_command.set(key, value, project: project, scope: config_scope(scope), cwd: @working_dir)
         {results: json ? [config_write_row(result, "set", project, value: value)] : []}
       end
+    end
+
+    # Whether `config set` may replace a list key's stored entries: true when there is nothing to
+    # lose (not a list key, nothing stored, same entries), else the answer to the overwrite prompt.
+    def config_overwrite_confirmed?(key, value, project:, scope:, json:)
+      return true unless ConfigSchema.settable?(key) && ConfigSchema.key(key).list?
+      current = begin
+        @config_command.entries(key, project: project, scope: scope, cwd: @working_dir)
+      rescue UsageError
+        return true # the stored list is invalid: nothing valid to lose, and set is how it is repaired
+      end
+      return true if current.empty?
+      begin
+        return true if Array(ConfigSchema.parse(key, value)) == current
+      rescue ArgumentError, RegexpError
+        return true
+      end
+      question = "Overwrite #{key} (#{current.size} #{(current.size == 1) ? "entry" : "entries"}: #{current.join(", ")})?"
+      Prompt.refuse_if_no_input!(@input, question, retry_flags: ["--force"], destructive: true)
+      if json
+        raise config_overwrite_refusal("config set --json never prompts: pass --force to overwrite #{key}.", question)
+      end
+      unless @input.respond_to?(:tty?) && @input.tty?
+        raise config_overwrite_refusal("config set can't ask for confirmation without a terminal: pass --force to overwrite #{key}.", question)
+      end
+      answer = Prompt.ask(@input, @output, "#{question} [y/N] ")&.strip
+      return true if answer&.match?(/\Ay(es)?\z/i)
+      @output.puts "Cancelled."
+      false
+    end
+
+    def config_overwrite_refusal(message, question)
+      Error.new(message, code: "confirmation_required", details: {"prompt" => question},
+        retry_with: {"flags" => ["--force"], "destructive" => true})
     end
 
     CONFIG_SCOPE_CHOICES = %w[global project workspace worktree].freeze
@@ -4161,7 +4209,7 @@ module Workspace
     # effective value after the write (nil for a sensitive key or when it can't be worked out).
     def config_write_row(result, outcome, project, value: nil)
       extra = {key: result.key}
-      extra[:value] = value if outcome == "set"
+      extra[:value] = value unless value.nil?
       extra[:warnings] = result.warnings if result.warnings && !result.warnings.empty?
       outcome = "noop" if result.changed == false
       action_row(result.workspace, outcome, **extra, global: result.layer == "global", scope: result.scope, layer: result.layer,
@@ -4224,6 +4272,60 @@ module Workspace
       run_action("config unset", json: json) do
         result = @config_command.unset(key, project: project, scope: config_scope(scope), cwd: @working_dir)
         {results: json ? [config_write_row(result, "unset", project)] : []}
+      end
+    end
+
+    def cmd_config_list(args)
+      project = nil
+      scope = nil
+      json = false
+      parser = OptionParser.new do |opts|
+        opts.on("--project NAME", "--name NAME") { |v| project = v }
+        opts.on("--scope SCOPE") { |v| scope = v }
+        opts.on("--json") { json = true }
+      end
+      parser.parse!(args)
+      project = take_known_workspace!(args) if args.size == 2 && project.nil?
+      key = args.shift
+      raise UsageError, config_page("list") if key.nil? || args.any?
+
+      scope = config_scope(scope)
+      if json
+        entries = divert_output { @config_command.list(key, project: project, scope: scope, cwd: @working_dir) }
+        where = @config_command.list_location(key, project: project, scope: scope, cwd: @working_dir)
+        @output.puts JSON.generate({key: key, entries: entries, **where})
+      else
+        @config_command.list(key, project: project, scope: scope, cwd: @working_dir)
+      end
+    end
+
+    # `config add` and `config remove`: one parser, since the verbs differ only in the command called.
+    def cmd_config_list_change(args, verb)
+      project = nil
+      scope = nil
+      json = false
+      parser = OptionParser.new do |opts|
+        opts.on("--project NAME", "--name NAME") { |v| project = v }
+        opts.on("--scope SCOPE") { |v| scope = v }
+        opts.on("--json") { json = true }
+      end
+      begin
+        parser.parse!(args)
+      rescue OptionParser::InvalidOption => e
+        raise UsageError, "#{e.message} (a value that starts with a dash goes after --)"
+      end
+      project = take_known_workspace!(args) if args.size >= 3 && project.nil?
+      key = args.shift
+      raise UsageError, config_page(verb) if key.nil? || args.empty?
+
+      run_action("config #{verb}", json: json) do
+        result = @config_command.public_send(verb, key, args.dup, project: project, scope: config_scope(scope), cwd: @working_dir)
+        rows = []
+        if json
+          now = @config_command.entries(key, project: project, scope: config_scope(scope), cwd: @working_dir)
+          rows << config_write_row(result, verb, project, value: now)
+        end
+        {results: rows}
       end
     end
 

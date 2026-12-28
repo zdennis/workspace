@@ -88,10 +88,12 @@ module Workspace
     #   nil (the default) means the first layer that sets it wins
     # @!attribute examples [Array<String>] sample values for `config keys` and the docs, for a key whose value format
     #   isn't obvious; empty by default (see {Key#example_values})
+    # @!attribute list [Boolean] whether the value is a list of entries, so `config list|add|remove` act on it and
+    #   `config set` asks before overwriting it; false by default
     Key = Struct.new(:name, :scope, :doc, :default, :restart, :settable, :parser, :resolve, :applies, :sensitive, :type,
-      :overridable_in, :choices, :min, :max, :unit, :examples, :combine, keyword_init: true) do
+      :overridable_in, :choices, :min, :max, :unit, :examples, :combine, :list, keyword_init: true) do
       def initialize(scope:, restart: nil, resolve: nil, applies: nil, sensitive: false, type: :text,
-        overridable_in: nil, choices: nil, unit: nil, examples: nil, **rest)
+        overridable_in: nil, choices: nil, unit: nil, examples: nil, list: false, **rest)
         resolve ||= (scope == :global) ? :global : :parent
         applies ||= restart ? :daemon_restart : :next_call
         overridable_in ||= LEGACY_LAYERS.fetch(resolve)
@@ -110,6 +112,9 @@ module Workspace
 
       # @return [Boolean]
       def settable? = settable
+
+      # @return [Boolean] whether the value is a list of entries that `config list|add|remove` act on
+      def list? = list
 
       # @return [Boolean]
       def global? = scope == :global
@@ -643,11 +648,11 @@ module Workspace
         doc: "Command that runs the project's tests, e.g. `bundle exec rspec`; [`workspace instructions compose`](README.instructions.md) names it in the `commits` pack"),
       Key.new(name: "commands.lint", scope: :project, resolve: :layered, overridable_in: [:project, :worktree], type: :command, sensitive: true, settable: true, examples: ["bundle exec standardrb lib/ spec/"], parser: COMMAND,
         doc: "Command that lints the project, e.g. `bundle exec standardrb lib/ spec/`; named in the `commits` pack beside `commands.test`"),
-      Key.new(name: "commands.test_files", scope: :project, resolve: :layered, overridable_in: [:project, :worktree], type: :text, settable: true, examples: ["spec/**/*_spec.rb test/*_test.rb"], parser: GLOB_LIST,
+      Key.new(name: "commands.test_files", scope: :project, resolve: :layered, overridable_in: [:project, :worktree], type: :text, settable: true, list: true, examples: ["spec/**/*_spec.rb test/*_test.rb"], parser: GLOB_LIST,
         doc: "Globs, relative to the checkout and separated by spaces (or a YAML list), naming the files that count as tests, e.g. `spec/**/*_spec.rb test/*_test.rb`; they feed `{{changed.tests}}` in a workflow step's [`require: exec`](README.workflow.md#required-proofs) proof; unset: `{{changed.tests}}` is unproven and no test files are named"),
       # start.copy_files is repo-specific (the gitignored files a worktree needs from the main checkout); read at
       # worktree-creation time only, so a worktree layer is meaningless and not read.
-      Key.new(name: "start.copy_files", scope: :project, resolve: :layered, overridable_in: [:global, :project], type: :text, settable: true, examples: [".env", ".env,config/database.yml"], parser: COPY_FILES,
+      Key.new(name: "start.copy_files", scope: :project, resolve: :layered, overridable_in: [:global, :project], type: :text, settable: true, list: true, examples: [".env", ".env,config/database.yml"], parser: COPY_FILES,
         doc: "Files `start` copies from the main checkout into a worktree, at the same relative path, as a comma-separated list such as `.env,config/database.yml` (unset: nothing is copied). A file already in the worktree is never overwritten — a re-run of `start` tops up missing files without touching branch-local edits — and the file's mode is kept, so a 0600 `.env` stays 0600. `dev up` copies nothing itself. To refresh a copy, delete the file in the worktree and re-run `start`. `workspace add` does not copy (see [`start`](README.start.md#copy-files))"),
       # notes.dir is one checkout's identity: its own file only, never inherited.
       Key.new(name: "notes.dir", scope: :project, overridable_in: [:project, :worktree], type: :path, settable: true, examples: ["/Users/me/notes/api-fix"], parser: ABSOLUTE_PATH, resolve: :own_then_parent,
@@ -733,12 +738,12 @@ module Workspace
           "A step still running then is left in the background, and a failure it meets later is not reported; raising this reports more of those failures, " \
           "but makes `focus` wait that long whenever the step keeps running, as `dim --duration 3` always does"),
       # Packs suit projects differently, and compose already knows the cwd.
-      Key.new(name: "workflows.defaults.include", scope: :global, resolve: :layered, overridable_in: [:global, :project, :worktree], type: :text, settable: true, examples: ["binding, commits"], default: DEFAULT_PACKS, parser: PACK_LIST,
+      Key.new(name: "workflows.defaults.include", scope: :global, resolve: :layered, overridable_in: [:global, :project, :worktree], type: :text, settable: true, list: true, examples: ["binding, commits"], default: DEFAULT_PACKS, parser: PACK_LIST,
         doc: "Instruction packs every workflow step and [`workspace instructions compose`](README.instructions.md) start with, " \
           "as names separated by commas (default `binding, orchestrator, commits`)"),
-      Key.new(name: "workflows.sources", scope: :global, resolve: :layered, overridable_in: [:global], type: :text, settable: true, examples: ["acme/workflows/presets", "https://github.com/acme/workflows/tree/main/presets", "~/workflows"], default: [], restart: false, parser: WORKFLOW_SOURCES,
+      Key.new(name: "workflows.sources", scope: :global, resolve: :layered, overridable_in: [:global], type: :text, settable: true, list: true, examples: ["acme/workflows/presets", "https://github.com/acme/workflows/tree/main/presets", "~/workflows"], default: [], restart: false, parser: WORKFLOW_SOURCES,
         doc: "Directories of workflow definitions to install from, separated by commas or newlines: a `https://github.com/` URL, `owner/repo/path` or an absolute or `~/` local path (none by default). A bare `owner/repo` and other relative paths are refused"),
-      Key.new(name: "library.sources", scope: :global, resolve: :layered, overridable_in: [:global], type: :text, settable: true, examples: ["acme/library/entries", "https://github.com/acme/library/tree/main/entries", "~/library"], default: [], restart: false, parser: LIBRARY_SOURCES,
+      Key.new(name: "library.sources", scope: :global, resolve: :layered, overridable_in: [:global], type: :text, settable: true, list: true, examples: ["acme/library/entries", "https://github.com/acme/library/tree/main/entries", "~/library"], default: [], restart: false, parser: LIBRARY_SOURCES,
         doc: "Directories of library entries to install from, separated by commas or newlines: a `https://github.com/` URL, `owner/repo/path` or an absolute or `~/` local path (none by default). A bare `owner/repo` and other relative paths are refused"),
       Key.new(name: "workflows.default", scope: :global, resolve: :layered, overridable_in: [:global, :project, :worktree], type: :text, settable: true, examples: ["rpiv"], parser: WORKFLOW_ID,
         doc: "Id of the workflow `workflow start` runs when it is given no id and no `workflows.by_ref.*` key matches the reference (no default)"),

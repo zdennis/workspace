@@ -1,6 +1,6 @@
 # workspace config
 
-Show, validate, set, get, unset, edit or describe (`keys`) project or global workspace configuration.
+Show, validate, set, get, unset, edit or describe (`keys`) project or global workspace configuration, and list, add or remove the entries of a list key.
 
 ## Usage
 
@@ -9,8 +9,11 @@ workspace config [show] [options] [key]
 workspace config show [--name NAME] [--json]
 workspace config [show] <key> [--name NAME] [--json]
 workspace config validate [--name NAME] [--json]
-workspace config set [--scope SCOPE] [--name NAME] [--json] [WS] <key> [--] <value>
+workspace config set [--scope SCOPE] [--name NAME] [--json] [-f] [WS] <key> [--] <value>
 workspace config get [--scope SCOPE] [--name NAME] [WS] <key>
+workspace config list [--scope SCOPE] [--name NAME] [--json] [WS] <key>
+workspace config add [--scope SCOPE] [--name NAME] [--json] [WS] <key> [--] <value>...
+workspace config remove [--scope SCOPE] [--name NAME] [--json] [WS] <key> [--] <value>...
 workspace config unset [--scope SCOPE] [--name NAME] [--json] [WS] <key>
 workspace config show --scope SCOPE [--name NAME] [--json] [key]
 workspace config edit [--scope SCOPE] [--name NAME] [--json] [WS]
@@ -22,11 +25,12 @@ workspace config keys [QUERY] [--settable] [--json]
 | Option | Description |
 |--------|-------------|
 | `--global` | Show global configuration instead of project config; the same as `--scope global` |
-| `--scope SCOPE` | `global`, `project` or `workspace` (`worktree` is the same). `set`/`get`/`unset`: the layer whose file is written or read. `show`: see [Scopes](#scopes) |
+| `--scope SCOPE` | `global`, `project` or `workspace` (`worktree` is the same). `set`/`get`/`unset`/`list`/`add`/`remove`: the layer whose file is written or read. `show`: see [Scopes](#scopes) |
 | `--name NAME` | (`show`, `validate`, `edit`) The workspace to report on instead of the one inferred from cwd |
 | `--settable` | (`keys`) Only the keys `set` accepts |
-| `--json` | (`show`, `validate`, `set`, `unset`, `edit`, `keys`) Print one JSON document (below) instead of text |
-| `--project NAME`, `--name NAME` | (`set`/`get`/`unset`/`edit`) Configure this project instead of the one inferred from cwd; the two are the same option, and a leading `WS` argument is a third spelling |
+| `-f`, `--force` | (`set`) Overwrite a list key's entries without asking; see [`config list`, `add` and `remove`](#config-list-add-and-remove) |
+| `--json` | (`show`, `validate`, `set`, `unset`, `list`, `add`, `remove`, `edit`, `keys`) Print one JSON document (below) instead of text |
+| `--project NAME`, `--name NAME` | (`set`/`get`/`unset`/`list`/`add`/`remove`/`edit`) Configure this project instead of the one inferred from cwd; the two are the same option, and a leading `WS` argument is a third spelling |
 
 ## Details
 
@@ -40,7 +44,7 @@ With no name, the current directory must be in a workspace: one that is running,
 
 `notes.dir` is the key where a worktree reads only its own file. Inside a worktree, `set`, `get` and `unset` use the worktree's own file (`~/.config/workspace/projects/<project>.worktree-<name>.yml`), and a worktree never inherits the project's value: with none of its own, its `notes.dir` is unset. The main checkout reads and writes the project's file. `--name` picks the file from anywhere, so `workspace config set notes.dir /notes/api-fix --name api.worktree-fix` sets one worktree's directory and `--name api` sets the main checkout's. A value already in the project's file stays there and still applies to the main checkout only.
 
-`show`, `validate`, `set`, `get`, `unset`, `edit` and `keys` are reserved as the first argument to `workspace config`: they are always treated as subcommands, not as a key. A workspace literally named one of them is shown with `--name`, or by reading its YAML file directly.
+`show`, `validate`, `set`, `get`, `unset`, `list`, `add`, `remove`, `edit` and `keys` are reserved as the first argument to `workspace config`: they are always treated as subcommands, not as a key. A workspace literally named one of them is shown with `--name`, or by reading its YAML file directly.
 
 <!-- The tables between GENERATED markers are rendered from lib/workspace/core/config_schema.rb; edit the schema and run script/generate-config-docs. -->
 
@@ -150,11 +154,19 @@ Only an allowlisted set of keys can be written this way, so a typo doesn't silen
 workspace config set dev.up 'FOO="bar baz" ./start-dev'
 ```
 
-`workflows.sources` is split on commas and newlines, and quotes do not protect either, so an entry whose path holds a comma or a newline can't be listed: a comma would make two entries and a newline would end the entry. Use a path without them, or point a symlink without them at the directory. Separate several entries with a comma or put one per line:
+`workflows.sources` is split on commas and newlines, and quotes do not protect either, so an entry whose path holds a comma or a newline can't be listed: a comma would make two entries and a newline would end the entry. Use a path without them, or point a symlink without them at the directory. To change the list one entry at a time, use [`config add` and `config remove`](#config-list-add-and-remove), which store a YAML list and need no separator:
+
+```sh
+workspace config add workflows.sources acme/workflows/presets ~/workflows
+```
+
+`config set` replaces the whole list; separate several entries with a comma or put one per line:
 
 ```sh
 workspace config set workflows.sources 'acme/workflows/presets, ~/workflows'
 ```
+
+`library.sources` follows the same rules. Run `workspace workflow install` or `workspace library install` (or `workspace self-update`, which runs both) to install what the list names.
 
 A source may not hold a link or a `manifest.json` of its own (workspace writes that one), wherever they sit in its tree; see [Installing from sources](README.workflow.md#installing-from-sources).
 
@@ -340,6 +352,33 @@ Two things to know about the worktree layer. A worktree with no `.workspace-proj
 workspace config set --scope project handoff.auto true
 workspace config set --scope workspace dev.ready_timeout 90s
 ```
+
+### `config list`, `add` and `remove`
+
+```sh
+workspace config list [--scope SCOPE] [--name NAME] [--json] [WS] <key>
+workspace config add [--scope SCOPE] [--name NAME] [--json] [WS] <key> [--] <value>...
+workspace config remove [--scope SCOPE] [--name NAME] [--json] [WS] <key> [--] <value>...
+```
+
+These work on the list keys: `workflows.sources`, `library.sources`, `workflows.defaults.include`, `commands.test_files` and `start.copy_files`. Any other key fails with `not_a_list_key` (`details.key`) and writes nothing. They act on one layer's file, the one `set` would write unless `--scope` names another, and read that file alone, as `get` does.
+
+`list` prints each entry on its own line and writes nothing. A key not set in that layer prints a note on stderr (and what another layer sets, as `get` does), nothing on stdout, and exits 0. `--json` prints `{key, entries, layer, scope, file}`, with `entries` empty when the key is not set in that layer.
+
+`add` appends each `VALUE` to the list the layer holds, after the entries it has, and stores a YAML list. A layer with nothing starts from an empty list, not from a default. An entry already there is not added twice; when every `VALUE` is already there nothing is written and `--json` reports `outcome: "noop"`. Each `VALUE` is checked as `set` checks it, and one bad value refuses the whole command before anything is written. Put a value that starts with a dash after `--`.
+
+`remove` takes each `VALUE` out of the list. An entry matches by its exact text, so `~/x` does not match `/Users/me/x`. A `VALUE` that is not in the list fails with `config_entry_not_found` (`details.key`, `details.missing`) and writes nothing. Removing the last entry unsets the key in that layer, as `unset` does. Removing a source renumbers the later `source:N` positions, so run `workspace self-update` afterwards to install again.
+
+Like `set`, `add` and `remove` back up the file first and drop its comments. With `--json` each prints an action document with one row, as `set` does, whose `value` is the list the layer holds afterwards.
+
+```sh
+workspace config list workflows.sources
+workspace config add workflows.sources ~/my-workflows
+workspace config add commands.test_files 'spec/**/*_spec.rb' 'test/**/*_test.rb'
+workspace config remove --scope global library.sources owner/repo
+```
+
+**`set` asks before it replaces a list.** When the target layer already holds a non-empty list that parses to different entries than the new value, `set` asks `Overwrite KEY (N entries: a, b)? [y/N]` first. Anything but `y` or `yes` prints `Cancelled.` and writes nothing. No question is asked when the layer holds nothing, when the value parses to the same entries, or when the key is not a list. `-f` or `--force` skips the question. Without a terminal, with `--json` or under `--no-input` the command refuses instead of asking, so a script that ran `config set workflows.sources ...` over an existing list must now pass `--force`, or use `add` and `remove`. The refusal is `confirmation_required`, with `--force` as its retry flag.
 
 ### `config edit`
 

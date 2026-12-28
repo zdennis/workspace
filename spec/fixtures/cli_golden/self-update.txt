@@ -50,10 +50,10 @@ invalid option: --bogus
 Looking for running agentd processes...
 ✓ Agent daemons ok
 ==> Library sources: workspace library install
-No library.sources are set; add one with `workspace config set library.sources`.
+No library.sources are set; add one with `workspace config add library.sources ENTRY`.
 ✓ Library sources ok
 ==> Workflow sources: workspace workflow install
-No workflows.sources are set; add one with `workspace config set workflows.sources`.
+No workflows.sources are set; add one with `workspace config add workflows.sources ENTRY`.
 ✓ Workflow sources ok
 ==> Bundles: workspace bundle install SOURCE
 No bundles are installed.

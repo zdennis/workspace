@@ -482,12 +482,12 @@ module Workspace
           "unchanged"
         end
         if rows.empty?
-          message = "No workflows.sources are set; add one with `workspace config set workflows.sources`."
+          message = "No workflows.sources are set; add one with `workspace config add workflows.sources ENTRY`."
           @output.puts message
         else
           rows.each { |row| print_install_row(row) }
           cached = rows.reject { |row| row["kind"] == "local" }.map { |row| row["path"] }
-          @output.puts "To stop using a source, remove it from workflows.sources (`workspace config set workflows.sources`) and delete #{cached.map { |each| TerminalText.escape(each) }.join(", ")}." if cached.any?
+          @output.puts "To stop using a source, remove it from workflows.sources (`workspace config remove workflows.sources ENTRY`) and delete #{cached.map { |each| TerminalText.escape(each) }.join(", ")}." if cached.any?
           message = "#{rows.count { |row| row["outcome"] != "refused" }} of #{rows.size} workflow sources installed."
         end
         result["warnings"].each { |warning| @error_output.puts "warning: #{TerminalText.escape(warning["message"])}" }
@@ -531,7 +531,7 @@ module Workspace
         caches = rows.count { |row| row["kind"] == "github" }
         stuck = rows.count { |row| row["outcome"] == "failed" }
         message = if result["unreadable"]
-          "workflows.sources can't be read, so nothing was removed; fix the list with `workspace config set workflows.sources`."
+          "workflows.sources can't be read, so nothing was removed; fix the list with `workspace config edit --scope global`."
         elsif rows.empty?
           "No workflows.sources are set; nothing is installed from a source."
         elsif stuck.positive?

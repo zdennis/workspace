@@ -179,7 +179,7 @@ module Workspace
           return Result.new(key: key, workspace: target.name, layer: target.layer, scope: LAYER_SCOPES.fetch(target.layer), path: target.path,
             comments_preserved: true, backup: nil, affects: [], changed: false)
         end
-        write = apply(target) { |data| remove(data, key) }
+        write = apply(target) { |data| delete_key(data, key) }
         record_change(target.layer, "unset", key, target.name)
         @output.puts target.name ? "Unset #{key} for '#{target.name}'." : "Unset #{key}."
         affects = affected_workspaces(target)
@@ -257,6 +257,115 @@ module Workspace
           print_key_list(found)
         end
         found
+      end
+
+      # The entries one layer's file holds for a list key.
+      #
+      # @param key [String] a list key from {Workspace::ConfigSchema} (see {ConfigSchema::Key#list?})
+      # @param project [String, nil] workspace to read; defaults to the one inferred from cwd
+      # @param scope [String, nil] as for {#set}; only that layer's file is read
+      # @param cwd [String] directory to infer the workspace from, when project is nil
+      # @return [Array<String>] the parsed entries; empty when the layer doesn't set the key
+      # @raise [Workspace::Error] as for {#set}, or code `not_a_list_key`
+      def entries(key, project: nil, scope: nil, cwd: Dir.pwd)
+        validate_list_key!(key)
+        target = target_for(key, project, scope, cwd, "read")
+        stored_entries(key, stored_value(target, key))
+      end
+
+      # Where {#entries} and {#list} read a list key: the layer, its scope and its file.
+      #
+      # @param key [String] a list key
+      # @param project [String, nil] workspace to read; defaults to the one inferred from cwd
+      # @param scope [String, nil] as for {#set}
+      # @param cwd [String] directory to infer the workspace from, when project is nil
+      # @return [Hash{Symbol=>String}] `layer`, `scope` and `file`
+      # @raise [Workspace::Error] as for {#entries}
+      def list_location(key, project: nil, scope: nil, cwd: Dir.pwd)
+        validate_list_key!(key)
+        target = target_for(key, project, scope, cwd, "read")
+        {layer: target.layer, scope: LAYER_SCOPES.fetch(target.layer), file: target.path}
+      end
+
+      # Prints the entries one layer's file holds for a list key, one to a line.
+      # An unset key prints what {#get} prints (the "is not set" line and the layered hint) and returns [].
+      #
+      # @param key [String] a list key
+      # @param project [String, nil] workspace to read; defaults to the one inferred from cwd
+      # @param scope [String, nil] as for {#set}
+      # @param cwd [String] directory to infer the workspace from, when project is nil
+      # @return [Array<String>] the entries
+      # @raise [Workspace::Error] as for {#entries}
+      def list(key, project: nil, scope: nil, cwd: Dir.pwd)
+        validate_list_key!(key)
+        target = target_for(key, project, scope, cwd, "read")
+        stored = stored_value(target, key)
+        if stored.nil?
+          @error_output.puts target.name ? "#{key} is not set for '#{target.name}'." : "#{key} is not set."
+          print_layered_hint(key, target, named: !project.nil?)
+          return []
+        end
+        found = stored_entries(key, stored)
+        found.each { |entry| @output.puts entry }
+        found
+      end
+
+      # Adds entries to a list key's stored list in one layer's file, written as a YAML array.
+      # Entries already there are left alone; when none is new nothing is written.
+      #
+      # @param key [String] a list key
+      # @param values [Array<String>] the entries to add, each checked by the key's parser
+      # @param project [String, nil] workspace to configure; defaults to the one inferred from cwd
+      # @param scope [String, nil] as for {#set}
+      # @param cwd [String] directory to infer the workspace from, when project is nil
+      # @return [Result] `changed` is false when every entry was already there
+      # @raise [Workspace::Error] as for {#set}, or code `not_a_list_key`
+      # @raise [Workspace::UsageError] for an invalid entry
+      def add(key, values, project: nil, scope: nil, cwd: Dir.pwd)
+        validate_list_key!(key)
+        wanted = values.flat_map { |value| parse_entry!(key, value) }.uniq
+        target = target_for(key, project, scope, cwd, "set")
+        fresh = []
+        write = catch(:no_write) do
+          apply(target) do |data|
+            current = stored_entries(key, data.dig(*key.split(".")))
+            fresh = wanted - current
+            throw :no_write, nil if fresh.empty?
+            store(data, key, current + fresh)
+          end
+        end
+        if write.nil?
+          @output.puts target.name ? "#{wanted.join(", ")} already in #{key} for '#{target.name}'; nothing changed." : "#{wanted.join(", ")} already in #{key}; nothing changed."
+          return unchanged_result(key, target)
+        end
+        finish_list_write(key, target, write, "add", "Added #{fresh.join(", ")} to #{key}")
+      end
+
+      # Removes entries from a list key's stored list in one layer's file. An emptied list
+      # deletes the key, as {#unset} does.
+      #
+      # @param key [String] a list key
+      # @param values [Array<String>] the entries to remove, each normalized by the key's parser as {#add} does
+      # @param project [String, nil] workspace to configure; defaults to the one inferred from cwd
+      # @param scope [String, nil] as for {#set}
+      # @param cwd [String] directory to infer the workspace from, when project is nil
+      # @return [Result]
+      # @raise [Workspace::Error] as for {#set}, or code `not_a_list_key` or `config_entry_not_found`
+      def remove(key, values, project: nil, scope: nil, cwd: Dir.pwd)
+        validate_list_key!(key)
+        unwanted = values.flat_map { |value| parse_entry!(key, value) }.uniq
+        target = target_for(key, project, scope, cwd, "set")
+        write = apply(target) do |data|
+          current = stored_entries(key, data.dig(*key.split(".")))
+          missing = unwanted - current
+          unless missing.empty?
+            raise Workspace::Error.new("#{missing.join(", ")} is not in #{key}#{" for '#{target.name}'" if target.name}. Run `workspace config list #{key}` to see its entries.",
+              code: "config_entry_not_found", details: {"key" => key, "missing" => missing})
+          end
+          left = current - unwanted
+          left.empty? ? delete_key(data, key) : store(data, key, left)
+        end
+        finish_list_write(key, target, write, "remove", "Removed #{unwanted.join(", ")} from #{key}")
       end
 
       private
@@ -406,7 +515,8 @@ module Workspace
 
       # Loads the target's file under its lock, backs it up, yields the data to change
       # and writes it back (the global file through {ProjectSettings#with_global_lock}).
-      # A file that doesn't parse is refused untouched.
+      # A file that doesn't parse is refused untouched. The block may `throw :no_write` to leave
+      # without a backup or a write (the caller wraps the call in `catch(:no_write)`).
       #
       # @return [Struct] the outcome of the write (`comments_preserved`, `backup`)
       def apply(target)
@@ -414,8 +524,8 @@ module Workspace
         if target.layer == "global"
           @project_settings.with_global_lock do |data|
             old_text = read_text(target.path)
-            backup = @file_backup.backup(target.path)
             yield data
+            backup = @file_backup.backup(target.path)
             write = note_write(target.path, old_text, backup)
             data
           end
@@ -423,8 +533,8 @@ module Workspace
           with_config_lock(target.path) do
             old_text = read_text(target.path)
             data = load_for_edit(target.name)
-            backup = @file_backup.backup(target.path)
             yield data
+            backup = @file_backup.backup(target.path)
             write(target.path, data)
             write = note_write(target.path, old_text, backup)
           end
@@ -442,7 +552,47 @@ module Workspace
         cursor[segments.last] = value
       end
 
-      def remove(data, key)
+      def validate_list_key!(key)
+        validate_key!(key)
+        return if ConfigSchema.key(key).list?
+        raise Workspace::Error.new("#{key} is not a list key, so config list, add and remove don't apply. Use `workspace config set #{key} VALUE`.",
+          code: "not_a_list_key", details: {"key" => key})
+      end
+
+      # One entry of a list key checked by its parser; the entries it yields (a parser may normalize).
+      def parse_entry!(key, value)
+        validate_value!(key, [value.to_s])
+        Array(ConfigSchema.parse(key, [value.to_s]))
+      end
+
+      # The raw value the target layer's file holds for the key, nil when unset.
+      def stored_value(target, key)
+        data = (target.layer == "global") ? @project_settings.load_global : load_for_edit(target.name)
+        data.dig(*key.split("."))
+      end
+
+      def stored_entries(key, stored)
+        return [] if stored.nil?
+        Array(ConfigSchema.parse(key, stored))
+      rescue ArgumentError, RegexpError => e
+        raise Workspace::UsageError.new("The stored #{key} is invalid: #{e.message}. Fix it with `workspace config set #{key} VALUE` or `workspace config unset #{key}`.", details: {"key" => key})
+      end
+
+      def unchanged_result(key, target)
+        Result.new(key: key, workspace: target.name, layer: target.layer, scope: LAYER_SCOPES.fetch(target.layer), path: target.path,
+          comments_preserved: true, backup: nil, affects: [], changed: false)
+      end
+
+      # Logs, prints and builds the result of a list write {#apply} made.
+      def finish_list_write(key, target, write, via, message)
+        record_change(target.layer, via, key, target.name)
+        @output.puts target.name ? "#{message} for '#{target.name}'." : "#{message}."
+        affects = affected_workspaces(target)
+        print_restart_hint(key, affects)
+        result_for(key, target, write, affects)
+      end
+
+      def delete_key(data, key)
         segments = key.split(".")
         cursor = segments[0..-2].reduce(data) { |node, segment| node.is_a?(Hash) ? node[segment] : nil }
         cursor.delete(segments.last) if cursor.is_a?(Hash)

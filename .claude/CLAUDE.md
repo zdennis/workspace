@@ -557,7 +557,7 @@ New per-file detail goes there, never here.
 - `lib/workspace/commands/claude.rb` — Deactivates and reactivates Claude in project tmux panes.
 - `lib/workspace/commands/cleanup.rb` — Detects and removes zombie sessions from state.
 - `lib/workspace/commands/cleanup_leftovers.rb` — `cleanup --leftovers`: closes what gone workspaces left open.
-- `lib/workspace/commands/config.rb` — Sets, reads, and unsets a config key by dotted key (`workspace config set/get/unset`), so callers don't need to hand-edit YAML.
+- `lib/workspace/commands/config.rb` — Sets, reads and unsets a config key, and lists, adds and removes a list key's entries (`config set/get/unset/list/add/remove`), so callers needn't hand-edit YAML.
 - `lib/workspace/commands/finish.rb` — Finishes a worktree project: verifies its branch is clean and pushed (optionally opening a PR), then removes it like Kill.
 - `lib/workspace/commands/focus.rb` — Brings a project's iTerm window to the front, optionally shaking or highlighting it.
 - `lib/workspace/commands/groups.rb` — `projects group create|add|list|show`: named groups of repositories ({Workspace::ProjectGroups}).

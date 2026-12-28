@@ -155,11 +155,11 @@ module Workspace
         report = @source_installer.install(only: source, force: force, dry_run: dry_run)
         rows = report["sources"]
         if rows.empty?
-          @output.puts "No library.sources are set; add one with `workspace config set library.sources`."
+          @output.puts "No library.sources are set; add one with `workspace config add library.sources ENTRY`."
         else
           rows.each { |row| print_install_row(row) }
           cached = rows.reject { |row| row["kind"] == "local" }.map { |row| row["path"] }
-          @output.puts "To stop using a source, remove it from library.sources (`workspace config set library.sources`) and delete #{cached.map { |each| TerminalText.escape(each) }.join(", ")}." if cached.any?
+          @output.puts "To stop using a source, remove it from library.sources (`workspace config remove library.sources ENTRY`) and delete #{cached.map { |each| TerminalText.escape(each) }.join(", ")}." if cached.any?
           @output.puts "#{rows.count { |row| row["outcome"] != "refused" }} of #{rows.size} library sources #{dry_run ? "checked" : "installed"}."
         end
         report
