@@ -17,7 +17,7 @@ jobs:
 
       - uses: ruby/setup-ruby@v1
         with:
-          ruby-version: "4.0"
+          ruby-version: "4.1"
           bundler-cache: true
 
       - uses: actions/cache@v4
@@ -50,12 +50,21 @@ jobs:
             paths: spec/unit spec/integration
             processes: 3
             no_tmux: true
+          - group: unit-integration
+            ruby-version: "4.1"
+            paths: spec/unit spec/integration
+            processes: 3
+            no_tmux: true
           - group: system-commands
             ruby-version: "3.4"
             paths: spec/system/workspace/commands
             processes: 3
           - group: system-commands
             ruby-version: "4.0"
+            paths: spec/system/workspace/commands
+            processes: 3
+          - group: system-commands
+            ruby-version: "4.1"
             paths: spec/system/workspace/commands
             processes: 3
           - group: system-workflow
@@ -64,6 +73,10 @@ jobs:
             processes: 3
           - group: system-workflow
             ruby-version: "4.0"
+            paths: spec/system/workspace/workflow_*_spec.rb
+            processes: 3
+          - group: system-workflow
+            ruby-version: "4.1"
             paths: spec/system/workspace/workflow_*_spec.rb
             processes: 3
           - group: system-git
@@ -72,6 +85,10 @@ jobs:
             processes: 3
           - group: system-git
             ruby-version: "4.0"
+            paths: spec/system/workspace/checkout_move_spec.rb spec/system/workspace/git_spec.rb spec/system/workspace/git_*_spec.rb
+            processes: 3
+          - group: system-git
+            ruby-version: "4.1"
             paths: spec/system/workspace/checkout_move_spec.rb spec/system/workspace/git_spec.rb spec/system/workspace/git_*_spec.rb
             processes: 3
           - group: system
@@ -81,6 +98,11 @@ jobs:
             processes: 3
           - group: system
             ruby-version: "4.0"
+            paths: spec/system
+            exclude: ^spec/system/workspace/(commands/|workflow_[^/]*_spec\.rb$|git(_[^/]*)?_spec\.rb$|checkout_move_spec\.rb$)
+            processes: 3
+          - group: system
+            ruby-version: "4.1"
             paths: spec/system
             exclude: ^spec/system/workspace/(commands/|workflow_[^/]*_spec\.rb$|git(_[^/]*)?_spec\.rb$|checkout_move_spec\.rb$)
             processes: 3
