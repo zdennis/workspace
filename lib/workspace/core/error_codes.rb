@@ -41,7 +41,7 @@ module Workspace
       "config_parse" => "A config file exists but can't be parsed as a YAML mapping.",
       "unknown_config_key" => "config set, get, unset or show was given a key that is not a config key, or config keys matched nothing.",
       "not_a_list_key" => "config list, add or remove was given a key that is not a list. details.key.",
-      "config_entry_not_found" => "config remove: the entry is not in the layer's list. details.key, details.entries.",
+      "config_entry_not_found" => "config remove: the entry is not in the layer's list. details.key, details.missing (the asked-for entries it lacks).",
       "scope_not_allowed" => "config set, get or unset named a scope the key doesn't allow. details.key, details.scope, details.allowed (scopes, lowest first).",
       "agent_command_not_executable" => "config set agent.commands.<kind> was given an absolute path that is missing, not a regular file or not executable. details.path, details.reason (missing, not_executable or not_a_file).",
       "editor_failed" => "config edit or template edit: $VISUAL or $EDITOR is not a valid command, or the editor could not be run. details.path.",

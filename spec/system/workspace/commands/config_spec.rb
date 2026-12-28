@@ -950,7 +950,7 @@ RSpec.describe Workspace::Commands::Config do
 
       it "raises config_entry_not_found for a missing entry and writes nothing" do
         expect { command.remove("workflows.sources", ["~/zzz"], scope: "global", cwd: Dir.pwd) }
-          .to raise_error(Workspace::Error) { |e| expect(e.code).to eq("config_entry_not_found") }
+          .to raise_error(Workspace::Error) { |e| expect([e.code, e.details]).to eq(["config_entry_not_found", {"key" => "workflows.sources", "missing" => ["~/zzz"]}]) }
         expect(global_value).to eq(["~/a", "~/b"])
       end
 

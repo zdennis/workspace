@@ -360,7 +360,7 @@ module Workspace
           missing = unwanted - current
           unless missing.empty?
             raise Workspace::Error.new("#{missing.join(", ")} is not in #{key}#{" for '#{target.name}'" if target.name}. Run `workspace config list #{key}` to see its entries.",
-              code: "config_entry_not_found", details: {"key" => key, "entries" => missing})
+              code: "config_entry_not_found", details: {"key" => key, "missing" => missing})
           end
           left = current - unwanted
           left.empty? ? delete_key(data, key) : store(data, key, left)
