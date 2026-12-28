@@ -16,6 +16,7 @@ RSpec.describe Workspace::Commands::WorkQueue, "#graph" do
   let(:command) do
     described_class.new(store_factory: ->(_) { store }, history_factory: ->(name) { histories[name] }, advance: double, decisions: double,
       run_store: double, checkout: checkout, go: double, status_scope: status_scope, agent_ensurer: ->(name:) {}, agent_running: ->(_) { false },
+      workflow_catalog: double, workflow_project: double,
       clock: clock, working_dir: "/repo/w", output: output, error_output: StringIO.new, input: Workspace::PromptInput.new(StringIO.new),
       project_store_factory: ->(_) { project_store })
   end
@@ -67,7 +68,7 @@ RSpec.describe Workspace::Commands::WorkQueue, "#graph" do
   it "refuses --project when no project queue was wired" do
     bare = described_class.new(store_factory: ->(_) { store }, history_factory: ->(_) { histories["w"] }, advance: double, decisions: double,
       run_store: double, checkout: checkout, go: double, status_scope: status_scope, agent_ensurer: ->(name:) {}, agent_running: ->(_) { false },
-      clock: clock, working_dir: "/repo/w", output: output, error_output: StringIO.new, input: Workspace::PromptInput.new(StringIO.new))
+      workflow_catalog: double, workflow_project: double, clock: clock, working_dir: "/repo/w", output: output, error_output: StringIO.new, input: Workspace::PromptInput.new(StringIO.new))
 
     expect { bare.graph(project: true) }.to raise_error(Workspace::Error, /no project queue was wired/)
   end
