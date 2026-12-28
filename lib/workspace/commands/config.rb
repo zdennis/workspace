@@ -273,6 +273,20 @@ module Workspace
         stored_entries(key, stored_value(target, key))
       end
 
+      # Where {#entries} and {#list} read a list key: the layer, its scope and its file.
+      #
+      # @param key [String] a list key
+      # @param project [String, nil] workspace to read; defaults to the one inferred from cwd
+      # @param scope [String, nil] as for {#set}
+      # @param cwd [String] directory to infer the workspace from, when project is nil
+      # @return [Hash{Symbol=>String}] `layer`, `scope` and `file`
+      # @raise [Workspace::Error] as for {#entries}
+      def list_location(key, project: nil, scope: nil, cwd: Dir.pwd)
+        validate_list_key!(key)
+        target = target_for(key, project, scope, cwd, "read")
+        {layer: target.layer, scope: LAYER_SCOPES.fetch(target.layer), file: target.path}
+      end
+
       # Prints the entries one layer's file holds for a list key, one to a line.
       # An unset key prints what {#get} prints (the "is not set" line and the layered hint) and returns [].
       #

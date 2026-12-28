@@ -27,6 +27,9 @@ Verbs (`workspace config VERB --help` for each):
   set       Set a config key in one layer's file
   get       Read a config key from one layer's file
   unset     Remove a config key from one layer's file
+  list      Print the entries of a list key, one per line
+  add       Add entries to a list key, keeping the ones it has
+  remove    Remove entries from a list key
   edit      Open one layer's config file in your editor
   keys      Describe the config keys
   validate  Check the config files a workspace reads
@@ -56,7 +59,7 @@ Examples:
 ### workspace config --help --json
 --- exit 0
 --- stdout
-{"usage":["workspace config show [--scope SCOPE | --global] [--name NAME] [--json] [KEY]"],"description":"Show project or global workspace configuration.\n\nRead-only. `workspace config` alone is the same as `config show`. With no key, text mode prints the\nconfig file of the workspace (its path, then its YAML); --json gives every key with its effective value,\nsource layer and files.\n\nWith a key, prints that key's effective value (layering and defaults included, unlike `workspace\nconfig get`, which reads one file). A key with no value prints a note on stderr and exits 1. A sensitive\nkey (dev.up, dev.ready, alerts.notify, ...) prints only whether it is set, never its value.\n\nWith --scope, shows one layer: the file of that scope (text) or, in --json, each row's\nvalue/source_file/line/column from that file alone, with effective, source and layers covering global\nup to that scope (project: global < project).\n\nConfig files: global is ~/.config/workspace/config.yml, project is ~/.config/workspace/projects/<name>.yml.\nLayers, highest wins: workspace (a worktree's own file) > project (the main checkout's file) > global >\nthe built-in default. `workspace config keys` describes each key; docs/README.config.md has the table.\nHooks and layouts are edited by hand (`config edit`).","options":[{"flags":"--scope SCOPE","description":"Show one layer: global, project or workspace (worktree is the same). In a main checkout workspace is the project's file"},{"flags":"--global","description":"Same as --scope global"},{"flags":"--name NAME","description":"Workspace to show instead of the one inferred from cwd"},{"flags":"--json","description":"Print the show document as JSON: every key with its effective value, source layer and files, or with a key just that key's row (see docs/README.config.md)"},{"flags":"-h, --help","description":"Show this help"}],"examples":[{"command":"workspace config show","scenario":"print the config file of the workspace you are in, to see what it sets (`workspace config` is the same)"},{"command":"workspace config show dev.ready_timeout","scenario":"see how long `dev up` really waits, from whichever layer sets it or the default"},{"command":"workspace config show notes.dir","scenario":"find where this workspace's notes go"},{"command":"workspace config show --global","scenario":"print the machine-wide config file"},{"command":"workspace config show --name myproject","scenario":"look at another workspace's file from any directory"},{"command":"workspace config show --scope project --name myapp.worktree-fix","scenario":"see the project file a worktree inherits, not the worktree's own"},{"command":"workspace config show --json","scenario":"read every key with its value and source layer in a script"},{"command":"workspace config show handoff.auto --json","scenario":"read one key's row of the show document"},{"command":"workspace config show --scope project --json dev.ready_timeout","scenario":"see what the project file has for a key and what resolves up to it"}],"sections":[{"heading":"Verbs (`workspace config VERB --help` for each)","text":"show      Show project or global workspace configuration\n  set       Set a config key in one layer's file\n  get       Read a config key from one layer's file\n  unset     Remove a config key from one layer's file\n  edit      Open one layer's config file in your editor\n  keys      Describe the config keys\n  validate  Check the config files a workspace reads\n\nThe verb names are reserved as the first argument, so a key or workspace named like one is reached with\n--name."}]}
+{"usage":["workspace config show [--scope SCOPE | --global] [--name NAME] [--json] [KEY]"],"description":"Show project or global workspace configuration.\n\nRead-only. `workspace config` alone is the same as `config show`. With no key, text mode prints the\nconfig file of the workspace (its path, then its YAML); --json gives every key with its effective value,\nsource layer and files.\n\nWith a key, prints that key's effective value (layering and defaults included, unlike `workspace\nconfig get`, which reads one file). A key with no value prints a note on stderr and exits 1. A sensitive\nkey (dev.up, dev.ready, alerts.notify, ...) prints only whether it is set, never its value.\n\nWith --scope, shows one layer: the file of that scope (text) or, in --json, each row's\nvalue/source_file/line/column from that file alone, with effective, source and layers covering global\nup to that scope (project: global < project).\n\nConfig files: global is ~/.config/workspace/config.yml, project is ~/.config/workspace/projects/<name>.yml.\nLayers, highest wins: workspace (a worktree's own file) > project (the main checkout's file) > global >\nthe built-in default. `workspace config keys` describes each key; docs/README.config.md has the table.\nHooks and layouts are edited by hand (`config edit`).","options":[{"flags":"--scope SCOPE","description":"Show one layer: global, project or workspace (worktree is the same). In a main checkout workspace is the project's file"},{"flags":"--global","description":"Same as --scope global"},{"flags":"--name NAME","description":"Workspace to show instead of the one inferred from cwd"},{"flags":"--json","description":"Print the show document as JSON: every key with its effective value, source layer and files, or with a key just that key's row (see docs/README.config.md)"},{"flags":"-h, --help","description":"Show this help"}],"examples":[{"command":"workspace config show","scenario":"print the config file of the workspace you are in, to see what it sets (`workspace config` is the same)"},{"command":"workspace config show dev.ready_timeout","scenario":"see how long `dev up` really waits, from whichever layer sets it or the default"},{"command":"workspace config show notes.dir","scenario":"find where this workspace's notes go"},{"command":"workspace config show --global","scenario":"print the machine-wide config file"},{"command":"workspace config show --name myproject","scenario":"look at another workspace's file from any directory"},{"command":"workspace config show --scope project --name myapp.worktree-fix","scenario":"see the project file a worktree inherits, not the worktree's own"},{"command":"workspace config show --json","scenario":"read every key with its value and source layer in a script"},{"command":"workspace config show handoff.auto --json","scenario":"read one key's row of the show document"},{"command":"workspace config show --scope project --json dev.ready_timeout","scenario":"see what the project file has for a key and what resolves up to it"}],"sections":[{"heading":"Verbs (`workspace config VERB --help` for each)","text":"show      Show project or global workspace configuration\n  set       Set a config key in one layer's file\n  get       Read a config key from one layer's file\n  unset     Remove a config key from one layer's file\n  list      Print the entries of a list key, one per line\n  add       Add entries to a list key, keeping the ones it has\n  remove    Remove entries from a list key\n  edit      Open one layer's config file in your editor\n  keys      Describe the config keys\n  validate  Check the config files a workspace reads\n\nThe verb names are reserved as the first argument, so a key or workspace named like one is reached with\n--name."}]}
 --- stderr
 --- end
 ### workspace config show --help
@@ -88,6 +91,9 @@ Verbs (`workspace config VERB --help` for each):
   set       Set a config key in one layer's file
   get       Read a config key from one layer's file
   unset     Remove a config key from one layer's file
+  list      Print the entries of a list key, one per line
+  add       Add entries to a list key, keeping the ones it has
+  remove    Remove entries from a list key
   edit      Open one layer's config file in your editor
   keys      Describe the config keys
   validate  Check the config files a workspace reads
@@ -117,7 +123,7 @@ Examples:
 ### workspace config show --help --json
 --- exit 0
 --- stdout
-{"usage":["workspace config show [--scope SCOPE | --global] [--name NAME] [--json] [KEY]"],"description":"Show project or global workspace configuration.\n\nRead-only. `workspace config` alone is the same as `config show`. With no key, text mode prints the\nconfig file of the workspace (its path, then its YAML); --json gives every key with its effective value,\nsource layer and files.\n\nWith a key, prints that key's effective value (layering and defaults included, unlike `workspace\nconfig get`, which reads one file). A key with no value prints a note on stderr and exits 1. A sensitive\nkey (dev.up, dev.ready, alerts.notify, ...) prints only whether it is set, never its value.\n\nWith --scope, shows one layer: the file of that scope (text) or, in --json, each row's\nvalue/source_file/line/column from that file alone, with effective, source and layers covering global\nup to that scope (project: global < project).\n\nConfig files: global is ~/.config/workspace/config.yml, project is ~/.config/workspace/projects/<name>.yml.\nLayers, highest wins: workspace (a worktree's own file) > project (the main checkout's file) > global >\nthe built-in default. `workspace config keys` describes each key; docs/README.config.md has the table.\nHooks and layouts are edited by hand (`config edit`).","options":[{"flags":"--scope SCOPE","description":"Show one layer: global, project or workspace (worktree is the same). In a main checkout workspace is the project's file"},{"flags":"--global","description":"Same as --scope global"},{"flags":"--name NAME","description":"Workspace to show instead of the one inferred from cwd"},{"flags":"--json","description":"Print the show document as JSON: every key with its effective value, source layer and files, or with a key just that key's row (see docs/README.config.md)"},{"flags":"-h, --help","description":"Show this help"}],"examples":[{"command":"workspace config show","scenario":"print the config file of the workspace you are in, to see what it sets (`workspace config` is the same)"},{"command":"workspace config show dev.ready_timeout","scenario":"see how long `dev up` really waits, from whichever layer sets it or the default"},{"command":"workspace config show notes.dir","scenario":"find where this workspace's notes go"},{"command":"workspace config show --global","scenario":"print the machine-wide config file"},{"command":"workspace config show --name myproject","scenario":"look at another workspace's file from any directory"},{"command":"workspace config show --scope project --name myapp.worktree-fix","scenario":"see the project file a worktree inherits, not the worktree's own"},{"command":"workspace config show --json","scenario":"read every key with its value and source layer in a script"},{"command":"workspace config show handoff.auto --json","scenario":"read one key's row of the show document"},{"command":"workspace config show --scope project --json dev.ready_timeout","scenario":"see what the project file has for a key and what resolves up to it"}],"sections":[{"heading":"Verbs (`workspace config VERB --help` for each)","text":"show      Show project or global workspace configuration\n  set       Set a config key in one layer's file\n  get       Read a config key from one layer's file\n  unset     Remove a config key from one layer's file\n  edit      Open one layer's config file in your editor\n  keys      Describe the config keys\n  validate  Check the config files a workspace reads\n\nThe verb names are reserved as the first argument, so a key or workspace named like one is reached with\n--name."}]}
+{"usage":["workspace config show [--scope SCOPE | --global] [--name NAME] [--json] [KEY]"],"description":"Show project or global workspace configuration.\n\nRead-only. `workspace config` alone is the same as `config show`. With no key, text mode prints the\nconfig file of the workspace (its path, then its YAML); --json gives every key with its effective value,\nsource layer and files.\n\nWith a key, prints that key's effective value (layering and defaults included, unlike `workspace\nconfig get`, which reads one file). A key with no value prints a note on stderr and exits 1. A sensitive\nkey (dev.up, dev.ready, alerts.notify, ...) prints only whether it is set, never its value.\n\nWith --scope, shows one layer: the file of that scope (text) or, in --json, each row's\nvalue/source_file/line/column from that file alone, with effective, source and layers covering global\nup to that scope (project: global < project).\n\nConfig files: global is ~/.config/workspace/config.yml, project is ~/.config/workspace/projects/<name>.yml.\nLayers, highest wins: workspace (a worktree's own file) > project (the main checkout's file) > global >\nthe built-in default. `workspace config keys` describes each key; docs/README.config.md has the table.\nHooks and layouts are edited by hand (`config edit`).","options":[{"flags":"--scope SCOPE","description":"Show one layer: global, project or workspace (worktree is the same). In a main checkout workspace is the project's file"},{"flags":"--global","description":"Same as --scope global"},{"flags":"--name NAME","description":"Workspace to show instead of the one inferred from cwd"},{"flags":"--json","description":"Print the show document as JSON: every key with its effective value, source layer and files, or with a key just that key's row (see docs/README.config.md)"},{"flags":"-h, --help","description":"Show this help"}],"examples":[{"command":"workspace config show","scenario":"print the config file of the workspace you are in, to see what it sets (`workspace config` is the same)"},{"command":"workspace config show dev.ready_timeout","scenario":"see how long `dev up` really waits, from whichever layer sets it or the default"},{"command":"workspace config show notes.dir","scenario":"find where this workspace's notes go"},{"command":"workspace config show --global","scenario":"print the machine-wide config file"},{"command":"workspace config show --name myproject","scenario":"look at another workspace's file from any directory"},{"command":"workspace config show --scope project --name myapp.worktree-fix","scenario":"see the project file a worktree inherits, not the worktree's own"},{"command":"workspace config show --json","scenario":"read every key with its value and source layer in a script"},{"command":"workspace config show handoff.auto --json","scenario":"read one key's row of the show document"},{"command":"workspace config show --scope project --json dev.ready_timeout","scenario":"see what the project file has for a key and what resolves up to it"}],"sections":[{"heading":"Verbs (`workspace config VERB --help` for each)","text":"show      Show project or global workspace configuration\n  set       Set a config key in one layer's file\n  get       Read a config key from one layer's file\n  unset     Remove a config key from one layer's file\n  list      Print the entries of a list key, one per line\n  add       Add entries to a list key, keeping the ones it has\n  remove    Remove entries from a list key\n  edit      Open one layer's config file in your editor\n  keys      Describe the config keys\n  validate  Check the config files a workspace reads\n\nThe verb names are reserved as the first argument, so a key or workspace named like one is reached with\n--name."}]}
 --- stderr
 --- end
 ### workspace config set --help
@@ -238,6 +244,111 @@ Examples:
 --- exit 0
 --- stdout
 {"usage":["workspace config unset [--scope SCOPE] [--name WS] [--json] [WS] KEY"],"description":"Remove a config key from one layer's file.\n\nWrites for real. Removes a key from one layer's file (the one `config set` would write, unless --scope\nnames another). The layers below it then apply again. Like `set`, it rewrites the file, keeps a\n.workspace-backup-* copy and drops comments. A key that was not set there changes nothing (outcome\nnoop in --json). The workspace is WS or --name, else the one cwd is in (not_in_workspace outside any).","options":[{"flags":"--name NAME, --project NAME","description":"Workspace to configure instead of the one inferred from cwd (--name is the same)"},{"flags":"--scope SCOPE","description":"Layer to remove it from: global, project or workspace (worktree is the same); scope_not_allowed when the key can't live there"},{"flags":"--json","description":"Print one action document (see docs/README.json.md) instead of text, which goes to stderr"},{"flags":"-h, --help","description":"Show this help"}],"examples":[{"command":"workspace config unset dev.ready","scenario":"drop the readiness probe from the file `config set` would write"},{"command":"workspace config unset --scope workspace dev.ready_timeout --name myapp.worktree-fix --json","scenario":"give a worktree back the project's wait, and read the outcome as JSON"},{"command":"workspace config unset myapp dev.ready","scenario":"unset from any directory by naming the workspace first"},{"command":"workspace config unset --scope global launch.headless","scenario":"let launch, start and doctor choose headless by themselves again"}]}
+--- stderr
+--- end
+### workspace config list --help
+--- exit 0
+--- stdout
+Usage: workspace config list [--scope SCOPE] [--name WS] [--json] [WS] KEY
+
+Print the entries of a list key, one per line.
+
+Reads one layer's file, like `config get`, and prints each entry of a list key on its own line. List keys
+are the ones whose value is several entries: workflows.sources, library.sources, workflows.defaults.include,
+commands.test_files and start.copy_files. Any other key fails with not_a_list_key.
+
+With no --scope it reads the file `config add` would write. A key not set there prints a note on stderr (and
+what another layer sets, as `config get` does), nothing on stdout, and exits 0. Read-only.
+
+--json prints {key, entries, layer, scope, file}; entries is [] when the key is not set in that layer.
+
+Options:
+    --name NAME, --project NAME  Workspace to read instead of the one inferred from cwd (--name is the same)
+    --scope SCOPE                Layer whose file to read: global, project or workspace (worktree is the same); scope_not_allowed when the key can't live there
+    --json                       Print one JSON document instead of lines
+    -h, --help                   Show this help
+
+Examples:
+  workspace config list workflows.sources    # see which workflow sources this machine installs from
+  workspace config list --scope global library.sources    # see the library sources in the global file
+  workspace config list commands.test_files --json    # read a project's test-file globs in a script
+--- stderr
+--- end
+### workspace config list --help --json
+--- exit 0
+--- stdout
+{"usage":["workspace config list [--scope SCOPE] [--name WS] [--json] [WS] KEY"],"description":"Print the entries of a list key, one per line.\n\nReads one layer's file, like `config get`, and prints each entry of a list key on its own line. List keys\nare the ones whose value is several entries: workflows.sources, library.sources, workflows.defaults.include,\ncommands.test_files and start.copy_files. Any other key fails with not_a_list_key.\n\nWith no --scope it reads the file `config add` would write. A key not set there prints a note on stderr (and\nwhat another layer sets, as `config get` does), nothing on stdout, and exits 0. Read-only.\n\n--json prints {key, entries, layer, scope, file}; entries is [] when the key is not set in that layer.","options":[{"flags":"--name NAME, --project NAME","description":"Workspace to read instead of the one inferred from cwd (--name is the same)"},{"flags":"--scope SCOPE","description":"Layer whose file to read: global, project or workspace (worktree is the same); scope_not_allowed when the key can't live there"},{"flags":"--json","description":"Print one JSON document instead of lines"},{"flags":"-h, --help","description":"Show this help"}],"examples":[{"command":"workspace config list workflows.sources","scenario":"see which workflow sources this machine installs from"},{"command":"workspace config list --scope global library.sources","scenario":"see the library sources in the global file"},{"command":"workspace config list commands.test_files --json","scenario":"read a project's test-file globs in a script"}]}
+--- stderr
+--- end
+### workspace config add --help
+--- exit 0
+--- stdout
+Usage: workspace config add [--scope SCOPE] [--name WS] [--json] [WS] KEY [--] VALUE...
+
+Add entries to a list key, keeping the ones it has.
+
+Writes for real. Adds each VALUE to the list the key holds in one layer's file (the one `config set` would
+write, unless --scope names another). The list is stored as a YAML array; entries already there stay, in
+order, and an entry already present is not added twice. When every VALUE is already present nothing is
+written (outcome noop in --json).
+
+Each VALUE is checked as `config set` checks it, and a bad one refuses the whole command before anything is
+written. A key that is not a list key fails with not_a_list_key. Like `set`, it rewrites the file, keeps a
+.workspace-backup-* copy and drops comments.
+
+--json prints one action document; each row's value is the list the layer holds afterwards.
+
+Options:
+    --name NAME, --project NAME  Workspace to configure instead of the one inferred from cwd (--name is the same)
+    --scope SCOPE                Layer to write: global, project or workspace (worktree is the same); scope_not_allowed when the key can't live there
+    --json                       Print one action document (see docs/README.json.md) instead of text, which goes to stderr
+    -h, --help                   Show this help
+
+Examples:
+  workspace config add workflows.sources ~/my-workflows    # install workflow definitions from one more directory
+  workspace config add commands.test_files 'spec/**/*_spec.rb' 'test/**/*_test.rb'    # name two more test-file globs at once
+  workspace config add --scope global library.sources owner/repo    # add a library source for the whole machine
+--- stderr
+--- end
+### workspace config add --help --json
+--- exit 0
+--- stdout
+{"usage":["workspace config add [--scope SCOPE] [--name WS] [--json] [WS] KEY [--] VALUE..."],"description":"Add entries to a list key, keeping the ones it has.\n\nWrites for real. Adds each VALUE to the list the key holds in one layer's file (the one `config set` would\nwrite, unless --scope names another). The list is stored as a YAML array; entries already there stay, in\norder, and an entry already present is not added twice. When every VALUE is already present nothing is\nwritten (outcome noop in --json).\n\nEach VALUE is checked as `config set` checks it, and a bad one refuses the whole command before anything is\nwritten. A key that is not a list key fails with not_a_list_key. Like `set`, it rewrites the file, keeps a\n.workspace-backup-* copy and drops comments.\n\n--json prints one action document; each row's value is the list the layer holds afterwards.","options":[{"flags":"--name NAME, --project NAME","description":"Workspace to configure instead of the one inferred from cwd (--name is the same)"},{"flags":"--scope SCOPE","description":"Layer to write: global, project or workspace (worktree is the same); scope_not_allowed when the key can't live there"},{"flags":"--json","description":"Print one action document (see docs/README.json.md) instead of text, which goes to stderr"},{"flags":"-h, --help","description":"Show this help"}],"examples":[{"command":"workspace config add workflows.sources ~/my-workflows","scenario":"install workflow definitions from one more directory"},{"command":"workspace config add commands.test_files 'spec/**/*_spec.rb' 'test/**/*_test.rb'","scenario":"name two more test-file globs at once"},{"command":"workspace config add --scope global library.sources owner/repo","scenario":"add a library source for the whole machine"}]}
+--- stderr
+--- end
+### workspace config remove --help
+--- exit 0
+--- stdout
+Usage: workspace config remove [--scope SCOPE] [--name WS] [--json] [WS] KEY [--] VALUE...
+
+Remove entries from a list key.
+
+Writes for real. Removes each VALUE from the list the key holds in one layer's file (the one `config set`
+would write, unless --scope names another). An entry matches by its exact text. A VALUE that is not in the
+list fails with config_entry_not_found and nothing is written; `config list KEY` shows what is there.
+Removing the last entry unsets the key in that layer, as `config unset` does.
+
+Removing a source renumbers the later `source:N` positions; run `workspace self-update` to install again.
+Like `set`, it rewrites the file, keeps a .workspace-backup-* copy and drops comments.
+
+--json prints one action document; each row's value is the list the layer holds afterwards.
+
+Options:
+    --name NAME, --project NAME  Workspace to configure instead of the one inferred from cwd (--name is the same)
+    --scope SCOPE                Layer to write: global, project or workspace (worktree is the same); scope_not_allowed when the key can't live there
+    --json                       Print one action document (see docs/README.json.md) instead of text, which goes to stderr
+    -h, --help                   Show this help
+
+Examples:
+  workspace config remove workflows.sources ~/my-workflows    # stop installing workflow definitions from a directory
+  workspace config remove commands.test_files 'test/**/*_test.rb'    # drop one test-file glob and keep the rest
+  workspace config remove --scope global library.sources owner/repo    # stop installing a library source
+--- stderr
+--- end
+### workspace config remove --help --json
+--- exit 0
+--- stdout
+{"usage":["workspace config remove [--scope SCOPE] [--name WS] [--json] [WS] KEY [--] VALUE..."],"description":"Remove entries from a list key.\n\nWrites for real. Removes each VALUE from the list the key holds in one layer's file (the one `config set`\nwould write, unless --scope names another). An entry matches by its exact text. A VALUE that is not in the\nlist fails with config_entry_not_found and nothing is written; `config list KEY` shows what is there.\nRemoving the last entry unsets the key in that layer, as `config unset` does.\n\nRemoving a source renumbers the later `source:N` positions; run `workspace self-update` to install again.\nLike `set`, it rewrites the file, keeps a .workspace-backup-* copy and drops comments.\n\n--json prints one action document; each row's value is the list the layer holds afterwards.","options":[{"flags":"--name NAME, --project NAME","description":"Workspace to configure instead of the one inferred from cwd (--name is the same)"},{"flags":"--scope SCOPE","description":"Layer to write: global, project or workspace (worktree is the same); scope_not_allowed when the key can't live there"},{"flags":"--json","description":"Print one action document (see docs/README.json.md) instead of text, which goes to stderr"},{"flags":"-h, --help","description":"Show this help"}],"examples":[{"command":"workspace config remove workflows.sources ~/my-workflows","scenario":"stop installing workflow definitions from a directory"},{"command":"workspace config remove commands.test_files 'test/**/*_test.rb'","scenario":"drop one test-file glob and keep the rest"},{"command":"workspace config remove --scope global library.sources owner/repo","scenario":"stop installing a library source"}]}
 --- stderr
 --- end
 ### workspace config edit --help
@@ -387,6 +498,9 @@ Verbs (`workspace config VERB --help` for each):
   set       Set a config key in one layer's file
   get       Read a config key from one layer's file
   unset     Remove a config key from one layer's file
+  list      Print the entries of a list key, one per line
+  add       Add entries to a list key, keeping the ones it has
+  remove    Remove entries from a list key
   edit      Open one layer's config file in your editor
   keys      Describe the config keys
   validate  Check the config files a workspace reads

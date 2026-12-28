@@ -42,6 +42,7 @@ module Workspace
         "daemon_watch" => 1,
         "config_json" => 2,
         "config_scopes" => 2,
+        "config_list" => 1,
         "tmux_show" => 1,
         "tasks" => 1,
         "event_emitters" => 2,

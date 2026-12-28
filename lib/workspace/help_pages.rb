@@ -3649,6 +3649,75 @@ module Workspace
           ["workspace config unset --scope global launch.headless", "let launch, start and doctor choose headless by themselves again"]
         ]
       },
+      "list" => {
+        usage: ["config list [--scope SCOPE] [--name WS] [--json] [WS] KEY"],
+        summary: "Print the entries of a list key, one per line",
+        about: [
+          "Reads one layer's file, like `config get`, and prints each entry of a list key on its own line. List keys",
+          "are the ones whose value is several entries: workflows.sources, library.sources, workflows.defaults.include,",
+          "commands.test_files and start.copy_files. Any other key fails with not_a_list_key.",
+          "",
+          "With no --scope it reads the file `config add` would write. A key not set there prints a note on stderr (and",
+          "what another layer sets, as `config get` does), nothing on stdout, and exits 0. Read-only.",
+          "",
+          "--json prints {key, entries, layer, scope, file}; entries is [] when the key is not set in that layer."
+        ],
+        options: [["--name NAME, --project NAME", "Workspace to read instead of the one inferred from cwd (--name is the same)"],
+          ["--scope SCOPE", "Layer whose file to read: global, project or workspace (worktree is the same); scope_not_allowed when the key can't live there"],
+          ["--json", "Print one JSON document instead of lines"]],
+        examples: [
+          ["workspace config list workflows.sources", "see which workflow sources this machine installs from"],
+          ["workspace config list --scope global library.sources", "see the library sources in the global file"],
+          ["workspace config list commands.test_files --json", "read a project's test-file globs in a script"]
+        ]
+      },
+      "add" => {
+        usage: ["config add [--scope SCOPE] [--name WS] [--json] [WS] KEY [--] VALUE..."],
+        summary: "Add entries to a list key, keeping the ones it has",
+        about: [
+          "Writes for real. Adds each VALUE to the list the key holds in one layer's file (the one `config set` would",
+          "write, unless --scope names another). The list is stored as a YAML array; entries already there stay, in",
+          "order, and an entry already present is not added twice. When every VALUE is already present nothing is",
+          "written (outcome noop in --json).",
+          "",
+          "Each VALUE is checked as `config set` checks it, and a bad one refuses the whole command before anything is",
+          "written. A key that is not a list key fails with not_a_list_key. Like `set`, it rewrites the file, keeps a",
+          ".workspace-backup-* copy and drops comments.",
+          "",
+          "--json prints one action document; each row's value is the list the layer holds afterwards."
+        ],
+        options: [["--name NAME, --project NAME", "Workspace to configure instead of the one inferred from cwd (--name is the same)"],
+          ["--scope SCOPE", "Layer to write: global, project or workspace (worktree is the same); scope_not_allowed when the key can't live there"],
+          ["--json", "Print one action document (see docs/README.json.md) instead of text, which goes to stderr"]],
+        examples: [
+          ["workspace config add workflows.sources ~/my-workflows", "install workflow definitions from one more directory"],
+          ["workspace config add commands.test_files 'spec/**/*_spec.rb' 'test/**/*_test.rb'", "name two more test-file globs at once"],
+          ["workspace config add --scope global library.sources owner/repo", "add a library source for the whole machine"]
+        ]
+      },
+      "remove" => {
+        usage: ["config remove [--scope SCOPE] [--name WS] [--json] [WS] KEY [--] VALUE..."],
+        summary: "Remove entries from a list key",
+        about: [
+          "Writes for real. Removes each VALUE from the list the key holds in one layer's file (the one `config set`",
+          "would write, unless --scope names another). An entry matches by its exact text. A VALUE that is not in the",
+          "list fails with config_entry_not_found and nothing is written; `config list KEY` shows what is there.",
+          "Removing the last entry unsets the key in that layer, as `config unset` does.",
+          "",
+          "Removing a source renumbers the later `source:N` positions; run `workspace self-update` to install again.",
+          "Like `set`, it rewrites the file, keeps a .workspace-backup-* copy and drops comments.",
+          "",
+          "--json prints one action document; each row's value is the list the layer holds afterwards."
+        ],
+        options: [["--name NAME, --project NAME", "Workspace to configure instead of the one inferred from cwd (--name is the same)"],
+          ["--scope SCOPE", "Layer to write: global, project or workspace (worktree is the same); scope_not_allowed when the key can't live there"],
+          ["--json", "Print one action document (see docs/README.json.md) instead of text, which goes to stderr"]],
+        examples: [
+          ["workspace config remove workflows.sources ~/my-workflows", "stop installing workflow definitions from a directory"],
+          ["workspace config remove commands.test_files 'test/**/*_test.rb'", "drop one test-file glob and keep the rest"],
+          ["workspace config remove --scope global library.sources owner/repo", "stop installing a library source"]
+        ]
+      },
       "edit" => {
         usage: ["config edit [--scope SCOPE] [--name WS] [--json] [WS]"],
         summary: "Open one layer's config file in your editor",
