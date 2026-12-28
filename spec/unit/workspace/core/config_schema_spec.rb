@@ -8,6 +8,30 @@ RSpec.describe Workspace::ConfigSchema do
     expect(described_class.global_keys.map(&:name)).to eq(%w[library.install.user_skills_dir library.install.user_agents_dir project.defaults_dir statusline.command context.source context.pattern launch.headless agent.claude.trust_checkout launch.restore_window_position launch.window_width_percent focus.chain focus.detached_wait workflows.defaults.include workflows.sources library.sources workflows.default workflows.by_ref.jira workflows.by_ref.github_pr workflows.by_ref.github_issue workflows.by_ref.branch workflows.by_ref.prompt workflows.default_stall workflows.turn_failed_after workflows.turn_stuck_after workflows.turn_stuck workflows.permission_wait_limit workflows.downtime_after workflows.infra_retry.max workflows.recover.max_per_run workflows.archive.keep_runs workflows.archive.keep_evidence events.rotate_size event_log.compact_threshold codex.hooks.install tmuxinator.backups.keep tmuxinator.backups.max_age])
   end
 
+  describe "Key#list?" do
+    list_keys = %w[workflows.sources library.sources workflows.defaults.include commands.test_files start.copy_files]
+
+    it "marks exactly the keys whose value is a list of entries" do
+      expect(described_class::KEYS.select(&:list?).map(&:name)).to match_array(list_keys)
+    end
+
+    it "is false for a scalar key and for focus.chain" do
+      expect(described_class.key("agent.kind").list?).to be(false)
+      expect(described_class.key("focus.chain").list?).to be(false)
+    end
+
+    it "keeps every list key settable, parsing one entry to an Array" do
+      samples = {"workflows.sources" => "~/workflows", "library.sources" => "~/library",
+                 "workflows.defaults.include" => "binding", "commands.test_files" => "spec/**/*_spec.rb",
+                 "start.copy_files" => ".env"}
+      samples.each do |name, value|
+        key = described_class.key(name)
+        expect(key).to be_settable
+        expect(key.parse(value)).to be_an(Array)
+      end
+    end
+  end
+
   describe "agent.claude.trust_checkout" do
     it "is a global-only key that is on by default" do
       key = described_class.key("agent.claude.trust_checkout")
