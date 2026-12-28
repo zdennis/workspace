@@ -12,6 +12,8 @@ module Workspace
   class WorkQueueTaskList
     # The longest list read, in bytes.
     MAX_BYTES = 1024 * 1024
+    # The problem for an escape that makes broken text, whichever json the Ruby ships.
+    BROKEN_ESCAPE = "the list has a \\u escape that is half of a character, or a NUL character"
 
     # The most tasks in a list: well past what a queue holds, and few enough that ordering them takes no time.
     MAX_TASKS = 500
@@ -107,9 +109,11 @@ module Workspace
         # A repeated key would otherwise drop a value in silence. The json of an older Ruby ignores the option.
         document = JSON.parse(text, allow_duplicate_key: false)
         # An escape such as \udc00 makes a String that isn't valid text, and matching one raises. A command line can't hold a NUL.
-        return add("the list has a \\u escape that is half of a character, or a NUL character") unless text?(document)
+        return add(BROKEN_ESCAPE) unless text?(document)
         document
       rescue JSON::ParserError => e
+        # json 3 refuses a lone surrogate escape itself, where json 2 parses it into broken text.
+        return add(BROKEN_ESCAPE) if e.message.match?(/surrogate/)
         add("the list is not valid JSON: #{e.message.scrub.lines.first.to_s.strip[0, 200]}")
       end
 

@@ -288,7 +288,7 @@ RSpec.describe Workspace::Commands::Capture do
     end
 
     it "caps --all at the line limit" do
-      allow(tmux).to receive(:capture_pane_by_id).with("%12", lines: 100, all: true).and_return((1..2500).map(&:to_s).join("\n") + "\n")
+      allow(tmux).to receive(:capture_pane_by_id).with("%12", lines: 100, all: true).and_return((1..2500).to_a.join("\n") + "\n")
       json_command.call("myproject", all: true, json: true)
       expect(doc["lines"].size).to eq(2000)
       expect(doc["truncated"]).to eq(true)

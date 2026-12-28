@@ -366,7 +366,7 @@ module Workspace
         end
         checked = @template_validator.call_set(source["path"])
         unless checked.valid?
-          raise Error.new("The tmuxinator template #{source["ref"]} is not valid: #{checked.errors.map(&:to_s).join("; ")}",
+          raise Error.new("The tmuxinator template #{source["ref"]} is not valid: #{checked.errors.join("; ")}",
             code: "invalid_template", details: {"ref" => source["ref"], "problems" => checked.errors.map(&:to_h)})
         end
         shadowed = shadowed_scopes(store, name, project, cwd)
@@ -689,7 +689,7 @@ module Workspace
         end
         checked = @template_validator.call_set(staged)
         unless checked.valid?
-          raise Error.new("The tmuxinator template #{name} is not valid: #{checked.errors.map(&:to_s).join("; ")}",
+          raise Error.new("The tmuxinator template #{name} is not valid: #{checked.errors.join("; ")}",
             code: "invalid_template", details: {"ref" => "template/#{name}", "problems" => checked.errors.map(&:to_h)})
         end
         existing = store.path_for("template", name)

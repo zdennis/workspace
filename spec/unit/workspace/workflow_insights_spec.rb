@@ -27,11 +27,11 @@ RSpec.describe Workspace::WorkflowInsights do
   after { FileUtils.rm_rf(dir) }
 
   def attempt(n, outcome, **rest)
-    {"n" => n, "outcome" => outcome, "started_at" => "2026-10-30T09:00:00Z", "ended_at" => "2026-10-30T09:01:00Z"}.merge(rest)
+    {"n" => n, "outcome" => outcome, "started_at" => "2026-10-30T09:00:00Z", "ended_at" => "2026-10-30T09:01:00Z"}.merge(rest.transform_keys(&:to_s))
   end
 
   def reject_round(reviewer: "skeptic", **row)
-    {"reviews" => [{"reviewer" => reviewer, "verdict" => "reject", "path" => "/secret/path", "summary" => "SECRET PROSE", "counted" => true}.merge(row)]}
+    {"reviews" => [{"reviewer" => reviewer, "verdict" => "reject", "path" => "/secret/path", "summary" => "SECRET PROSE", "counted" => true}.merge(row.transform_keys(&:to_s))]}
   end
 
   def put(id, attempts: [attempt(1, "passed")], state: "completed", created: nil, events: [], reasons: nil, step: "plan", workflow: "rpiv", extra: {})

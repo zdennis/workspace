@@ -157,7 +157,7 @@ module Workspace
       entries.flat_map do |entry|
         next [entry] unless entry == TESTS
         globs = test_files(run, unprotected)
-        unprotected << {"kind" => "committed", "reason" => "no_test_files"} if globs&.empty?
+        unprotected << {"kind" => "committed", "reason" => "no_test_files"} if globs && globs.empty?
         globs || []
       end.uniq
     end

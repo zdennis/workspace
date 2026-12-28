@@ -90,7 +90,7 @@ module Workspace
         owner = one_line(owner, "--owner", MAX_OWNER)
         values = {"status" => canonical, "note" => note, "owner" => owner}.compact
         by = one_line(by, "--by", MAX_BY)
-        raise Workspace::UsageError, "--by can't be empty." if by&.empty?
+        raise Workspace::UsageError, "--by can't be empty." if by && by.empty?
 
         notes_dir = @notes.info(name: name)["dir"]
         written = []
@@ -123,7 +123,7 @@ module Workspace
         raise Workspace::UsageError, "Give at least one --item N." if items.nil? || items.empty?
         raise Workspace::UsageError, "--item takes a positive number." unless items.all? { |n| n.is_a?(Integer) && n.positive? }
         by = one_line(by, "--by", MAX_BY)
-        raise Workspace::UsageError, "--by can't be empty." if by&.empty?
+        raise Workspace::UsageError, "--by can't be empty." if by && by.empty?
 
         notes_dir = @notes.info(name: name)["dir"]
         stage = result = nil
@@ -157,7 +157,7 @@ module Workspace
         note = one_line(note, "--note", SpineFile::VALUE_LIMITS.fetch("check_note"))
         raise Workspace::UsageError, "Give --note TEXT: what was checked and what was found." if note.nil? || note.empty?
         by = one_line(by, "--by", MAX_BY)
-        raise Workspace::UsageError, "--by can't be empty." if by&.empty?
+        raise Workspace::UsageError, "--by can't be empty." if by && by.empty?
 
         notes_dir = @notes.info(name: name)["dir"]
         stage = result = nil
@@ -189,7 +189,7 @@ module Workspace
         title = one_line(text, "TEXT", SpineFile::VALUE_LIMITS.fetch("title"))
         raise Workspace::UsageError, "Give the goal as TEXT." if title.nil? || title.empty?
         by = one_line(by, "--by", MAX_BY)
-        raise Workspace::UsageError, "--by can't be empty." if by&.empty?
+        raise Workspace::UsageError, "--by can't be empty." if by && by.empty?
 
         notes_dir = @notes.info(name: name)["dir"]
         result = nil
