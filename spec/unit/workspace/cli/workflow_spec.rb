@@ -428,6 +428,59 @@ RSpec.describe Workspace::CLI::Workflow do
       expect { run("run", "--file", " ", "--name", "web") }.to raise_error(Workspace::UsageError, /--file needs a PATH/)
     end
 
+    describe "with --headless" do
+      let(:headless_command) { double("workflow run headless", call: {"workspace" => "web", "outcome" => "started"}) }
+      let(:launcher) { double("launcher", launch: {result: {}}) }
+
+      it "routes to the headless command with the run's keywords and no pane" do
+        run("run", "rpiv", "--name", "web", "--input", "task=x", "--note", "hi", "--headless", "--prompt-timeout", "2m", workflow_run_headless_command: headless_command, launcher: launcher)
+
+        expect(headless_command).to have_received(:call).with(hash_including(id: "rpiv", workspace: "web", worktree: "/src/web", inputs: {"task" => "x"}, note: "hi", dry_run: false, prompt_timeout: 120, launch: instance_of(Proc), fill_from_branch: true)) { |kw| expect(kw).not_to have_key(:pane) }
+        expect(workflow_command.calls).to be_empty
+      end
+
+      it "launches headless with packs composed, and --no-packs turned on" do
+        run("run", "rpiv", "--name", "web", "--headless", "--no-packs", "--prompt-timeout", "30s", workflow_run_headless_command: headless_command, launcher: launcher)
+        launch = nil
+        expect(headless_command).to have_received(:call) { |**kw| launch = kw[:launch] }
+        launch.call("web")
+
+        expect(launcher).to have_received(:launch).with(instance_of(Workspace::CLI::Invocation), ["web"], headless: true, with_packs: true, no_packs: true, prompt_timeout: 30)
+      end
+
+      it "passes no_packs false without --no-packs" do
+        run("run", "rpiv", "--name", "web", "--headless", workflow_run_headless_command: headless_command, launcher: launcher)
+        headless_command.tap { |c| expect(c).to have_received(:call) { |**kw| kw[:launch].call("web") } }
+
+        expect(launcher).to have_received(:launch).with(anything, ["web"], headless: true, with_packs: true, no_packs: false, prompt_timeout: nil)
+      end
+
+      it "keeps the plain call without --headless, or with --no-headless" do
+        run("run", "rpiv", "--name", "web", "--no-headless", workflow_run_headless_command: headless_command)
+
+        expect(workflow_command.calls.first.last).to include(id: "rpiv", workspace: "web", pane: nil)
+        expect(headless_command).not_to have_received(:call)
+      end
+
+      it "refuses --pane, and the headless-only flags without --headless" do
+        expect { run("run", "rpiv", "--headless", "--pane", "%1", workflow_run_headless_command: headless_command) }.to raise_error(Workspace::UsageError, "--pane names a pane that exists; --headless finds or starts one.")
+        expect { run("run", "rpiv", "--prompt-timeout", "1m") }.to raise_error(Workspace::UsageError, "--prompt-timeout is for `workflow run --headless`.")
+        expect { run("run", "rpiv", "--no-packs") }.to raise_error(Workspace::UsageError, "--no-packs is for `workflow run --headless`.")
+      end
+
+      it "still refuses --agent-kind, even beside --headless" do
+        expect { run("run", "rpiv", "--headless", "--agent-kind", "codex", workflow_run_headless_command: headless_command) }.to raise_error(Workspace::UsageError, /--agent-kind is for `workflow start/)
+      end
+
+      it "refuses --no-packs on other verbs" do
+        expect { run("status", "--no-packs") }.to raise_error(Workspace::UsageError, "--no-packs is for `workflow run --headless`.")
+      end
+
+      it "refuses --headless when no command was wired" do
+        expect { run("run", "rpiv", "--headless") }.to raise_error(Workspace::Error, /no workflow run command was wired/)
+      end
+    end
+
     it "exits 1 when the run's row failed" do
       workflow_command.row = {"workspace" => "app", "outcome" => "failed"}
 

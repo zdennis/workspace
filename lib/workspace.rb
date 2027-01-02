@@ -1457,6 +1457,8 @@ module Workspace
       excludes: GitExclude.new(git: git), repo_remote: repo_remote, ssh_hosts: ssh_host_resolver, router: WorkflowRouter.new(catalog: workflow_catalog, workflow_defaults: workflow_defaults),
       new_checkout_commit: NewCheckoutCommit.new(git: git, repo_remote: repo_remote), start_file_copies: start_file_copies, output: output
     )
+    workflow_run_headless_command = Commands::WorkflowRunHeadless.new(workflow_command: workflow_command, panes: workflow_panes, readiness: agent_readiness, tmux: tmux,
+      agent_commands: agent_commands, output: output)
     workspace_at = lambda do |path|
       real = CheckoutMove.real_path(path)
       project_config.available_projects.find { |name| (root = project_config.project_root_for(name)) && CheckoutMove.real_path(File.expand_path(root)) == real }
@@ -1695,7 +1697,7 @@ module Workspace
     relauncher = CLI::Relauncher.new(stop_command: stop_command, hook_runner: hook_runner, launcher: launcher, state: state, sleeper: sleeper || ->(seconds) { sleep(seconds) }, tmux: tmux,
       detacher: detacher || DetachedSpawn.new, program: [RbConfig.ruby, File.join(SkillSource.stable_dir(config.workspace_dir), "bin", "workspace")], log_dir: config.relaunch_log_dir,
       processes: lock_holder)
-    workflow_family = CLI::Workflow.new(workflow_command: workflow_command, workflow_reflect_command: workflow_reflect_command, workflow_start_command: workflow_start_command, workflow_project: workflow_project,
+    workflow_family = CLI::Workflow.new(workflow_command: workflow_command, workflow_reflect_command: workflow_reflect_command, workflow_start_command: workflow_start_command, workflow_run_headless_command: workflow_run_headless_command, workflow_project: workflow_project,
       status_scope: status_scope, config: config, project_config: project_config, project_detector: project_detector, git: git, launch_mode: launch_mode,
       common: common, names: names, input: input, working_dir: working_dir, launcher: launcher)
     agent_client = AgentMessageClient.new(config: config)
