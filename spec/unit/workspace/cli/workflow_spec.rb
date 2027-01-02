@@ -455,6 +455,12 @@ RSpec.describe Workspace::CLI::Workflow do
         expect(launcher).to have_received(:launch).with(anything, ["web"], headless: true, with_packs: true, no_packs: false, prompt_timeout: nil)
       end
 
+      it "passes --dry-run to the headless command" do
+        run("run", "rpiv", "--name", "web", "--headless", "--dry-run", workflow_run_headless_command: headless_command, launcher: launcher)
+
+        expect(headless_command).to have_received(:call).with(hash_including(dry_run: true))
+      end
+
       it "keeps the plain call without --headless, or with --no-headless" do
         run("run", "rpiv", "--name", "web", "--no-headless", workflow_run_headless_command: headless_command)
 

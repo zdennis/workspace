@@ -648,7 +648,7 @@ module Workspace
           PANE_OPT,
           ["--[no-]headless", "Launch the workspace's session in plain tmux when it has none, and wait for its Claude Code agent before the run starts; not with --pane"],
           ["--no-packs", "With --headless: send no instruction packs to the agent it launches"],
-          ["--prompt-timeout DURATION", "With --headless: how long to wait for the agent (default 60s). The wait covers the startup pack turn when packs are sent, so a launch with packs needs a longer timeout than one with --no-packs. A pack prompt that is not delivered in time ends in `agent_not_ready`, and the session is kept"],
+          ["--prompt-timeout DURATION", "With --headless: how long to wait for the agent (default 60s). The wait covers the startup pack turn when packs are sent, so a launch with packs needs a longer timeout than one with --no-packs. A launch waits up to this long for the pack prompt to be typed, then again for the agent. A pack prompt that is not delivered in time ends in `agent_not_ready`, and the session is kept"],
           ["--dry-run", "Report what would start and start nothing"], JSON_OPT],
         examples: [
           ["workspace workflow run rpiv --input task=\"PROJ-101 invoice PDF export\"", "start rpiv in this workspace; its first step is typed into the Claude pane"],

@@ -94,14 +94,14 @@ RSpec.describe Workspace::Commands::WorkflowRunHeadless do
 
     it "keeps the session and refuses agent_not_ready when the agent is not ready in time" do
       allow(readiness).to receive(:wait).and_return(
-        Workspace::AgentReadiness::Result.new(ready: false, pane: "0.0", pane_id: "%7", label: "Claude Code", reason: "still starting up")
+        Workspace::AgentReadiness::Result.new(ready: false, pane: "0.0", label: "Claude Code", reason: "still starting up")
       )
 
       error = error_of { command.call(launch: launch, prompt_timeout: 5, **run_args) }
 
       expect(error.code).to eq("agent_not_ready")
       expect(error.message).to include("still starting up", "5s")
-      expect(error.details).to eq("workspace" => "app", "pane_id" => "%7",
+      expect(error.details).to eq("workspace" => "app", "pane_id" => nil, "reason" => "still starting up",
         "next" => ["workspace workflow run flow --name app --input task=Fix\\ it"])
       expect(sessions).to eq(["app"])
       expect(workflow_command).not_to have_received(:run)

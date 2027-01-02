@@ -74,7 +74,7 @@ module Workspace
         result = (launched && launched[:result]) || {}
         failure = (result[:start_failures] || {})[workspace]
         if failure || !@tmux.session_exists?(session)
-          reason = failure || "the session did not appear"
+          reason = failure&.to_s || "the session did not appear"
           raise Workspace::Error.new("Could not launch #{workspace} headless: #{reason}. Nothing was run.",
             code: "launch_failed", details: {"workspace" => workspace, "reason" => reason})
         end
@@ -92,7 +92,7 @@ module Workspace
         unless ready.ready?
           raise Workspace::Error.new("The coding agent in #{workspace} was not ready: #{ready.reason} (waited up to #{seconds}s). " \
             "The session is kept.", code: "agent_not_ready",
-            details: {"workspace" => workspace, "pane_id" => ready.pane_id, "next" => [next_line(run_args)]})
+            details: {"workspace" => workspace, "pane_id" => ready.pane_id, "reason" => ready.reason.to_s, "next" => [next_line(run_args)]})
         end
         return ready.pane_id if ready.label == AgentProvider.find("claude").label
 
