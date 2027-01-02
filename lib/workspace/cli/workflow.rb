@@ -182,9 +182,9 @@ module Workspace
             options[:file] = v
           }
           opts.on("--base REF", "start: the branch or ref a new branch starts from") { |v| options[:base] = v }
-          opts.on("--[no-]headless", "start: start the session in plain tmux, as `workspace start --headless`") { |v| options[:headless] = v }
+          opts.on("--[no-]headless", "start, run: start the session in plain tmux, as `workspace start --headless`; run: launch the workspace's session headless when it has none, then wait for its agent") { |v| options[:headless] = v }
           opts.on("--agent-kind KIND", "start: the coding agent the main agent pane runs: #{AgentProvider.all.map(&:key).join(", ")}") { |v| options[:agent_kind] = v }
-          opts.on("--prompt-timeout DURATION", "start: how long to wait for the coding agent to be ready (default #{AgentReadiness::DEFAULT_TIMEOUT}s)") do |v|
+          opts.on("--prompt-timeout DURATION", "start, run --headless: how long to wait for the coding agent to be ready (default #{AgentReadiness::DEFAULT_TIMEOUT}s)") do |v|
             options[:prompt_timeout] = @common.parse_duration_option("--prompt-timeout", v, positive: true)
           end
           opts.on("--no-packs", "run --headless: send no instruction packs to the agent it launches") { options[:no_packs] = true }
