@@ -1118,6 +1118,30 @@ RSpec.describe Workspace::Commands::Workflow do
       expect(output.string).to eq("#{line}\n")
     end
 
+    it "does not ask for the Claude pane on a dry run with find_pane: false and no pane" do
+      allow(panes).to receive(:default_pane)
+      allow(engine).to receive(:preflight).with(definition: definition, workspace: "app", worktree: "/src/app", inputs: {"task" => "X"}, pane: nil)
+        .and_return("workflow" => "flow", "step" => "plan", "inputs" => {"task" => "X"}, "packs" => [])
+
+      row = command.run(id: "flow", workspace: "app", worktree: "/src/app", inputs: {"task" => "X"}, dry_run: true, find_pane: false)
+
+      line = "Would start flow in app at step plan, in the Claude pane --headless finds or starts."
+      expect(panes).not_to have_received(:default_pane)
+      expect(row).to include("message" => line, "pane" => nil)
+      expect(output.string).to eq("#{line}\n")
+    end
+
+    it "asks for the Claude pane on a dry run by default" do
+      allow(panes).to receive(:default_pane).with("app", start_daemon: false).and_return("%3")
+      allow(engine).to receive(:preflight).with(definition: definition, workspace: "app", worktree: "/src/app", inputs: {"task" => "X"}, pane: "%3")
+        .and_return("workflow" => "flow", "step" => "plan", "inputs" => {"task" => "X"}, "packs" => [])
+
+      row = command.run(id: "flow", workspace: "app", worktree: "/src/app", inputs: {"task" => "X"}, dry_run: true)
+
+      expect(panes).to have_received(:default_pane).with("app", start_daemon: false)
+      expect(row).to include("message" => "Would start flow in app at step plan in pane %3.", "pane" => "%3")
+    end
+
     context "with fill_from_branch" do
       let(:branch_inputs) { instance_double(Workspace::WorkflowBranchInputs) }
       let(:pr_filled) { {"task" => "#12: Fix it", "pr" => "12"} }

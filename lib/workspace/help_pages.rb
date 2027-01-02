@@ -614,7 +614,7 @@ module Workspace
         ]
       },
       "run" => {
-        usage: ["workflow run [ID | PATH | --file PATH] [--name WORKSPACE] [--input KEY=VALUE]... [--note TEXT] [--pane PANE] [--dry-run] [--json]"],
+        usage: ["workflow run [ID | PATH | --file PATH] [--name WORKSPACE] [--input KEY=VALUE]... [--note TEXT] [--pane PANE | --headless [--no-packs] [--prompt-timeout DURATION]] [--dry-run] [--json]"],
         summary: "Start a run of a workflow in a workspace",
         about: [
           WORKFLOW_ARG,
@@ -633,16 +633,26 @@ module Workspace
           "",
           "--file PATH takes the place of ID: the workflow is read from that YAML file, not from an installed",
           "definition. The file names itself (a string `id:` key, else its file name); a file that names no id is",
-          "refused. Its `extends:` parents resolve from the installed definitions. You vouch for the file."
+          "refused. Its `extends:` parents resolve from the installed definitions. You vouch for the file.",
+          "",
+          "--headless runs in a workspace whose agent is not up yet. A live Claude Code pane is reused. A live",
+          "session with no Claude pane yet is waited on. A session that is not running is launched in plain tmux",
+          "first, then waited on. The session is kept when a later step fails. With --json the row also has",
+          "`launched`, `pane_id`, `waited_seconds` and `run_id`; --dry-run has `would_launch` and `would_wait`",
+          "instead, and starts nothing."
         ],
         options: [name_opt("The workspace to run in (default: detected from the current directory)"),
           ["--file PATH", "Run the workflow definition in this YAML file instead of an installed ID (it names itself: an `id:` key, or its file name); you vouch for the file"],
           ["--input KEY=VALUE", "A value for one of the workflow's inputs (repeatable); wins over a value filled from the branch"],
           ["--note TEXT", "Added to every step's instructions"],
           PANE_OPT,
+          ["--[no-]headless", "Launch the workspace's session in plain tmux when it has none, and wait for its Claude Code agent before the run starts; not with --pane"],
+          ["--no-packs", "With --headless: send no instruction packs to the agent it launches"],
+          ["--prompt-timeout DURATION", "With --headless: how long to wait for the agent (default 60s). The wait covers the startup pack turn when packs are sent, so a launch with packs needs a longer timeout than one with --no-packs. A launch waits up to this long for the pack prompt to be typed, then again for the agent. A pack prompt that is not delivered in time ends in `agent_not_ready`, and the session is kept"],
           ["--dry-run", "Report what would start and start nothing"], JSON_OPT],
         examples: [
           ["workspace workflow run rpiv --input task=\"PROJ-101 invoice PDF export\"", "start rpiv in this workspace; its first step is typed into the Claude pane"],
+          ["workspace workflow run rpiv --name my-app --headless --prompt-timeout 3m --input task=\"PROJ-101 invoice PDF export\"", "launch my-app headless if it is not running, wait for its agent, then start rpiv"],
           ["workspace workflow run --file ./scratch/rpiv.yml --input task=\"PROJ-101 invoice PDF export\"", "run a definition file that is not installed anywhere"],
           ["workspace workflow run pr-feedback", "on a pull request's branch: fill task and pr from that pull request"],
           ["workspace workflow run rpiv --input task=\"PROJ-101 invoice PDF export\" --dry-run", "check the inputs and the pane first and start nothing"],

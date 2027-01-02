@@ -17,6 +17,7 @@ New per-file detail goes there, never here.
 - `lib/workspace/workflow_seed.rb` — Seeds the `task` text and guards inputs for `workflow start`.
 - `lib/workspace/workflow_branch_inputs.rb` — Fills `task` and `pr` workflow inputs from the target checkout's branch.
 - `lib/workspace/commands/workflow_start.rb` — `workflow start`: reads the ref and ticket, preflights and starts a run in a new or given workspace.
+- `lib/workspace/commands/workflow_run_headless.rb` — `workflow run --headless`: reuses or starts the session, waits for the agent, then runs.
 - `lib/workspace/workflow_inputs.rb` — Pure check of the inputs given to a workflow against its definition.
 - `lib/workspace/workflow_alerts.rb` — Sends `alerts.workflow` notifications for newly set run states.
 - `lib/workspace/workflow_run_inbox.rb` — Resolves the inbox review requests and alerts of a run that has ended, and backfills those of runs that ended earlier.

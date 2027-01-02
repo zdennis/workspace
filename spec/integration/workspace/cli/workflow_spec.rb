@@ -447,6 +447,16 @@ RSpec.describe Workspace::CLI do
         expect(workflow_command.calls).to be_empty
       end
 
+      it "no longer refuses --headless and --prompt-timeout on workflow run, but still --agent-kind" do
+        expect { cli.run(["workflow", "run", "rpiv", "--headless"]) }.to raise_error(FakeSystemExit)
+        expect(error_output.string).to include("no workflow run command was wired")
+        expect(error_output.string).not_to include("is for `workflow start")
+        error_output.truncate(0)
+        expect { cli.run(["workflow", "run", "rpiv", "--headless", "--agent-kind", "codex"]) }.to raise_error(FakeSystemExit)
+        expect(error_output.string).to include("--agent-kind is for `workflow start")
+        expect(workflow_command.calls).to be_empty
+      end
+
       it "refuses --force with workflow run and remove" do
         expect { cli.run(["workflow", "run", "rpiv", "--force"]) }.to raise_error(FakeSystemExit)
         expect(error_output.string).to include("--force is for `workflow start")

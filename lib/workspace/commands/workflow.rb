@@ -615,19 +615,25 @@ module Workspace
       #   when given, +id+ names it and the catalog is not asked
       # @param file [String, nil] a definition file to run instead of an installed +id+; loaded through
       #   {Workspace::WorkflowCatalog#load_file}, and the definition's own id then names the run
+      # @param find_pane [Boolean] false: a dry run with no +pane+ does not ask for the Claude pane
+      #   (`workflow run --headless` finds or starts it itself)
       # @return [Hash{String=>Object}] the action row, with `inputs_from` (which inputs the branch filled);
       #   `outcome` is "parked" for a run parked from its own pane
       # @raise [Workspace::Error] see {Workspace::WorkflowEngine#preflight}
-      def run(workspace:, worktree:, id: nil, inputs: {}, pane: nil, note: nil, dry_run: false, caller_pane: nil, project: nil, fill_from_branch: false, definition: nil, file: nil)
+      def run(workspace:, worktree:, id: nil, inputs: {}, pane: nil, note: nil, dry_run: false, caller_pane: nil, project: nil, fill_from_branch: false, definition: nil, file: nil, find_pane: true)
         definition ||= file ? @catalog.load_file!(file, project: project) : @catalog.resolve(id, project: project)
         id ||= definition.to_h["id"]
         warn_sweep_missing(definition)
         filled, from = (fill_from_branch && @branch_inputs) ? @branch_inputs.call(definition, worktree, inputs) : [inputs, {}]
         if dry_run
-          pane_id = pane ? @panes.locate(workspace, pane) : @panes.default_pane(workspace, start_daemon: false)
+          pane_id = if pane
+            @panes.locate(workspace, pane)
+          elsif find_pane
+            @panes.default_pane(workspace, start_daemon: false)
+          end
           checked = @engine.preflight(definition: definition, workspace: workspace, worktree: worktree, inputs: filled, pane: pane_id)
           line = "Would start #{id} in #{workspace} at step #{checked["step"]}" \
-            "#{pane_id ? " in pane #{pane_id}" : " (its agent daemon is not running; starting the run starts it and picks the Claude pane)"}." \
+            "#{dry_run_pane_words(pane_id, find_pane)}." \
             "#{fill_sentence(filled, from)}"
           @output.puts line
           return {"workspace" => workspace, "outcome" => "dry_run", "reason" => nil, "message" => line, "workflow" => id,
@@ -2581,6 +2587,13 @@ module Workspace
         File.realpath(first) == File.realpath(second)
       rescue SystemCallError
         false
+      end
+
+      # Where the dry-run line says the run would start.
+      def dry_run_pane_words(pane_id, find_pane)
+        return " in pane #{pane_id}" if pane_id
+        return ", in the Claude pane --headless finds or starts" unless find_pane
+        " (its agent daemon is not running; starting the run starts it and picks the Claude pane)"
       end
 
       # The dry-run line's note of what the branch filled, empty when it filled nothing.

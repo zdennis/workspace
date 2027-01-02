@@ -31,6 +31,7 @@ module Workspace
       # @param workflow_command [Workspace::Commands::Workflow, nil] the `workflow` and `step` command; nil refuses both verbs
       # @param workflow_reflect_command [Workspace::Commands::WorkflowReflect, nil] the `workflow learn reflect` command; nil refuses that verb
       # @param workflow_start_command [Workspace::Commands::WorkflowStart, nil] the `workflow start` command; nil refuses that verb
+      # @param workflow_run_headless_command [Workspace::Commands::WorkflowRunHeadless, nil] the `workflow run --headless` command; nil refuses that flag
       # @param workflow_project [Workspace::WorkflowProject, nil] the one resolver for the project whose workflow definitions are read first;
       #   nil reads none and finds the workspace through the project detector
       # @param status_scope [Workspace::StatusScope, nil] resolves --name, --project and --all for `status`, `stats`, `compare` and `insights`
@@ -44,10 +45,11 @@ module Workspace
       # @param input [IO] the input stream `workflow remove` asks on (refused under --no-input)
       # @param working_dir [String] the directory the CLI runs from
       # @param launcher [CLI::Launcher] launches the workspaces `workflow recover` restores
-      def initialize(workflow_command:, workflow_start_command:, workflow_project:, status_scope:, config:, project_config:, project_detector:, git:, launch_mode:, common:, names:, input:, working_dir:, launcher:, workflow_reflect_command: nil)
+      def initialize(workflow_command:, workflow_start_command:, workflow_project:, status_scope:, config:, project_config:, project_detector:, git:, launch_mode:, common:, names:, input:, working_dir:, launcher:, workflow_reflect_command: nil, workflow_run_headless_command: nil)
         @workflow_command = workflow_command
         @workflow_reflect_command = workflow_reflect_command
         @workflow_start_command = workflow_start_command
+        @workflow_run_headless_command = workflow_run_headless_command
         @workflow_project = workflow_project
         @status_scope = status_scope
         @config = config
@@ -180,11 +182,12 @@ module Workspace
             options[:file] = v
           }
           opts.on("--base REF", "start: the branch or ref a new branch starts from") { |v| options[:base] = v }
-          opts.on("--[no-]headless", "start: start the session in plain tmux, as `workspace start --headless`") { |v| options[:headless] = v }
+          opts.on("--[no-]headless", "start, run: start the session in plain tmux, as `workspace start --headless`; run: launch the workspace's session headless when it has none, then wait for its agent") { |v| options[:headless] = v }
           opts.on("--agent-kind KIND", "start: the coding agent the main agent pane runs: #{AgentProvider.all.map(&:key).join(", ")}") { |v| options[:agent_kind] = v }
-          opts.on("--prompt-timeout DURATION", "start: how long to wait for the coding agent to be ready (default #{AgentReadiness::DEFAULT_TIMEOUT}s)") do |v|
+          opts.on("--prompt-timeout DURATION", "start, run --headless: how long to wait for the coding agent to be ready (default #{AgentReadiness::DEFAULT_TIMEOUT}s)") do |v|
             options[:prompt_timeout] = @common.parse_duration_option("--prompt-timeout", v, positive: true)
           end
+          opts.on("--no-packs", "run --headless: send no instruction packs to the agent it launches") { options[:no_packs] = true }
           opts.on("--turn-ended", "advance: a turn ended in the run's pane") { options[:turn_ended] = true }
           opts.on("--group GROUP", "advance --turn-ended: the fan_out group the run pane is bound to whole; the turn end judges every sibling still without an outcome") { |v| options[:group] = v }
           opts.on("--turn-started AT", "advance: when that turn began (ISO 8601)") { |v| options[:turn_started] = v }
@@ -305,8 +308,19 @@ module Workspace
         extra_rounds = workflow_extra_rounds(subcommand, options[:extra_rounds])
 
         start_flags = {"--prompt" => :prompt, "--branch" => :branch, "--slug" => :slug, "--base" => :base, "--[no-]headless" => :headless, "--agent-kind" => :agent_kind, "--prompt-timeout" => :prompt_timeout, "--force" => :force, "--ref" => :ref, "--file" => :file}
-        if (flag = start_flags.find { |_, key| !options[key].nil? }) && !(subcommand == "run" && flag.last == :file) && subcommand != "start"
+        run_flags = %i[file headless prompt_timeout]
+        if (flag = start_flags.find { |_, key| !options[key].nil? && !(subcommand == "run" && run_flags.include?(key)) }) && subcommand != "start"
           raise UsageError, (flag.last == :file) ? "--file is for `workflow start` and `workflow run`." : "#{flag.first} is for `workflow start [ID] [REF]`."
+        end
+        raise UsageError, "--no-packs is for `workflow run --headless`." if options[:no_packs] && subcommand != "run"
+        if subcommand == "run"
+          if options[:headless] == true
+            raise UsageError, "--pane names a pane that exists; --headless finds or starts one." if options[:pane]
+            raise Error, "workflow run --headless is not available: no workflow run command was wired" unless @workflow_run_headless_command
+          else
+            raise UsageError, "--prompt-timeout is for `workflow run --headless`." unless options[:prompt_timeout].nil?
+            raise UsageError, "--no-packs is for `workflow run --headless`." if options[:no_packs]
+          end
         end
         if subcommand == "run" && options[:file]
           raise UsageError, "--file takes the place of the workflow ID: use `workflow run --file PATH`." if subject
@@ -444,9 +458,14 @@ module Workspace
             project = workflow_project(options)
             # The checkout's root, where the run's files go: the named workspace's, or the detected one's.
             root = options[:name] ? @names.working_dir_for(name) : @project_config.project_root_for(name)
-            @workflow_command.run(id: subject, file: options[:file], workspace: name, worktree: root ? File.expand_path(root) : @working_dir, inputs: inputs,
-              pane: options[:pane], note: options[:note], dry_run: options[:dry_run], caller_pane: ENV["TMUX_PANE"], project: project,
-              fill_from_branch: !root.nil?)
+            run_args = {id: subject, file: options[:file], workspace: name, worktree: root ? File.expand_path(root) : @working_dir, inputs: inputs,
+                        note: options[:note], caller_pane: ENV["TMUX_PANE"], project: project, fill_from_branch: !root.nil?}
+            if options[:headless] == true
+              @workflow_run_headless_command.call(**run_args, dry_run: options[:dry_run], prompt_timeout: options[:prompt_timeout],
+                launch: ->(workspace) { @launcher.launch(invocation, [workspace], headless: true, with_packs: true, no_packs: options[:no_packs] || false, prompt_timeout: options[:prompt_timeout]) })
+            else
+              @workflow_command.run(**run_args, pane: options[:pane], dry_run: options[:dry_run])
+            end
           end
         when "start"
           inputs = Workflow.inputs(options[:inputs])
